@@ -32,10 +32,14 @@ flowchart TD
         RULES["rules/*.md (Model Guardrails & Standards)"]
         HOOKS["hooks.json (TDD & Compiler Quality Gates)"]
         
-        subgraph Subagents["Bundled Subagents (agents/)"]
+        subgraph Subagents["Bundled Subagents (agents/ — 7 Subagents)"]
             SA1["spec-implementer.md<br/>(Git Worktree TDD Swarm)"]
             SA2["code-reviewer.md<br/>(2-Axis Reviewer)"]
             SA3["bug-diagnoser.md<br/>(Feedback Loop Finder)"]
+            SA4["primary-researcher.md<br/>(Tier 1/2 Fact-Finder)"]
+            SA5["design-explorer.md<br/>(Design It Twice Explorer)"]
+            SA6["prototype-builder.md<br/>(Logic & UI Spike Builder)"]
+            SA7["issue-triager.md<br/>(Empirical Issue Triager)"]
         end
 
         subgraph SkillsSuite["Skills Ecosystem (skills/ — 22 Skills)"]
@@ -95,10 +99,14 @@ Matt Pocock's `/wayfinder` navigates massive greenfield uncertainty (*Fog of War
 ├── hooks.json                # Bundled lifecycle quality gates (Stop & PostToolUse)
 ├── rules/
 │   └── AGENTS.md             # Injected coding standards (active when plugin is enabled)
-├── agents/                   # Dedicated specialized subagents
+├── agents/                   # 7 Dedicated specialized subagents
 │   ├── spec-implementer.md   # Autonomous ticket builder on Git worktrees
 │   ├── code-reviewer.md      # Standards & Spec 2-axis diff reviewer
-│   └── bug-diagnoser.md      # Tight feedback loop explorer
+│   ├── bug-diagnoser.md      # Tight feedback loop explorer
+│   ├── primary-researcher.md # Tier 1/2 primary sources fact-finder
+│   ├── design-explorer.md    # Design It Twice interface explorer
+│   ├── prototype-builder.md  # Throwaway logic & UI spike builder
+│   └── issue-triager.md      # Inbound issue & PR empirical triager
 └── skills/                   # 22 Modular, standalone skill runbooks across 6 categories
     ├── getting-started/      # setup-matt-pocock-skills, ask-matt
     │   ├── setup-matt-pocock-skills/

@@ -66,11 +66,15 @@ The 22 engineering skills are organized into 6 distinct, cohesive architectural 
 
 ---
 
-## 3. Bundled Dedicated Subagents (`agents/`)
+## 3. Bundled Dedicated Subagents (`agents/` — 7 Subagents)
 
-- [`agents/spec-implementer.md`](./agents/spec-implementer.md): Dedicated subagent for parallel, isolated single-ticket implementation in Git worktrees (`Workspace: "share"`), enforcing vertical slice TDD and zero-forgiveness compiler checks.
+- [`agents/spec-implementer.md`](./agents/spec-implementer.md): Autonomous ticket builder executing single tickets in isolated Git worktrees (`Workspace: "share"`), enforcing vertical slice TDD and zero-forgiveness compiler checks.
 - [`agents/code-reviewer.md`](./agents/code-reviewer.md): Dedicated subagent for parallel, unpolluted Standards and Spec diff audits.
 - [`agents/bug-diagnoser.md`](./agents/bug-diagnoser.md): Dedicated subagent for isolated bug reproduction, feedback loop tightening, and minimal scenario extraction.
+- [`agents/primary-researcher.md`](./agents/primary-researcher.md): Bounded fact-finding researcher tracing technical claims to high-trust Tier 1/2 primary sources and synthesizing cited markdown notes.
+- [`agents/design-explorer.md`](./agents/design-explorer.md): Architectural interface designer exploring deep module abstractions and contrasting trade-offs for the Design It Twice pattern.
+- [`agents/prototype-builder.md`](./agents/prototype-builder.md): Rapid throwaway spike builder constructing Logic Prototypes (single-file HTML demos) or UI Prototypes (3 structural variants with switcher) on isolated spike branches.
+- [`agents/issue-triager.md`](./agents/issue-triager.md): Inbound issue and external PR triage auditor evaluating claims empirically, querying `.out-of-scope/` prior art, and producing actionable agent briefs.
 
 ---
 
