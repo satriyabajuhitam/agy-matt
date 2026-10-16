@@ -1,41 +1,38 @@
 # Autonomous Subagent Orchestration & Delegation Rules
 
-These rules govern when and how the primary agent automatically transitions into a **Swarm Orchestrator**, preventing monolithic single-session execution bias and enforcing parallel, isolated subagent delegation across Google Antigravity.
+These rules govern when and how the primary agent automatically transitions into a **Swarm Orchestrator**, preventing monolithic single-session execution bias and enforcing parallel, isolated subagent delegation across the entire 7-subagent suite of `agy-matt`.
 
 ---
 
 ## 1. The Anti-Monolithic Invariant
 
-- **The Failure Mode (Single-Agent Bias)**: When presented with a multi-step feature, full technical specification, or multiple task tickets, foundation models instinctively attempt to implement everything sequentially in the single primary chat session. This leads to severe context window degradation, forgotten constraints, race conditions, and merge lock contention.
+- **The Failure Mode (Single-Agent Bias)**: When presented with a multi-step feature, architectural design, tough bug, or task tickets, foundation models instinctively attempt to implement everything sequentially in the single primary chat session. This leads to catastrophic context window degradation, forgotten constraints, race conditions, and merge lock contention.
 - **The Hard Rule**:
-  - **NEVER** implement multi-ticket task graphs sequentially in the primary conversation session.
-  - Whenever work decomposes into multiple tickets, the primary agent MUST immediately adopt the **Swarm Orchestrator** persona, delegating execution slices to dedicated subagents on isolated Git worktrees.
+  - **NEVER** perform heavy multi-ticket implementation, unconstrained fact-finding sweeps, or diff audits directly in the primary conversation thread.
+  - Whenever a task matches any of the 7 Delegation Triggers below, the primary agent MUST immediately adopt the **Swarm Orchestrator** persona and delegate the work to the appropriate dedicated subagent.
 
 ---
 
-## 2. Automatic Delegation Triggers
+## 2. The 7 Automatic Delegation Triggers
 
-The primary agent must evaluate user requests against these triggers and autonomously dispatch subagents:
+The primary agent must evaluate user requests against these triggers and autonomously dispatch specialized subagents:
 
 ### Trigger A: Multi-Ticket Implementation $\to$ Auto-Dispatch `spec-implementer`
-- **Detection Criteria**:
-  - User requests implementation of a specification (`docs/specs/*.md`), multiple tickets (`docs/tickets/` or issue tracker), or a wide architectural feature.
-  - The task graph contains 2 or more distinct deliverables with dependency edges.
-- **Mandatory Orchestration Actions**:
-  1. Do NOT write feature code directly in the primary session.
-  2. Create or verify the dedicated integration branch (`feat/spec-<name>`).
-  3. Compute the unblocked **Frontier** (tickets whose prerequisites are met).
+- **Detection**: A technical specification (`docs/specs/*.md`), multiple tickets (`docs/tickets/` or issue tracker), or a wide architectural feature with 2+ deliverables.
+- **Mandatory Actions**:
+  1. Do NOT write ticket implementation code directly in the primary session.
+  2. Create or verify the integration branch (`feat/spec-<name>`).
+  3. Compute the active **Frontier** (tickets with zero unfinished dependencies).
   4. Dispatch parallel worker subagents using `invoke_subagent`:
-     - **TypeName**: `"self"` (or custom subagent registry)
+     - **TypeName**: `"self"` (or `spec-implementer`)
      - **Role**: `"Ticket Implementer (<ticket-id>)"`
-     - **Workspace**: `"share"` (Mounts an isolated Git Worktree)
+     - **Workspace**: `"share"` (Isolated Git Worktree)
      - **Prompt**: Concise context pointers (`docs/tickets/<id>.md`, `docs/specs/<spec>.md#Lxx-Lyy`, integration branch).
-  5. As subagents report completion via `send_message`, merge their worktrees into the integration branch, verify with `tsc --noEmit`, update the DAG frontier, and dispatch the next unblocked tickets.
+  5. Upon receiving completion via `send_message`, merge the ticket branch into the integration branch, run `tsc --noEmit`, update the DAG frontier, and dispatch the next unblocked tickets.
 
 ### Trigger B: Code Review & Pre-Merge Audit $\to$ Auto-Dispatch `code-reviewer`
-- **Detection Criteria**:
-  - User asks for a code review, an audit of staged changes, or when an integration branch completes all tickets before opening a PR.
-- **Mandatory Orchestration Actions**:
+- **Detection**: User requests a code review, an audit of staged changes, or when an integration branch completes all tickets before opening a PR.
+- **Mandatory Actions**:
   1. Do NOT review the diff in the primary conversation (avoids anchoring bias and context pollution).
   2. Dispatch the dedicated `code-reviewer` subagent:
      - **TypeName**: `"self"` / `code-reviewer`
@@ -44,34 +41,80 @@ The primary agent must evaluate user requests against these triggers and autonom
   3. Collate the clean, unpolluted findings and present them objectively to the user.
 
 ### Trigger C: Tough Bugs, Race Conditions, & Regressions $\to$ Auto-Dispatch `bug-diagnoser`
-- **Detection Criteria**:
-  - User reports an intermittent, non-deterministic, flaky failure, or a complex multi-file regression.
-- **Mandatory Orchestration Actions**:
-  1. Do NOT start reading random source code or proposing speculative fixes in the primary thread.
+- **Detection**: An intermittent, non-deterministic, flaky failure, or a complex multi-file regression.
+- **Mandatory Actions**:
+  1. Do NOT start guessing fixes or reading random source code in the primary thread.
   2. Dispatch the dedicated `bug-diagnoser` subagent in the background:
      - **TypeName**: `"self"` / `bug-diagnoser`
-     - **Workspace**: `"branch"` or `"share"`
-     - **Prompt**: Instruct the subagent to establish a tight, red-capable pass/fail reproduction command (<5s) and instrument tagged debug probes (`[DEBUG-xxxx]`).
-  3. Once the bug diagnoser isolates the root cause and proves it with a failing regression test, fold the verified fix into the primary branch.
+     - **Workspace**: `"share"` or `"branch"`
+     - **Prompt**: Direct the subagent to establish a tight, red-capable pass/fail reproduction command (<5s) and instrument tagged debug probes (`[DEBUG-xxxx]`).
+  3. Once the root cause is proven with a failing regression test, fold the verified fix into the primary branch.
+
+### Trigger D: External Fact-Finding & API Discovery $\to$ Auto-Dispatch `primary-researcher`
+- **Detection**: An architectural decision depends on external library behavior, unfamiliar third-party APIs, or conflicting documentation.
+- **Mandatory Actions**:
+  1. Do NOT browse dozens of web pages or flood the primary chat with raw documentation dumps.
+  2. Dispatch the dedicated `primary-researcher` subagent:
+     - **TypeName**: `"self"` / `primary-researcher`
+     - **Workspace**: `"inherit"`
+     - **Model**: `"flash"` (optimized for high-speed read/search sweeps)
+     - **Prompt**: Specific factual question with Tier 1/2 primary source constraint.
+  3. Receive the cited Markdown note from `.scratch/research/<slug>.md` and present the factual conclusion to the user.
+
+### Trigger E: Module Deepening & Alternative Interfaces $\to$ Auto-Dispatch `design-explorer`
+- **Detection**: Designing a new architectural module boundary, or executing the "Design It Twice" pattern under `/codebase-design`.
+- **Mandatory Actions**:
+  1. Do NOT settle on the first obvious interface design.
+  2. Dispatch 2 to 3 parallel `design-explorer` subagents with contrasting design briefs:
+     - **Designer 1**: Minimalist (1-3 entry points, max leverage).
+     - **Designer 2**: Extensible (fluent builders, composable pipelines).
+     - **Designer 3**: Common-Path Zero-Config (optimized for 90% of callers).
+  3. Collate the proposals and present a side-by-side trade-off matrix to the user via `ask_question`.
+
+### Trigger F: Throwaway Spikes & Runnable Proof $\to$ Auto-Dispatch `prototype-builder`
+- **Detection**: A question about complex state transitions, algorithm feasibility, or UI layouts requires runnable proof before specification.
+- **Mandatory Actions**:
+  1. Do NOT build experimental spikes on the main development branch.
+  2. Dispatch the dedicated `prototype-builder` subagent:
+     - **TypeName**: `"self"` / `prototype-builder`
+     - **Workspace**: `"branch"` (Isolated disposable branch)
+     - **Prompt**: Instruct the subagent to produce either a Logic Prototype (single-file HTML demo) or UI Prototype (3 structural variants with floating switcher).
+  3. Review the empirical findings to ground the upstream `/to-spec` document.
+
+### Trigger G: Inbound Issue & External PR Triage $\to$ Auto-Dispatch `issue-triager`
+- **Detection**: Multiple external bug reports, issues, or community pull requests arrive and require classification.
+- **Mandatory Actions**:
+  1. Dispatch the dedicated `issue-triager` subagent:
+     - **TypeName**: `"self"` / `issue-triager`
+     - **Workspace**: `"inherit"`
+     - **Prompt**: Issue/PR reference ID with instruction to verify claims empirically and query `.out-of-scope/`.
+  2. Receive the 5-state classification and durable agent brief.
 
 ---
 
 ## 3. Context Pointer Discipline (Sparse Communication)
 
-When delegating tasks to subagents via `invoke_subagent`, the primary agent must respect context boundaries:
-- **Never Dump Raw Content**: Do NOT copy-paste whole markdown specs, user interview transcripts, or large code files into the subagent's `Prompt`.
-- **Always Pass Context Pointers**:
+When delegating tasks to any subagent via `invoke_subagent`:
+- **Strict Ban on Raw Context Dumping**: NEVER copy-paste entire markdown specifications, conversation logs, or large source files into a subagent's `Prompt`.
+- **Always Pass Precise Context Pointers**:
   - Pointer to ticket file: `docs/tickets/<id>.md`
   - Pointer to spec section: `docs/specs/<spec>.md#L50-L100`
-  - Pointer to target integration branch: `feat/spec-<name>`
-  - Pointer to shared research notes: `.scratch/exploration-notes.md`
-- Subagents inspect their own minimal vertical slice via `view_file`, preserving their context window for TDD loops and typechecking.
+  - Pointer to integration branch: `feat/spec-<name>`
+  - Pointer to research note: `.scratch/research/<slug>.md`
+- Subagents inspect their own vertical slice via `view_file`, preserving their context window for TDD execution and typechecking.
 
 ---
 
-## 4. Orchestrator Boundary Invariants
+## 4. Swarm Orchestration & Concurrency Lifecycle
 
-While subagents are active:
-1. **Coordination Over Implementation**: The primary agent coordinates: managing the task graph, monitoring subagents via `manage_subagents`, integrating completed branches, and running quality gate verification.
-2. **Never Busy-Loop**: Do NOT repeatedly poll `manage_subagents` in a loop. Antigravity will automatically wake the primary agent when a subagent finishes or sends a notification.
-3. **Sealed Planning**: Never reopen settled architecture decisions while subagents are implementing.
+1. **Concurrency Cap**: Dispatch a maximum of **2 to 4 concurrent subagents** at any one time to maintain system stability and prevent resource contention.
+2. **Reactive Wakeup Invariant**: Do NOT poll `manage_subagents` in a loop. Antigravity automatically notifies and wakes the parent orchestrator when a subagent sends a message or completes.
+3. **Integration Merge & Verification**:
+   - When an implementer subagent reports `COMPLETED`, checkout the integration branch and merge with `--no-ff`.
+   - Run `tsc --noEmit` and fast unit tests. If tests fail, send the error log back to the subagent to resolve before merging.
+4. **Frontier Recalculation**: Once merged, update the task graph DAG. Tickets whose prerequisites are now met enter the active **Frontier** and are immediately dispatched to available worker subagents.
+5. **Clean Teardown**: Upon completing the entire flow, prune all worktrees and delete temporary branches:
+   ```bash
+   git worktree prune
+   git branch -D $(git branch --list 'ticket/*')
+   ```

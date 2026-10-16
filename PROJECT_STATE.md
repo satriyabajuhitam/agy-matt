@@ -82,7 +82,7 @@ The 22 engineering skills are organized into 6 distinct, cohesive architectural 
 
 Specially architected to counter Gemini 3.8 / Argon negative behaviors and enforce Total TypeScript rigor:
 - [`rules/gemini-behavior-guardrails.md`](./rules/gemini-behavior-guardrails.md): Enforces anti-truncation (no ellipsis/placeholders), read-before-write inspection, anti-sycophancy, recommend-and-stop discipline, and prohibits premature victory declarations.
-- [`rules/subagent-orchestration.md`](./rules/subagent-orchestration.md): Enforces autonomous transition to Swarm Orchestrator (Multi-ticket implementation, code review, bug diagnosis), anti-monolithic bias, sparse context pointers, and worktree isolation.
+- [`rules/subagent-orchestration.md`](./rules/subagent-orchestration.md): Enforces autonomous transition to Swarm Orchestrator with 7 automated triggers (A through G covering the complete 7-subagent suite), anti-monolithic bias, sparse context pointers, concurrency caps (2-4 workers), reactive wakeup, and Git worktree lifecycle management.
 - [`rules/typescript-standards.md`](./rules/typescript-standards.md): Total TypeScript standards: strict ban on `any`, native inference over clutter, parse at boundaries with schemas, and ban on blind casts (`as`).
 - [`rules/tdd-and-verification.md`](./rules/tdd-and-verification.md): Enforces the Red-Green-Refactor invariant, highest architectural seams, ban on mocking internals, and terminal output as ground truth.
 - [`rules/architectural-principles.md`](./rules/architectural-principles.md): Deep modules over shallow sprawl (Ousterhout principles), deletion test verification, domain glossary integrity (`GLOSSARY.md`), and "never reopen settled plans".
