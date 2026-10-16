@@ -1,0 +1,125 @@
+---
+name: tdd
+description: >-
+  Test-driven development engine driving the red-green-refactor loop. Enforces vertical slicing,
+  testing strictly at public seams, empirical test failure verification, and integration with
+  Antigravity lifecycle hooks.
+---
+
+# Test-Driven Development (Antigravity Edition)
+
+TDD is the fundamental **red → green execution loop** that powers both single-ticket implementation (`/implement`) and multi-agent spec swarms (`/implement-spec`).
+
+This skill guarantees that every test written is an enduring behavioral contract rather than a fragile snapshot of internal implementation details.
+
+---
+
+## Core Invariants
+
+### 1. Test Only at Agreed Seams
+A **seam** is the public boundary where observable behavior is verified without reaching inside. Tests live strictly at public interfaces, never against internal private methods or hidden data structures.
+- Before writing tests, propose and agree upon the seams using the [Seam Proposal Template](resources/seam-proposal-template.md).
+- If the interface shape, modularity, or adapter layer is ambiguous, consult `codebase-design` terminology before writing tests.
+
+### 2. Red Before Green (Empirical Verification)
+Write the failing test first, then run the test runner via `run_command`.
+- You MUST verify that the test **actually fails for the intended reason** (e.g. assertion mismatch or missing method).
+- A test that fails due to a compilation typo, broken import, or syntax error is NOT a valid red test.
+
+### 3. Vertical Slices (Never Horizontal Slicing)
+- **Anti-Pattern**: Writing 10 tests up front, then attempting to make all 10 pass simultaneously.
+- **Rule**: Work in tight tracer-bullet vertical slices: **One seam → One test → Minimal implementation → Green**. Each slice incorporates what was learned in the previous cycle.
+
+### 4. Refactoring is NOT Part of the Red-Green Loop
+**Do not refactor adjacent code or restructure modules while inside the red-green loop.**
+- The red-green loop has one single objective: make the failing test pass cleanly.
+- Refactoring, eliminating Fowler code smells, and modular deepening belong strictly to the audit phase in [`/code-review`](../code-review/SKILL.md).
+
+### 5. Dual-Layer Verification in TypeScript
+In TypeScript codebases, every green cycle requires two verified checks:
+1. **Behavioral assertions**: Test runner passes (e.g. `npx vitest run <file>` or `npm test`).
+2. **Compiler proof**: Typechecker passes without errors (`npx tsc --noEmit`).
+
+---
+
+## The TDD Execution Loop
+
+```mermaid
+flowchart TD
+    S0["Phase 0: Seam Agreement<br/>(Confirm public interface & boundaries)"] --> S1["Phase 1: Red Slice<br/>(Write 1 behavioral test)"]
+    S1 --> S2["Run Test Suite<br/>(Verify failure matches expected reason)"]
+    S2 --> S3["Phase 2: Green Slice<br/>(Minimal production code to pass)"]
+    S3 --> S4["Run Test & Compiler Checks<br/>(Verify test passes & tsc --noEmit succeeds)"]
+    S4 --> COND{"More slices in ticket?"}
+    COND -- Yes --> S1
+    COND -- No --> S5["Phase 3: Hand-off to /code-review<br/>(Audit smells & refactor)"]
+```
+
+---
+
+## Detailed Phases
+
+### Phase 0: Seam Agreement
+1. Read `GLOSSARY.md` (if present) to align test names and domain terms with the ubiquitous language.
+2. Inspect any applicable ADRs in `docs/adr/`.
+3. Present the proposed seams to the user or record them in the ticket:
+   - What is the public boundary under test?
+   - What critical user journeys or failure modes does it catch?
+   - What does it deliberately miss (delegated to integration/e2e)?
+   - See [Seam Proposal Template](resources/seam-proposal-template.md).
+
+### Phase 1: The Red Slice
+1. Create or open the test file adjacent to the implementation or in `tests/`.
+2. Write a single behavioral test verifying the interface:
+   - Focus on WHAT the system does, not HOW.
+   - Use known literals or independent specifications for expected values.
+3. Run the test command via `run_command`:
+   ```bash
+   npx vitest run path/to/target.test.ts
+   ```
+4. **Examine the error output**:
+   - Ensure the failure is an assertion failure (e.g., `Expected: "confirmed", Received: undefined`).
+   - If it failed due to a missing import or syntax error, fix the test setup until it fails purely on logic.
+
+### Phase 2: The Green Slice
+1. Write the **minimal code** necessary to satisfy the test:
+   - Do NOT add anticipatory configuration, extra helper flags, or unrequested parameters.
+   - Implement the direct logic required by the assertion.
+2. Re-run the test runner:
+   ```bash
+   npx vitest run path/to/target.test.ts
+   ```
+3. Run the TypeScript compiler check:
+   ```bash
+   npx tsc --noEmit
+   ```
+4. Confirm both pass with exit code `0`.
+
+### Phase 3: Loop Repeat or Hand-Off
+- If the ticket or acceptance criteria has remaining behaviors: move to the next vertical slice (Phase 1).
+- If all behaviors for the ticket are implemented and passing:
+  - Stop making code modifications.
+  - Run the full test suite and build verification:
+    ```bash
+    npm test && npm run build
+    ```
+  - Hand off to [`/code-review`](../code-review/SKILL.md) to evaluate code smells, architectural alignment, and spec fidelity.
+
+---
+
+## Anti-Patterns to Avoid
+
+| Anti-Pattern | Description | Antidote |
+| :--- | :--- | :--- |
+| **Implementation-Coupled** | Mocking internal collaborators, testing private methods, or checking database rows directly. | Test only through the public API. If internal refactoring breaks the test without behavior changing, the test was coupled. |
+| **Tautological Assertions** | Computing the expected value with the same logic used in the implementation (e.g., `expect(add(a,b)).toBe(a+b)`). | Expected values must come from an independent source of truth (hardcoded literals, spec fixtures, known-good examples). |
+| **Horizontal Slicing** | Authoring all tests first before writing any implementation. | Write one test, make it green, then write the next test based on the actual concrete surface. |
+| **Mid-Loop Refactoring** | Getting distracted redesigning module architecture while fixing a test. | Keep implementation minimal. Let `/code-review` guide deliberate refactoring. |
+
+---
+
+## Supporting References & Resources
+
+- [Good vs Bad Tests Guide](references/tests.md): Concrete examples comparing integration-style public tests against implementation-detail tests.
+- [Mocking Guidelines](references/mocking.md): System boundary definitions, Dependency Injection patterns, and SDK-style interfaces.
+- [Seam Proposal Template](resources/seam-proposal-template.md): Reusable markdown structure for proposing and recording testing seams.

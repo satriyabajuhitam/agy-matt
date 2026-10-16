@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# agy-matt Installer: Matt Pocock Engineering Suite for Google Antigravity
+# ==============================================================================
+
+set -euo pipefail
+
+# ANSI Colors
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+YELLOW='\033[1;33m'
+RED='\033[0;31m'
+BOLD='\033[1m'
+NC='\033[0m' # No Color
+
+SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN_NAME="agy-matt"
+MODE="symlink"
+SCOPE="global"
+PROJECT_PATH=""
+
+print_header() {
+  echo -e "${BLUE}${BOLD}=================================================================${NC}"
+  echo -e "${BLUE}${BOLD}     agy-matt: Matt Pocock Engineering Plugin for Antigravity    ${NC}"
+  echo -e "${BLUE}${BOLD}=================================================================${NC}"
+}
+
+usage() {
+  echo "Usage: ./install.sh [options]"
+  echo ""
+  echo "Options:"
+  echo "  --global              Install globally to ~/.gemini/config/plugins/ (Default)"
+  echo "  --project <dir>       Install to a specific project directory (.agents/plugins/)"
+  echo "  --symlink, -s         Link source directory (Default - updates automatically on git pull)"
+  echo "  --copy, -c            Copy entire plugin directory physically"
+  echo "  --help, -h            Show this help message"
+  echo ""
+  echo "Examples:"
+  echo "  ./install.sh                    # Global install via symlink (recommended)"
+  echo "  ./install.sh --copy             # Global install by copying files"
+  echo "  ./install.sh --project ./my-app # Install into ./my-app/.agents/plugins/agy-matt"
+  exit 0
+}
+
+# Parse Arguments
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --global)
+      SCOPE="global"
+      shift
+      ;;
+    --project)
+      SCOPE="project"
+      PROJECT_PATH="${2:-}"
+      if [[ -z "$PROJECT_PATH" ]]; then
+        echo -e "${RED}Error: --project requires a directory path.${NC}"
+        exit 1
+      fi
+      shift 2
+      ;;
+    --symlink|-s)
+      MODE="symlink"
+      shift
+      ;;
+    --copy|-c)
+      MODE="copy"
+      shift
+      ;;
+    --help|-h)
+      usage
+      ;;
+    *)
+      echo -e "${RED}Unknown option: $1${NC}"
+      usage
+      ;;
+  esac
+done
+
+print_header
+
+# Determine Target Directory
+if [[ "$SCOPE" == "global" ]]; then
+  TARGET_PARENT="${HOME}/.gemini/config/plugins"
+else
+  # Resolve target project absolute path
+  RESOLVED_PROJECT="$(cd "$PROJECT_PATH" 2>/dev/null && pwd || echo "$PROJECT_PATH")"
+  TARGET_PARENT="${RESOLVED_PROJECT}/.agents/plugins"
+fi
+
+TARGET_DIR="${TARGET_PARENT}/${PLUGIN_NAME}"
+
+echo -e "${BLUE}▶ Scope:${NC}  ${BOLD}${SCOPE}${NC}"
+echo -e "${BLUE}▶ Mode:${NC}   ${BOLD}${MODE}${NC}"
+echo -e "${BLUE}▶ Source:${NC} ${SOURCE_DIR}"
+echo -e "${BLUE}▶ Target:${NC} ${TARGET_DIR}"
+echo ""
+
+# Verify Source Contents
+if [[ ! -f "${SOURCE_DIR}/plugin.json" ]]; then
+  echo -e "${RED}Error: plugin.json not found in source directory: ${SOURCE_DIR}${NC}"
+  exit 1
+fi
+
+# Ensure parent directory exists
+mkdir -p "${TARGET_PARENT}"
+
+# Handle existing installation
+if [[ -e "${TARGET_DIR}" || -L "${TARGET_DIR}" ]]; then
+  echo -e "${YELLOW}Existing installation detected at ${TARGET_DIR}.${NC}"
+  echo -e "Replacing with fresh ${MODE}..."
+  rm -rf "${TARGET_DIR}"
+fi
+
+# Perform Installation
+if [[ "$MODE" == "symlink" ]]; then
+  ln -s "${SOURCE_DIR}" "${TARGET_DIR}"
+  echo -e "${GREEN}✔ Successfully symlinked ${PLUGIN_NAME} to ${TARGET_DIR}${NC}"
+else
+  mkdir -p "${TARGET_DIR}"
+  # Copy necessary plugin assets
+  cp -r "${SOURCE_DIR}/plugin.json" "${TARGET_DIR}/"
+  cp -r "${SOURCE_DIR}/rules" "${TARGET_DIR}/"
+  cp -r "${SOURCE_DIR}/skills" "${TARGET_DIR}/"
+  cp -r "${SOURCE_DIR}/agents" "${TARGET_DIR}/"
+  if [[ -f "${SOURCE_DIR}/hooks.json" ]]; then
+    cp "${SOURCE_DIR}/hooks.json" "${TARGET_DIR}/"
+  fi
+  if [[ -f "${SOURCE_DIR}/README.md" ]]; then
+    cp "${SOURCE_DIR}/README.md" "${TARGET_DIR}/"
+  fi
+  echo -e "${GREEN}✔ Successfully copied ${PLUGIN_NAME} to ${TARGET_DIR}${NC}"
+fi
+
+echo ""
+echo -e "${GREEN}${BOLD}🎉 Installation Complete!${NC}"
+echo -e "Included in this plugin bundle:"
+echo -e "  - ${BOLD}22 Standalone Skills${NC} across 6 categories (getting-started, main-flow, shaping, engineering, reference, productivity)"
+echo -e "  - ${BOLD}3 Dedicated Subagents${NC} (spec-implementer, code-reviewer, bug-diagnoser)"
+echo -e "  - ${BOLD}Quality Hooks${NC} (hooks.json)"
+echo -e "  - ${BOLD}Model Guardrails & Standards${NC} (rules/: gemini-guardrails, typescript, tdd, architecture)"
+echo ""
+echo -e "${BLUE}${BOLD}Next Steps:${NC}"
+echo -e "  1. Restart Google Antigravity or open a new session in your project."
+echo -e "  2. Type ${YELLOW}/ask-matt${NC} to explore and launch the right engineering flow."
+echo -e "${BLUE}=================================================================${NC}"

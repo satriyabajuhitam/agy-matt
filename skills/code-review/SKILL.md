@@ -1,0 +1,79 @@
+---
+name: code-review
+description: >-
+  Perform a rigorous two-axis review of code changes (HEAD vs fixed point) along
+  Standards (coding standards & Fowler smell baseline) and Spec (originating issue/spec).
+  Dispatches parallel isolated subagents to prevent context contamination and reports
+  findings side-by-side without blending verdicts.
+---
+
+# Code-Review: Two-Axis Review Engine (Antigravity Edition)
+
+Conduct a strict, two-axis review of changes between `HEAD` and a specified fixed point (branch, commit SHA, tag, or merge-base).
+
+---
+
+## The Two Independent Axes
+
+| Axis | Core Question | Source of Truth |
+| :--- | :--- | :--- |
+| **1. Standards** | Does the code conform to documented repository standards and clean architecture? | `rules/AGENTS.md`, `CODING_STANDARDS.md`, plus [Fowler Smell Baseline](./resources/fowler-smells.md) |
+| **2. Spec** | Does the code faithfully and completely implement the requirements without scope creep? | Originating ticket, `spec.md`, or issue referenced in commits |
+
+> **Operational Invariant: Never Blend or Rerank Across Axes**
+> A change can pass Standards and fail Spec (perfect code that builds the wrong thing), or pass Spec and fail Standards (working feature that introduces spaghetti). Reporting them separately prevents a passing axis from obscuring a failing one. The review concludes with the worst issue *per axis*, never a blended single winner.
+
+---
+
+## Execution Runbook
+
+### Step 1: Pin and Validate the Fixed Point
+1. Identify the fixed point passed by the user (e.g., `main`, `HEAD~1`, commit SHA, tag). If omitted, prompt the user for it.
+2. Verify that the git reference resolves and the diff is not empty before dispatching subagents:
+   ```bash
+   git rev-parse --verify <fixed-point>
+   git diff <fixed-point>...HEAD --stat
+   ```
+   *If the ref is invalid or diff is empty, halt immediately with an explanatory error.*
+
+### Step 2: Locate the Originating Spec
+Search for the source specification in this priority order:
+1. Issue references in commit messages (`#123`, `Closes #45`), fetched via `docs/agents/issue-tracker.md`.
+2. Path passed directly in user arguments.
+3. Matching spec files under `specs/`, `docs/`, or `.scratch/<feature-slug>/spec.md`.
+4. If no spec exists, inform the user; the Spec axis will report "No spec available".
+
+### Step 3: Identify Repository Standards & Baseline Smells
+1. Locate repository standards: `rules/AGENTS.md`, `CODING_STANDARDS.md`, `CONTRIBUTING.md`.
+2. Load the [Fowler Smell Baseline](./resources/fowler-smells.md) (12 canonical code smells).
+   *Rule*: Documented repository standards always override the baseline. Tool-enforced rules (linters/compilers) are skipped.
+
+### Step 4: Dispatch Parallel Subagents via `invoke_subagent`
+Spawn both reviews in parallel using Antigravity's native `invoke_subagent` with the bundled reviewer agent (`agents/code-reviewer.md`):
+
+```json
+{
+  "Subagents": [
+    {
+      "TypeName": "code-reviewer",
+      "Role": "Standards Reviewer",
+      "Model": "flash",
+      "Prompt": "Review git diff <fixed-point>...HEAD against repo standards and the Fowler smell baseline. Report hard standard violations and smell judgement calls with file paths and hunks. Limit to 400 words."
+    },
+    {
+      "TypeName": "code-reviewer",
+      "Role": "Spec Conformance Reviewer",
+      "Model": "flash",
+      "Prompt": "Review git diff <fixed-point>...HEAD against the spec (<spec_path_or_content>). Report missing requirements, partial implementations, and unrequested scope creep. Quote spec lines. Limit to 400 words."
+    }
+  ]
+}
+```
+
+*Note*: If no spec was located, dispatch only the Standards reviewer.
+
+### Step 5: Aggregate into Antigravity Review Artifact
+Synthesize the subagent reports side-by-side using the [Review Artifact Template](./resources/review-artifact-template.md):
+- Present `## Standards Review` and `## Spec Review` under distinct headers.
+- Quote affected code hunks and specific requirements.
+- Conclude with the worst issue *within each axis*.

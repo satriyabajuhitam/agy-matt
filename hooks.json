@@ -1,0 +1,12 @@
+{
+  "matt-quality-gate": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "bash -c 'if [ -f ./scripts/verify-build.sh ]; then ./scripts/verify-build.sh > /dev/null 2>&1 || echo \"{\\\"decision\\\": \\\"continue\\\", \\\"reason\\\": \\\"Quality Gate: ./scripts/verify-build.sh failed. Fix compiler or test errors before concluding.\\\"}\"; else echo \"{}\"; fi'",
+        "timeout": 30
+      }
+    ]
+  }
+}

@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Architecture Review & Deepening Opportunities</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Mermaid CDN -->
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({
+        startOnLoad: true,
+        theme: "neutral",
+        securityLevel: "loose",
+        fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+      });
+    </script>
+    <style>
+      .seam-line { stroke-dasharray: 4 4; }
+      .leak-edge { stroke: #dc2626 !important; stroke-width: 2.5px !important; }
+      .deep-card { background: linear-gradient(135deg, #0f172a, #1e293b); }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans antialiased min-h-screen py-10 px-4 sm:px-6 lg:px-8">
+    <main class="max-w-5xl mx-auto space-y-10">
+
+      <!-- 1. Header & Schematic Legend -->
+      <header class="border-b border-slate-200 pb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <span class="text-xs font-bold uppercase tracking-wider text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
+            Architecture Audit
+          </span>
+          <h1 class="text-2xl font-bold text-slate-900 mt-2">Deepening Opportunities Report</h1>
+          <p class="text-sm text-slate-500 mt-1">Evaluated against domain vocabulary and John Ousterhout's module depth criteria.</p>
+        </div>
+
+        <!-- Schematic Legend -->
+        <div class="bg-white border border-slate-200 rounded-lg p-3 text-xs text-slate-600 flex flex-wrap items-center gap-4 shadow-xs">
+          <div class="flex items-center gap-1.5">
+            <span class="w-3.5 h-3.5 rounded-xs border border-slate-400 bg-slate-100 inline-block"></span>
+            <span>Module</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="w-5 border-b-2 border-dashed border-sky-500 inline-block"></span>
+            <span>Seam (Test Surface)</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="w-5 border-b-2 border-red-500 inline-block"></span>
+            <span>Leakage</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="w-3.5 h-3.5 rounded-xs bg-slate-900 inline-block"></span>
+            <span class="font-medium text-slate-900">Deep Module</span>
+          </div>
+        </div>
+      </header>
+
+      <!-- 2. Candidates Section -->
+      <section id="candidates" class="space-y-8">
+        <h2 class="text-lg font-bold text-slate-800 uppercase tracking-wide text-xs">Architectural Candidates</h2>
+
+        <!-- Candidate Card 1 -->
+        <article class="bg-white rounded-xl border border-slate-200 p-6 shadow-xs space-y-6">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h3 class="text-xl font-bold text-slate-900">1. Consolidate Order Intake Pipeline</h3>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
+                Strong
+              </span>
+              <span class="px-2 py-0.5 rounded text-xs font-mono bg-slate-100 text-slate-600 border border-slate-200">
+                in-process
+              </span>
+            </div>
+          </div>
+
+          <!-- Affected Files -->
+          <div class="flex flex-wrap gap-1.5 text-xs font-mono text-slate-600">
+            <span class="bg-slate-100 px-2 py-1 rounded">src/order/OrderController.ts</span>
+            <span class="bg-slate-100 px-2 py-1 rounded">src/order/OrderValidator.ts</span>
+            <span class="bg-slate-100 px-2 py-1 rounded">src/order/OrderTransformer.ts</span>
+            <span class="bg-slate-100 px-2 py-1 rounded">src/order/OrderRepository.ts</span>
+          </div>
+
+          <!-- Side-by-Side Diagram -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <!-- Before -->
+            <div class="rounded-lg border border-slate-200 bg-slate-50 p-4 flex flex-col justify-between">
+              <div class="text-xs uppercase font-bold text-slate-500 tracking-wider mb-2">Before: Shallow Multi-Layer Call Flow</div>
+              <pre class="mermaid text-center">
+                flowchart TD
+                  C[OrderController] --> V[OrderValidator]
+                  V --> T[OrderTransformer]
+                  T --> R[OrderRepository]
+                  T -.leak.-> P[PricingConfig]
+                  classDef leak stroke:#dc2626,stroke-width:2px;
+                  class T,P leak
+              </pre>
+              <div class="text-[11px] text-slate-400 mt-2 text-center">4 shallow modules, interface surface equals implementation size.</div>
+            </div>
+
+            <!-- After -->
+            <div class="rounded-lg border border-slate-200 bg-slate-50 p-4 flex flex-col justify-between">
+              <div class="text-xs uppercase font-bold text-emerald-600 tracking-wider mb-2">After: Unified Deep Order Intake Module</div>
+              <div class="my-auto py-2">
+                <div class="deep-card rounded-lg p-5 border-2 border-slate-700 shadow-md text-white">
+                  <div class="flex items-center justify-between border-b border-slate-700 pb-2 mb-3">
+                    <span class="font-mono text-sm font-bold text-sky-400">OrderIntake.submitOrder(payload)</span>
+                    <span class="text-[10px] bg-sky-950 text-sky-300 border border-sky-800 px-2 py-0.5 rounded">Single Seam</span>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2 text-xs text-slate-300">
+                    <div class="bg-slate-800/80 p-2 rounded border border-slate-700">Internal Validation</div>
+                    <div class="bg-slate-800/80 p-2 rounded border border-slate-700">Pricing Resolution</div>
+                    <div class="bg-slate-800/80 p-2 rounded border border-slate-700 col-span-2">Persistence Adapter</div>
+                  </div>
+                </div>
+              </div>
+              <div class="text-[11px] text-emerald-700 mt-2 text-center font-medium">1 deep module, high leverage, zero leaking state.</div>
+            </div>
+          </div>
+
+          <!-- Problem & Solution -->
+          <div class="space-y-2 text-sm text-slate-700 border-t border-slate-100 pt-4">
+            <p><strong>Problem:</strong> Three shallow wrapper classes pass unvalidated payloads across boundaries, leaking pricing internals to the controller.</p>
+            <p><strong>Solution:</strong> Collapse validator, transformer, and repository into a single deep <code>OrderIntake</code> module behind one public seam.</p>
+          </div>
+
+          <!-- Wins -->
+          <div>
+            <h4 class="text-xs uppercase font-bold text-slate-500 tracking-wider mb-2">Wins</h4>
+            <ul class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-700">
+              <li class="flex items-center gap-1.5 bg-slate-50 p-2 rounded border border-slate-100">
+                <span class="text-emerald-500 font-bold">✓</span>
+                <span>Locality: state logic concentrated in one file</span>
+              </li>
+              <li class="flex items-center gap-1.5 bg-slate-50 p-2 rounded border border-slate-100">
+                <span class="text-emerald-500 font-bold">✓</span>
+                <span>Tests hit one public interface</span>
+              </li>
+              <li class="flex items-center gap-1.5 bg-slate-50 p-2 rounded border border-slate-100">
+                <span class="text-emerald-500 font-bold">✓</span>
+                <span>Deletes 3 shallow wrapper files</span>
+              </li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Candidate Card 2 -->
+        <article class="bg-white rounded-xl border border-slate-200 p-6 shadow-xs space-y-6">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h3 class="text-xl font-bold text-slate-900">2. Collapse Multi-Layer Billing Adapters</h3>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
+                Worth exploring
+              </span>
+              <span class="px-2 py-0.5 rounded text-xs font-mono bg-slate-100 text-slate-600 border border-slate-200">
+                ports &amp; adapters
+              </span>
+            </div>
+          </div>
+
+          <!-- Affected Files -->
+          <div class="flex flex-wrap gap-1.5 text-xs font-mono text-slate-600">
+            <span class="bg-slate-100 px-2 py-1 rounded">src/billing/StripeClient.ts</span>
+            <span class="bg-slate-100 px-2 py-1 rounded">src/billing/BillingGatewayAdapter.ts</span>
+            <span class="bg-slate-100 px-2 py-1 rounded">src/billing/InvoiceService.ts</span>
+          </div>
+
+          <!-- Problem & Solution -->
+          <div class="space-y-2 text-sm text-slate-700">
+            <p><strong>Problem:</strong> <code>BillingGatewayAdapter</code> is a hypothetical seam with only one production adapter, adding indirection without test isolation.</p>
+            <p><strong>Solution:</strong> Absorb <code>BillingGatewayAdapter</code> directly into <code>BillingService</code>, introducing an in-memory test double to establish a real 2-adapter seam.</p>
+          </div>
+
+          <!-- ADR Warning Callout -->
+          <div class="bg-amber-50 border-l-4 border-amber-500 p-3 rounded-r-md text-xs text-amber-900">
+            <strong>ADR Callout:</strong> Contradicts ADR-0003 (which mandated strict Hexagonal port isolation), but worth reopening because zero alternative gateways have been introduced in 18 months and test complexity has doubled.
+          </div>
+
+          <!-- Wins -->
+          <div>
+            <h4 class="text-xs uppercase font-bold text-slate-500 tracking-wider mb-2">Wins</h4>
+            <ul class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700">
+              <li class="flex items-center gap-1.5 bg-slate-50 p-2 rounded border border-slate-100">
+                <span class="text-emerald-500 font-bold">✓</span>
+                <span>Two adapters justify real seam</span>
+              </li>
+              <li class="flex items-center gap-1.5 bg-slate-50 p-2 rounded border border-slate-100">
+                <span class="text-emerald-500 font-bold">✓</span>
+                <span>Eliminates boilerplate translation mapping</span>
+              </li>
+            </ul>
+          </div>
+        </article>
+
+      </section>
+
+      <!-- 3. Top Recommendation Section -->
+      <section id="top-recommendation" class="bg-slate-900 text-white rounded-xl p-6 sm:p-8 shadow-lg border border-slate-800 space-y-4">
+        <div class="flex items-center gap-2">
+          <span class="bg-emerald-500 text-slate-950 text-xs font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider">
+            Top Recommendation
+          </span>
+          <span class="text-xs text-slate-400">Highest Leverage &amp; AI-Navigability ROI</span>
+        </div>
+
+        <h3 class="text-2xl font-bold text-white">Consolidate Order Intake Pipeline</h3>
+
+        <p class="text-sm text-slate-300 max-w-2xl leading-relaxed">
+          The <code>OrderIntake</code> subsystem represents 62% of recent commit churn and exhibits high cognitive fragmentation. Consolidating the 4 shallow wrappers into one deep module immediately creates a single, bulletproof seam for TDD and prevents context leakage across future subagent sessions.
+        </p>
+
+        <div class="pt-2">
+          <a href="#candidates" class="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-4 py-2.5 rounded-lg transition-colors">
+            Inspect Candidate Card ↑
+          </a>
+        </div>
+      </section>
+
+    </main>
+  </body>
+</html>

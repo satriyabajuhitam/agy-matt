@@ -1,0 +1,13 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Local Agent Runtime & Memory
+.agents/
+.scratch/
+.worktrees/
+
+# OS & Logs
+*.log
+.DS_Store
+Thumbs.db

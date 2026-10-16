@@ -1,0 +1,69 @@
+---
+name: prototype
+description: >-
+  Build throwaway code to rapidly answer a design question. Routes to Logic Prototypes
+  (single-file shareable HTML demos pushing state models) or UI Prototypes (radically
+  different variants with a floating switcher bar).
+---
+
+# Prototype: Throwaway Spikes That Settle Uncertainties (Antigravity Edition)
+
+A prototype is **throwaway code that answers a question**. The question determines the architecture of the prototype.
+
+---
+
+## 1. Pick a Branch
+
+Before writing a single line of code, identify which question is being answered:
+
+| Question | Branch | Primary Artifact |
+| :--- | :--- | :--- |
+| **"Does this logic / state model feel right?"** | **Logic Prototype** → [`references/LOGIC.md`](references/LOGIC.md) | Single self-contained shareable HTML demo (pure logic module, state panel, free-play buttons, guided scenario tabs). |
+| **"What should this look like?"** | **UI Prototype** → [`references/UI.md`](references/UI.md) | 3 radically different structural variants on a single route, switchable via floating bottom bar (`?variant=A\|B\|C`). |
+
+> [!IMPORTANT]
+> The two branches produce fundamentally different artifacts. Getting the branch wrong wastes the entire prototype. If ambiguous, check the target area: a backend service/state machine indicates a **Logic** prototype; a page, modal, or layout indicates a **UI** prototype.
+
+---
+
+## 2. Universal Prototype Rules (Both Branches)
+
+1. **Throwaway from Day One**:
+   - Clearly name files with `prototype` or place them in `.scratch/` / isolated spike branches.
+   - Never write unit tests or speculative abstractions for prototype code.
+2. **Trivial to Run**:
+   - A logic demo must open instantly on double-click in any browser (or render inline via Antigravity Generative UI).
+   - A UI prototype must start with a single project command (`pnpm dev`, `npm start`).
+3. **No Persistence by Default**:
+   - State lives strictly in memory. Do not connect to production databases or persistent stores unless persistence latency/schema is the exact question under test (in which case, use a local SQLite file named `PROTOTYPE_WIPE_ME.db`).
+4. **Skip the Polish**:
+   - Zero error handling beyond what makes the happy/unhappy path runnable.
+   - The sole purpose is learning and settling uncertainty fast.
+5. **Surface the State**:
+   - Every action or variant switch must visibly render the resulting state.
+6. **Capture & Clean Up**:
+   - Once validated, lift the pure logic or winning UI variant into production code.
+   - Commit the prototype spike as a primary source to an isolated throwaway branch or issue comment.
+   - Remove prototype switchers and losing variants completely from `main`.
+
+---
+
+## 3. Google Antigravity Native Integration
+
+### Generative UI & Interactive Artifacts
+In Google Antigravity, Logic Prototypes can be served directly to the user as an interactive HTML Artifact. Bang Ben can test and click through state transitions directly within the IDE or browser without running local servers.
+
+### Isolated Spike Workspaces (`Workspace: "branch"`)
+When exploring disruptive UI spikes or deep architectural rewrites:
+- Dispatch a subagent with `Workspace: "branch"`.
+- The subagent executes the spike in a fully isolated cloned repository without touching your active working branch.
+- If approved, cherry-pick the validated files back into the primary workspace.
+
+---
+
+## 4. Supporting Guides & Templates
+
+- **[Logic Prototype Guide](references/LOGIC.md)**: Isolating pure modules, building readable state panels, and authoring guided walkthrough scenarios.
+- **[UI Prototype Guide](references/UI.md)**: Generating 3 structurally divergent variants, Sub-shape A vs B, and floating switcher mechanics.
+- **[Logic Demo Template](resources/logic-demo-template.html)**: Clean, zero-dependency HTML/CSS/JS template with pure reducer and tabbed walkthroughs.
+- **[Prototype Switcher Component](resources/PrototypeSwitcher.tsx)**: Production-guarded floating bottom bar component for React/Next.js/Vite.

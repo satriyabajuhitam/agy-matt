@@ -1,0 +1,72 @@
+# Phase Boundaries & Context Hygiene Guide
+
+A **phase** is a cohesive block of work inside a development session: grilling, implementation, or QA. A phase boundary occurs when a milestone is completed.
+
+> **Golden Rule**: Never make context boundary decisions mid-phase. Mid-phase, either continue or spawn subagents. Make boundary decisions exclusively at the transition between phases.
+
+---
+
+## The 5 Phase Boundary Options
+
+| Option | Operation | Primary Use Case |
+| :--- | :--- | :--- |
+| **Continue** | Stay in current session | When the next phase requires verbatim context as a primary source. |
+| **`/clear`** | Reset context window | When previous exploration is fully disposable. |
+| **`/handoff`** | Generate portable markdown | When transferring work across different directories, machines, or people. |
+| **Subagent** | Delegate to background agent | When a task is tightly scoped and executable completely AFK. |
+| **`/compact`** | Compress transcript into summary | The fallback option when staying in the thread is necessary but window is crowded. |
+
+---
+
+## Ordered Decision Tree
+
+Evaluate these five questions in strict top-to-bottom sequence at every phase boundary. The first **yes** wins:
+
+```mermaid
+flowchart TD
+    Q1{"1. Can you continue in this session?<br/>(Needs primary source verbatim & <150k tokens)"}
+    Q1 -- Yes --> A1["CONTINUE<br/>(Zero loss, zero cost)"]
+    Q1 -- No --> Q2{"2. Is the context irrelevant to what comes next?"}
+    
+    Q2 -- Yes --> A2["/clear<br/>(Cheapest reset, disposable context)"]
+    Q2 -- No --> Q3{"3. Do you need to hand off?<br/>(New directory, harness, or colleague)"}
+    
+    Q3 -- Yes --> A3["/handoff<br/>(Portable structured markdown)"]
+    Q3 -- No --> Q4{"4. Can the task be done AFK?<br/>(Self-contained automated execution)"}
+    
+    Q4 -- Yes --> A4["SUBAGENT<br/>(Spawn background subagent, keep session clean)"]
+    Q4 -- No --> A5["/compact<br/>(Lossy summary, use instruction prompt)"]
+```
+
+### 1. Can you continue in this session?
+- **Condition**: The next phase requires previous discussion as a **primary source** (e.g., Grilling $\to$ Implementation where exact requirements and reasoning matter), AND token usage is safely within the model's **smart zone** (~150k tokens).
+- **Outcome**: **Continue**. It costs zero time and loses zero fidelity.
+
+### 2. Is the context irrelevant to what comes next?
+- **Condition**: All prior exploration, prototypes, or tickets are settled, and the next task starts from a clean slate.
+- **Outcome**: **`/clear`**. Resets context completely. Note: Clearing a relevant context is a one-way mistake—only clear when prior context is truly disposable.
+
+### 3. Do you need to hand off?
+- **Condition**: Specifically when switching harnesses, moving to a new directory/workspace, or handing off to another engineer.
+- **Outcome**: **`/handoff`**. Generates a self-contained markdown handoff artifact.
+
+### 4. Can the task be done AFK?
+- **Condition**: The task is well-bounded and requires zero steering (e.g., test suite execution, automated code review, deep background research).
+- **Outcome**: **Subagent** (`invoke_subagent`). Launches a isolated agent (`share` or `branch` workspace) and keeps the parent session focused.
+
+### 5. Otherwise, `/compact`
+- **Condition**: Context is relevant, you remain in the same workspace, but tokens are nearing limits.
+- **Outcome**: **`/compact`**. Provide a clear instruction with the compaction prompt (e.g., `/compact prioritize the authentication architecture decisions`) to ensure critical details are not flattened.
+
+---
+
+## Primary vs Secondary Sources
+
+Every move other than **Continue** transitions your context from a **primary source** to a **secondary source**:
+
+| Source Type | Information Density | Noise Ratio | Remaining Token Capacity |
+| :--- | :--- | :--- | :--- |
+| **Primary (Continue)** | 100% Unfiltered | Higher | Lower |
+| **Secondary (`/compact`, `/handoff`)** | Summarized / Lossy | Minimal | High |
+
+Always rule out **Continue** first before paying the lossiness penalty of summarization.
