@@ -257,6 +257,7 @@ PERMITTED_MANIFEST_KEYS: set[str] = {
     "displayName",
     "description",
     "version",
+    "skills",
     "suggestedPrompts",
     "disabled",
     "logo",
@@ -313,6 +314,29 @@ class ManifestValidator:
                     f"Declared plugin name '{name}' does not match expected name 'agy-matt'",
                 )
             )
+
+        # Validate skills manifest array
+        skills = data.get("skills")
+        if skills is not None:
+            if not isinstance(skills, list):
+                errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field 'skills' must be an array of strings"))
+            else:
+                for idx, item in enumerate(skills):
+                    if not isinstance(item, str):
+                        errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", f"Entry {idx} in 'skills' must be a string"))
+                        continue
+                    clean_item = item.strip()
+                    if clean_item.startswith("./"):
+                        clean_item = clean_item[2:]
+                    skill_target = manifest_path.parent / clean_item / "SKILL.md"
+                    if not skill_target.exists():
+                        errors.append(
+                            ValidationError(
+                                manifest_path,
+                                "ORPHANED_MANIFEST_SKILL",
+                                f"Skills manifest entry '{item}' does not exist (expected at {clean_item}/SKILL.md)",
+                            )
+                        )
 
         # Validate suggestedPrompts cross-references
         suggested_prompts = data.get("suggestedPrompts")

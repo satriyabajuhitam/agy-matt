@@ -281,6 +281,56 @@ class TestManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "MISSING_FIELD" for err in errors))
 
+    def test_validate_manifest_skills_clean(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            (skills_dir / "codemod").mkdir(parents=True)
+            (skills_dir / "codemod" / "SKILL.md").write_text("---\nname: codemod\ndescription: Test\n---\n")
+            (skills_dir / "scenario").mkdir(parents=True)
+            (skills_dir / "scenario" / "SKILL.md").write_text("---\nname: scenario\ndescription: Test\n---\n")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "skills": ["./skills/codemod", "./skills/scenario"]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertEqual(errors, [])
+
+    def test_validate_manifest_orphaned_skill(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "skills": ["./skills/missing-skill"]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "ORPHANED_MANIFEST_SKILL" and "missing-skill" in err.message for err in errors))
+
+    def test_validate_manifest_malformed_skills_field(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "skills": "not-an-array"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MALFORMED_FIELD" for err in errors))
+
 
 class TestHooksValidator(unittest.TestCase):
     def setUp(self):
