@@ -50,8 +50,21 @@ Before writing a single line of code, identify which question is being answered:
 
 ## 3. Google Antigravity Native Integration
 
+### Floating Prototype Switcher Preset & UI Spikes
+For UI Prototype spikes, utilize the standalone zero-dependency preset [`templates/prototype-switcher.html`](../../templates/prototype-switcher.html) styled with [`templates/report-tokens.css`](../../templates/report-tokens.css):
+- Embed the switcher markup and scoped script directly into your spike demo.
+- Assign `data-variant="A"`, `data-variant="B"`, or `data-variant="C"` attributes to your structural variant containers. The switcher automatically handles visibility toggling, URL query parameter synchronization (`?variant=A|B|C`), and hotkey shortcuts (`1`, `2`, `3`, `ArrowLeft`, `ArrowRight`).
+- Organize prototype outputs under `.scratch/prototypes/<timestamp>-<slug>.html` (or `.scratch/prototypes/<name>.html`).
+
+### Preview Server & Interactive Clickable URLs
+Serve prototype spikes instantly using the zero-dependency report preview server:
+```bash
+./scripts/serve-report.sh .scratch/prototypes/<timestamp>-<slug>.html
+```
+The server outputs clickable local and LAN URLs (e.g. `http://localhost:4173/.scratch/prototypes/<name>.html`), automatically handles cross-platform browser opening (`wslview`, `explorer.exe`, `xdg-open`), and shuts down after 10 minutes of inactivity.
+
 ### Generative UI & Interactive Artifacts
-In Google Antigravity, Logic Prototypes can be served directly to the user as an interactive HTML Artifact. Bang Ben can test and click through state transitions directly within the IDE or browser without running local servers.
+In Google Antigravity, Logic Prototypes can also be rendered directly as an interactive HTML Artifact in the IDE. Bang Ben can test and click through state transitions directly without starting background servers.
 
 ### Isolated Spike Workspaces (`Workspace: "branch"`)
 When exploring disruptive UI spikes or deep architectural rewrites:
@@ -63,7 +76,9 @@ When exploring disruptive UI spikes or deep architectural rewrites:
 
 ## 4. Supporting Guides & Templates
 
+- **[Floating Prototype Switcher Preset](../../templates/prototype-switcher.html)**: Standalone vanilla HTML/JS switcher bar with URL param sync, hotkeys, and data-variant toggling.
+- **[Design Token Specification](../../templates/report-tokens.css)**: Authoritative design tokens for light/dark themes and UI prototypes.
 - **[Logic Prototype Guide](references/LOGIC.md)**: Isolating pure modules, building readable state panels, and authoring guided walkthrough scenarios.
 - **[UI Prototype Guide](references/UI.md)**: Generating 3 structurally divergent variants, Sub-shape A vs B, and floating switcher mechanics.
 - **[Logic Demo Template](resources/logic-demo-template.html)**: Clean, zero-dependency HTML/CSS/JS template with pure reducer and tabbed walkthroughs.
-- **[Prototype Switcher Component](resources/PrototypeSwitcher.tsx)**: Production-guarded floating bottom bar component for React/Next.js/Vite.
+- **[Prototype Switcher Component (React)](resources/PrototypeSwitcher.tsx)**: Production-guarded floating bottom bar component for React/Next.js/Vite.

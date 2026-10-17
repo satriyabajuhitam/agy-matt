@@ -527,17 +527,66 @@ class ManifestValidator:
 
         return errors
 
-    def validate_templates(self, templates_dir: Path) -> tuple[int, list[ValidationError]]:
+    def validate_template_assets(self, templates_dir: Path) -> list[ValidationError]:
         """
-        Validates all JSON template files in templates/ (including templates/hooks/*.json).
-        Ensures valid JSON syntax, and executes specific schema validators where applicable.
+        Validates existence and non-empty content of core template assets:
+        - templates/report-template.html
+        - templates/report-tokens.css
+        - templates/prototype-switcher.html
+        """
+        errors: list[ValidationError] = []
+        if not templates_dir.exists():
+            return [ValidationError(templates_dir, "TEMPLATE_NOT_FOUND", "templates/ directory does not exist")]
+
+        required_assets = [
+            "report-template.html",
+            "report-tokens.css",
+            "prototype-switcher.html",
+        ]
+
+        for asset in required_assets:
+            target = templates_dir / asset
+            if not target.exists():
+                errors.append(
+                    ValidationError(
+                        target,
+                        "TEMPLATE_NOT_FOUND",
+                        f"Required template asset '{asset}' not found in templates/",
+                    )
+                )
+            else:
+                try:
+                    content = target.read_text(encoding="utf-8")
+                    if not content.strip():
+                        errors.append(
+                            ValidationError(
+                                target,
+                                "TEMPLATE_EMPTY",
+                                f"Required template asset '{asset}' is empty",
+                            )
+                        )
+                except Exception as exc:
+                    errors.append(ValidationError(target, "FILE_READ_ERROR", f"Could not read template asset '{asset}': {exc}"))
+
+        return errors
+
+    def validate_templates(self, templates_dir: Path, check_core_assets: bool = False) -> tuple[int, list[ValidationError]]:
+        """
+        Validates all JSON, HTML, and CSS template files in templates/ (including templates/hooks/*.json).
+        Ensures valid JSON syntax, readable non-empty assets, and executes specific schema validators where applicable.
         """
         errors: list[ValidationError] = []
         if not templates_dir.exists():
             return 0, errors
 
-        template_files = sorted(templates_dir.rglob("*.json"))
-        for t_file in template_files:
+        if check_core_assets:
+            errors.extend(self.validate_template_assets(templates_dir))
+
+        json_files = sorted(templates_dir.rglob("*.json"))
+        html_files = sorted(templates_dir.rglob("*.html"))
+        css_files = sorted(templates_dir.rglob("*.css"))
+
+        for t_file in json_files:
             try:
                 content = t_file.read_text(encoding="utf-8")
                 data = json.loads(content)
@@ -555,11 +604,27 @@ class ManifestValidator:
             elif "hooks" in t_file.parts or t_file.name.endswith("-hooks.json"):
                 errors.extend(self.validate_hooks(t_file))
 
-        return len(template_files), errors
+        for asset_file in html_files + css_files:
+            try:
+                content = asset_file.read_text(encoding="utf-8")
+                if not content.strip():
+                    errors.append(
+                        ValidationError(
+                            asset_file,
+                            "TEMPLATE_EMPTY",
+                            f"Template asset '{asset_file.name}' is empty",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(ValidationError(asset_file, "FILE_READ_ERROR", f"Could not read {asset_file.name}: {exc}"))
+
+        total_scanned = len(json_files) + len(html_files) + len(css_files)
+        return total_scanned, errors
 
     def validate_scripts(self, scripts_dir: Path) -> tuple[int, list[ValidationError]]:
         """
         Validates executable bits and shebang declarations across scripts/ and scripts/internal/.
+        Enforces 0755 permissions and '#!/usr/bin/env bash' on scripts/serve-report.sh.
         """
         errors: list[ValidationError] = []
         if not scripts_dir.exists():
@@ -577,6 +642,19 @@ class ManifestValidator:
                         f"Shell script {sh_path.name} is missing executable bit (+x)",
                     )
                 )
+
+            # Specific rules for serve-report.sh
+            if sh_path.name == "serve-report.sh":
+                mode = sh_path.stat().st_mode & 0o777
+                if mode != 0o755:
+                    errors.append(
+                        ValidationError(
+                            sh_path,
+                            "SCRIPT_INVALID_PERMISSIONS",
+                            f"Script {sh_path.name} must have 0755 permissions, got {oct(mode)}",
+                        )
+                    )
+
             try:
                 first_line = sh_path.read_text(encoding="utf-8").splitlines()[0] if sh_path.stat().st_size > 0 else ""
                 if not first_line.startswith("#!"):
@@ -585,6 +663,14 @@ class ManifestValidator:
                             sh_path,
                             "SCRIPT_MISSING_SHEBANG",
                             f"Shell script {sh_path.name} is missing shebang line",
+                        )
+                    )
+                elif sh_path.name == "serve-report.sh" and first_line.strip() != "#!/usr/bin/env bash":
+                    errors.append(
+                        ValidationError(
+                            sh_path,
+                            "SCRIPT_INVALID_SHEBANG",
+                            f"Script {sh_path.name} must declare shebang '#!/usr/bin/env bash', got '{first_line.strip()}'",
                         )
                     )
             except Exception as exc:
@@ -841,8 +927,8 @@ class LinkIntegrityValidator:
         for p in root_dir.glob("*.md"):
             if p.is_file():
                 files.add(p.resolve())
-        # Target directories: skills, agents, rules, docs
-        for subdir in ("skills", "agents", "rules", "docs"):
+        # Target directories: skills, agents, rules, docs, templates, tests
+        for subdir in ("skills", "agents", "rules", "docs", "templates", "tests"):
             target_dir = root_dir / subdir
             if target_dir.exists():
                 for p in target_dir.rglob("*.md"):
@@ -955,10 +1041,10 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
     templates_dir = root_dir / "templates"
     templates_scanned = 0
     if templates_dir.exists():
-        templates_scanned, t_errors = manifest_validator.validate_templates(templates_dir)
+        templates_scanned, t_errors = manifest_validator.validate_templates(templates_dir, check_core_assets=True)
         all_errors.extend(t_errors)
         if verbose or not t_errors:
-            reporter.report_success("templates/*.json declarative configurations & presets", templates_scanned)
+            reporter.report_success("templates declarative configurations, UI assets & presets", templates_scanned)
 
     project_gate_path = root_dir / ".agents" / "matt-gate.json"
     if project_gate_path.exists():

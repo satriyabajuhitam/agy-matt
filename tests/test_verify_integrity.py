@@ -548,6 +548,92 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertEqual(count, 1)
             self.assertTrue(any(err.category == "TEMPLATE_MALFORMED_JSON" for err in errors))
 
+    def test_validate_template_assets_live_repo(self):
+        templates_dir = REPO_ROOT / "templates"
+        self.assertTrue(templates_dir.exists())
+        errors = self.validator.validate_template_assets(templates_dir)
+        self.assertEqual(errors, [], f"Expected 0 errors in live template assets, got: {errors}")
+
+    def test_validate_template_assets_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            # Create 2 of 3 required assets, leaving out report-tokens.css
+            (tmppath / "report-template.html").write_text("<html></html>", encoding="utf-8")
+            (tmppath / "prototype-switcher.html").write_text("<aside></aside>", encoding="utf-8")
+            errors = self.validator.validate_template_assets(tmppath)
+            self.assertTrue(any(err.category == "TEMPLATE_NOT_FOUND" and "report-tokens.css" in err.message for err in errors))
+
+    def test_validate_template_assets_empty_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "report-template.html").write_text("   \n  \n", encoding="utf-8")
+            (tmppath / "report-tokens.css").write_text(":root {}", encoding="utf-8")
+            (tmppath / "prototype-switcher.html").write_text("<aside></aside>", encoding="utf-8")
+            errors = self.validator.validate_template_assets(tmppath)
+            self.assertTrue(any(err.category == "TEMPLATE_EMPTY" and "report-template.html" in err.message for err in errors))
+
+    def test_validate_templates_scans_html_and_css(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "valid.json").write_text('{"key": "val"}', encoding="utf-8")
+            (tmppath / "demo.html").write_text("<html><body>Hello</body></html>", encoding="utf-8")
+            (tmppath / "style.css").write_text("body { color: red; }", encoding="utf-8")
+            count, errors = self.validator.validate_templates(tmppath)
+            self.assertEqual(count, 3)
+            self.assertEqual(errors, [])
+
+
+class TestScriptValidator(unittest.TestCase):
+    def setUp(self):
+        if ManifestValidator is None:
+            self.fail("ManifestValidator could not be imported (RED phase)")
+        self.validator = ManifestValidator()
+
+    def test_validate_scripts_live_repo(self):
+        scripts_dir = REPO_ROOT / "scripts"
+        self.assertTrue(scripts_dir.exists())
+        scanned, errors = self.validator.validate_scripts(scripts_dir)
+        self.assertGreaterEqual(scanned, 5)
+        self.assertEqual(errors, [], f"Expected 0 errors in scripts, got: {errors}")
+
+    def test_validate_scripts_non_executable_sh(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            bad_sh = tmppath / "test.sh"
+            bad_sh.write_text("#!/usr/bin/env bash\necho hi\n", encoding="utf-8")
+            bad_sh.chmod(0o644)
+            scanned, errors = self.validator.validate_scripts(tmppath)
+            self.assertEqual(scanned, 1)
+            self.assertTrue(any(err.category == "SCRIPT_NOT_EXECUTABLE" for err in errors))
+
+    def test_validate_scripts_missing_shebang(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            bad_sh = tmppath / "test.sh"
+            bad_sh.write_text("echo 'no shebang'\n", encoding="utf-8")
+            bad_sh.chmod(0o755)
+            scanned, errors = self.validator.validate_scripts(tmppath)
+            self.assertEqual(scanned, 1)
+            self.assertTrue(any(err.category == "SCRIPT_MISSING_SHEBANG" for err in errors))
+
+    def test_validate_serve_report_invalid_permissions(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            serve_sh = tmppath / "serve-report.sh"
+            serve_sh.write_text("#!/usr/bin/env bash\nexec python3 ...\n", encoding="utf-8")
+            serve_sh.chmod(0o644)
+            scanned, errors = self.validator.validate_scripts(tmppath)
+            self.assertTrue(any(err.category == "SCRIPT_INVALID_PERMISSIONS" for err in errors))
+
+    def test_validate_serve_report_invalid_shebang(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            serve_sh = tmppath / "serve-report.sh"
+            serve_sh.write_text("#!/bin/sh\nexec python3 ...\n", encoding="utf-8")
+            serve_sh.chmod(0o755)
+            scanned, errors = self.validator.validate_scripts(tmppath)
+            self.assertTrue(any(err.category == "SCRIPT_INVALID_SHEBANG" for err in errors))
+
 
 class TestCLIExecution(unittest.TestCase):
     def test_script_exists_and_is_executable(self):
