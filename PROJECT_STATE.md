@@ -154,14 +154,15 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [ ] **`teach`**: Multi-session pedagogical workspace guide for interactive codebase onboarding and architecture walkthroughs.
 
 ### Track 5: Full-Stack Workflow Adaptations (Hardening & Swarm Ergonomics) — Completed (5/5 Tickets) 🎉
-- **Status**: 🏁 100% Full-Stack Workflow Adaptations Completed, Reviewed & Audited. All 5 tickets resolved and verified.
+- **Status**: 🏁 100% Full-Stack Workflow Adaptations Completed, Reviewed, Audited & Published. All 5 tickets resolved and verified.
+  - Pull Request: [PR #4 (`feat/track-5-fullstack-adaptations`)](https://github.com/satriyabajuhitam/agy-matt/pull/4)
   - Formal spec published at [`.scratch/track-5-fullstack-adaptations/spec.md`](./.scratch/track-5-fullstack-adaptations/spec.md) (All 10 User Stories fulfilled).
   - Architectural decisions locked in [`docs/adr/0004-fullstack-workflow-adaptations.md`](./docs/adr/0004-fullstack-workflow-adaptations.md).
   - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md).
   - Task Graph Artifact: `track-5-task-graph.md` (Mermaid DAG & The Frontier).
   - Two-Axis Code Review: [`.scratch/track-5-fullstack-adaptations/code-review.md`](./.scratch/track-5-fullstack-adaptations/code-review.md) (**PASS** / **CONFORMANT**).
   - Session Retrospective: `session-retro.md` (4 environment enhancements C1-C4 applied and verified).
-  - Active Frontier: **Track 5 fully completed, reviewed, and retro-audited**. Ready for Pull Request authoring via `/pr`.
+  - Active Frontier: **Track 5 fully completed and PR #4 published**. Ready for merge into `main` and proceeding to Track 4 (Phase 2 Skills Expansion).
 - [x] [**`01-harmonize-task-graph-slicing.md`**](./.scratch/track-5-fullstack-adaptations/issues/01-harmonize-task-graph-slicing.md) *(Completed)*: Amend `skills/to-tickets/SKILL.md` to authorize Ticket 01 Foundation Horizontal slices for relational schemas, and harmonize `WORKTREE-SWARM.md`.
 - [x] [**`02-worktree-env-provisioner.md`**](./.scratch/track-5-fullstack-adaptations/issues/02-worktree-env-provisioner.md) *(Completed)*: Implement `scripts/setup-worktree-env.sh` for `.env.test` replication, `node_modules` symlinking, and isolated DB allocation, with behavioral tests in `tests/test_setup_worktree_env.sh`.
 - [x] [**`03-adaptive-gate-monorepo-upgrade.md`**](./.scratch/track-5-fullstack-adaptations/issues/03-adaptive-gate-monorepo-upgrade.md) *(Completed)*: Upgrade `scripts/internal/adaptive_gate.py` with monorepo detection (`pnpm-workspace.yaml`, `turbo.json`, `lerna.json`), Prisma schema generation pre-checks, test runner chaining alongside typechecking, and 180s default timeout. Verified with 20/20 unit tests in `tests/test_adaptive_gate.py`.
