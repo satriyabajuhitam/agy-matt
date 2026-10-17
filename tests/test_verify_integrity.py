@@ -765,8 +765,9 @@ class TestCLIExecution(unittest.TestCase):
             self.fail("verify-plugin-integrity.sh missing (RED phase)")
         proc = subprocess.run([str(cli_path)], cwd=str(REPO_ROOT), capture_output=True, text=True)
         skills_count = len([p for p in (REPO_ROOT / "skills").iterdir() if p.is_dir()])
+        agents_count = len(list((REPO_ROOT / "agents").glob("*.md")))
         self.assertIn(f"{skills_count} skills", proc.stdout)
-        self.assertIn("7 agents", proc.stdout)
+        self.assertIn(f"{agents_count} agents", proc.stdout)
         self.assertIn("CLEAN", proc.stdout)
 
     def test_cli_fails_on_broken_workspace(self):

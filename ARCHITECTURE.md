@@ -32,7 +32,7 @@ flowchart TD
         RULES["rules/*.md (Model Guardrails & Standards)"]
         HOOKS["hooks.json (TDD & Compiler Quality Gates)"]
         
-        subgraph Subagents["Bundled Subagents (agents/ — 7 Subagents)"]
+        subgraph Subagents["Bundled Subagents (agents/ — 8 Subagents)"]
             SA1["spec-implementer.md<br/>(Git Worktree TDD Swarm)"]
             SA2["code-reviewer.md<br/>(2-Axis Reviewer)"]
             SA3["bug-diagnoser.md<br/>(Feedback Loop Finder)"]
@@ -40,6 +40,7 @@ flowchart TD
             SA5["design-explorer.md<br/>(Design It Twice Explorer)"]
             SA6["prototype-builder.md<br/>(Logic & UI Spike Builder)"]
             SA7["issue-triager.md<br/>(Empirical Issue Triager)"]
+            SA8["security-auditor.md<br/>(Semantic Security Auditor)"]
         end
 
         subgraph SkillsSuite["Skills Ecosystem (skills/ — 22 Skills)"]
