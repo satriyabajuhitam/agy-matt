@@ -58,7 +58,10 @@ Create or update `.agents/plugins.json` in your project root:
 {
   "entries": [
     {
-      "path": "~/.gemini/config/plugins/agy-matt"
+      "path": "/srv/agy-workspaces/booster",
+      "include_only": [
+        "agy-matt"
+      ]
     }
   ]
 }
