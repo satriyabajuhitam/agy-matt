@@ -109,11 +109,11 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
   - Architectural decisions recorded in [`docs/adr/0001-zero-dependency-plugin-integrity-validator.md`](./docs/adr/0001-zero-dependency-plugin-integrity-validator.md).
   - Domain concepts committed in [`GLOSSARY.md`](./GLOSSARY.md).
   - Formal spec published at [`.scratch/track-1-integrity/spec.md`](./.scratch/track-1-integrity/spec.md) (`Status: ready-for-agent`, 9 User Stories).
-  - Active Frontier: **Ticket 03** ready for immediate execution.
+  - Active Frontier: **Ticket 04** ready for immediate execution.
 - [x] **`01-core-cli-and-frontmatter-validator.md`** *(Completed)*: Core CLI entrypoint (`scripts/verify-plugin-integrity.sh`) & YAML frontmatter + strict naming invariant validator (`scripts/internal/verify_integrity.py`). Verified 22 skills, 7 subagents, 15/15 unit tests passing.
 - [x] **`02-manifest-and-hooks-sync.md`** *(Completed)*: `plugin.json` schema validation, `suggestedPrompts` cross-reference to `skills/`, and `hooks.json` lifecycle command validation. 28/28 unit tests passing.
-- [ ] **`03-offline-link-integrity.md`** *(Frontier)*: Offline Markdown internal relative paths, workspace URIs, and anchor validation across all docs.
-- [ ] **`04-git-hook-and-ci-recipe.md`**: Git pre-commit installer (`scripts/install-git-hooks.sh`), GitHub Actions workflow (`.github/workflows/verify-integrity.yml`), and `hooks.json` Stop gate.
+- [x] **`03-offline-link-integrity.md`** *(Completed)*: Offline Markdown internal relative paths, workspace URIs, heading anchors (`#slug`), and code line anchors (`#L10-L20`) validation across 84 documents and 178 links. 34/34 unit tests passing.
+- [ ] **`04-git-hook-and-ci-recipe.md`** *(Frontier)*: Git pre-commit installer (`scripts/install-git-hooks.sh`), GitHub Actions workflow (`.github/workflows/verify-integrity.yml`), and `hooks.json` Stop gate.
 
 
 

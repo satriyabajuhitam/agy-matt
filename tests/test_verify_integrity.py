@@ -24,8 +24,12 @@ from scripts.internal.verify_integrity import (
 try:
     from scripts.internal.verify_integrity import ManifestValidator
 except ImportError:
-    # Expected during initial RED test phase before ManifestValidator is implemented
     ManifestValidator = None
+
+try:
+    from scripts.internal.verify_integrity import LinkIntegrityValidator
+except ImportError:
+    LinkIntegrityValidator = None
 
 
 class TestFrontmatterParser(unittest.TestCase):
@@ -433,6 +437,112 @@ class TestCLIExecution(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("HOOKS_MALFORMED_COMMAND", proc.stdout)
+
+    def test_cli_fails_on_broken_internal_link(self):
+        cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            manifest = tmppath / "plugin.json"
+            manifest.write_text('{"name": "agy-matt"}', encoding="utf-8")
+            doc = tmppath / "README.md"
+            doc.write_text("# Doc\n\nSee [Missing Doc](./missing-file.md)\n", encoding="utf-8")
+            proc = subprocess.run(
+                [str(cli_path), "--root", tmpdir, "--no-color"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAILED", proc.stdout)
+            self.assertIn("BROKEN_INTERNAL_LINK", proc.stdout)
+
+
+class TestLinkIntegrityValidator(unittest.TestCase):
+    def setUp(self):
+        if LinkIntegrityValidator is None:
+            self.fail("LinkIntegrityValidator could not be imported (RED phase)")
+        self.validator = LinkIntegrityValidator()
+
+    def test_validate_links_clean(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skill_a = skills_dir / "skill-a"
+            skill_a.mkdir(parents=True)
+            skill_b = skills_dir / "skill-b"
+            skill_b.mkdir(parents=True)
+
+            (skill_b / "SKILL.md").write_text(
+                "# Skill B\n\n## Local Heading\n\nLine 4\nLine 5\n",
+                encoding="utf-8",
+            )
+            (skill_a / "SKILL.md").write_text(
+                "# Skill A\n\n"
+                "See [Skill B](../skill-b/SKILL.md) and [Anchor](../skill-b/SKILL.md#local-heading).\n"
+                "Also check [Line Anchor](../skill-b/SKILL.md#L1-L5).\n"
+                "External: [Google](https://google.com), [HTTP](http://test.org), [Mail](mailto:a@b.com), [UI](customization://pane).\n"
+                "Code span: `[Ignore In Code](nonexistent-file.md)`.\n"
+                "```markdown\n[Ignore In Fence](broken.md)\n```\n",
+                encoding="utf-8",
+            )
+            scanned_files, link_count, errors = self.validator.validate_all(tmppath)
+            self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {errors}")
+            self.assertEqual(scanned_files, 2)
+            self.assertGreaterEqual(link_count, 3)
+
+    def test_validate_links_broken_relative_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            doc = tmppath / "README.md"
+            doc.write_text("# Welcome\n\nLink to [Nowhere](./nonexistent.md)\n", encoding="utf-8")
+            scanned_files, link_count, errors = self.validator.validate_all(tmppath)
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(errors[0].category, "BROKEN_INTERNAL_LINK")
+            self.assertEqual(errors[0].line, 3)
+            self.assertIn("nonexistent.md", errors[0].message)
+
+    def test_validate_links_broken_heading_anchor(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            target = tmppath / "target.md"
+            target.write_text("# Target\n\n## Existing Section\n", encoding="utf-8")
+            source = tmppath / "source.md"
+            source.write_text("# Source\n\n[Bad Anchor](./target.md#nonexistent-section)\n", encoding="utf-8")
+            scanned_files, link_count, errors = self.validator.validate_all(tmppath)
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(errors[0].category, "BROKEN_ANCHOR")
+            self.assertEqual(errors[0].line, 3)
+            self.assertIn("nonexistent-section", errors[0].message)
+
+    def test_validate_links_broken_line_anchor(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            target = tmppath / "target.md"
+            target.write_text("# Target\nLine 2\n", encoding="utf-8")
+            source = tmppath / "source.md"
+            source.write_text("# Source\n\n[Bad Line](./target.md#L50-L60)\n", encoding="utf-8")
+            scanned_files, link_count, errors = self.validator.validate_all(tmppath)
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(errors[0].category, "BROKEN_LINE_ANCHOR")
+            self.assertEqual(errors[0].line, 3)
+
+    def test_validate_links_workspace_uri(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            (rules_dir / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
+            doc = tmppath / "README.md"
+            doc.write_text(
+                "# Readme\n\n[Rule](file:///srv/agy-workspaces/booster/agy-matt/rules/AGENTS.md)\n"
+                "[Bad Rule](file:///srv/agy-workspaces/booster/agy-matt/rules/NONEXISTENT.md)\n",
+                encoding="utf-8",
+            )
+            scanned_files, link_count, errors = self.validator.validate_all(tmppath)
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(errors[0].category, "BROKEN_INTERNAL_LINK")
+            self.assertEqual(errors[0].line, 4)
+            self.assertIn("NONEXISTENT.md", errors[0].message)
 
 
 if __name__ == "__main__":

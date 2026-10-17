@@ -16,6 +16,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 
 class FrontmatterParseError(Exception):
@@ -380,6 +381,249 @@ class ManifestValidator:
         return errors
 
 
+SKIPPED_SCHEMES: tuple[str, ...] = (
+    "http://",
+    "https://",
+    "mailto:",
+    "customization://",
+    "conversation://",
+)
+
+WORKSPACE_ROOT_PREFIX: str = "/srv/agy-workspaces/booster/agy-matt"
+LINK_PATTERN: re.Pattern = re.compile(
+    r"!?\[([^\]]*)\]\((<[^>]+>|[^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)"
+)
+
+
+def slugify_heading(text: str) -> str:
+    """GitHub-compatible markdown heading anchor generator."""
+    cleaned = re.sub(r"`([^`]+)`", r"\1", text)
+    cleaned = re.sub(r"[*_~]", "", cleaned)
+    cleaned = re.sub(r"<[^>]+>", "", cleaned)
+    cleaned = cleaned.lower().strip()
+    cleaned = re.sub(r"[^\w\s-]", "", cleaned, flags=re.UNICODE)
+    slug = re.sub(r"[\s_]+", "-", cleaned).strip("-")
+    return slug
+
+
+class LinkIntegrityValidator:
+    """
+    Validates offline internal Markdown links and anchors across the plugin.
+    Scans:
+      - root markdown files (*.md)
+      - skills/**/*.md
+      - agents/**/*.md
+      - rules/**/*.md
+      - docs/**/*.md
+    Resolves:
+      - relative paths (e.g. ../grilling/SKILL.md)
+      - workspace URIs (file:///srv/agy-workspaces/booster/agy-matt/...)
+      - internal anchors (#header-slug, #L10-L20)
+    Skips:
+      - external web URLs (http://, https://)
+      - mailto: links
+      - platform-specific UI links (customization://, conversation://)
+      - fenced code blocks (``` or ~~~) and inline code spans (`...`)
+    """
+
+    def __init__(self):
+        self._anchor_cache: dict[Path, set[str]] = {}
+
+    def extract_file_anchors(self, file_path: Path) -> set[str]:
+        if file_path in self._anchor_cache:
+            return self._anchor_cache[file_path]
+
+        anchors: set[str] = set()
+        try:
+            content = file_path.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            self._anchor_cache[file_path] = anchors
+            return anchors
+
+        lines = content.splitlines()
+        in_fence = False
+        slug_counts: dict[str, int] = {}
+
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+
+            # Markdown headings: # Heading
+            m = re.match(r"^#{1,6}\s+(.*)", stripped)
+            if m:
+                raw_title = m.group(1).strip()
+                custom_id_match = re.search(r"\{#([^}]+)\}\s*$", raw_title)
+                if custom_id_match:
+                    anchors.add(custom_id_match.group(1))
+                    raw_title = raw_title[:custom_id_match.start()].strip()
+
+                base_slug = slugify_heading(raw_title)
+                if base_slug:
+                    count = slug_counts.get(base_slug, 0)
+                    slug_counts[base_slug] = count + 1
+                    if count == 0:
+                        anchors.add(base_slug)
+                    else:
+                        anchors.add(f"{base_slug}-{count}")
+                    # Also store collapsed hyphen version
+                    collapsed = re.sub(r"-+", "-", base_slug)
+                    anchors.add(collapsed)
+
+            # Explicit HTML anchors: <a name="foo">, <a id="foo">, id="foo"
+            for a_match in re.finditer(r"""(?:id|name)=["']([^"']+)["']""", line):
+                anchors.add(a_match.group(1))
+
+        self._anchor_cache[file_path] = anchors
+        return anchors
+
+    def is_inside_code_span(self, start: int, end: int, line: str) -> bool:
+        for span in re.finditer(r"(`+)(.+?)\1", line):
+            if span.start() <= start and end <= span.end():
+                return True
+        return False
+
+    def validate_file(self, file_path: Path, root_dir: Path) -> tuple[int, list[ValidationError]]:
+        errors: list[ValidationError] = []
+        try:
+            content = file_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            return 0, [ValidationError(file_path, "FILE_READ_ERROR", f"Could not read markdown file: {exc}")]
+
+        lines = content.splitlines()
+        in_fence = False
+        link_count = 0
+
+        for line_no, line in enumerate(lines, start=1):
+            stripped = line.strip()
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+
+            for m in LINK_PATTERN.finditer(line):
+                # Ignore links inside inline code spans
+                if self.is_inside_code_span(m.start(), m.end(), line):
+                    continue
+
+                raw_target = m.group(2)
+                if raw_target.startswith("<") and raw_target.endswith(">"):
+                    raw_target = raw_target[1:-1]
+
+                # Check skipped schemes
+                if raw_target.startswith(SKIPPED_SCHEMES):
+                    continue
+
+                link_count += 1
+
+                # Parse URL part vs Fragment
+                if "#" in raw_target:
+                    url_part, fragment = raw_target.split("#", 1)
+                else:
+                    url_part, fragment = raw_target, ""
+
+                # Resolve target file path
+                if url_part.startswith("file://"):
+                    raw_path = unquote(url_part[7:])
+                    if raw_path.startswith(WORKSPACE_ROOT_PREFIX):
+                        rel = raw_path[len(WORKSPACE_ROOT_PREFIX):].lstrip("/")
+                        target_path = (root_dir / rel).resolve()
+                    else:
+                        p = Path(raw_path)
+                        if not p.is_absolute():
+                            target_path = (root_dir / raw_path).resolve()
+                        else:
+                            target_path = p.resolve()
+                elif url_part == "":
+                    target_path = file_path.resolve()
+                else:
+                    target_path = (file_path.parent / unquote(url_part)).resolve()
+
+                # 1. Assert file exists
+                if not target_path.exists():
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "BROKEN_INTERNAL_LINK",
+                            f"Target file does not exist: '{raw_target}' (resolved to '{target_path}')",
+                            line=line_no,
+                        )
+                    )
+                    continue
+
+                # 2. Assert anchor exists (if specified)
+                if fragment:
+                    line_match = re.match(r"^L(\d+)(?:-L?(\d+))?$", fragment)
+                    if line_match:
+                        start_line = int(line_match.group(1))
+                        try:
+                            total_lines = len(target_path.read_text(encoding="utf-8", errors="replace").splitlines())
+                        except Exception:
+                            total_lines = 0
+                        if start_line > total_lines:
+                            errors.append(
+                                ValidationError(
+                                    file_path,
+                                    "BROKEN_LINE_ANCHOR",
+                                    f"Line anchor #{fragment} out of range (target {target_path.name} has {total_lines} lines)",
+                                    line=line_no,
+                                )
+                            )
+                    else:
+                        anchors = self.extract_file_anchors(target_path)
+                        frag_unquoted = unquote(fragment)
+                        frag_slug = slugify_heading(frag_unquoted)
+                        frag_collapsed = re.sub(r"-+", "-", frag_slug)
+                        if (
+                            fragment not in anchors
+                            and frag_unquoted not in anchors
+                            and frag_slug not in anchors
+                            and frag_collapsed not in anchors
+                            and fragment.lower() not in anchors
+                        ):
+                            errors.append(
+                                ValidationError(
+                                    file_path,
+                                    "BROKEN_ANCHOR",
+                                    f"Anchor #{fragment} not found in target file: '{target_path.name}'",
+                                    line=line_no,
+                                )
+                            )
+
+        return link_count, errors
+
+    def discover_markdown_files(self, root_dir: Path) -> list[Path]:
+        files: set[Path] = set()
+        # Root .md files
+        for p in root_dir.glob("*.md"):
+            if p.is_file():
+                files.add(p.resolve())
+        # Target directories: skills, agents, rules, docs
+        for subdir in ("skills", "agents", "rules", "docs"):
+            target_dir = root_dir / subdir
+            if target_dir.exists():
+                for p in target_dir.rglob("*.md"):
+                    if p.is_file():
+                        files.add(p.resolve())
+        return sorted(files)
+
+    def validate_all(self, root_dir: Path) -> tuple[int, int, list[ValidationError]]:
+        all_errors: list[ValidationError] = []
+        files = self.discover_markdown_files(root_dir)
+        total_links = 0
+
+        for f in files:
+            link_cnt, errs = self.validate_file(f, root_dir)
+            total_links += link_cnt
+            all_errors.extend(errs)
+
+        return len(files), total_links, all_errors
+
+
 class DiagnosticReporter:
     """Formats and prints colored, structured integrity reports."""
 
@@ -410,12 +654,16 @@ class DiagnosticReporter:
         errors: list[ValidationError],
         manifest_count: int = 0,
         hooks_count: int = 0,
+        doc_count: int = 0,
+        link_count: int = 0,
     ):
         extra = []
         if manifest_count:
             extra.append(f"{manifest_count} manifest")
         if hooks_count:
             extra.append(f"{hooks_count} hooks")
+        if doc_count:
+            extra.append(f"{doc_count} docs ({link_count} links)")
         extra_str = f", {', '.join(extra)}" if extra else ""
         print(f"\n{self.BOLD}Summary:{self.RESET} {skill_count} skills, {agent_count} agents{extra_str} scanned.")
         if not errors:
@@ -464,6 +712,13 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         if verbose or not h_errors:
             reporter.report_success("hooks.json schema & lifecycle command declarations", 1)
 
+    # 3. Offline internal link integrity validation
+    link_validator = LinkIntegrityValidator()
+    doc_count, link_count, link_errors = link_validator.validate_all(root_dir)
+    all_errors.extend(link_errors)
+    if verbose or not link_errors:
+        reporter.report_success(f"internal markdown links & anchors across {doc_count} documents", link_count)
+
     if all_errors:
         reporter.report_errors(all_errors, root_dir)
 
@@ -473,6 +728,8 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         errors=all_errors,
         manifest_count=manifest_scanned,
         hooks_count=hooks_scanned,
+        doc_count=doc_count,
+        link_count=link_count,
     )
     return 0 if not all_errors else 1
 
