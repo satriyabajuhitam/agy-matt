@@ -194,5 +194,138 @@ class TestSecurityAuditSkill(unittest.TestCase):
         )
 
 
+class TestTriggerHOrchestration(unittest.TestCase):
+    def setUp(self):
+        self.rules_file = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.pr_skill_file = REPO_ROOT / "skills" / "pr" / "SKILL.md"
+        self.ask_matt_file = REPO_ROOT / "skills" / "ask-matt" / "SKILL.md"
+        self.phase_boundaries_file = (
+            REPO_ROOT / "skills" / "ask-matt" / "references" / "PHASE-BOUNDARIES.md"
+        )
+
+    def test_subagent_orchestration_trigger_h_codified(self):
+        """Ticket 03 AC: rules/subagent-orchestration.md codified with Trigger H (Detection, Actions, Globs)."""
+        content = self.rules_file.read_text(encoding="utf-8")
+
+        # Must define Trigger H
+        self.assertIn("Trigger H", content, "Must declare Trigger H in subagent-orchestration.md")
+        self.assertIn("security-auditor", content, "Trigger H must dispatch security-auditor subagent")
+
+        # Must specify public attack surface detection globs
+        self.assertIn("**/api/**", content)
+        self.assertIn("**/routes/**", content)
+        self.assertIn("**/server-actions/**", content)
+        self.assertIn("**/*.action.ts", content)
+        self.assertIn("**/middleware.ts", content)
+        self.assertIn("**/auth/**", content)
+        self.assertIn("'use server'", content)
+
+        # Must mandate Workspace: 'inherit'
+        self.assertIn('"inherit"', content)
+
+    def test_subagent_orchestration_trigger_count(self):
+        """Ticket 03 AC: Update orchestration rules to reference 8-subagent suite and 8 triggers."""
+        content = self.rules_file.read_text(encoding="utf-8")
+        self.assertIn("8-subagent suite", content, "Must reference 8-subagent suite")
+        self.assertTrue(
+            any(t in content for t in ["8 Automatic Delegation Triggers", "8 Delegation Triggers"]),
+            "Must reference 8 Automatic Delegation Triggers",
+        )
+
+    def test_pr_skill_trigger_h_and_severity_gate(self):
+        """Ticket 03 AC: skills/pr/SKILL.md updated with Step 2 Trigger H inspection and severity gates."""
+        content = self.pr_skill_file.read_text(encoding="utf-8")
+
+        # Step 2 / Trigger H gate
+        self.assertTrue(
+            any(t in content for t in ["Trigger H", "Attack Surface Security Gate", "Security Gate"]),
+            "PR skill must include Trigger H / Pre-PR Attack Surface Security Gate",
+        )
+        self.assertIn("security-auditor", content, "PR skill must dispatch security-auditor subagent")
+        self.assertIn(".scratch/security/audit-", content, "PR skill must await .scratch/security/audit-<sha>.md")
+
+        # Non-attack surface bypass with zero overhead
+        self.assertTrue(
+            any(t in content.lower() for t in ["bypass", "zero overhead", "non-security"]),
+            "PR skill must specify non-attack surface bypass with zero overhead",
+        )
+
+        # Critical / High blocking gate
+        self.assertTrue(
+            any(t in content for t in ["Critical", "High"]),
+            "PR skill must define Critical / High severity handling",
+        )
+        self.assertTrue(
+            any(t in content.lower() for t in ["halt", "block", "remediation diff", "remediation patch"]),
+            "PR skill must enforce blocking gate with remediation diffs for Critical/High",
+        )
+
+        # Medium / Low advisory pass
+        self.assertTrue(
+            any(t in content for t in ["Medium", "Low"]),
+            "PR skill must define Medium / Low severity handling",
+        )
+        self.assertTrue(
+            any(t in content for t in ["Merge Danger", "Blast Radius"]),
+            "PR skill must append Medium/Low advisory findings to Merge Danger / Blast Radius",
+        )
+
+    def test_ask_matt_skill_registered_security_audit(self):
+        """Ticket 03 AC: skills/ask-matt/SKILL.md updated with 25 skills and /security-audit."""
+        content = self.ask_matt_file.read_text(encoding="utf-8")
+
+        self.assertTrue(
+            any(t in content for t in ["25-skill", "25 Skills", "25 skills"]),
+            "ask-matt must reference 25 skills ecosystem",
+        )
+        self.assertIn("/security-audit", content, "ask-matt must route /security-audit")
+        self.assertIn("Engineering Operations", content, "security-audit must be under Engineering Operations")
+
+    def test_phase_boundaries_security_audit_transition(self):
+        """Ticket 03 AC: PHASE-BOUNDARIES.md updated with /security-audit under Specialized Transitions."""
+        content = self.phase_boundaries_file.read_text(encoding="utf-8")
+
+        self.assertIn("/security-audit", content, "PHASE-BOUNDARIES.md must register /security-audit")
+        self.assertTrue(
+            any(t in content for t in ["Recommend and Stop", "Trigger H", "Attack Surface"]),
+            "PHASE-BOUNDARIES.md must document operational boundary behavior for security audit",
+        )
+
+    def test_attack_surface_matcher_logic(self):
+        """Ticket 03 AC: Attack surface matching logic correctly isolates sensitive files."""
+        patterns = [
+            r"(^|/)api(/.*|$)",
+            r"(^|/)routes(/.*|$)",
+            r"(^|/)server-actions(/.*|$)",
+            r".*\.action\.ts$",
+            r"(^|/)middleware\.ts$",
+            r"(^|/)auth(/.*|$)",
+        ]
+
+        def is_attack_surface(path: str, file_content: str = "") -> bool:
+            if "'use server'" in file_content or '"use server"' in file_content:
+                return True
+            for pat in patterns:
+                if re.search(pat, path):
+                    return True
+            return False
+
+        # Positive matches
+        self.assertTrue(is_attack_surface("src/api/users.ts"))
+        self.assertTrue(is_attack_surface("app/routes/admin.ts"))
+        self.assertTrue(is_attack_surface("src/server-actions/order.ts"))
+        self.assertTrue(is_attack_surface("actions/checkout.action.ts"))
+        self.assertTrue(is_attack_surface("src/middleware.ts"))
+        self.assertTrue(is_attack_surface("middleware.ts"))
+        self.assertTrue(is_attack_surface("lib/auth/session.ts"))
+        self.assertTrue(is_attack_surface("components/Cart.tsx", "'use server'\nexport async function checkout() {}"))
+
+        # Negative matches (bypass with zero overhead)
+        self.assertFalse(is_attack_surface("styles/main.css"))
+        self.assertFalse(is_attack_surface("docs/readme.md"))
+        self.assertFalse(is_attack_surface("tests/unit.test.ts"))
+        self.assertFalse(is_attack_surface("components/Button.tsx", "export function Button() { return <button/> }"))
+
+
 if __name__ == "__main__":
     unittest.main()
