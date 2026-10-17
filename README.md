@@ -14,50 +14,44 @@ Empowers developers and autonomous AI agents with a comprehensive development op
 
 ---
 
-## ⚡ Installation & Setup Guide
+## ⚡ Quickstart & Installation Guide
 
-You can install `agy-matt` either **globally** (available across all projects on your machine) or **locally per-project**.
-
-### Why Symlink is Recommended ⭐
-Installing via **Symbolic Link (`symlink`)** connects your cloned git repository directly to Antigravity's plugin discovery directory. Whenever you run `git pull` to fetch the latest updates, your Antigravity plugin is updated **instantly without needing reinstallation**.
+`agy-matt` follows the **Global Install + Project-Level Declarative Enablement** workflow:
+1. **Machine-Wide Install (Disabled by Default)**: The plugin is symlinked globally into Antigravity with `"disabled": true` so it never pollutes unrelated sessions or workspaces.
+2. **Project-Level Declaration (On-Demand)**: Projects activate `agy-matt` by declaring it in `.agents/plugins.json`.
 
 ---
 
-### Method 1: Automated Installer (Recommended)
+### Step 1: Install Globally on Machine (Once)
 
-Clone the repository and run the bundled installer script:
+Clone the repository and run the default installer:
 
 ```bash
-git clone https://github.com/<your-org>/agy-matt.git
-cd agy-matt
-
-# 1. Global Install via Symlink (Disabled by Default)
+git clone https://github.com/<your-org>/agy-matt.git /srv/agy-workspaces/booster/agy-matt
+cd /srv/agy-workspaces/booster/agy-matt
 ./install.sh
-
-# 2. Enable Declaratively in a Specific Project (Recommended)
-# Run from inside target project or pass project path:
-bash /srv/agy-workspaces/booster/agy-matt/scripts/enable-in-project.sh /path/to/your/project
-
-# 3. Project-Specific Install (Physical copy)
-./install.sh --copy --project /path/to/your/project
 ```
+
+> **Why Symlink is Recommended ⭐**: The default installer creates a symbolic link (`~/.gemini/config/plugins/agy-matt` -> repository directory). Running `git pull` instantly updates your skills, subagents, and rules without reinstallation.
 
 ---
 
-### 📦 Declarative Per-Project Enablement (Recommended Workflow)
+### Step 2: Enable in Your Target Project (Declarative Default)
 
-To keep `agy-matt` cleanly separated and activated **only in projects that require it**, `agy-matt` installs with `"disabled": true` globally by default.
+Navigate to any project repository where you want to use the Matt Pocock engineering suite:
 
-To enable it for a project:
+#### Method A: Turnkey Activation Script (Fastest)
+Run the bundled script from inside your target project root (or pass the project path):
 
-#### Option A: Quick Activation Script
-Run the turnkey script:
 ```bash
-# Inside your target project root:
+# Inside your project root:
 bash /srv/agy-workspaces/booster/agy-matt/scripts/enable-in-project.sh
+
+# Or with an explicit directory path:
+bash /srv/agy-workspaces/booster/agy-matt/scripts/enable-in-project.sh /path/to/my-project
 ```
 
-#### Option B: Manual Declarative Config (`.agents/plugins.json`)
+#### Method B: Manual Declarative Manifest (`.agents/plugins.json`)
 Create or update `.agents/plugins.json` in your project root:
 
 ```json
@@ -69,18 +63,33 @@ Create or update `.agents/plugins.json` in your project root:
   ]
 }
 ```
-*Commit `.agents/plugins.json` to your git repository so any team member with `agy-matt` installed automatically activates it.*
+
+> **VCS-Friendly Team Sharing**: Commit `.agents/plugins.json` to your repository. Any teammate who has `agy-matt` installed on their machine will automatically have it active when opening the project.
 
 ---
 
-### Verification & Activation
+### Step 3: Verification & Launch
 
-1. **Restart Google Antigravity** or open a **New Session** in your workspace.
-2. Verify installation by typing `/ask-matt` into the chat prompt to launch the Master Flow Router!
+1. **Restart Google Antigravity** or open a **New Session** in your project workspace.
+2. Verify activation by typing `/ask-matt` into the chat prompt to launch the Master Flow Router!
 
 ---
 
-### Uninstallation
+### 🔄 Alternative Installation Options
+
+- **Project-Specific Physical Copy**:
+  To install a standalone physical copy isolated in a single project without global linking:
+  ```bash
+  ./install.sh --copy --project /path/to/your/project
+  ```
+- **Global Physical Copy**:
+  ```bash
+  ./install.sh --copy
+  ```
+
+---
+
+### 🧹 Uninstallation
 
 To remove the plugin cleanly at any time:
 
