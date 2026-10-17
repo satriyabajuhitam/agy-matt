@@ -104,16 +104,16 @@ With all **22 core engineering skills** ported and classified into the 6 officia
 
 The following active roadmap tracks upcoming optimizations, tooling hardenings, and Phase 2 capability expansions:
 
-### Track 1: Mechanical Integrity & Self-Verification (High Leverage)
-- **Status**: 🧭 Task Graph Deconstructed (`/to-tickets`) — [DAG Artifact](file:///home/agyuser/.gemini/antigravity/brain/f9a0f05a-38ef-4cb1-9787-15a0835007a6/dag-track-1-integrity.md)
+### Track 1: Mechanical Integrity & Self-Verification (High Leverage) — Completed (4/4 Tickets) 🎉
+- **Status**: 🏁 100% Mechanical Integrity Self-Verification Completed.
   - Architectural decisions recorded in [`docs/adr/0001-zero-dependency-plugin-integrity-validator.md`](./docs/adr/0001-zero-dependency-plugin-integrity-validator.md).
   - Domain concepts committed in [`GLOSSARY.md`](./GLOSSARY.md).
-  - Formal spec published at [`.scratch/track-1-integrity/spec.md`](./.scratch/track-1-integrity/spec.md) (`Status: ready-for-agent`, 9 User Stories).
-  - Active Frontier: **Ticket 04** ready for immediate execution.
+  - Formal spec published at [`.scratch/track-1-integrity/spec.md`](./.scratch/track-1-integrity/spec.md) (`Status: ready-for-agent`, 9 User Stories fulfilled).
+  - Active Frontier: **Track 1 fully completed**. Ready to proceed to Track 2.
 - [x] **`01-core-cli-and-frontmatter-validator.md`** *(Completed)*: Core CLI entrypoint (`scripts/verify-plugin-integrity.sh`) & YAML frontmatter + strict naming invariant validator (`scripts/internal/verify_integrity.py`). Verified 22 skills, 7 subagents, 15/15 unit tests passing.
 - [x] **`02-manifest-and-hooks-sync.md`** *(Completed)*: `plugin.json` schema validation, `suggestedPrompts` cross-reference to `skills/`, and `hooks.json` lifecycle command validation. 28/28 unit tests passing.
 - [x] **`03-offline-link-integrity.md`** *(Completed)*: Offline Markdown internal relative paths, workspace URIs, heading anchors (`#slug`), and code line anchors (`#L10-L20`) validation across 84 documents and 178 links. 34/34 unit tests passing.
-- [ ] **`04-git-hook-and-ci-recipe.md`** *(Frontier)*: Git pre-commit installer (`scripts/install-git-hooks.sh`), GitHub Actions workflow (`.github/workflows/verify-integrity.yml`), and `hooks.json` Stop gate.
+- [x] **`04-git-hook-and-ci-recipe.md`** *(Completed)*: Git pre-commit installer (`scripts/install-git-hooks.sh`), GitHub Actions workflow (`.github/workflows/verify-integrity.yml`), and `hooks.json` Stop gate. Verified pre-commit rejection, CI workflow, and quality gate; 42/42 unit tests passing.
 
 
 

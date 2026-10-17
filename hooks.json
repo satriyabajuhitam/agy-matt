@@ -6,6 +6,11 @@
         "type": "command",
         "command": "bash -c 'if [ -f ./scripts/verify-build.sh ]; then ./scripts/verify-build.sh > /dev/null 2>&1 || echo \"{\\\"decision\\\": \\\"continue\\\", \\\"reason\\\": \\\"Quality Gate: ./scripts/verify-build.sh failed. Fix compiler or test errors before concluding.\\\"}\"; else echo \"{}\"; fi'",
         "timeout": 30
+      },
+      {
+        "type": "command",
+        "command": "bash -c 'if [ -f ./scripts/verify-plugin-integrity.sh ]; then ./scripts/verify-plugin-integrity.sh > /dev/null 2>&1 || echo \"{\\\"decision\\\": \\\"continue\\\", \\\"reason\\\": \\\"Quality Gate: ./scripts/verify-plugin-integrity.sh failed. Fix plugin integrity violations (frontmatter, manifest, hooks, or links) before concluding.\\\"}\"; else echo \"{}\"; fi'",
+        "timeout": 30
       }
     ]
   }
