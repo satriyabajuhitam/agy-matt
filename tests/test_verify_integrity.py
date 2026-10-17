@@ -331,6 +331,55 @@ class TestManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "MALFORMED_FIELD" for err in errors))
 
+    def test_validate_manifest_agents_clean(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            agents_dir = tmppath / "agents"
+            agents_dir.mkdir(parents=True)
+            (agents_dir / "security-auditor.md").write_text("---\nname: security-auditor\ndescription: Test\ntools:\n  - view_file\n---\n")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "agents": ["./agents/security-auditor.md"]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertEqual(errors, [])
+
+    def test_validate_manifest_orphaned_agent(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "agents": ["./agents/missing-agent.md"]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "ORPHANED_MANIFEST_AGENT" and "missing-agent.md" in err.message for err in errors))
+
+    def test_validate_manifest_malformed_agents_field(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "agents": "not-an-array"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MALFORMED_FIELD" for err in errors))
+
 
 class TestHooksValidator(unittest.TestCase):
     def setUp(self):

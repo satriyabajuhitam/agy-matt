@@ -100,19 +100,20 @@ Matt Pocock's `/wayfinder` navigates massive greenfield uncertainty (*Fog of War
 ├── hooks.json                # Bundled lifecycle quality gates (Stop & PostToolUse)
 ├── rules/                    # 5 Modular rules governing model behavior and standards
 │   ├── gemini-behavior-guardrails.md # Anti-truncation, read-before-write, anti-sycophancy
-│   ├── subagent-orchestration.md     # Swarm orchestrator rules & 7 automated triggers
+│   ├── subagent-orchestration.md     # Swarm orchestrator rules & 8 automated triggers (Triggers A-H)
 │   ├── typescript-standards.md       # Total TypeScript standards (zero any, Zod boundaries)
 │   ├── tdd-and-verification.md       # Red-green-refactor loop & empirical proofs
 │   └── architectural-principles.md   # Deep modules, deletion test, ADR gates
-├── agents/                   # 7 Dedicated specialized subagents
+├── agents/                   # 8 Dedicated specialized subagents
 │   ├── spec-implementer.md   # Autonomous ticket builder on Git worktrees
 │   ├── code-reviewer.md      # Standards & Spec 2-axis diff reviewer
 │   ├── bug-diagnoser.md      # Tight feedback loop explorer
 │   ├── primary-researcher.md # Tier 1/2 primary sources fact-finder
 │   ├── design-explorer.md    # Design It Twice interface explorer
 │   ├── prototype-builder.md  # Throwaway logic & UI spike builder
-│   └── issue-triager.md      # Inbound issue & PR empirical triager
-└── skills/                   # 22 Modular, standalone skill runbooks across 6 categories
+│   ├── issue-triager.md      # Inbound issue & PR empirical triager
+│   └── security-auditor.md   # Semantic security auditor (5 vectors & severity gate)
+└── skills/                   # 25 Modular, standalone skill runbooks across 6 categories
     ├── getting-started/      # setup-matt-pocock-skills, ask-matt
     │   ├── setup-matt-pocock-skills/
     │   └── ask-matt/

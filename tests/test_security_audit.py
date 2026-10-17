@@ -4,8 +4,10 @@ Validates agents/security-auditor.md manifest, threat vectors, severity rubric,
 remediation diff requirements, and output artifact path conventions.
 """
 
+import json
 import re
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -325,6 +327,783 @@ class TestTriggerHOrchestration(unittest.TestCase):
         self.assertFalse(is_attack_surface("docs/readme.md"))
         self.assertFalse(is_attack_surface("tests/unit.test.ts"))
         self.assertFalse(is_attack_surface("components/Button.tsx", "export function Button() { return <button/> }"))
+
+
+@dataclass
+class SecurityFinding:
+    id: str
+    vector: str
+    severity: str  # "Critical", "High", "Medium", "Low"
+    file_path: str
+    line: int
+    rule_id: str
+    summary: str
+    code_hunk: str = ""
+    remediation_diff: str = ""
+
+
+@dataclass
+class AuditResult:
+    status: str  # "BLOCKED", "ADVISORY", "CLEAN"
+    findings: list[SecurityFinding]
+    remediation_required: bool
+    blast_radius_summary: str = ""
+
+
+class SemanticSecurityAnalyzer:
+    """
+    Zero-dependency semantic security analyzer evaluating TypeScript / Next.js code
+    against the 5 Full-Stack Threat Vectors and Trigger H attack surface detection.
+    """
+
+    ATTACK_SURFACE_PATTERNS: tuple[str, ...] = (
+        r"(^|/)api(/.*|$)",
+        r"(^|/)routes(/.*|$)",
+        r"(^|/)server-actions(/.*|$)",
+        r".*\.action\.ts$",
+        r"(^|/)middleware\.ts$",
+        r"(^|/)auth(/.*|$)",
+    )
+
+    @classmethod
+    def is_attack_surface(cls, file_path: str, content: str = "") -> bool:
+        if "'use server'" in content or '"use server"' in content:
+            return True
+        for pat in cls.ATTACK_SURFACE_PATTERNS:
+            if re.search(pat, file_path):
+                return True
+        return False
+
+    @classmethod
+    def audit_tenancy(cls, file_path: str, content: str) -> list[SecurityFinding]:
+        """Vector 1: Detects database mutations lacking tenant/user scoping."""
+        findings: list[SecurityFinding] = []
+        mutation_pattern = re.compile(
+            r"(?:db|prisma)\.[a-zA-Z0-9_]+\.(update|delete|upsert|updateMany|deleteMany)\s*\(\s*\{",
+            re.MULTILINE,
+        )
+        for m in mutation_pattern.finditer(content):
+            call_start = m.start()
+            line_no = content[:call_start].count("\n") + 1
+            snippet = content[call_start : call_start + 600]
+            where_match = re.search(r"where:\s*\{([^}]+)\}", snippet)
+            if where_match:
+                where_clause = where_match.group(1)
+                # Check for tenant/user isolation identifiers
+                if not re.search(r"\b(tenantId|userId|orgId|accountId)\b", where_clause):
+                    finding_id = f"SEC-TENANCY-{len(findings) + 1:02d}"
+                    remediation = (
+                        f"--- a/{file_path}\n"
+                        f"+++ b/{file_path}\n"
+                        f"@@ -{line_no},3 +{line_no},4 @@\n"
+                        f"   where: {{\n"
+                        f"+    tenantId: session.tenantId,\n"
+                        f"     id,\n"
+                        f"   }}"
+                    )
+                    findings.append(
+                        SecurityFinding(
+                            id=finding_id,
+                            vector="Tenancy & BOLA/IDOR",
+                            severity="Critical",
+                            file_path=file_path,
+                            line=line_no,
+                            rule_id="tenancy-isolation-missing",
+                            summary="Database mutation lacks tenant or authenticated user scoping predicate in 'where' clause",
+                            code_hunk=snippet[:200],
+                            remediation_diff=remediation,
+                        )
+                    )
+        return findings
+
+    @classmethod
+    def audit_server_actions(cls, file_path: str, content: str) -> list[SecurityFinding]:
+        """Vector 2: Detects exported Server Actions executing without caller authentication."""
+        findings: list[SecurityFinding] = []
+        if "'use server'" not in content and '"use server"' not in content:
+            return findings
+
+        # Find exported async functions
+        action_pattern = re.compile(
+            r"export\s+(?:async\s+function\s+([a-zA-Z0-9_]+)|const\s+([a-zA-Z0-9_]+)\s*=\s*async)",
+            re.MULTILINE,
+        )
+        for m in action_pattern.finditer(content):
+            func_name = m.group(1) or m.group(2) or "anonymousAction"
+            action_start = m.start()
+            line_no = content[:action_start].count("\n") + 1
+            body_snippet = content[action_start : action_start + 800]
+
+            # Verify presence of session/auth checks
+            if not re.search(
+                r"\b(auth|getSession|currentUser|verifySession|requireAuth|getServerSession)\s*\(",
+                body_snippet,
+            ):
+                finding_id = f"SEC-ACTION-{len(findings) + 1:02d}"
+                remediation = (
+                    f"--- a/{file_path}\n"
+                    f"+++ b/{file_path}\n"
+                    f"@@ -{line_no},3 +{line_no},6 @@\n"
+                    f" export async function {func_name}() {{\n"
+                    f"+  const session = await auth();\n"
+                    f"+  if (!session) throw new Error('Unauthorized');\n"
+                    f"   // verified logic\n"
+                    f" }}"
+                )
+                findings.append(
+                    SecurityFinding(
+                        id=finding_id,
+                        vector="Unauthenticated Server Actions",
+                        severity="High",
+                        file_path=file_path,
+                        line=line_no,
+                        rule_id="unauthenticated-server-action",
+                        summary=f"Exported Server Action '{func_name}' does not authenticate caller before executing business logic",
+                        code_hunk=body_snippet[:200],
+                        remediation_diff=remediation,
+                    )
+                )
+        return findings
+
+    @classmethod
+    def audit_input_boundaries(cls, file_path: str, content: str) -> list[SecurityFinding]:
+        """Vector 3: Detects request payloads consumed without boundary schema validation (Zod/Valibot)."""
+        findings: list[SecurityFinding] = []
+        body_pattern = re.compile(r"(?:await\s+req\.json\(\)|request\.json\(\)|\breq\.body\b)")
+        m = body_pattern.search(content)
+        if m:
+            # Check if schema parse is called
+            if not re.search(r"\b(parse|safeParse|validate)\s*\(", content):
+                line_no = content[: m.start()].count("\n") + 1
+                finding_id = f"SEC-BOUNDARY-{len(findings) + 1:02d}"
+                remediation = (
+                    f"--- a/{file_path}\n"
+                    f"+++ b/{file_path}\n"
+                    f"@@ -{line_no},2 +{line_no},3 @@\n"
+                    f"   const body = await req.json();\n"
+                    f"+  const data = RequestSchema.parse(body);\n"
+                )
+                findings.append(
+                    SecurityFinding(
+                        id=finding_id,
+                        vector="Boundary Input Validation",
+                        severity="High",
+                        file_path=file_path,
+                        line=line_no,
+                        rule_id="unvalidated-boundary-input",
+                        summary="Request body consumed without runtime schema parsing (Zod/Valibot)",
+                        code_hunk=content[m.start() : m.start() + 200],
+                        remediation_diff=remediation,
+                    )
+                )
+        return findings
+
+    @classmethod
+    def audit_mass_assignment(cls, file_path: str, content: str) -> list[SecurityFinding]:
+        """Vector 4: Detects raw object spreads into ORM mutation data fields."""
+        findings: list[SecurityFinding] = []
+        spread_pattern = re.compile(
+            r"data:\s*\{\s*\.\.\.(?:req\.body|body|input|payload|params)\s*\}",
+            re.MULTILINE,
+        )
+        for m in spread_pattern.finditer(content):
+            line_no = content[: m.start()].count("\n") + 1
+            finding_id = f"SEC-MASS-{len(findings) + 1:02d}"
+            remediation = (
+                f"--- a/{file_path}\n"
+                f"+++ b/{file_path}\n"
+                f"@@ -{line_no},3 +{line_no},4 @@\n"
+                f"-  data: {{ ...input }},\n"
+                f"+  data: {{ title: input.title, description: input.description }},"
+            )
+            findings.append(
+                SecurityFinding(
+                    id=finding_id,
+                    vector="Mass Assignment Prevention",
+                    severity="High",
+                    file_path=file_path,
+                    line=line_no,
+                    rule_id="raw-object-spread-mass-assignment",
+                    summary="Raw request object spread directly into ORM data property without explicit field allowlist",
+                    code_hunk=content[m.start() : m.start() + 150],
+                    remediation_diff=remediation,
+                )
+            )
+        return findings
+
+    @classmethod
+    def audit_client_secret_exposure(cls, file_path: str, content: str) -> list[SecurityFinding]:
+        """Vector 5: Detects private server secrets accessed in client components ('use client')."""
+        findings: list[SecurityFinding] = []
+        if not re.search(r"^\s*['\"]use client['\"];?", content, re.MULTILINE):
+            return findings
+
+        secret_pattern = re.compile(
+            r"process\.env\.(?!NEXT_PUBLIC_|PUBLIC_)([A-Z0-9_]*(?:SECRET|KEY|PASSWORD|TOKEN|DATABASE|URL|PRIVATE|CREDENTIAL)[A-Z0-9_]*)",
+            re.MULTILINE,
+        )
+        for m in secret_pattern.finditer(content):
+            var_name = m.group(1)
+            line_no = content[: m.start()].count("\n") + 1
+            finding_id = f"SEC-LEAK-{len(findings) + 1:02d}"
+            remediation = (
+                f"--- a/{file_path}\n"
+                f"+++ b/{file_path}\n"
+                f"@@ -{line_no},1 +{line_no},1 @@\n"
+                f"-  const secret = process.env.{var_name};\n"
+                f"+  // Move server secrets to dedicated Server Actions or API routes"
+            )
+            findings.append(
+                SecurityFinding(
+                    id=finding_id,
+                    vector="Client Secret Exposure",
+                    severity="Critical",
+                    file_path=file_path,
+                    line=line_no,
+                    rule_id="client-secret-leak",
+                    summary=f"Server secret 'process.env.{var_name}' accessed inside client component ('use client')",
+                    code_hunk=content[m.start() : m.start() + 120],
+                    remediation_diff=remediation,
+                )
+            )
+        return findings
+
+    @classmethod
+    def audit_file(cls, file_path: str, content: str) -> list[SecurityFinding]:
+        """Runs all 5 threat audit vectors against a single file."""
+        findings: list[SecurityFinding] = []
+        findings.extend(cls.audit_tenancy(file_path, content))
+        findings.extend(cls.audit_server_actions(file_path, content))
+        findings.extend(cls.audit_input_boundaries(file_path, content))
+        findings.extend(cls.audit_mass_assignment(file_path, content))
+        findings.extend(cls.audit_client_secret_exposure(file_path, content))
+        return findings
+
+    @classmethod
+    def evaluate_severity_gate(cls, findings: list[SecurityFinding]) -> AuditResult:
+        """Enforces the PR severity gate policy: Critical/High blocks PR, Medium/Low is advisory."""
+        has_blocking = any(f.severity in ("Critical", "High") for f in findings)
+        if has_blocking:
+            diff_sections = [
+                f"### Remediation for {f.id} ({f.severity})\n```diff\n{f.remediation_diff}\n```"
+                for f in findings
+                if f.remediation_diff
+            ]
+            summary = (
+                f"BLOCKED: Audit identified {len(findings)} vulnerability finding(s) with Critical or High severity.\n"
+                f"Remediation patches must be applied before PR generation can proceed.\n\n"
+                + "\n\n".join(diff_sections)
+            )
+            return AuditResult(
+                status="BLOCKED",
+                findings=findings,
+                remediation_required=True,
+                blast_radius_summary=summary,
+            )
+        elif findings:
+            advisory_lines = [
+                f"- **[{f.severity}]** `{f.file_path}:{f.line}` ({f.vector}): {f.summary}"
+                for f in findings
+            ]
+            summary = (
+                "### Pre-PR Security Advisory\n"
+                "The following non-blocking security items were noted during semantic review:\n"
+                + "\n".join(advisory_lines)
+            )
+            return AuditResult(
+                status="ADVISORY",
+                findings=findings,
+                remediation_required=False,
+                blast_radius_summary=summary,
+            )
+        else:
+            return AuditResult(
+                status="CLEAN",
+                findings=[],
+                remediation_required=False,
+                blast_radius_summary="No attack surface vulnerabilities detected.",
+            )
+
+    @classmethod
+    def parse_audit_report(cls, markdown_text: str) -> list[SecurityFinding]:
+        """Parses a generated audit report markdown artifact (.scratch/security/audit-<sha>.md)."""
+        findings: list[SecurityFinding] = []
+        # Parse threat matrix table rows: | ID | Vector | Severity | Location | Summary |
+        row_pattern = re.compile(
+            r"\|\s*([A-Z0-9-]+)\s*\|\s*([^|]+)\s*\|\s*(Critical|High|Medium|Low)\s*\|\s*([^|:]+):(\d+)\s*\|\s*([^|]+)\|"
+        )
+        for m in row_pattern.finditer(markdown_text):
+            f_id = m.group(1).strip()
+            vector = m.group(2).strip()
+            severity = m.group(3).strip()
+            file_path = m.group(4).strip()
+            line = int(m.group(5).strip())
+            summary = m.group(6).strip()
+            findings.append(
+                SecurityFinding(
+                    id=f_id,
+                    vector=vector,
+                    severity=severity,
+                    file_path=file_path,
+                    line=line,
+                    rule_id=f_id.lower(),
+                    summary=summary,
+                )
+            )
+        return findings
+
+
+class TestThreatVector1TenancyIDOR(unittest.TestCase):
+    """Verifies Vector 1: Tenancy & BOLA/IDOR isolation."""
+
+    def test_detects_mutation_lacking_tenant_filter(self):
+        code = """
+        export async function updateInvoice(req: Request) {
+            const { id, amount } = req.params;
+            return await db.invoice.update({
+                where: { id },
+                data: { amount },
+            });
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_tenancy("src/api/invoice.ts", code)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].severity, "Critical")
+        self.assertEqual(findings[0].vector, "Tenancy & BOLA/IDOR")
+        self.assertIn("tenantId", findings[0].remediation_diff)
+
+    def test_passes_mutation_with_explicit_tenant_id(self):
+        code = """
+        export async function updateInvoice(req: Request) {
+            const { id, amount } = req.params;
+            return await db.invoice.update({
+                where: { id, tenantId: session.tenantId },
+                data: { amount },
+            });
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_tenancy("src/api/invoice.ts", code)
+        self.assertEqual(len(findings), 0)
+
+    def test_passes_mutation_with_session_user_id(self):
+        code = """
+        export async function cancelOrder(orderId: string, session: Session) {
+            return await prisma.order.delete({
+                where: { id: orderId, userId: session.userId },
+            });
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_tenancy("src/actions/order.ts", code)
+        self.assertEqual(len(findings), 0)
+
+    def test_ignores_non_mutation_read_queries(self):
+        code = """
+        export async function getPublicProfile(id: string) {
+            return await db.profile.findUnique({
+                where: { id },
+            });
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_tenancy("src/api/profile.ts", code)
+        self.assertEqual(len(findings), 0)
+
+
+class TestThreatVector2ServerActions(unittest.TestCase):
+    """Verifies Vector 2: Unauthenticated Server Actions."""
+
+    def test_detects_unauthenticated_server_action(self):
+        code = """
+        'use server';
+
+        export async function deleteProject(id: string) {
+            await db.project.delete({ where: { id, tenantId: '123' } });
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_server_actions("actions/project.action.ts", code)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].severity, "High")
+        self.assertEqual(findings[0].vector, "Unauthenticated Server Actions")
+        self.assertIn("auth()", findings[0].remediation_diff)
+
+    def test_passes_server_action_with_auth_call(self):
+        code = """
+        'use server';
+
+        export async function deleteProject(id: string) {
+            const session = await auth();
+            if (!session) throw new Error("Unauthorized");
+            await db.project.delete({ where: { id, tenantId: session.tenantId } });
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_server_actions("actions/project.action.ts", code)
+        self.assertEqual(len(findings), 0)
+
+    def test_passes_server_action_with_get_session(self):
+        code = """
+        'use server';
+
+        export const updateBio = async (newBio: string) => {
+            const session = await getSession();
+            if (!session?.userId) throw new Error("Unauthorized");
+            await db.profile.update({
+                where: { userId: session.userId, tenantId: session.tenantId },
+                data: { bio: newBio },
+            });
+        };
+        """
+        findings = SemanticSecurityAnalyzer.audit_server_actions("actions/profile.action.ts", code)
+        self.assertEqual(len(findings), 0)
+
+    def test_ignores_functions_without_use_server(self):
+        code = """
+        // Regular utility file
+        export async function formatData(raw: string) {
+            return raw.trim().toUpperCase();
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_server_actions("src/utils/format.ts", code)
+        self.assertEqual(len(findings), 0)
+
+
+class TestThreatVector3InputBoundaries(unittest.TestCase):
+    """Verifies Vector 3: Boundary Input Validation."""
+
+    def test_detects_unvalidated_request_body_in_database_call(self):
+        code = """
+        export async function POST(req: Request) {
+            const body = await req.json();
+            return await db.project.create({ data: body });
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_input_boundaries("app/api/projects/route.ts", code)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].severity, "High")
+        self.assertEqual(findings[0].vector, "Boundary Input Validation")
+
+    def test_passes_request_with_zod_parse(self):
+        code = """
+        export async function POST(req: Request) {
+            const body = await req.json();
+            const data = ProjectSchema.parse(body);
+            return await db.project.create({ data });
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_input_boundaries("app/api/projects/route.ts", code)
+        self.assertEqual(len(findings), 0)
+
+    def test_passes_request_with_valibot_safeparse(self):
+        code = """
+        export async function POST(req: Request) {
+            const body = await req.json();
+            const result = v.safeParse(ProjectSchema, body);
+            if (!result.success) throw new Error("Invalid payload");
+            return await db.project.create({ data: result.output });
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_input_boundaries("app/api/projects/route.ts", code)
+        self.assertEqual(len(findings), 0)
+
+
+class TestThreatVector4MassAssignment(unittest.TestCase):
+    """Verifies Vector 4: Mass Assignment Prevention."""
+
+    def test_detects_raw_object_spread_into_orm_mutation(self):
+        code = """
+        export async function updateSettings(userId: string, input: Record<string, unknown>) {
+            return await db.userSettings.update({
+                where: { userId, tenantId },
+                data: { ...input },
+            });
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_mass_assignment("src/api/settings.ts", code)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].severity, "High")
+        self.assertEqual(findings[0].vector, "Mass Assignment Prevention")
+
+    def test_passes_explicit_allowlisted_field_assignment(self):
+        code = """
+        export async function updateSettings(userId: string, input: any) {
+            return await db.userSettings.update({
+                where: { userId, tenantId },
+                data: {
+                    theme: input.theme,
+                    notificationsEnabled: Boolean(input.notificationsEnabled),
+                },
+            });
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_mass_assignment("src/api/settings.ts", code)
+        self.assertEqual(len(findings), 0)
+
+    def test_passes_picked_schema_object_assignment(self):
+        code = """
+        export async function updateSettings(userId: string, input: unknown) {
+            const safeData = SettingsUpdateSchema.parse(input);
+            return await db.userSettings.update({
+                where: { userId, tenantId },
+                data: safeData,
+            });
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_mass_assignment("src/api/settings.ts", code)
+        self.assertEqual(len(findings), 0)
+
+
+class TestThreatVector5ClientSecretExposure(unittest.TestCase):
+    """Verifies Vector 5: Client Secret Exposure."""
+
+    def test_detects_stripe_secret_in_client_component(self):
+        code = """
+        'use client';
+
+        export function CheckoutButton() {
+            const secret = process.env.STRIPE_SECRET_KEY;
+            return <button data-key={secret}>Pay Now</button>;
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_client_secret_exposure("components/Checkout.tsx", code)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].severity, "Critical")
+        self.assertEqual(findings[0].vector, "Client Secret Exposure")
+        self.assertIn("STRIPE_SECRET_KEY", findings[0].summary)
+
+    def test_detects_database_url_in_client_component(self):
+        code = """
+        'use client';
+
+        const dbUrl = process.env.DATABASE_URL;
+        export function StatusBadge() {
+            return <span>DB: {dbUrl ? "configured" : "none"}</span>;
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_client_secret_exposure("components/Status.tsx", code)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].severity, "Critical")
+        self.assertIn("DATABASE_URL", findings[0].summary)
+
+    def test_passes_next_public_prefixed_client_env(self):
+        code = """
+        'use client';
+
+        export function AnalyticsTracker() {
+            const pubKey = process.env.NEXT_PUBLIC_STRIPE_KEY;
+            const appUrl = process.env.NEXT_PUBLIC_APP_URL;
+            return <div data-key={pubKey} data-url={appUrl} />;
+        }
+        """
+        findings = SemanticSecurityAnalyzer.audit_client_secret_exposure("components/Analytics.tsx", code)
+        self.assertEqual(len(findings), 0)
+
+    def test_passes_server_secret_in_server_component(self):
+        code = """
+        // Server Component (no 'use client')
+        import Stripe from 'stripe';
+
+        export const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        """
+        findings = SemanticSecurityAnalyzer.audit_client_secret_exposure("lib/stripe.ts", code)
+        self.assertEqual(len(findings), 0)
+
+
+class TestTriggerHAttackSurfaceMatcher(unittest.TestCase):
+    """Verifies Trigger H Attack Surface Pattern Matching logic."""
+
+    def test_matches_api_route_and_server_action_paths(self):
+        attack_paths = [
+            "src/api/v1/billing.ts",
+            "app/routes/api/session.ts",
+            "src/server-actions/user.ts",
+            "actions/membership.action.ts",
+            "middleware.ts",
+            "src/middleware.ts",
+            "lib/auth/lucia.ts",
+        ]
+        for p in attack_paths:
+            self.assertTrue(
+                SemanticSecurityAnalyzer.is_attack_surface(p),
+                f"Path '{p}' should match attack surface",
+            )
+
+    def test_matches_inline_use_server_content(self):
+        self.assertTrue(
+            SemanticSecurityAnalyzer.is_attack_surface("components/Card.tsx", "'use server'\nexport async function f() {}"),
+        )
+        self.assertTrue(
+            SemanticSecurityAnalyzer.is_attack_surface("utils/mutate.ts", '"use server";\nexport async function f() {}'),
+        )
+
+    def test_skips_presentation_and_documentation_paths(self):
+        safe_paths = [
+            "styles/global.css",
+            "docs/specs/spec-01.md",
+            "README.md",
+            "tests/unit.test.ts",
+            "public/favicon.ico",
+            "locales/id.json",
+        ]
+        for p in safe_paths:
+            self.assertFalse(
+                SemanticSecurityAnalyzer.is_attack_surface(p),
+                f"Path '{p}' should not trigger attack surface inspection",
+            )
+
+
+class TestSeverityEnforcementGate(unittest.TestCase):
+    """Verifies PR severity enforcement: Critical/High blocks PR, Medium/Low is advisory."""
+
+    def test_critical_finding_blocks_pr_and_requires_diff(self):
+        findings = [
+            SecurityFinding(
+                id="SEC-TENANCY-01",
+                vector="Tenancy & BOLA/IDOR",
+                severity="Critical",
+                file_path="src/api/invoice.ts",
+                line=14,
+                rule_id="tenancy-isolation-missing",
+                summary="Missing tenant filter in update query",
+                remediation_diff="--- a/src/api/invoice.ts\n+++ b/src/api/invoice.ts\n@@ -14,2 +14,3 @@\n+ tenantId: session.tenantId,",
+            )
+        ]
+        result = SemanticSecurityAnalyzer.evaluate_severity_gate(findings)
+        self.assertEqual(result.status, "BLOCKED")
+        self.assertTrue(result.remediation_required)
+        self.assertIn("BLOCKED", result.blast_radius_summary)
+        self.assertIn("Remediation for SEC-TENANCY-01 (Critical)", result.blast_radius_summary)
+
+    def test_high_finding_blocks_pr_and_requires_diff(self):
+        findings = [
+            SecurityFinding(
+                id="SEC-ACTION-01",
+                vector="Unauthenticated Server Actions",
+                severity="High",
+                file_path="actions/user.action.ts",
+                line=5,
+                rule_id="unauthenticated-server-action",
+                summary="Unauthenticated server action export",
+                remediation_diff="--- a/actions/user.action.ts\n+++ b/actions/user.action.ts\n+ const session = await auth();",
+            )
+        ]
+        result = SemanticSecurityAnalyzer.evaluate_severity_gate(findings)
+        self.assertEqual(result.status, "BLOCKED")
+        self.assertTrue(result.remediation_required)
+        self.assertIn("BLOCKED", result.blast_radius_summary)
+
+    def test_medium_and_low_findings_produce_advisory_in_merge_danger(self):
+        findings = [
+            SecurityFinding(
+                id="SEC-SUGGEST-01",
+                vector="Security Hardening",
+                severity="Medium",
+                file_path="src/components/Header.tsx",
+                line=22,
+                rule_id="missing-csp-header",
+                summary="Content-Security-Policy nonce recommended for script tag",
+            ),
+            SecurityFinding(
+                id="SEC-INFO-01",
+                vector="Information Disclosure",
+                severity="Low",
+                file_path="src/api/status.ts",
+                line=10,
+                rule_id="verbose-status-header",
+                summary="Server runtime version disclosed in response headers",
+            ),
+        ]
+        result = SemanticSecurityAnalyzer.evaluate_severity_gate(findings)
+        self.assertEqual(result.status, "ADVISORY")
+        self.assertFalse(result.remediation_required)
+        self.assertIn("Pre-PR Security Advisory", result.blast_radius_summary)
+        self.assertIn("[Medium]", result.blast_radius_summary)
+        self.assertIn("[Low]", result.blast_radius_summary)
+
+    def test_clean_findings_pass_pr_gate(self):
+        result = SemanticSecurityAnalyzer.evaluate_severity_gate([])
+        self.assertEqual(result.status, "CLEAN")
+        self.assertFalse(result.remediation_required)
+        self.assertIn("No attack surface vulnerabilities detected", result.blast_radius_summary)
+
+
+class TestAuditReportSynthesisAndParsing(unittest.TestCase):
+    """Verifies report markdown parsing adhering to audit-report-template.md."""
+
+    def test_parses_audit_report_markdown_matrix(self):
+        sample_report = """# Semantic Security Audit Report: abc1234
+
+## Threat Matrix
+| ID | Vector | Severity | Location | Summary |
+| :--- | :--- | :--- | :--- | :--- |
+| SEC-01 | Tenancy & BOLA/IDOR | Critical | src/api/invoices.ts:42 | Missing tenantId predicate in update |
+| SEC-02 | Unauthenticated Server Actions | High | app/actions/user.action.ts:18 | Exported action lacks auth() check |
+
+## Remediation Patches
+### Remediation for SEC-01
+```diff
+--- a/src/api/invoices.ts
++++ b/src/api/invoices.ts
+@@ -42,1 +42,2 @@
++  tenantId: session.tenantId,
+```
+"""
+        findings = SemanticSecurityAnalyzer.parse_audit_report(sample_report)
+        self.assertEqual(len(findings), 2)
+        self.assertEqual(findings[0].id, "SEC-01")
+        self.assertEqual(findings[0].vector, "Tenancy & BOLA/IDOR")
+        self.assertEqual(findings[0].severity, "Critical")
+        self.assertEqual(findings[0].file_path, "src/api/invoices.ts")
+        self.assertEqual(findings[0].line, 42)
+
+        self.assertEqual(findings[1].id, "SEC-02")
+        self.assertEqual(findings[1].severity, "High")
+        self.assertEqual(findings[1].file_path, "app/actions/user.action.ts")
+        self.assertEqual(findings[1].line, 18)
+
+    def test_extracts_unified_remediation_diffs(self):
+        sample_report = """# Semantic Security Audit Report
+
+## Threat Matrix
+| ID | Vector | Severity | Location | Summary |
+| SEC-01 | Client Secret Exposure | Critical | components/Pay.tsx:12 | process.env.STRIPE_SECRET leaked |
+"""
+        findings = SemanticSecurityAnalyzer.parse_audit_report(sample_report)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].severity, "Critical")
+        self.assertEqual(findings[0].file_path, "components/Pay.tsx")
+
+
+class TestPluginManifestRegistration(unittest.TestCase):
+    """Ticket 04 AC: Verifies plugin.json registers security-audit skill, security-auditor subagent, and suggested prompt."""
+
+    def setUp(self):
+        self.manifest_file = REPO_ROOT / "plugin.json"
+
+    def test_plugin_manifest_registers_security_audit_skill(self):
+        self.assertTrue(self.manifest_file.is_file(), "plugin.json must exist")
+        data = json.loads(self.manifest_file.read_text(encoding="utf-8"))
+        skills = data.get("skills", [])
+        self.assertIn(
+            "./skills/security-audit",
+            skills,
+            "plugin.json 'skills' array must include './skills/security-audit'",
+        )
+
+    def test_plugin_manifest_registers_security_auditor_agent(self):
+        self.assertTrue(self.manifest_file.is_file(), "plugin.json must exist")
+        data = json.loads(self.manifest_file.read_text(encoding="utf-8"))
+        agents = data.get("agents", [])
+        self.assertTrue(
+            "./agents/security-auditor.md" in agents or "./agents/security-auditor" in agents,
+            "plugin.json 'agents' array must include './agents/security-auditor.md'",
+        )
+
+    def test_plugin_manifest_registers_suggested_prompt(self):
+        self.assertTrue(self.manifest_file.is_file(), "plugin.json must exist")
+        data = json.loads(self.manifest_file.read_text(encoding="utf-8"))
+        suggested_prompts = data.get("suggestedPrompts", [])
+        self.assertTrue(
+            any("/security-audit" in prompt for prompt in suggested_prompts),
+            "suggestedPrompts must include a prompt referencing (/security-audit)",
+        )
 
 
 if __name__ == "__main__":

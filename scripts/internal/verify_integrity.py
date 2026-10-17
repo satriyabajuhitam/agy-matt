@@ -258,6 +258,7 @@ PERMITTED_MANIFEST_KEYS: set[str] = {
     "description",
     "version",
     "skills",
+    "agents",
     "suggestedPrompts",
     "disabled",
     "logo",
@@ -335,6 +336,32 @@ class ManifestValidator:
                                 manifest_path,
                                 "ORPHANED_MANIFEST_SKILL",
                                 f"Skills manifest entry '{item}' does not exist (expected at {clean_item}/SKILL.md)",
+                            )
+                        )
+
+        # Validate agents manifest array
+        agents = data.get("agents")
+        if agents is not None:
+            if not isinstance(agents, list):
+                errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field 'agents' must be an array of strings"))
+            else:
+                for idx, item in enumerate(agents):
+                    if not isinstance(item, str):
+                        errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", f"Entry {idx} in 'agents' must be a string"))
+                        continue
+                    clean_item = item.strip()
+                    if clean_item.startswith("./"):
+                        clean_item = clean_item[2:]
+                    agent_target = manifest_path.parent / clean_item
+                    if not agent_target.is_file():
+                        if not clean_item.endswith(".md"):
+                            agent_target = manifest_path.parent / f"{clean_item}.md"
+                    if not agent_target.is_file():
+                        errors.append(
+                            ValidationError(
+                                manifest_path,
+                                "ORPHANED_MANIFEST_AGENT",
+                                f"Agents manifest entry '{item}' does not exist (expected at {clean_item} or {clean_item}.md)",
                             )
                         )
 
