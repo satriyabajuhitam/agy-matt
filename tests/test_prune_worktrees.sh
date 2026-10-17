@@ -111,6 +111,7 @@ if [[ -x "${PRUNE_SCRIPT}" ]]; then
   # Create merged swarm branches
   git branch worktree-ticket-01
   git branch subagent-alpha
+  git branch ticket/101-example
 
   # Create a worktree and then delete its directory to simulate detached/orphaned worktree
   git worktree add --detach "${TEST_TMP_DIR}/orphan-wt" HEAD >/dev/null 2>&1
@@ -121,7 +122,8 @@ if [[ -x "${PRUNE_SCRIPT}" ]]; then
   
   # Verify branches still exist
   if git rev-parse --verify refs/heads/worktree-ticket-01 >/dev/null 2>&1 && \
-     git rev-parse --verify refs/heads/subagent-alpha >/dev/null 2>&1; then
+     git rev-parse --verify refs/heads/subagent-alpha >/dev/null 2>&1 && \
+     git rev-parse --verify refs/heads/ticket/101-example >/dev/null 2>&1; then
     pass "Merged swarm branches preserved under default dry-run"
   else
     fail "Default mode modified or deleted swarm branches!"
@@ -153,10 +155,11 @@ if [[ -x "${PRUNE_SCRIPT}" ]]; then
 
   # Merged swarm branches must be deleted
   if ! git rev-parse --verify refs/heads/worktree-ticket-01 >/dev/null 2>&1 && \
-     ! git rev-parse --verify refs/heads/subagent-alpha >/dev/null 2>&1; then
+     ! git rev-parse --verify refs/heads/subagent-alpha >/dev/null 2>&1 && \
+     ! git rev-parse --verify refs/heads/ticket/101-example >/dev/null 2>&1; then
     pass "Merged swarm branches deleted under --force"
   else
-    fail "Swarm branches worktree-ticket-01 or subagent-alpha were not deleted!"
+    fail "Swarm branches worktree-ticket-01, subagent-alpha, or ticket/101-example were not deleted!"
   fi
 
   # Detached worktree must be pruned
@@ -181,25 +184,33 @@ if [[ -x "${PRUNE_SCRIPT}" ]]; then
   git commit -m "feat: in progress work" >/dev/null 2>&1
   git checkout main >/dev/null 2>&1
 
+  git checkout -b ticket/102-unmerged-feature >/dev/null 2>&1
+  echo "work in progress ticket" > wip2.txt
+  git add wip2.txt
+  git commit -m "feat: in progress ticket work" >/dev/null 2>&1
+  git checkout main >/dev/null 2>&1
+
   # Run with --force
   OUTPUT=$("${PRUNE_SCRIPT}" --force 2>&1)
 
   # Verify branch was NOT deleted
-  if git rev-parse --verify refs/heads/subagent-unmerged-feature >/dev/null 2>&1; then
-    pass "Unmerged branch subagent-unmerged-feature protected from deletion"
+  if git rev-parse --verify refs/heads/subagent-unmerged-feature >/dev/null 2>&1 && \
+     git rev-parse --verify refs/heads/ticket/102-unmerged-feature >/dev/null 2>&1; then
+    pass "Unmerged branches subagent-unmerged-feature and ticket/102-unmerged-feature protected from deletion"
   else
-    fail "Unmerged branch subagent-unmerged-feature was deleted!"
+    fail "Unmerged branches were deleted!"
   fi
 
   # Verify warning was displayed
-  if echo "${OUTPUT}" | grep -qi "unmerged.*subagent-unmerged-feature"; then
-    pass "Warning displayed for unmerged branch"
+  if echo "${OUTPUT}" | grep -qi "unmerged.*subagent-unmerged-feature" && \
+     echo "${OUTPUT}" | grep -qi "unmerged.*ticket/102-unmerged-feature"; then
+    pass "Warning displayed for unmerged branches"
   else
     fail "Expected warning about unmerged branch, got: ${OUTPUT}"
   fi
 
   # Clean up test branch
-  git branch -D subagent-unmerged-feature >/dev/null 2>&1
+  git branch -D subagent-unmerged-feature ticket/102-unmerged-feature >/dev/null 2>&1
   cd "${ORIGINAL_PWD}"
 else
   fail "Unmerged protection test skipped because script is missing"

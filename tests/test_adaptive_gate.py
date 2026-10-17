@@ -101,6 +101,23 @@ class TestAdaptiveGateUnit(unittest.TestCase):
             self.assertEqual(cmd, "python3 -m unittest discover tests")
             self.assertEqual(timeout, 45)
 
+            # Non-positive timeout values (<= 0) must clamp to DEFAULT_TIMEOUT
+            gate_config.write_text(json.dumps({
+                "command": "python3 -m unittest discover tests",
+                "timeout": 0,
+                "enabled": True
+            }))
+            cmd, timeout = resolve_verification_runner(tmppath)
+            self.assertEqual(timeout, DEFAULT_TIMEOUT)
+
+            gate_config.write_text(json.dumps({
+                "command": "python3 -m unittest discover tests",
+                "timeout": -15,
+                "enabled": True
+            }))
+            cmd, timeout = resolve_verification_runner(tmppath)
+            self.assertEqual(timeout, DEFAULT_TIMEOUT)
+
             # Disabled gate in config
             gate_config.write_text(json.dumps({
                 "command": "python3 -m unittest discover tests",
@@ -340,7 +357,37 @@ class TestAdaptiveGateCLI(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stdout.strip(), "{}")
 
+    def test_cli_entrypoint_from_subdirectory(self):
+        cli_path = REPO_ROOT / "scripts" / "adaptive-gate.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=str(tmppath), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "config", "user.name", "Test Bot"], cwd=str(tmppath), check=True)
+
+            scripts_dir = tmppath / "scripts"
+            scripts_dir.mkdir(parents=True)
+            fail_sh = scripts_dir / "verify-build.sh"
+            fail_sh.write_text("#!/bin/bash\necho 'Verification from root' >&2\nexit 1\n")
+            fail_sh.chmod(fail_sh.stat().st_mode | stat.S_IEXEC)
+
+            sub_dir = tmppath / "packages" / "submodule"
+            sub_dir.mkdir(parents=True)
+
+            proc = subprocess.run(
+                [str(cli_path)],
+                input='{"terminationReason": "NO_TOOL_CALL"}',
+                text=True,
+                capture_output=True,
+                cwd=str(sub_dir),
+            )
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout.strip())
+            self.assertEqual(data.get("decision"), "continue")
+            self.assertIn("Verification from root", data.get("reason", ""))
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

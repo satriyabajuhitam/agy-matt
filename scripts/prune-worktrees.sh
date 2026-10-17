@@ -4,7 +4,7 @@
 # Swarm Hygiene & Git Worktree Pruner for agy-matt / Antigravity Swarms
 #
 # Cleans detached Git worktree registrations ('git worktree prune') and safely
-# deletes merged temporary swarm branches ('worktree-ticket-*', 'subagent-*')
+# deletes merged temporary swarm branches ('worktree-ticket-*', 'subagent-*', 'ticket/*')
 # using 'git branch -d'.
 #
 # Defaults to --dry-run mode to prevent accidental deletion. Requires --force
@@ -23,7 +23,7 @@ show_help() {
 Usage: ./scripts/prune-worktrees.sh [OPTIONS]
 
 Safely cleans detached worktree registrations and prunes merged subagent
-swarm branches ('worktree-ticket-*', 'subagent-*').
+swarm branches ('worktree-ticket-*', 'subagent-*', 'ticket/*').
 
 Options:
   --dry-run       Show what would be cleaned without modifying Git state (default).
@@ -34,7 +34,7 @@ Options:
 Safety Guarantees:
   - Operates in --dry-run mode unless --force is explicitly provided.
   - Never deletes unmerged branches (warns and preserves).
-  - Never touches branches outside 'worktree-ticket-*' and 'subagent-*'.
+  - Never touches branches outside 'worktree-ticket-*', 'subagent-*', and 'ticket/*'.
   - Never deletes the currently checked-out branch.
 EOF
 }
@@ -123,9 +123,9 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# 2. Inspect Swarm Branches ('worktree-ticket-*' and 'subagent-*')
+# 2. Inspect Swarm Branches ('worktree-ticket-*', 'subagent-*', and 'ticket/*')
 # ------------------------------------------------------------------------------
-log_verbose "Scanning local branches for swarm patterns ('worktree-ticket-*', 'subagent-*')..."
+log_verbose "Scanning local branches for swarm patterns ('worktree-ticket-*', 'subagent-*', 'ticket/*')..."
 
 MERGED_SWARM_BRANCHES=()
 UNMERGED_SWARM_BRANCHES=()
@@ -136,7 +136,7 @@ while IFS= read -r branch; do
 
   # Match swarm branch patterns
   case "${branch}" in
-    worktree-ticket-*|subagent-*)
+    worktree-ticket-*|subagent-*|ticket/*)
       if [[ -n "${CURRENT_BRANCH}" && "${branch}" == "${CURRENT_BRANCH}" ]]; then
         echo "  [INFO] Swarm branch '${branch}' is currently checked out on HEAD (protected, skipping)"
         continue

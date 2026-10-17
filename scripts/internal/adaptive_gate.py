@@ -78,6 +78,8 @@ def resolve_verification_runner(repo_dir: Path) -> Tuple[Optional[str], int]:
                     timeout = config_data.get("timeout", DEFAULT_TIMEOUT)
                     try:
                         timeout = int(timeout)
+                        if timeout <= 0:
+                            timeout = DEFAULT_TIMEOUT
                     except (ValueError, TypeError):
                         timeout = DEFAULT_TIMEOUT
                     return command.strip(), timeout

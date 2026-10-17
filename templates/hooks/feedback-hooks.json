@@ -4,7 +4,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python3 -c 'import subprocess, json; res = subprocess.run([\"tsc\", \"--noEmit\", \"--pretty\", \"false\"], capture_output=True, text=True); msg = {\"injectSteps\": [{\"ephemeralMessage\": f\"[PreInvocation Diagnostic Hint]\\n{res.stdout[:1500]}\"}]} if res.returncode != 0 and res.stdout.strip() else {}; print(json.dumps(msg))'",
+        "command": "python3 -c 'import subprocess, json\nmsg = {}\ntry:\n    res = subprocess.run([\"tsc\", \"--noEmit\", \"--pretty\", \"false\"], capture_output=True, text=True)\n    if res.returncode != 0 and res.stdout.strip():\n        msg = {\"injectSteps\": [{\"ephemeralMessage\": f\"[PreInvocation Diagnostic Hint]\\n{res.stdout[:1500]}\"}]}\nexcept Exception:\n    pass\nprint(json.dumps(msg))'",
         "timeout": 20
       }
     ]
