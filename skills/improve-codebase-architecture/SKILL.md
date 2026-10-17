@@ -72,11 +72,20 @@ Spawn a background research agent or inspect the hotspot files directly. Note wh
 
 ## Phase 2: Present Candidates as a Visual HTML Report
 
-Generate a standalone HTML report combining **Tailwind CSS** and **Mermaid** (see [HTML-REPORT.md](references/HTML-REPORT.md) and [architecture-report-template.html](resources/architecture-report-template.html)).
+Generate a standalone HTML report combining **Tailwind CSS**, **Mermaid.js**, and authoritative design tokens (see [HTML-REPORT.md](references/HTML-REPORT.md), [report-template.html](../../templates/report-template.html), and [report-tokens.css](../../templates/report-tokens.css)):
 
-Save the report to:
-- `<tmpdir>/architecture-review-<timestamp>.html`, OR
-- Render as an interactive Antigravity Markdown / HTML Artifact.
+1. **Scaffold the Report**:
+   - Use [`templates/report-template.html`](../../templates/report-template.html) as the base markup structure.
+   - Embed semantic design tokens from [`templates/report-tokens.css`](../../templates/report-tokens.css) (supporting automatic light/dark theme adaptation).
+2. **Save Location**:
+   - Save the rendered report to `.scratch/reports/<timestamp>-<slug>.html` (e.g., `.scratch/reports/20261017-auth-deepening.html`).
+3. **Launch Preview Server & Present Link**:
+   - Launch the report using the zero-dependency preview server:
+     ```bash
+     ./scripts/serve-report.sh .scratch/reports/<timestamp>-<slug>.html
+     ```
+   - Present the live, clickable terminal URL to the user (e.g. `http://localhost:4173/<timestamp>-<slug>.html` or LAN IP on WSL2).
+   - Alternatively, render an interactive inline Antigravity Markdown / HTML Artifact for quick in-editor inspection.
 
 ### Candidate Card Requirements
 Every candidate card must include:
@@ -118,4 +127,6 @@ Once the developer selects a candidate:
 
 - [Architecture Vocabulary Guide](references/VOCABULARY.md): Authoritative definitions for module, interface, depth, seam, adapter, leverage, locality, and deletion test.
 - [HTML Report Specification](references/HTML-REPORT.md): Visual layout patterns, diagram templates, and tone requirements.
-- [Architecture Report Template](resources/architecture-report-template.html): Production-ready HTML report scaffold with Tailwind CSS, Mermaid, and Before/After side-by-side components.
+- [Visual Architecture Report Preset Template](../../templates/report-template.html): Production-ready HTML report scaffold with Tailwind CSS, Mermaid.js, Ousterhout depth criteria, and Before/After side-by-side components.
+- [Design Token Specification](../../templates/report-tokens.css): Authoritative CSS custom properties for light/dark themes and architectural seams.
+- [Architecture Report Template Resource](resources/architecture-report-template.html): Local standalone fallback template.

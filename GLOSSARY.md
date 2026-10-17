@@ -44,4 +44,21 @@ _Avoid_: Hook filtering, cancel bypass
 The deterministic 4-tier precedence order used by the Adaptive Quality Gate to select test/typecheck runners: explicit local script $\rightarrow$ declarative config $\rightarrow$ toolchain heuristics $\rightarrow$ graceful fallback.
 _Avoid_: Runner order, fallback order
 
+**Report Preview Server**:
+A zero-dependency, Python-driven local HTTP daemon and CLI runner (`scripts/serve-report.sh`) that serves generated HTML architecture reports and UI prototypes on a dynamic localhost/WSL2 port with clickable browser URLs and cross-platform launcher integration.
+_Avoid_: Web server, dev server
+
+**Visual Report Preset**:
+A standalone, responsive HTML/CSS template (`templates/report-template.html`) styled via hybrid CDN and embedded design tokens, rendering deep module candidate cards and Before/After Mermaid diagrams for architectural reviews.
+_Avoid_: Report theme, HTML layout
+
+**Floating Prototype Switcher**:
+A zero-dependency vanilla HTML/JS control bar (`templates/prototype-switcher.html`) injected into static prototypes to switch structural variants dynamically via query parameters (`?variant=A|B|C`).
+_Avoid_: Variant selector, toggle widget
+
+**Design Token Specification**:
+A standardized set of semantic CSS custom properties (`templates/report-tokens.css`) defining surfaces, typography, seams, leakage indicators, and recommendation badges across light and dark themes for generative UI artifacts.
+_Avoid_: Color palette, style sheet
+
+
 
