@@ -741,7 +741,7 @@ SKIPPED_SCHEMES: tuple[str, ...] = (
 # Canonical workspace path used as fallback alias for documentation cross-references
 CANONICAL_REPO_PREFIX: str = "/srv/agy-workspaces/booster/agy-matt"
 LINK_PATTERN: re.Pattern = re.compile(
-    r"!?\[([^\]]*)\]\((<[^>]+>|[^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)"
+    r"[@!]?\[([^\]]*)\]\((<[^>]+>|[^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)"
 )
 
 

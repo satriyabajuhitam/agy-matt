@@ -80,8 +80,8 @@ The 22 engineering skills are organized into 6 distinct, cohesive architectural 
 
 ## 4. Bundled Rules Architecture (`rules/`)
 
-Specially architected to counter Gemini 3.8 / Argon negative behaviors and enforce Total TypeScript rigor. In accordance with the Antigravity Plugin Specification, all standards are consolidated into **`rules/AGENTS.md`** for automatic engine ingestion whenever `agy-matt` is active, while retaining modular reference docs:
-- [`rules/AGENTS.md`](./rules/AGENTS.md): **Authoritative consolidated plugin rule** ingested automatically by Antigravity in workspaces declaring `agy-matt` in `.agents/plugins.json`.
+Specially architected to counter Gemini 3.8 / Argon negative behaviors and enforce Total TypeScript rigor. Conforming to the Google Antigravity Customization Specification, the rules architecture employs the **Master Composer with Native Include Pattern** (`@[label](path)`), keeping modular rule files as standalone sources of truth while dynamically composing them under `rules/AGENTS.md` for seamless engine ingestion:
+- [`rules/AGENTS.md`](./rules/AGENTS.md): **Canonical Master Composer entrypoint** dynamically including modular rule files via Antigravity `@[label](path)` directives. Ingested automatically by Antigravity in workspaces declaring `agy-matt` in `.agents/plugins.json`.
 - [`rules/gemini-behavior-guardrails.md`](./rules/gemini-behavior-guardrails.md): Enforces anti-truncation (no ellipsis/placeholders), read-before-write inspection, anti-sycophancy, recommend-and-stop discipline, and prohibits premature victory declarations.
 - [`rules/subagent-orchestration.md`](./rules/subagent-orchestration.md): Enforces autonomous transition to Swarm Orchestrator with 7 automated triggers (A through G covering the complete 7-subagent suite), anti-monolithic bias, sparse context pointers, concurrency caps (2-4 workers), reactive wakeup, and Git worktree lifecycle management.
 - [`rules/typescript-standards.md`](./rules/typescript-standards.md): Total TypeScript standards: strict ban on `any`, native inference over clutter, parse at boundaries with schemas, and ban on blind casts (`as`).
@@ -183,12 +183,17 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [x] [**`04-verification-and-integrity.md`**](./.scratch/track-6-macro-and-fixtures/issues/04-verification-and-integrity.md) *(Completed)*: Registered `codemod` and `scenario` in `plugin.json` (`skills` array and `suggestedPrompts`), authored end-to-end integration test suite `tests/test_macro_fixtures_integration.py` (verifying scenario generation, codemod transformation, typecheck pass, and auto-rollback gate restoration), updated mechanical integrity validator `scripts/internal/verify_integrity.py` with `skills` manifest validation, and verified 100% clean status across all 24 skills, 7 subagents, 159 unit tests, 32 behavioral tests, and 257 internal links via `./scripts/verify-plugin-integrity.sh --run-tests`.
 - [x] [**`05-factory-template-type-safety-and-hygiene.md`**](./.scratch/track-6-macro-and-fixtures/issues/05-factory-template-type-safety-and-hygiene.md) *(Completed)*: Standards remediation in `templates/scenario/factory-template.ts`: eliminated double-casting (`as unknown as TInput` & `as unknown as TModel`) via generic constraints and `defaultMapToInput`, replaced blind assertions in `createScenario` with precise function overloads and runtime narrowing, and pruned unreferenced `DeepPartial<T>` (Fowler Smell #9). 162 unit tests and 32 behavioral tests passing.
 
-### Track 7: Semantic Defense-in-Depth & Pre-PR Security Gate
-- **Status**: ⏳ Queued — Follows Track 6.
-- [ ] **`01-security-auditor-agent`**: Dedicated subagent `agents/security-auditor.md` with 5 threat audit gates (BOLA/IDOR, unauthenticated server actions, mass assignment, secret leaks, XSS).
-- [ ] **`02-security-audit-skill`**: Standalone `skills/security-audit/SKILL.md` skill with structured threat matrix report template.
-- [ ] **`03-trigger-h-orchestration`**: Pre-PR conditional gate Trigger H in `rules/subagent-orchestration.md` and `skills/pr/SKILL.md`.
-- [ ] **`04-security-verification-suite`**: Unit test suite verifying true-positive vulnerability detection and zero false positives on boundary adapters.
+### Track 7: Semantic Defense-in-Depth & Pre-PR Security Gate — In Progress (Spec Published)
+- **Status**: 🔄 In Progress — Technical specification published, architectural decisions locked in ADR-0006. Ready for ticket deconstruction (`/to-tickets`).
+  - Branch: `feat/track-7-security-audit`
+  - Formal spec published at [`.scratch/track-7-security-audit/spec.md`](./.scratch/track-7-security-audit/spec.md) (All 10 User Stories defined).
+  - Architectural decisions locked in [`docs/adr/0006-semantic-defense-in-depth-and-pre-pr-security-gate.md`](./docs/adr/0006-semantic-defense-in-depth-and-pre-pr-security-gate.md).
+  - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md) (`Semantic Security Audit`, `Trigger H`, `Tenancy Isolation Invariant`).
+  - Active Frontier: **Ticket Deconstruction** (`/to-tickets`).
+- [ ] **`01-security-auditor-agent`**: Dedicated subagent `agents/security-auditor.md` with 5 threat audit gates (BOLA/IDOR, unauthenticated server actions, boundary input validation, mass assignment prevention, client secret leakage).
+- [ ] **`02-security-audit-skill`**: Standalone `skills/security-audit/SKILL.md` skill with structured threat matrix report template (`skills/security-audit/resources/audit-report-template.md`).
+- [ ] **`03-trigger-h-orchestration`**: Pre-PR conditional gate Trigger H in `rules/subagent-orchestration.md`, `rules/AGENTS.md`, and `skills/pr/SKILL.md`.
+- [ ] **`04-security-verification-suite`**: Unit test suite verifying true-positive vulnerability detection, zero false positives on boundary adapters, and manifest registration in `plugin.json`.
 
 ### Track 4: Phase 2 Skills Expansion (Community & Pedagogical Skills)
 - **Status**: ⏳ Queued — Follows Track 7.
