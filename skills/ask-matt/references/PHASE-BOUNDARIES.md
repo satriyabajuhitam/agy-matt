@@ -70,3 +70,14 @@ Every move other than **Continue** transitions your context from a **primary sou
 | **Secondary (`/compact`, `/handoff`)** | Summarized / Lossy | Minimal | High |
 
 Always rule out **Continue** first before paying the lossiness penalty of summarization.
+
+---
+
+## Specialized Engineering Phase Transitions
+
+When engineering workflows require wide mechanical refactoring or complex domain fixtures, adhere strictly to the **Recommend and Stop** boundary invariant:
+
+| Trigger / Context Need | Recommended Skill | Operational Boundary Behavior |
+| :--- | :--- | :--- |
+| **Wide AST symbol refactoring or caller migration across dozens of files** | **[`/codemod`](../../codemod/SKILL.md)** | **Recommend and Stop**. Present the recommended AST transformer approach and stop. Do not manually edit dozens of files in the current conversation thread. |
+| **Type-safe relational test fixtures, seed data, or mock state models** | **[`/scenario`](../../scenario/SKILL.md)** | **Recommend and Stop**. Present the recommended factory / scenario setup (`--memory` or `--db`) and stop. Do not hand-craft repetitive, brittle object literals inline. |

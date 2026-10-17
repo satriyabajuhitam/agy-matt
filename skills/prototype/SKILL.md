@@ -36,6 +36,7 @@ Before writing a single line of code, identify which question is being answered:
    - A UI prototype must start with a single project command (`pnpm dev`, `npm start`).
 3. **No Persistence by Default**:
    - State lives strictly in memory. Do not connect to production databases or persistent stores unless persistence latency/schema is the exact question under test (in which case, use a local SQLite file named `PROTOTYPE_WIPE_ME.db`).
+   - Use [`/scenario --memory`](../scenario/SKILL.md) to generate rich, typed mock domain fixtures in memory without database dependencies.
 4. **Skip the Polish**:
    - Zero error handling beyond what makes the happy/unhappy path runnable.
    - The sole purpose is learning and settling uncertainty fast.
@@ -66,6 +67,9 @@ The server outputs clickable local and LAN URLs (e.g. `http://localhost:4173/<na
 ### Generative UI & Interactive Artifacts
 In Google Antigravity, Logic Prototypes can also be rendered directly as an interactive HTML Artifact in the IDE. Bang Ben can test and click through state transitions directly without starting background servers.
 
+### Rapid In-Memory Fixtures via `/scenario --memory`
+When prototypes require realistic state models or domain entity graphs (e.g., users with subscriptions, products with variants, order pipelines), use [`/scenario --memory`](../scenario/SKILL.md) to generate lightweight, type-safe in-memory factory fixtures (`buildUser()`, `createScenario()`). This keeps prototype code completely detached from database setup or migration steps while preserving type accuracy and realistic mock data.
+
 ### Isolated Spike Workspaces (`Workspace: "branch"`)
 When exploring disruptive UI spikes or deep architectural rewrites:
 - Dispatch a subagent with `Workspace: "branch"`.
@@ -78,6 +82,7 @@ When exploring disruptive UI spikes or deep architectural rewrites:
 
 - **[Floating Prototype Switcher Preset](../../templates/prototype-switcher.html)**: Standalone vanilla HTML/JS switcher bar with URL param sync, hotkeys, and data-variant toggling.
 - **[Design Token Specification](../../templates/report-tokens.css)**: Authoritative design tokens for light/dark themes and UI prototypes.
+- **[Type-Safe Scenario Fixtures (`/scenario`)](../scenario/SKILL.md)**: Type-safe in-memory mock state and factory generator.
 - **[Logic Prototype Guide](references/LOGIC.md)**: Isolating pure modules, building readable state panels, and authoring guided walkthrough scenarios.
 - **[UI Prototype Guide](references/UI.md)**: Generating 3 structurally divergent variants, Sub-shape A vs B, and floating switcher mechanics.
 - **[Logic Demo Template](resources/logic-demo-template.html)**: Clean, zero-dependency HTML/CSS/JS template with pure reducer and tabbed walkthroughs.

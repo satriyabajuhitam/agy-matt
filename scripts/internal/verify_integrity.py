@@ -257,6 +257,7 @@ PERMITTED_MANIFEST_KEYS: set[str] = {
     "displayName",
     "description",
     "version",
+    "skills",
     "suggestedPrompts",
     "disabled",
     "logo",
@@ -313,6 +314,29 @@ class ManifestValidator:
                     f"Declared plugin name '{name}' does not match expected name 'agy-matt'",
                 )
             )
+
+        # Validate skills manifest array
+        skills = data.get("skills")
+        if skills is not None:
+            if not isinstance(skills, list):
+                errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field 'skills' must be an array of strings"))
+            else:
+                for idx, item in enumerate(skills):
+                    if not isinstance(item, str):
+                        errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", f"Entry {idx} in 'skills' must be a string"))
+                        continue
+                    clean_item = item.strip()
+                    if clean_item.startswith("./"):
+                        clean_item = clean_item[2:]
+                    skill_target = manifest_path.parent / clean_item / "SKILL.md"
+                    if not skill_target.exists():
+                        errors.append(
+                            ValidationError(
+                                manifest_path,
+                                "ORPHANED_MANIFEST_SKILL",
+                                f"Skills manifest entry '{item}' does not exist (expected at {clean_item}/SKILL.md)",
+                            )
+                        )
 
         # Validate suggestedPrompts cross-references
         suggested_prompts = data.get("suggestedPrompts")
@@ -624,7 +648,52 @@ class ManifestValidator:
             except Exception as exc:
                 errors.append(ValidationError(asset_file, "FILE_READ_ERROR", f"Could not read {asset_file.name}: {exc}"))
 
-        total_scanned = len(json_files) + len(html_files) + len(css_files)
+        ts_files = sorted(templates_dir.rglob("*.ts"))
+        for ts_file in ts_files:
+            try:
+                content = ts_file.read_text(encoding="utf-8")
+                if not content.strip():
+                    errors.append(
+                        ValidationError(
+                            ts_file,
+                            "TEMPLATE_EMPTY",
+                            f"Template asset '{ts_file.name}' is empty",
+                        )
+                    )
+                    continue
+
+                for line_idx, line in enumerate(content.splitlines(), start=1):
+                    # Check banned double-casting (as unknown as TargetType)
+                    if "as unknown as" in line:
+                        errors.append(
+                            ValidationError(
+                                ts_file,
+                                "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
+                                f"Banned TypeScript pattern 'as unknown as' found in {ts_file.name}:{line_idx}",
+                            )
+                        )
+                    # Check unconstrained any (: any or as any)
+                    if ": any" in line or "as any" in line:
+                        errors.append(
+                            ValidationError(
+                                ts_file,
+                                "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
+                                f"Banned TypeScript pattern 'any' found in {ts_file.name}:{line_idx}",
+                            )
+                        )
+                    # Check banned compiler suppressions
+                    if "@ts-ignore" in line or "@ts-nocheck" in line:
+                        errors.append(
+                            ValidationError(
+                                ts_file,
+                                "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
+                                f"Banned TypeScript compiler suppression found in {ts_file.name}:{line_idx}",
+                            )
+                        )
+            except Exception as exc:
+                errors.append(ValidationError(ts_file, "FILE_READ_ERROR", f"Could not read {ts_file.name}: {exc}"))
+
+        total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files)
         return total_scanned, errors
 
     def validate_scripts(self, scripts_dir: Path) -> tuple[int, list[ValidationError]]:
@@ -649,8 +718,8 @@ class ManifestValidator:
                     )
                 )
 
-            # Specific rules for serve-report.sh and setup-worktree-env.sh
-            if sh_path.name in ("serve-report.sh", "setup-worktree-env.sh"):
+            # Specific rules for serve-report.sh, setup-worktree-env.sh, and codemod.sh
+            if sh_path.name in ("serve-report.sh", "setup-worktree-env.sh", "codemod.sh"):
                 mode = sh_path.stat().st_mode & 0o777
                 if mode != 0o755:
                     errors.append(
@@ -671,7 +740,7 @@ class ManifestValidator:
                             f"Shell script {sh_path.name} is missing shebang line",
                         )
                     )
-                elif sh_path.name in ("serve-report.sh", "setup-worktree-env.sh") and first_line.strip() != "#!/usr/bin/env bash":
+                elif sh_path.name in ("serve-report.sh", "setup-worktree-env.sh", "codemod.sh") and first_line.strip() != "#!/usr/bin/env bash":
                     errors.append(
                         ValidationError(
                             sh_path,

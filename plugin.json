@@ -3,6 +3,10 @@
   "displayName": "Matt Pocock Engineering Suite for Antigravity",
   "description": "Production-grade engineering skills from Matt Pocock (Total TypeScript & AI Hero) optimized for Google Antigravity with specialized subagents, TDD lifecycle hooks, and DAG orchestration.",
   "version": "0.1.0",
+  "skills": [
+    "./skills/codemod",
+    "./skills/scenario"
+  ],
   "suggestedPrompts": [
     "Help me choose the right engineering flow for my task (/ask-matt)",
     "Grill me on a new feature design and build domain docs (/grill-with-docs)",
@@ -13,6 +17,8 @@
     "Author an evidence-driven PR body with visual summaries (/pr)",
     "Design deep modules and high-leverage interfaces (/codebase-design)",
     "Guidelines for authoring agent-consumed markdown (/writing-for-agents)",
-    "Implement a full specification across a multi-ticket Git worktree swarm (/implement-spec)"
+    "Implement a full specification across a multi-ticket Git worktree swarm (/implement-spec)",
+    "Execute deterministic AST codemods with auto-rollback (/codemod)",
+    "Generate type-safe mock and database state fixtures (/scenario)"
   ]
 }

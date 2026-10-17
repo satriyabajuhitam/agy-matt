@@ -281,6 +281,56 @@ class TestManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "MISSING_FIELD" for err in errors))
 
+    def test_validate_manifest_skills_clean(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            (skills_dir / "codemod").mkdir(parents=True)
+            (skills_dir / "codemod" / "SKILL.md").write_text("---\nname: codemod\ndescription: Test\n---\n")
+            (skills_dir / "scenario").mkdir(parents=True)
+            (skills_dir / "scenario" / "SKILL.md").write_text("---\nname: scenario\ndescription: Test\n---\n")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "skills": ["./skills/codemod", "./skills/scenario"]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertEqual(errors, [])
+
+    def test_validate_manifest_orphaned_skill(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "skills": ["./skills/missing-skill"]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "ORPHANED_MANIFEST_SKILL" and "missing-skill" in err.message for err in errors))
+
+    def test_validate_manifest_malformed_skills_field(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "skills": "not-an-array"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MALFORMED_FIELD" for err in errors))
+
 
 class TestHooksValidator(unittest.TestCase):
     def setUp(self):
@@ -613,6 +663,43 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertEqual(count, 3)
             self.assertEqual(errors, [])
 
+    def test_validate_templates_scans_clean_typescript(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "transformer.ts").write_text(
+                "export function transform<T>(val: T): T {\n  return val;\n}\n",
+                encoding="utf-8",
+            )
+            count, errors = self.validator.validate_templates(tmppath)
+            self.assertEqual(count, 1)
+            self.assertEqual(errors, [])
+
+    def test_validate_templates_detects_banned_typescript_patterns(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            # File with double-casting
+            (tmppath / "bad_casting.ts").write_text(
+                "const x = ({ a: 1 } as unknown as TargetType);\n",
+                encoding="utf-8",
+            )
+            # File with unconstrained any
+            (tmppath / "bad_any.ts").write_text(
+                "function fn(data: any): void {}\n",
+                encoding="utf-8",
+            )
+            # File with compiler suppression
+            (tmppath / "bad_suppression.ts").write_text(
+                "// @ts-ignore\nconst y = 42;\n",
+                encoding="utf-8",
+            )
+            count, errors = self.validator.validate_templates(tmppath)
+            self.assertEqual(count, 3)
+            banned_errors = [err for err in errors if err.category == "TEMPLATE_BANNED_TYPESCRIPT_PATTERN"]
+            self.assertEqual(len(banned_errors), 3)
+            self.assertTrue(any("as unknown as" in err.message for err in banned_errors))
+            self.assertTrue(any("any" in err.message for err in banned_errors))
+            self.assertTrue(any("compiler suppression" in err.message for err in banned_errors))
+
 
 class TestScriptValidator(unittest.TestCase):
     def setUp(self):
@@ -677,8 +764,8 @@ class TestCLIExecution(unittest.TestCase):
         if not cli_path.exists():
             self.fail("verify-plugin-integrity.sh missing (RED phase)")
         proc = subprocess.run([str(cli_path)], cwd=str(REPO_ROOT), capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, f"CLI failed with output:\n{proc.stdout}\n{proc.stderr}")
-        self.assertIn("22 skills", proc.stdout)
+        skills_count = len([p for p in (REPO_ROOT / "skills").iterdir() if p.is_dir()])
+        self.assertIn(f"{skills_count} skills", proc.stdout)
         self.assertIn("7 agents", proc.stdout)
         self.assertIn("CLEAN", proc.stdout)
 

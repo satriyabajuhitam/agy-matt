@@ -73,6 +73,7 @@ flowchart TD
 2. Write a single behavioral test verifying the interface:
    - Focus on WHAT the system does, not HOW.
    - Use known literals or independent specifications for expected values.
+   - **Type-Safe Fixtures**: When testing domain models or composite entities, import type-safe factory functions from `tests/factories/` (generated via [`/scenario`](../scenario/SKILL.md)) to compose deterministic, strongly-typed fixtures (`buildUser()`, `createScenario()`) instead of hand-crafting brittle object literals or using blind type assertions.
 3. Run the test command via `run_command`:
    ```bash
    npx vitest run path/to/target.test.ts
@@ -123,3 +124,4 @@ flowchart TD
 - [Good vs Bad Tests Guide](references/tests.md): Concrete examples comparing integration-style public tests against implementation-detail tests.
 - [Mocking Guidelines](references/mocking.md): System boundary definitions, Dependency Injection patterns, and SDK-style interfaces.
 - [Seam Proposal Template](resources/seam-proposal-template.md): Reusable markdown structure for proposing and recording testing seams.
+- [Type-Safe Scenario Fixtures (`/scenario`)](../scenario/SKILL.md): Type-safe in-memory and database seeder factory generator.

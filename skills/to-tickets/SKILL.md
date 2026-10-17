@@ -25,6 +25,7 @@ Deconstruct a plan, technical specification (`spec.md`), or architecture convers
 If a change has a wide blast radius that touches dozens or hundreds of call sites across the codebase:
 1. **Ticket 1 (Expand)**: Introduce the new symbol/interface alongside the old one. Nothing breaks; CI stays green.
 2. **Tickets 2..N (Migrate)**: Migrate call sites in batches (per package/module). Each batch is an independent ticket blocked by the Expand ticket.
+   - **Codemod Automation**: For wide mechanical call site migrations across dozens or hundreds of files, authorize using [`/codemod`](../codemod/SKILL.md) to author and execute targeted TypeScript AST migrations in $<2$ seconds under automated rollback safety, eliminating tedious, error-prone manual editing tickets.
 3. **Final Ticket (Contract)**: Remove the deprecated old form once all callers have migrated. Blocked by all Migrate tickets.
 
 ### 3. Agent-Ready By Construction

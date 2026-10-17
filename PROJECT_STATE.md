@@ -162,12 +162,41 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
   - Task Graph Artifact: `track-5-task-graph.md` (Mermaid DAG & The Frontier).
   - Two-Axis Code Review: [`.scratch/track-5-fullstack-adaptations/code-review.md`](./.scratch/track-5-fullstack-adaptations/code-review.md) (**PASS** / **CONFORMANT**).
   - Session Retrospective: `session-retro.md` (4 environment enhancements C1-C4 applied and verified).
-  - Active Frontier: **Track 5 fully completed and PR #4 published**. Ready for merge into `main` and proceeding to Track 4 (Phase 2 Skills Expansion).
+  - Active Frontier: **Track 5 fully completed and PR #4 published**. Ready for merge into `main` and proceeding to Track 6 (Macro-Refactoring & Fixtures Engine).
 - [x] [**`01-harmonize-task-graph-slicing.md`**](./.scratch/track-5-fullstack-adaptations/issues/01-harmonize-task-graph-slicing.md) *(Completed)*: Amend `skills/to-tickets/SKILL.md` to authorize Ticket 01 Foundation Horizontal slices for relational schemas, and harmonize `WORKTREE-SWARM.md`.
 - [x] [**`02-worktree-env-provisioner.md`**](./.scratch/track-5-fullstack-adaptations/issues/02-worktree-env-provisioner.md) *(Completed)*: Implement `scripts/setup-worktree-env.sh` for `.env.test` replication, `node_modules` symlinking, and isolated DB allocation, with behavioral tests in `tests/test_setup_worktree_env.sh`.
 - [x] [**`03-adaptive-gate-monorepo-upgrade.md`**](./.scratch/track-5-fullstack-adaptations/issues/03-adaptive-gate-monorepo-upgrade.md) *(Completed)*: Upgrade `scripts/internal/adaptive_gate.py` with monorepo detection (`pnpm-workspace.yaml`, `turbo.json`, `lerna.json`), Prisma schema generation pre-checks, test runner chaining alongside typechecking, and 180s default timeout. Verified with 20/20 unit tests in `tests/test_adaptive_gate.py`.
 - [x] [**`04-code-reviewer-and-dom-exemptions.md`**](./.scratch/track-5-fullstack-adaptations/issues/04-code-reviewer-and-dom-exemptions.md) *(Completed)*: Update `agents/code-reviewer.md` (Middle Man & Shotgun Surgery full-stack exceptions), `skills/code-review/resources/fowler-smells.md`, `rules/typescript-standards.md`, and `rules/AGENTS.md` (scoped DOM `as` assertions). Verified with 4 unit tests in `tests/test_reviewer_and_dom_exemptions.py`.
 - [x] [**`05-fullstack-integration-and-verification.md`**](./.scratch/track-5-fullstack-adaptations/issues/05-fullstack-integration-and-verification.md) *(Completed)*: End-to-end integration across all Track 5 components, `skills/implement-spec/SKILL.md` Step 3 and `WORKTREE-SWARM.md` worktree provisioner hookup, 132/132 unit tests and 32/32 behavioral tests passing, and 10/10 user stories verified.
+
+### Track 6: Macro-Refactoring & Fixtures Engine (High Leverage) — Completed (5/5 Tickets) 🎉
+- **Status**: 🏁 100% Macro-Refactoring & Fixtures Engine Completed. All 5 tickets resolved, standards-remediated, and mechanically verified.
+  - Pull Request: [PR #5 (`feat/track-6-macro-and-fixtures`)](https://github.com/satriyabajuhitam/agy-matt/pull/5)
+  - Formal spec published at [`.scratch/track-6-macro-and-fixtures/spec.md`](./.scratch/track-6-macro-and-fixtures/spec.md) (All 10 User Stories fulfilled).
+  - Architectural decisions locked in [`docs/adr/0005-macro-refactoring-and-state-fixtures.md`](./docs/adr/0005-macro-refactoring-and-state-fixtures.md).
+  - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md).
+  - Task Graph Artifact: `track-6-task-graph.md` (Mermaid DAG & The Frontier).
+  - Two-Axis Code Review Remediation: Resolved in Ticket 05 (`templates/scenario/factory-template.ts`).
+  - Session Retrospective: `session-retro-track-6.md` (Environment audit: added template TypeScript quality checks in `scripts/internal/verify_integrity.py` and created root `CODING_STANDARDS.md` pointer).
+  - Active Frontier: **Track 6 fully completed**. Ready to proceed to Track 7.
+- [x] [**`01-core-codemod-engine.md`**](./.scratch/track-6-macro-and-fixtures/issues/01-core-codemod-engine.md) *(Completed)*: Standalone `/codemod` skill (`skills/codemod/SKILL.md`), executable CLI runner (`scripts/codemod.sh`) with 3-step auto-rollback gate, transformer templates (`templates/codemod/ts-morph-transformer.ts` and `templates/codemod/native-ts-transformer.ts`), and 11 unit tests in `tests/test_codemod.py`.
+- [x] [**`02-dual-mode-scenario-engine.md`**](./.scratch/track-6-macro-and-fixtures/issues/02-dual-mode-scenario-engine.md) *(Completed)*: Standalone `/scenario` skill (`skills/scenario/SKILL.md`), type-safe factory blueprint (`templates/scenario/factory-template.ts`) supporting Mode `--memory` and Mode `--db`, deterministic sequence counters, multi-entity scenario composer (`createScenario`), and 9 unit tests in `tests/test_scenario.py`.
+- [x] [**`03-flow-harmonization.md`**](./.scratch/track-6-macro-and-fixtures/issues/03-flow-harmonization.md) *(Completed)*: Main-Flow Harmonization & Master Router Integration. Integrated `/codemod` into `skills/to-tickets/SKILL.md` (caller migration under Expand-Contract) and `skills/improve-codebase-architecture/SKILL.md` (caller updates on deep interface changes); integrated `/scenario` into `skills/prototype/SKILL.md` (in-memory mock domain models) and `skills/tdd/SKILL.md` (type-safe factory imports in TDD Red Phase); synchronized `skills/ask-matt/SKILL.md` (24 skills) and `skills/ask-matt/references/PHASE-BOUNDARIES.md` with strict Recommend-and-Stop boundaries. Verified with 152 unit tests, 32 behavioral tests, and 257 clean markdown links.
+- [x] [**`04-verification-and-integrity.md`**](./.scratch/track-6-macro-and-fixtures/issues/04-verification-and-integrity.md) *(Completed)*: Registered `codemod` and `scenario` in `plugin.json` (`skills` array and `suggestedPrompts`), authored end-to-end integration test suite `tests/test_macro_fixtures_integration.py` (verifying scenario generation, codemod transformation, typecheck pass, and auto-rollback gate restoration), updated mechanical integrity validator `scripts/internal/verify_integrity.py` with `skills` manifest validation, and verified 100% clean status across all 24 skills, 7 subagents, 159 unit tests, 32 behavioral tests, and 257 internal links via `./scripts/verify-plugin-integrity.sh --run-tests`.
+- [x] [**`05-factory-template-type-safety-and-hygiene.md`**](./.scratch/track-6-macro-and-fixtures/issues/05-factory-template-type-safety-and-hygiene.md) *(Completed)*: Standards remediation in `templates/scenario/factory-template.ts`: eliminated double-casting (`as unknown as TInput` & `as unknown as TModel`) via generic constraints and `defaultMapToInput`, replaced blind assertions in `createScenario` with precise function overloads and runtime narrowing, and pruned unreferenced `DeepPartial<T>` (Fowler Smell #9). 162 unit tests and 32 behavioral tests passing.
+
+### Track 7: Semantic Defense-in-Depth & Pre-PR Security Gate
+- **Status**: ⏳ Queued — Follows Track 6.
+- [ ] **`01-security-auditor-agent`**: Dedicated subagent `agents/security-auditor.md` with 5 threat audit gates (BOLA/IDOR, unauthenticated server actions, mass assignment, secret leaks, XSS).
+- [ ] **`02-security-audit-skill`**: Standalone `skills/security-audit/SKILL.md` skill with structured threat matrix report template.
+- [ ] **`03-trigger-h-orchestration`**: Pre-PR conditional gate Trigger H in `rules/subagent-orchestration.md` and `skills/pr/SKILL.md`.
+- [ ] **`04-security-verification-suite`**: Unit test suite verifying true-positive vulnerability detection and zero false positives on boundary adapters.
+
+### Track 4: Phase 2 Skills Expansion (Community & Pedagogical Skills)
+- **Status**: ⏳ Queued — Follows Track 7.
+- [ ] **`to-questionnaire`**: Targeted questionnaires and structured interview forms when blocked on external human domain knowledge.
+- [ ] **`wait-what`**: Mid-conversation jargon, concept, and mental model decoder for unfamiliar codebases and deep abstractions.
+- [ ] **`teach`**: Multi-session pedagogical workspace guide for interactive codebase onboarding and architecture walkthroughs.
 
 
 

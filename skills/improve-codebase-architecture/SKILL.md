@@ -120,6 +120,8 @@ Once the developer selects a candidate:
      > *"Want me to record this as an ADR so future architecture reviews don't re-suggest it?"*
 4. **Design the Interface Twice**:
    - If exploring alternate public signatures for the deepened module, invoke `/codebase-design` using parallel subagents to compare options.
+5. **Batch Migration via `/codemod`**:
+   - When deepening a module interface alters method signatures or call sites across multiple caller files, recommend authoring a targeted AST transformer script using [`/codemod`](../codemod/SKILL.md) (`ts-morph` or TypeScript compiler API) under automated rollback safety rather than manual multi-file edits.
 
 ---
 
@@ -130,3 +132,4 @@ Once the developer selects a candidate:
 - [Visual Architecture Report Preset Template](../../templates/report-template.html): Production-ready HTML report scaffold with Tailwind CSS, Mermaid.js, Ousterhout depth criteria, and Before/After side-by-side components.
 - [Design Token Specification](../../templates/report-tokens.css): Authoritative CSS custom properties for light/dark themes and architectural seams.
 - [Architecture Report Template Resource](resources/architecture-report-template.html): Local standalone fallback template.
+- [Macro-Refactoring Codemod Engine (`/codemod`)](../codemod/SKILL.md): Fast, rollback-safe TypeScript AST transformations for caller migrations.

@@ -72,6 +72,18 @@ _Avoid_: External database container, shared database locking
 The automated setup utility (`scripts/setup-worktree-env.sh`) that provisions Git worktrees with necessary uncommitted artifacts (`.env.test`, symlinked `node_modules`, and isolated test database names) prior to subagent dispatch.
 _Avoid_: Manual worktree setup, repetitive npm installation
 
+**Deterministic AST Codemod**:
+An automated TypeScript transformation script (`skills/codemod/`) that performs syntax-tree refactoring across dozens or hundreds of files deterministically in $<2$s with a 3-step auto-rollback gate, resolving the token-budget bottleneck of LLM-based file edits during the Expand-Contract "Migrate" phase.
+_Avoid_: Batch script, regex find-and-replace, LLM multi-file edit
+
+**Auto-Rollback Gate**:
+A deterministic safety mechanism within `/codemod` that checks for a clean git working tree prior to transformation, runs TypeScript compiler checks (`tsc --noEmit`) post-transformation, and automatically executes `git checkout -- .` if compiler errors are detected, guaranteeing zero half-broken codebase states.
+_Avoid_: Revert script, undo edit
+
+**Type-Safe Scenario Engine**:
+A dual-mode fixture and state generator (`skills/scenario/`) that synthesizes TypeScript factory functions directly derived from domain ORM models (Prisma/Drizzle) for fast in-memory TDD unit tests (`--memory`) and topologically ordered relational database seeding (`--db`).
+_Avoid_: Dummy data generator, mock maker
+
 
 
 
