@@ -144,26 +144,6 @@ class TestGitHookInstaller(unittest.TestCase):
             )
 
 
-class TestGitHubActionsWorkflow(unittest.TestCase):
-    def test_workflow_file_exists(self):
-        workflow = REPO_ROOT / ".github" / "workflows" / "verify-integrity.yml"
-        self.assertTrue(workflow.exists(), f"CI workflow not found at {workflow}")
-
-    def test_workflow_contents(self):
-        workflow = REPO_ROOT / ".github" / "workflows" / "verify-integrity.yml"
-        if not workflow.exists():
-            self.fail(".github/workflows/verify-integrity.yml does not exist")
-
-        content = workflow.read_text(encoding="utf-8")
-        # Verify trigger conditions
-        self.assertIn("push:", content)
-        self.assertIn("pull_request:", content)
-        self.assertIn("main", content)
-
-        # Verify command execution
-        self.assertIn("./scripts/verify-plugin-integrity.sh", content)
-
-
 class TestHooksQualityGate(unittest.TestCase):
     def test_hooks_json_validates_cleanly(self):
         hooks_path = REPO_ROOT / "hooks.json"

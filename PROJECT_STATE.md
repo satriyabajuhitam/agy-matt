@@ -114,7 +114,7 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [x] **`01-core-cli-and-frontmatter-validator.md`** *(Completed)*: Core CLI entrypoint (`scripts/verify-plugin-integrity.sh`) & YAML frontmatter + strict naming invariant validator (`scripts/internal/verify_integrity.py`). Verified 22 skills, 7 subagents, 15/15 unit tests passing.
 - [x] **`02-manifest-and-hooks-sync.md`** *(Completed)*: `plugin.json` schema validation, `suggestedPrompts` cross-reference to `skills/`, and `hooks.json` lifecycle command validation. 28/28 unit tests passing.
 - [x] **`03-offline-link-integrity.md`** *(Completed)*: Offline Markdown internal relative paths, workspace URIs, heading anchors (`#slug`), and code line anchors (`#L10-L20`) validation across 84 documents and 178 links. 34/34 unit tests passing.
-- [x] **`04-git-hook-and-ci-recipe.md`** *(Completed)*: Git pre-commit installer (`scripts/install-git-hooks.sh`), GitHub Actions workflow (`.github/workflows/verify-integrity.yml`), and `hooks.json` Stop gate. Verified pre-commit rejection, CI workflow, and quality gate; 42/42 unit tests passing.
+- [x] **`04-git-hook-and-ci-recipe.md`** *(Completed)*: Git pre-commit installer (`scripts/install-git-hooks.sh`) and `hooks.json` Stop gate (enforcing integrity locally and on agent termination; CI workflow disabled per user direction). Verified pre-commit rejection and quality gate; 40/40 unit tests passing.
 
 
 
