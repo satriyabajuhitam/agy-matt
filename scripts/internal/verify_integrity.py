@@ -9,6 +9,7 @@ and internal integrity using Python 3 standard library only.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -250,6 +251,135 @@ class FrontmatterValidator:
         return len(skill_files), len(agent_files), all_errors
 
 
+PERMITTED_MANIFEST_KEYS: set[str] = {
+    "name",
+    "displayName",
+    "description",
+    "version",
+    "suggestedPrompts",
+    "disabled",
+    "logo",
+}
+
+
+class ManifestValidator:
+    """Validates plugin.json manifest conformance and hooks.json lifecycle definitions."""
+
+    def validate_manifest(self, manifest_path: Path, skills_dir: Path) -> list[ValidationError]:
+        errors: list[ValidationError] = []
+        if not manifest_path.exists():
+            return [ValidationError(manifest_path, "MANIFEST_NOT_FOUND", "Missing required manifest 'plugin.json' at workspace root")]
+
+        try:
+            content = manifest_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not read manifest file: {exc}")]
+
+        try:
+            data = json.loads(content)
+        except Exception as exc:
+            return [ValidationError(manifest_path, "MANIFEST_MALFORMED", f"Invalid JSON in plugin.json: {exc}")]
+
+        if not isinstance(data, dict):
+            return [ValidationError(manifest_path, "MANIFEST_MALFORMED", "Root of plugin.json must be a JSON object")]
+
+        # Validate top-level keys
+        for key in data.keys():
+            if key not in PERMITTED_MANIFEST_KEYS:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "ILLEGAL_MANIFEST_FIELD",
+                        f"Unrecognized top-level field '{key}' in plugin.json (permitted: {sorted(PERMITTED_MANIFEST_KEYS)})",
+                    )
+                )
+
+        # Validate name
+        name = data.get("name")
+        if not name or not isinstance(name, str):
+            errors.append(ValidationError(manifest_path, "MISSING_FIELD", "Missing or empty required field 'name' in plugin.json"))
+        elif name != "agy-matt":
+            errors.append(
+                ValidationError(
+                    manifest_path,
+                    "MANIFEST_NAME_MISMATCH",
+                    f"Declared plugin name '{name}' does not match expected name 'agy-matt'",
+                )
+            )
+
+        # Validate suggestedPrompts cross-references
+        suggested_prompts = data.get("suggestedPrompts")
+        if suggested_prompts is not None:
+            if not isinstance(suggested_prompts, list):
+                errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field 'suggestedPrompts' must be an array of strings"))
+            else:
+                for idx, item in enumerate(suggested_prompts):
+                    if not isinstance(item, str):
+                        errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", f"Entry {idx} in 'suggestedPrompts' must be a string"))
+                        continue
+                    commands = re.findall(r"\(/([a-zA-Z0-9_-]+)\)", item)
+                    for cmd in commands:
+                        target_skill = skills_dir / cmd / "SKILL.md"
+                        if not target_skill.exists():
+                            errors.append(
+                                ValidationError(
+                                    manifest_path,
+                                    "ORPHANED_SUGGESTED_PROMPT",
+                                    f"Suggested prompt references non-existent skill '/{cmd}' (expected at skills/{cmd}/SKILL.md)",
+                                )
+                            )
+
+        return errors
+
+    def validate_hooks(self, hooks_path: Path) -> list[ValidationError]:
+        errors: list[ValidationError] = []
+        if not hooks_path.exists():
+            return [ValidationError(hooks_path, "HOOKS_NOT_FOUND", "hooks.json file not found")]
+
+        try:
+            content = hooks_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [ValidationError(hooks_path, "FILE_READ_ERROR", f"Could not read hooks file: {exc}")]
+
+        try:
+            data = json.loads(content)
+        except Exception as exc:
+            return [ValidationError(hooks_path, "HOOKS_MALFORMED", f"Invalid JSON in hooks.json: {exc}")]
+
+        if not isinstance(data, dict):
+            return [ValidationError(hooks_path, "HOOKS_MALFORMED", "Root of hooks.json must be a JSON object")]
+
+        def check_hook_item(item: Any, scope: str):
+            if not isinstance(item, dict):
+                errors.append(ValidationError(hooks_path, "HOOKS_MALFORMED_COMMAND", f"Hook entry in '{scope}' must be an object"))
+                return
+            command = item.get("command")
+            if not command or not isinstance(command, str) or not command.strip():
+                errors.append(
+                    ValidationError(
+                        hooks_path,
+                        "HOOKS_MALFORMED_COMMAND",
+                        f"Hook declaration in '{scope}' has missing, empty, or non-string 'command'",
+                    )
+                )
+
+        for bundle_key, bundle_val in data.items():
+            if isinstance(bundle_val, dict):
+                for event_key, event_val in bundle_val.items():
+                    if event_key == "enabled":
+                        continue
+                    if isinstance(event_val, list):
+                        for hook in event_val:
+                            check_hook_item(hook, f"{bundle_key}.{event_key}")
+                    elif isinstance(event_val, dict):
+                        check_hook_item(event_val, f"{bundle_key}.{event_key}")
+            elif isinstance(bundle_val, list):
+                for hook in bundle_val:
+                    check_hook_item(hook, bundle_key)
+
+        return errors
+
+
 class DiagnosticReporter:
     """Formats and prints colored, structured integrity reports."""
 
@@ -273,10 +403,23 @@ class DiagnosticReporter:
         for err in errors:
             print(f"  {self.RED}✗{self.RESET} {err.format(repo_root)}")
 
-    def report_summary(self, skill_count: int, agent_count: int, errors: list[ValidationError]):
-        print(f"\n{self.BOLD}Summary:{self.RESET} {skill_count} skills, {agent_count} agents scanned.")
+    def report_summary(
+        self,
+        skill_count: int,
+        agent_count: int,
+        errors: list[ValidationError],
+        manifest_count: int = 0,
+        hooks_count: int = 0,
+    ):
+        extra = []
+        if manifest_count:
+            extra.append(f"{manifest_count} manifest")
+        if hooks_count:
+            extra.append(f"{hooks_count} hooks")
+        extra_str = f", {', '.join(extra)}" if extra else ""
+        print(f"\n{self.BOLD}Summary:{self.RESET} {skill_count} skills, {agent_count} agents{extra_str} scanned.")
         if not errors:
-            print(f"{self.BOLD}{self.GREEN}Status: CLEAN — All frontmatter & naming invariants passed.{self.RESET}\n")
+            print(f"{self.BOLD}{self.GREEN}Status: CLEAN — All integrity invariants passed.{self.RESET}\n")
         else:
             print(f"{self.BOLD}{self.RED}Status: FAILED — {len(errors)} violation(s) found.{self.RESET}\n")
 
@@ -285,18 +428,53 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
     reporter = DiagnosticReporter(no_color=no_color)
     reporter.banner()
 
-    validator = FrontmatterValidator()
-    skill_count, agent_count, errors = validator.validate_all(root_dir)
+    all_errors: list[ValidationError] = []
 
-    if verbose or not errors:
+    # 1. Frontmatter validation (skills & agents)
+    frontmatter_validator = FrontmatterValidator()
+    skill_count, agent_count, fm_errors = frontmatter_validator.validate_all(root_dir)
+    all_errors.extend(fm_errors)
+
+    if verbose or not fm_errors:
         reporter.report_success("skills frontmatter & strict naming invariants", skill_count)
         reporter.report_success("agents frontmatter, tools & naming invariants", agent_count)
 
-    if errors:
-        reporter.report_errors(errors, root_dir)
+    # 2. Manifest & hooks validation
+    manifest_validator = ManifestValidator()
+    manifest_path = root_dir / "plugin.json"
+    skills_dir = root_dir / "skills"
+    hooks_path = root_dir / "hooks.json"
 
-    reporter.report_summary(skill_count, agent_count, errors)
-    return 0 if not errors else 1
+    manifest_scanned = 0
+    hooks_scanned = 0
+
+    if manifest_path.exists():
+        manifest_scanned = 1
+        m_errors = manifest_validator.validate_manifest(manifest_path, skills_dir)
+        all_errors.extend(m_errors)
+        if verbose or not m_errors:
+            reporter.report_success("plugin.json schema & suggestedPrompts synchronization", 1)
+    else:
+        all_errors.append(ValidationError(manifest_path, "MANIFEST_NOT_FOUND", "Missing required manifest 'plugin.json' at workspace root"))
+
+    if hooks_path.exists():
+        hooks_scanned = 1
+        h_errors = manifest_validator.validate_hooks(hooks_path)
+        all_errors.extend(h_errors)
+        if verbose or not h_errors:
+            reporter.report_success("hooks.json schema & lifecycle command declarations", 1)
+
+    if all_errors:
+        reporter.report_errors(all_errors, root_dir)
+
+    reporter.report_summary(
+        skill_count=skill_count,
+        agent_count=agent_count,
+        errors=all_errors,
+        manifest_count=manifest_scanned,
+        hooks_count=hooks_scanned,
+    )
+    return 0 if not all_errors else 1
 
 
 def main(argv: list[str] | None = None) -> int:

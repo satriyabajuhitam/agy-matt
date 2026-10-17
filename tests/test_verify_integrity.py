@@ -14,19 +14,18 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from scripts.internal.verify_integrity import (
+    FrontmatterParseError,
+    FrontmatterValidator,
+    parse_frontmatter,
+    run_integrity_check,
+)
+
 try:
-    from scripts.internal.verify_integrity import (
-        FrontmatterParseError,
-        FrontmatterValidator,
-        parse_frontmatter,
-        run_integrity_check,
-    )
+    from scripts.internal.verify_integrity import ManifestValidator
 except ImportError:
-    # Expected during initial RED test phase before implementation exists
-    FrontmatterParseError = None
-    FrontmatterValidator = None
-    parse_frontmatter = None
-    run_integrity_check = None
+    # Expected during initial RED test phase before ManifestValidator is implemented
+    ManifestValidator = None
 
 
 class TestFrontmatterParser(unittest.TestCase):
@@ -166,6 +165,169 @@ class TestFrontmatterValidator(unittest.TestCase):
             self.assertTrue(any("tools" in err.message for err in errors))
 
 
+class TestManifestValidator(unittest.TestCase):
+    def setUp(self):
+        if ManifestValidator is None:
+            self.fail("ManifestValidator could not be imported (RED phase)")
+        self.validator = ManifestValidator()
+
+    def test_validate_manifest_clean(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            (skills_dir / "ask-matt").mkdir(parents=True)
+            (skills_dir / "ask-matt" / "SKILL.md").write_text("---\nname: ask-matt\ndescription: Test\n---\n")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "displayName": "Test Suite",\n'
+                '  "description": "Test description",\n'
+                '  "version": "1.0.0",\n'
+                '  "suggestedPrompts": ["Help me (/ask-matt)"]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertEqual(errors, [])
+
+    def test_validate_manifest_unrecognized_key(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "author": "Matt Pocock",\n'
+                '  "homepage": "https://totaltypescript.com"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "ILLEGAL_MANIFEST_FIELD" and "author" in err.message for err in errors))
+            self.assertTrue(any(err.category == "ILLEGAL_MANIFEST_FIELD" and "homepage" in err.message for err in errors))
+
+    def test_validate_manifest_name_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "wrong-name"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MANIFEST_NAME_MISMATCH" for err in errors))
+
+    def test_validate_manifest_orphaned_suggested_prompt(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "suggestedPrompts": ["Route me (/missing-skill)"]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "ORPHANED_SUGGESTED_PROMPT" and "missing-skill" in err.message for err in errors))
+
+    def test_validate_manifest_malformed_json(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text('{ invalid json', encoding="utf-8")
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MANIFEST_MALFORMED" for err in errors))
+
+    def test_validate_manifest_missing_name(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text('{"description": "no name"}', encoding="utf-8")
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MISSING_FIELD" for err in errors))
+
+
+class TestHooksValidator(unittest.TestCase):
+    def setUp(self):
+        if ManifestValidator is None:
+            self.fail("ManifestValidator could not be imported (RED phase)")
+        self.validator = ManifestValidator()
+
+    def test_validate_hooks_clean(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hooks_file = Path(tmpdir) / "hooks.json"
+            hooks_file.write_text(
+                '{\n'
+                '  "quality-gate": {\n'
+                '    "enabled": true,\n'
+                '    "Stop": [\n'
+                '      {\n'
+                '        "type": "command",\n'
+                '        "command": "npm test"\n'
+                '      }\n'
+                '    ]\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_hooks(hooks_file)
+            self.assertEqual(errors, [])
+
+    def test_validate_hooks_empty_command(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hooks_file = Path(tmpdir) / "hooks.json"
+            hooks_file.write_text(
+                '{\n'
+                '  "quality-gate": {\n'
+                '    "Stop": [\n'
+                '      {\n'
+                '        "type": "command",\n'
+                '        "command": "   "\n'
+                '      }\n'
+                '    ]\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_hooks(hooks_file)
+            self.assertTrue(any(err.category == "HOOKS_MALFORMED_COMMAND" for err in errors))
+
+    def test_validate_hooks_missing_command(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hooks_file = Path(tmpdir) / "hooks.json"
+            hooks_file.write_text(
+                '{\n'
+                '  "quality-gate": {\n'
+                '    "Stop": [\n'
+                '      {\n'
+                '        "type": "command"\n'
+                '      }\n'
+                '    ]\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_hooks(hooks_file)
+            self.assertTrue(any(err.category == "HOOKS_MALFORMED_COMMAND" for err in errors))
+
+    def test_validate_hooks_malformed_json(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hooks_file = Path(tmpdir) / "hooks.json"
+            hooks_file.write_text('{ bad json', encoding="utf-8")
+            errors = self.validator.validate_hooks(hooks_file)
+            self.assertTrue(any(err.category == "HOOKS_MALFORMED" for err in errors))
+
+
 class TestCLIExecution(unittest.TestCase):
     def test_script_exists_and_is_executable(self):
         cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
@@ -222,7 +384,58 @@ class TestCLIExecution(unittest.TestCase):
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("FRONTMATTER_MALFORMED", proc.stdout)
 
+    def test_cli_fails_on_illegal_manifest_key(self):
+        cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            manifest = tmppath / "plugin.json"
+            manifest.write_text('{"name": "agy-matt", "invalidKey": 123}', encoding="utf-8")
+            proc = subprocess.run(
+                [str(cli_path), "--root", tmpdir, "--no-color"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAILED", proc.stdout)
+            self.assertIn("ILLEGAL_MANIFEST_FIELD", proc.stdout)
+
+    def test_cli_fails_on_orphaned_suggested_prompt(self):
+        cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            manifest = tmppath / "plugin.json"
+            manifest.write_text('{"name": "agy-matt", "suggestedPrompts": ["Ask (/non-existent)"]}', encoding="utf-8")
+            proc = subprocess.run(
+                [str(cli_path), "--root", tmpdir, "--no-color"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAILED", proc.stdout)
+            self.assertIn("ORPHANED_SUGGESTED_PROMPT", proc.stdout)
+
+    def test_cli_fails_on_malformed_hooks(self):
+        cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            manifest = tmppath / "plugin.json"
+            manifest.write_text('{"name": "agy-matt"}', encoding="utf-8")
+            hooks = tmppath / "hooks.json"
+            hooks.write_text('{"bundle": {"Stop": [{"command": ""}]}}', encoding="utf-8")
+            proc = subprocess.run(
+                [str(cli_path), "--root", tmpdir, "--no-color"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAILED", proc.stdout)
+            self.assertIn("HOOKS_MALFORMED_COMMAND", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
