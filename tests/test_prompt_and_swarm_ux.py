@@ -5,11 +5,21 @@ Ticket 02 (Structured Subagent Brief), Ticket 03 (Prompt Engineering Discipline)
 and Ticket 04 (Verification & Integrity).
 """
 
+import os
 import re
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.internal.verify_integrity import (
+    LinkIntegrityValidator,
+    ManifestValidator,
+    ValidationError,
+)
 
 
 class TestStarterPromptTemplates(unittest.TestCase):
@@ -316,6 +326,160 @@ class TestPromptEngineeringDiscipline(unittest.TestCase):
             content,
             "skills/writing-for-agents/SKILL.md must provide patterns and anti-patterns",
         )
+
+
+class TestVerificationAndIntegrity(unittest.TestCase):
+    """Test suite for Ticket 04: Mechanical Validator Enhancement & Regression Test Suite."""
+
+    def test_validate_ticket_templates_real_repo(self):
+        validator = ManifestValidator()
+        count, errors = validator.validate_ticket_templates(
+            REPO_ROOT / "skills" / "to-tickets" / "resources"
+        )
+        self.assertEqual(count, 2, "Must validate 2 ticket templates")
+        self.assertEqual(errors, [], f"Expected 0 errors on real repo, got: {errors}")
+
+    def test_validate_ticket_templates_missing_starter_prompt(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "ticket-template-local.md").write_text("# Ticket\nNo prompt here\n", encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text("# Ticket\nNo prompt here\n", encoding="utf-8")
+            count, errors = validator.validate_ticket_templates(tmp_path)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_MISSING_STARTER_PROMPT" for e in errors),
+                "Must report TEMPLATE_MISSING_STARTER_PROMPT when section heading is absent",
+            )
+
+    def test_validate_ticket_templates_missing_code_block(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "ticket-template-local.md").write_text("## Ready-to-Run Starter Prompt\nNo code block\n", encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text("## Ready-to-Run Starter Prompt\n```\njust plain code\n```\n", encoding="utf-8")
+            count, errors = validator.validate_ticket_templates(tmp_path)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_MALFORMED_STARTER_PROMPT" for e in errors),
+                "Must report TEMPLATE_MALFORMED_STARTER_PROMPT when fenced code block with /implement is absent",
+            )
+
+    def test_validate_ticket_templates_missing_file(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            count, errors = validator.validate_ticket_templates(tmp_path)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_NOT_FOUND" for e in errors),
+                "Must report TEMPLATE_NOT_FOUND when template files do not exist",
+            )
+
+    def test_validate_rules_real_repo(self):
+        validator = ManifestValidator()
+        count, errors = validator.validate_rules(REPO_ROOT / "rules")
+        self.assertGreaterEqual(count, 5, "Must validate rules in rules/")
+        self.assertEqual(errors, [], f"Expected 0 errors on real repo rules, got: {errors}")
+
+    def test_validate_rules_missing_prompt_engineering_discipline(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "AGENTS.md").write_text("@[prompt-engineering-discipline](prompt-engineering-discipline.md)\n", encoding="utf-8")
+            count, errors = validator.validate_rules(tmp_path)
+            self.assertTrue(
+                any(e.category == "RULE_NOT_FOUND" for e in errors),
+                "Must report RULE_NOT_FOUND when prompt-engineering-discipline.md is missing",
+            )
+
+    def test_validate_rules_unreferenced_in_master_composer(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "AGENTS.md").write_text("# Master Composer\nNo includes here\n", encoding="utf-8")
+            (tmp_path / "prompt-engineering-discipline.md").write_text("# Prompt Engineering\nContent\n", encoding="utf-8")
+            count, errors = validator.validate_rules(tmp_path)
+            self.assertTrue(
+                any(e.category == "RULE_UNREFERENCED_IN_MASTER_COMPOSER" for e in errors),
+                "Must report RULE_UNREFERENCED_IN_MASTER_COMPOSER when not included in AGENTS.md",
+            )
+
+    def test_validate_rules_broken_include_target(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "AGENTS.md").write_text("@[prompt-engineering-discipline](prompt-engineering-discipline.md)\n@[ghost](ghost-rule.md)\n", encoding="utf-8")
+            (tmp_path / "prompt-engineering-discipline.md").write_text("# Prompt Engineering\nContent\n", encoding="utf-8")
+            count, errors = validator.validate_rules(tmp_path)
+            self.assertTrue(
+                any(e.category == "RULE_INCLUDE_TARGET_NOT_FOUND" for e in errors),
+                "Must report RULE_INCLUDE_TARGET_NOT_FOUND when included rule file does not exist",
+            )
+
+    def test_structured_brief_field_extraction(self):
+        brief_text = """
+<role_and_objective>
+Implement ticket 04-verification-and-integrity.md adhering to TDD.
+</role_and_objective>
+
+<context_pointers>
+- Ticket: .scratch/track-8/issues/04.md
+- Spec: .scratch/track-8/spec.md#L136-L160
+</context_pointers>
+
+<architectural_seam>
+Zero-dependency Python integrity validator and test runner
+</architectural_seam>
+
+<verification_gate>
+./scripts/verify-plugin-integrity.sh --run-tests
+</verification_gate>
+
+<strict_guardrails>
+Follow TDD Red-Green-Refactor, zero external dependencies, no lazy truncation.
+</strict_guardrails>
+
+<completion_protocol>
+Report via send_message: status (COMPLETED), worktree branch ref, commit SHA, and verification output.
+</completion_protocol>
+        """
+        tag_names = [
+            "role_and_objective",
+            "context_pointers",
+            "architectural_seam",
+            "verification_gate",
+            "strict_guardrails",
+            "completion_protocol",
+        ]
+        extracted = {}
+        for tag in tag_names:
+            pattern = rf"<{tag}>\s*(.*?)\s*</{tag}>"
+            match = re.search(pattern, brief_text, re.DOTALL)
+            self.assertIsNotNone(match, f"Must extract tag <{tag}>")
+            extracted[tag] = match.group(1).strip()
+            self.assertTrue(len(extracted[tag]) > 0, f"Tag <{tag}> must not be empty")
+
+        self.assertEqual(len(extracted), 6)
+
+    def test_track_8_markdown_links_and_anchors(self):
+        validator = LinkIntegrityValidator()
+        track_8_files = [
+            REPO_ROOT / "rules" / "prompt-engineering-discipline.md",
+            REPO_ROOT / "docs" / "adr" / "0007-agent-prompting-discipline-and-swarm-ux-ergonomics.md",
+            REPO_ROOT / "skills" / "writing-for-agents" / "SKILL.md",
+            REPO_ROOT / "skills" / "to-tickets" / "SKILL.md",
+            REPO_ROOT / "skills" / "implement" / "SKILL.md",
+            REPO_ROOT / "skills" / "implement-spec" / "SKILL.md",
+            REPO_ROOT / "skills" / "code-review" / "SKILL.md",
+        ]
+        total_links = 0
+        all_errors = []
+        for f in track_8_files:
+            self.assertTrue(f.is_file(), f"Track 8 target file {f} must exist")
+            link_count, errors = validator.validate_file(f, REPO_ROOT)
+            total_links += link_count
+            all_errors.extend(errors)
+
+        self.assertGreater(total_links, 0, "Must validate at least 1 link across Track 8 files")
+        self.assertEqual(all_errors, [], f"Expected 0 broken links in Track 8 files, got: {all_errors}")
 
 
 if __name__ == "__main__":

@@ -584,6 +584,152 @@ class ManifestValidator:
 
         return errors
 
+    REQUIRED_TICKET_TEMPLATES: tuple[str, ...] = (
+        "ticket-template-local.md",
+        "ticket-template-github.md",
+    )
+
+    def validate_ticket_templates(self, resources_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates ticket templates (ticket-template-local.md and ticket-template-github.md).
+        Ensures each file exists, is non-empty, contains '## Ready-to-Run Starter Prompt',
+        and contains a fenced markdown code block with '/implement'.
+        """
+        errors: list[ValidationError] = []
+        if not resources_dir.exists():
+            return 0, [ValidationError(resources_dir, "TEMPLATE_NOT_FOUND", f"Directory does not exist: {resources_dir}")]
+
+        scanned = 0
+        for template_name in self.REQUIRED_TICKET_TEMPLATES:
+            target_file = resources_dir / template_name
+            if not target_file.is_file():
+                errors.append(
+                    ValidationError(
+                        target_file,
+                        "TEMPLATE_NOT_FOUND",
+                        f"Required ticket template '{template_name}' not found in {resources_dir.name}/",
+                    )
+                )
+                continue
+
+            scanned += 1
+            try:
+                content = target_file.read_text(encoding="utf-8")
+                if not content.strip():
+                    errors.append(
+                        ValidationError(
+                            target_file,
+                            "TEMPLATE_EMPTY",
+                            f"Ticket template '{template_name}' is empty",
+                        )
+                    )
+                    continue
+
+                if "## Ready-to-Run Starter Prompt" not in content:
+                    errors.append(
+                        ValidationError(
+                            target_file,
+                            "TEMPLATE_MISSING_STARTER_PROMPT",
+                            f"Ticket template '{template_name}' is missing '## Ready-to-Run Starter Prompt' section heading",
+                        )
+                    )
+                    continue
+
+                prompt_section = content.split("## Ready-to-Run Starter Prompt", 1)[1]
+                code_blocks = re.findall(r"```(?:markdown)?\s*\n(.*?)\n```", prompt_section, re.DOTALL)
+                has_implement_block = any("/implement" in block for block in code_blocks)
+                if not has_implement_block:
+                    errors.append(
+                        ValidationError(
+                            target_file,
+                            "TEMPLATE_MALFORMED_STARTER_PROMPT",
+                            f"Ticket template '{template_name}' is missing a fenced code block containing '/implement' under '## Ready-to-Run Starter Prompt'",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(ValidationError(target_file, "FILE_READ_ERROR", f"Could not read {template_name}: {exc}"))
+
+        return scanned, errors
+
+    def validate_rules(self, rules_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates rules architecture and dynamic Master Composer inclusion:
+        - Ensures rules/AGENTS.md exists and is non-empty.
+        - Ensures rules/prompt-engineering-discipline.md exists and is non-empty.
+        - Ensures rules/AGENTS.md includes rules/prompt-engineering-discipline.md.
+        - Ensures all Antigravity include directives (@[...](path)) in rules/AGENTS.md reference valid, existing files.
+        """
+        errors: list[ValidationError] = []
+        if not rules_dir.exists():
+            return 0, [ValidationError(rules_dir, "RULES_NOT_FOUND", f"Directory does not exist: {rules_dir}")]
+
+        master_composer = rules_dir / "AGENTS.md"
+        if not master_composer.is_file():
+            errors.append(ValidationError(master_composer, "RULE_NOT_FOUND", "Missing Master Composer entrypoint 'rules/AGENTS.md'"))
+            return 0, errors
+
+        try:
+            composer_content = master_composer.read_text(encoding="utf-8")
+        except Exception as exc:
+            return 0, [ValidationError(master_composer, "FILE_READ_ERROR", f"Could not read rules/AGENTS.md: {exc}")]
+
+        # Required rule: prompt-engineering-discipline.md
+        prompt_rule = rules_dir / "prompt-engineering-discipline.md"
+        if not prompt_rule.is_file():
+            errors.append(
+                ValidationError(
+                    prompt_rule,
+                    "RULE_NOT_FOUND",
+                    "Required rule 'rules/prompt-engineering-discipline.md' does not exist",
+                )
+            )
+        else:
+            try:
+                if not prompt_rule.read_text(encoding="utf-8").strip():
+                    errors.append(
+                        ValidationError(
+                            prompt_rule,
+                            "RULE_EMPTY",
+                            "Required rule 'rules/prompt-engineering-discipline.md' is empty",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(ValidationError(prompt_rule, "FILE_READ_ERROR", f"Could not read prompt-engineering-discipline.md: {exc}"))
+
+        # Verify prompt-engineering-discipline inclusion in AGENTS.md
+        if not re.search(r"@\[.*?\]\(\.?/?prompt-engineering-discipline\.md\)", composer_content):
+            errors.append(
+                ValidationError(
+                    master_composer,
+                    "RULE_UNREFERENCED_IN_MASTER_COMPOSER",
+                    "Rule 'rules/prompt-engineering-discipline.md' is not included in 'rules/AGENTS.md' via '@[...](...prompt-engineering-discipline.md)'",
+                )
+            )
+
+        # Verify all include directives @[label](target) in AGENTS.md
+        # Must only match line-level directives (not inline code spans like `@[label](path)`)
+        for line in composer_content.splitlines():
+            line_stripped = line.strip()
+            m = re.match(r"^@\[([^\]]*)\]\(([^)]+)\)", line_stripped)
+            if m:
+                label = m.group(1).strip()
+                target = m.group(2).strip()
+                clean_target = target
+                if clean_target.startswith("./"):
+                    clean_target = clean_target[2:]
+                target_path = rules_dir / clean_target
+                if not target_path.is_file():
+                    errors.append(
+                        ValidationError(
+                            master_composer,
+                            "RULE_INCLUDE_TARGET_NOT_FOUND",
+                            f"Master Composer include target '{target}' (@[{label}]) does not exist in {rules_dir.name}/",
+                        )
+                    )
+
+        rule_files = sorted(rules_dir.glob("*.md"))
+        return len(rule_files), errors
+
     def validate_template_assets(self, templates_dir: Path) -> list[ValidationError]:
         """
         Validates existence and non-empty content of core template assets:
@@ -1083,12 +1229,15 @@ class DiagnosticReporter:
         hooks_count: int = 0,
         doc_count: int = 0,
         link_count: int = 0,
+        rules_count: int = 0,
     ):
         extra = []
         if manifest_count:
             extra.append(f"{manifest_count} manifest")
         if hooks_count:
             extra.append(f"{hooks_count} hooks")
+        if rules_count:
+            extra.append(f"{rules_count} rules")
         if doc_count:
             extra.append(f"{doc_count} docs ({link_count} links)")
         extra_str = f", {', '.join(extra)}" if extra else ""
@@ -1148,12 +1297,26 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         if verbose or not t_errors:
             reporter.report_success("templates declarative configurations, UI assets & presets", templates_scanned)
 
+    # 3b. Ticket templates ready-to-run starter prompt validation
+    ticket_templates_dir = skills_dir / "to-tickets" / "resources"
+    tt_scanned, tt_errors = manifest_validator.validate_ticket_templates(ticket_templates_dir)
+    all_errors.extend(tt_errors)
+    if verbose or not tt_errors:
+        reporter.report_success("ticket templates ready-to-run starter prompts", tt_scanned)
+
     project_gate_path = root_dir / ".agents" / "matt-gate.json"
     if project_gate_path.exists():
         p_gate_errors = manifest_validator.validate_gate_config(project_gate_path)
         all_errors.extend(p_gate_errors)
         if verbose or not p_gate_errors:
             reporter.report_success(".agents/matt-gate.json project declarative override", 1)
+
+    # 3c. Rules architecture & Master Composer inclusion validation
+    rules_dir = root_dir / "rules"
+    rules_scanned, rules_errors = manifest_validator.validate_rules(rules_dir)
+    all_errors.extend(rules_errors)
+    if verbose or not rules_errors:
+        reporter.report_success("rules architecture & master composer inclusion", rules_scanned)
 
     # 4. Scripts permissions & syntax integrity validation
     scripts_dir = root_dir / "scripts"
@@ -1180,6 +1343,7 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         hooks_count=hooks_scanned,
         doc_count=doc_count,
         link_count=link_count,
+        rules_count=rules_scanned,
     )
     return 0 if not all_errors else 1
 
