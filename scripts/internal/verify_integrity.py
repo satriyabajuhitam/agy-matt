@@ -394,6 +394,15 @@ class ManifestValidator:
                     script_token = cmd_stripped.split()[0]
                     script_rel = script_token[2:]
                     target_script = hooks_path.parent / script_rel
+                    # Fallback for templates placed in subdirectories (e.g. templates/hooks/ -> root_dir)
+                    if not target_script.exists():
+                        alt_target = hooks_path.resolve().parents[1] / script_rel if len(hooks_path.resolve().parents) > 1 else None
+                        if alt_target and alt_target.exists():
+                            target_script = alt_target
+                        else:
+                            alt_root = hooks_path.resolve().parents[2] / script_rel if len(hooks_path.resolve().parents) > 2 else None
+                            if alt_root and alt_root.exists():
+                                target_script = alt_root
                     if not target_script.exists():
                         errors.append(
                             ValidationError(
@@ -411,6 +420,35 @@ class ManifestValidator:
                             )
                         )
 
+        def check_event_item(item: Any, scope: str):
+            if not isinstance(item, dict):
+                errors.append(ValidationError(hooks_path, "HOOKS_MALFORMED_COMMAND", f"Hook entry in '{scope}' must be an object"))
+                return
+            if "matcher" in item or "hooks" in item:
+                matcher = item.get("matcher")
+                if matcher is None or not isinstance(matcher, str):
+                    errors.append(
+                        ValidationError(
+                            hooks_path,
+                            "HOOKS_MALFORMED_MATCHER",
+                            f"Grouped hook entry in '{scope}' has missing, empty, or non-string 'matcher'",
+                        )
+                    )
+                grouped_hooks = item.get("hooks")
+                if not isinstance(grouped_hooks, list) or len(grouped_hooks) == 0:
+                    errors.append(
+                        ValidationError(
+                            hooks_path,
+                            "HOOKS_MALFORMED_GROUP",
+                            f"Grouped hook entry in '{scope}' must contain a non-empty 'hooks' list",
+                        )
+                    )
+                else:
+                    for idx, sub_hook in enumerate(grouped_hooks):
+                        check_hook_item(sub_hook, f"{scope}[matcher='{matcher}'].hooks[{idx}]")
+            else:
+                check_hook_item(item, scope)
+
         for bundle_key, bundle_val in data.items():
             if isinstance(bundle_val, dict):
                 for event_key, event_val in bundle_val.items():
@@ -418,12 +456,12 @@ class ManifestValidator:
                         continue
                     if isinstance(event_val, list):
                         for hook in event_val:
-                            check_hook_item(hook, f"{bundle_key}.{event_key}")
+                            check_event_item(hook, f"{bundle_key}.{event_key}")
                     elif isinstance(event_val, dict):
-                        check_hook_item(event_val, f"{bundle_key}.{event_key}")
+                        check_event_item(event_val, f"{bundle_key}.{event_key}")
             elif isinstance(bundle_val, list):
                 for hook in bundle_val:
-                    check_hook_item(hook, bundle_key)
+                    check_event_item(hook, bundle_key)
 
         return errors
 
@@ -488,6 +526,36 @@ class ManifestValidator:
                 )
 
         return errors
+
+    def validate_templates(self, templates_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates all JSON template files in templates/ (including templates/hooks/*.json).
+        Ensures valid JSON syntax, and executes specific schema validators where applicable.
+        """
+        errors: list[ValidationError] = []
+        if not templates_dir.exists():
+            return 0, errors
+
+        template_files = sorted(templates_dir.rglob("*.json"))
+        for t_file in template_files:
+            try:
+                content = t_file.read_text(encoding="utf-8")
+                data = json.loads(content)
+            except Exception as exc:
+                errors.append(ValidationError(t_file, "TEMPLATE_MALFORMED_JSON", f"Invalid JSON in {t_file.name}: {exc}"))
+                continue
+
+            if not isinstance(data, dict):
+                errors.append(ValidationError(t_file, "TEMPLATE_MALFORMED_JSON", f"Root of {t_file.name} must be a JSON object"))
+                continue
+
+            # Route to specialized validator if applicable
+            if t_file.name == "matt-gate.json":
+                errors.extend(self.validate_gate_config(t_file))
+            elif "hooks" in t_file.parts or t_file.name.endswith("-hooks.json"):
+                errors.extend(self.validate_hooks(t_file))
+
+        return len(template_files), errors
 
     def validate_scripts(self, scripts_dir: Path) -> tuple[int, list[ValidationError]]:
         """
@@ -883,13 +951,14 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         if verbose or not h_errors:
             reporter.report_success("hooks.json schema & lifecycle command declarations", 1)
 
-    # 3. Declarative quality gate configuration validation
-    template_gate_path = root_dir / "templates" / "matt-gate.json"
-    if template_gate_path.exists():
-        gate_errors = manifest_validator.validate_gate_config(template_gate_path)
-        all_errors.extend(gate_errors)
-        if verbose or not gate_errors:
-            reporter.report_success("templates/matt-gate.json schema & declarative configuration", 1)
+    # 3. Declarative templates & quality gate configuration validation
+    templates_dir = root_dir / "templates"
+    templates_scanned = 0
+    if templates_dir.exists():
+        templates_scanned, t_errors = manifest_validator.validate_templates(templates_dir)
+        all_errors.extend(t_errors)
+        if verbose or not t_errors:
+            reporter.report_success("templates/*.json declarative configurations & presets", templates_scanned)
 
     project_gate_path = root_dir / ".agents" / "matt-gate.json"
     if project_gate_path.exists():

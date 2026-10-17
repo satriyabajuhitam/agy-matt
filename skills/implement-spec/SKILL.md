@@ -20,6 +20,7 @@ Instead of running tickets sequentially within a single degrading context, `/imp
 3. **Isolated Worktree Execution**: Every ticket is implemented by a dedicated [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent in an isolated Git worktree (`Workspace: "share"`), guaranteeing zero index locking or file contention.
 4. **Sparse Communication via Pointers**: Orchestrator and subagents communicate strictly through context pointers (file paths, line ranges, ticket IDs, and commit SHAs). Do not dump full specification text into subagent prompts.
 5. **Continuous Verification & Mechanical Gates**: Every integrated ticket must pass the TypeScript compiler (`tsc --noEmit`) and the test suite before the next frontier is dispatched.
+6. **Deterministic Swarm Hygiene**: Prune detached Git worktrees and safely purge merged temporary worker branches (`ticket/*`, `worktree-ticket-*`, `subagent-*`) using the dedicated hygiene utility (`scripts/prune-worktrees.sh`), leaving active and unmerged work undisturbed.
 
 ---
 
@@ -54,7 +55,8 @@ flowchart TD
     subgraph Finalize["3. Polish & Delivery"]
         S_CHECK -- No --> S_REVIEW["Run Two-Axis /code-review"]
         S_REVIEW --> S_FIX["Fix Review Issues (Single Subagent)"]
-        S_FIX --> S_PR["Finalize PR (/pr) & Clean Worktrees"]
+        S_FIX --> S_PR["Finalize PR (/pr)"]
+        S_PR --> S_HYGIENE["Swarm Hygiene (scripts/prune-worktrees.sh)"]
     end
 ```
 
@@ -143,9 +145,14 @@ Once every ticket in the DAG has been merged into the integration branch:
    ```
    Or generate the comprehensive evidence-based PR body following `skills/pr/SKILL.md`.
 2. Update the issue tracker: mark all tickets as resolved / closed.
-3. Clean up all temporary worktrees and branches:
+3. **Execute Swarm Hygiene Teardown (`scripts/prune-worktrees.sh`)**:
+   Clean up detached worktrees and safely delete merged subagent branches (`ticket/*`, `subagent-*`, `worktree-ticket-*`):
    ```bash
-   git worktree prune
-   git branch -D $(git branch --list 'ticket/*')
+   # Preview actions safely (dry-run mode by default)
+   ./scripts/prune-worktrees.sh
+
+   # Execute idempotent cleanup after verifying actions
+   ./scripts/prune-worktrees.sh --force
    ```
+   The utility automatically prunes dead worktree registrations (`git worktree prune`) and purges fully-merged swarm branches (`git branch -d`) while strictly preserving unmerged branches to prevent accidental data loss.
 4. Present the final completion report to the user.

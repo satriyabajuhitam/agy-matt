@@ -118,16 +118,16 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 
 
 
-### Track 2: Adaptive Lifecycle Hooks & Swarm Hygiene (Resilience & Ergonomics) — Tickets Ready (ADR 0002)
-- **Status**: 🎯 Task Graph & Tickets Deconstructed at [`.scratch/track-2-lifecycle-and-hygiene/issues/`](./.scratch/track-2-lifecycle-and-hygiene/issues/) (4 Vertical Slice Tickets, `Status: ready-for-agent`).
-  - Formal spec published at [`.scratch/track-2-lifecycle-and-hygiene/spec.md`](./.scratch/track-2-lifecycle-and-hygiene/spec.md).
+### Track 2: Adaptive Lifecycle Hooks & Swarm Hygiene (Resilience & Ergonomics) — Completed (4/4 Tickets) 🎉
+- **Status**: 🏁 100% Adaptive Lifecycle Hooks & Swarm Hygiene Completed.
+  - Formal spec published at [`.scratch/track-2-lifecycle-and-hygiene/spec.md`](./.scratch/track-2-lifecycle-and-hygiene/spec.md) (All 12 User Stories fulfilled).
   - Architectural decisions recorded in [`docs/adr/0002-adaptive-lifecycle-hooks-and-swarm-hygiene.md`](./docs/adr/0002-adaptive-lifecycle-hooks-and-swarm-hygiene.md).
   - Domain concepts committed in [`GLOSSARY.md`](./GLOSSARY.md).
-  - Active Frontier: **`04`** unblocked and ready for execution.
+  - Active Frontier: **Track 2 fully completed**. Ready to proceed to Track 3.
 - [x] [**`01-adaptive-quality-gate-engine.md`**](./.scratch/track-2-lifecycle-and-hygiene/issues/01-adaptive-quality-gate-engine.md) *(Completed)*: Core CLI entrypoint (`scripts/adaptive-gate.sh`) & zero-dependency Python runner (`scripts/internal/adaptive_gate.py`) implementing 4-tier cascade detection, terminationReason filtering, and JSON stdout contract. 15/15 unit tests passing.
 - [x] [**`02-swarm-hygiene-and-worktree-pruner.md`**](./.scratch/track-2-lifecycle-and-hygiene/issues/02-swarm-hygiene-and-worktree-pruner.md) *(Completed)*: Automated Git worktree lifecycle cleaner (`scripts/prune-worktrees.sh`) removing dead worktree registrations and merged swarm branches (`worktree-ticket-*`, `subagent-*`) with `--dry-run` safeguard and behavioral tests in `tests/test_prune_worktrees.sh`. 14/14 behavioral tests passing.
 - [x] [**`03-hooks-manifest-migration-and-config.md`**](./.scratch/track-2-lifecycle-and-hygiene/issues/03-hooks-manifest-migration-and-config.md) *(Completed)*: Migrated `hooks.json` Stop gate to `scripts/adaptive-gate.sh` (60s timeout), created declarative override template `templates/matt-gate.json`, and enhanced mechanical integrity validator (`scripts/internal/verify_integrity.py`) with script permissions, syntax checks, and gate config validation. 61/61 unit tests passing.
-- [ ] [**`04-feedback-hook-presets-and-docs.md`**](./.scratch/track-2-lifecycle-and-hygiene/issues/04-feedback-hook-presets-and-docs.md) *(Frontier)*: Opt-in presets `templates/hooks/feedback-hooks.json` (PreInvocation diagnostic hints & PostToolUse auto-formatters) and update `skills/implement-spec/` swarm lifecycle docs.
+- [x] [**`04-feedback-hook-presets-and-docs.md`**](./.scratch/track-2-lifecycle-and-hygiene/issues/04-feedback-hook-presets-and-docs.md) *(Completed)*: Opt-in presets `templates/hooks/feedback-hooks.json` (PreInvocation diagnostic hints & PostToolUse auto-formatters), extended validator for grouped hooks and template directories, and updated `skills/implement-spec/SKILL.md` swarm lifecycle docs. 67/67 unit tests passing.
 
 
 
