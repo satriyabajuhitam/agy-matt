@@ -129,16 +129,46 @@ git worktree prune
 
 ---
 
-## 5. Sparse Communication: The Power of Context Pointers
+## 5. Sparse Communication & The Structured Subagent Brief
 
-To minimize token consumption and avoid context pollution across subagents:
+To minimize token consumption, eliminate hallucination, and prevent context pollution across subagents:
 
 - ❌ **Anti-Pattern (Duplicative Passing)**: Pasting the full specification, user interview transcripts, and entire database schemas directly into the subagent prompt.
-- ✅ **Best Practice (Context Pointers)**:
+- ✅ **Best Practice (Context Pointers & Structured Brief)**:
   - Spec Pointer: `docs/specs/auth-system.md#L45-L88`
   - Ticket ID: `T-101`
   - Architectural Seams: `src/domain/auth/schemas.ts`
   - Integration Branch: `feat/spec-auth-system`
   - Shared Notes: `.scratch/research-jwt.md`
 
-By pointing to unambiguous files in the filesystem, subagents inspect only the minimal lines required for their vertical slice, leaving maximum context capacity for TDD execution and typechecking.
+Every worker subagent dispatch MUST follow the canonical 6-field **Structured Subagent Brief**:
+```markdown
+<role_and_objective>
+{Single-responsibility job description and primary deliverable}
+</role_and_objective>
+
+<context_pointers>
+- Ticket: {Relative path to ticket file}
+- Spec Section: {Relative path to spec with line anchors #Lxx-Lyy}
+- Branch: {Git branch or worktree target}
+- Relevant Files: {List of specific file paths with line numbers}
+</context_pointers>
+
+<architectural_seam>
+{The public interface, route handler, or module entrypoint being modified or tested}
+</architectural_seam>
+
+<verification_gate>
+{Deterministic terminal command proving correctness: test command and/or compiler check}
+</verification_gate>
+
+<strict_guardrails>
+{Core invariants: zero any, no internal mocking, preserve settled architecture, no lazy truncation}
+</strict_guardrails>
+
+<completion_protocol>
+{Reporting instructions via send_message: status, commit SHA, diff summary, and verification output}
+</completion_protocol>
+```
+
+By pointing to unambiguous files in the filesystem and enforcing strict semantic boundaries, subagents inspect only the minimal lines required for their vertical slice, leaving maximum context capacity for TDD execution and typechecking.

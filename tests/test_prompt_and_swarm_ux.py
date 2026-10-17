@@ -118,7 +118,6 @@ class TestStarterPromptTemplates(unittest.TestCase):
         )
 
 
-@unittest.skip("Ticket 02: In progress")
 class TestStructuredSubagentBrief(unittest.TestCase):
     """Test suite for Ticket 02: Structured Subagent Brief & Swarm Orchestration Contract."""
 

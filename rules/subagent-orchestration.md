@@ -27,7 +27,35 @@ The primary agent must evaluate user requests against these triggers and autonom
      - **TypeName**: `"self"` (or `spec-implementer`)
      - **Role**: `"Ticket Implementer (<ticket-id>)"`
      - **Workspace**: `"share"` (Isolated Git Worktree)
-     - **Prompt**: Concise context pointers (`docs/tickets/<id>.md`, `docs/specs/<spec>.md#Lxx-Lyy`, integration branch).
+     - **Prompt**: Structured with the 6-field **Structured Subagent Brief**:
+       ```markdown
+       <role_and_objective>
+       Implement ticket <ticket-id> adhering strictly to agents/spec-implementer.md and TDD red-green-refactor loop.
+       </role_and_objective>
+
+       <context_pointers>
+       - Ticket: docs/tickets/<id>.md
+       - Spec Section: docs/specs/<spec>.md#Lxx-Lyy
+       - Branch: feat/spec-<name> (Worktree: ticket/<id>-<slug>)
+       - Shared Notes: .scratch/exploration-notes.md
+       </context_pointers>
+
+       <architectural_seam>
+       Target module public API or route handler specified in ticket execution notes.
+       </architectural_seam>
+
+       <verification_gate>
+       Deterministic test command and compiler check (tsc --noEmit && npm test).
+       </verification_gate>
+
+       <strict_guardrails>
+       Strict TDD Red-Green-Refactor, zero unconstrained any, no internal mocking, preserve settled architecture, no lazy truncation.
+       </strict_guardrails>
+
+       <completion_protocol>
+       Report via send_message: status (COMPLETED), worktree branch ref, commit SHA, diff summary, and verification output.
+       </completion_protocol>
+       ```
   5. Upon receiving completion via `send_message`, merge the ticket branch into the integration branch, run `tsc --noEmit`, update the DAG frontier, and dispatch the next unblocked tickets.
 
 ### Trigger B: Code Review & Pre-Merge Audit $\to$ Auto-Dispatch `code-reviewer`
@@ -107,16 +135,50 @@ The primary agent must evaluate user requests against these triggers and autonom
 
 ---
 
-## 3. Context Pointer Discipline (Sparse Communication)
+## 3. Context Pointer Discipline & The Structured Subagent Brief
 
-When delegating tasks to any subagent via `invoke_subagent`:
-- **Strict Ban on Raw Context Dumping**: NEVER copy-paste entire markdown specifications, conversation logs, or large source files into a subagent's `Prompt`.
-- **Always Pass Precise Context Pointers**:
-  - Pointer to ticket file: `docs/tickets/<id>.md`
-  - Pointer to spec section: `docs/specs/<spec>.md#L50-L100`
-  - Pointer to integration branch: `feat/spec-<name>`
-  - Pointer to research note: `.scratch/research/<slug>.md`
-- Subagents inspect their own vertical slice via `view_file`, preserving their context window for TDD execution and typechecking.
+When delegating tasks to any subagent via `invoke_subagent`, the primary orchestrator must strictly adhere to the **Structured Subagent Brief Contract**:
+
+- **Strict Ban on Raw Context Dumping**: NEVER copy-paste entire markdown specifications, conversation logs, or large source files into a subagent's `Prompt`. Passing raw context floods the subagent's context window, causing severe performance degradation and attention dilution.
+- **Always Pass Precise Context Pointers**: Pass concise file paths, line anchors (`#Lxx-Lyy`), and branch targets. Subagents inspect their own vertical slice via `view_file`, preserving their context window for TDD execution, compiler checks, and clean diff generation.
+- **Mandatory 6-Field Brief Schema**: Every subagent dispatch prompt MUST follow the canonical 6-field brief schema using explicit XML semantic delimiters:
+
+```markdown
+<role_and_objective>
+{Single-responsibility job description and primary deliverable}
+</role_and_objective>
+
+<context_pointers>
+- Ticket: {Relative path to ticket file}
+- Spec Section: {Relative path to spec with line anchors #Lxx-Lyy}
+- Branch: {Git branch or worktree target}
+- Relevant Files: {List of specific file paths with line numbers}
+</context_pointers>
+
+<architectural_seam>
+{The public interface, route handler, or module entrypoint being modified or tested}
+</architectural_seam>
+
+<verification_gate>
+{Deterministic terminal command proving correctness: test command and/or compiler check}
+</verification_gate>
+
+<strict_guardrails>
+{Core invariants: zero any, no internal mocking, preserve settled architecture, no lazy truncation}
+</strict_guardrails>
+
+<completion_protocol>
+{Reporting instructions via send_message: status, commit SHA, diff summary, and verification output}
+</completion_protocol>
+```
+
+### The 6 Core Fields Explained:
+1. `<role_and_objective>`: Clear, bounded definition of the subagent's identity and exact single deliverable.
+2. `<context_pointers>`: High-signal pointers (`file.ts#L10-L50`) identifying relevant files without pasting file bodies.
+3. `<architectural_seam>`: The highest public boundary or seam where behavior is observed and verified.
+4. `<verification_gate>`: Deterministic shell command (`npm test`, `tsc --noEmit`, `./scripts/verify-plugin-integrity.sh`) providing indisputable proof.
+5. `<strict_guardrails>`: Mandatory engineering constraints (e.g. zero `any`, ban on mocking internals, anti-truncation).
+6. `<completion_protocol>`: Precise handover format for `send_message` so the parent orchestrator can reactively integrate without ambiguity.
 
 ---
 
