@@ -31,6 +31,10 @@ If a change has a wide blast radius that touches dozens or hundreds of call site
 ### 3. Agent-Ready By Construction
 Tickets produced by `/to-tickets` are already fully specified and tagged with `ready-for-agent`. **Never run `/triage` on them**—triage is reserved exclusively for raw incoming bug reports and external requests.
 
+### 4. The Zero-Click Push Invariant
+- **No Confirmation Round-Trips**: Never ask *"Would you like me to generate the starter prompt?"* or require opt-in permission before displaying executable commands.
+- **Immediate Actionability**: Automatically output self-contained, copy-pasteable ready-to-run starter prompts for all unblocked frontier tickets in both the conversation response and the DAG markdown artifact.
+
 ---
 
 ## Execution Runbook
@@ -47,7 +51,7 @@ Tickets produced by `/to-tickets` are already fully specified and tagged with `r
 3. Identify **The Frontier**: Tickets with no blockers (or whose blockers are already resolved). These are immediately executable.
 
 ### Step 3: Interactive Validation via Antigravity Artifacts
-1. **Render DAG Visualization**:
+1. **Render DAG Visualization & Frontier Starter Prompts**:
    Create a markdown artifact containing an interactive Mermaid DAG diagram (`graph TD`) mapping all tickets, dependencies, and highlighting the active frontier:
    ```mermaid
    graph TD
@@ -56,6 +60,7 @@ Tickets produced by `/to-tickets` are already fully specified and tagged with `r
      T02 --> T04["04: End-to-End Integration"]
      T03 --> T04
    ```
+   **Zero-Click Push Invariant**: Beneath the Mermaid diagram, immediately render the **Ready-to-Run Starter Prompt** block for every ticket on the active frontier.
 2. **Review Granularity**:
    Confirm with the user using `ask_question` or prompt review:
    - Is the granularity right? (Neither too coarse nor too micro).
@@ -76,6 +81,27 @@ Publish each ticket as an issue using the `gh` CLI:
 - Set blocking dependencies (`gh api repos/<owner>/<repo>/issues/<child>/dependencies/blocked_by ...`).
 - Tag with `ready-for-agent`.
 
-### Step 5: Handoff to Implementation
-- **Single-agent execution** $\rightarrow$ Direct to **`/implement`** for the first frontier ticket, clearing context between tickets.
-- **Parallel multi-agent execution** $\rightarrow$ Direct to **`/implement-spec`** to launch subagents across the frontier in Git worktrees (`share`).
+### Step 5: Handoff to Implementation (Zero-Click Push)
+Enforce the **Zero-Click Push Invariant** by outputting the ready-to-run starter prompt directly in chat at the end of your response, so the developer can immediately copy-paste it without prompting:
+
+- **Single-agent execution** $\rightarrow$ Output the fenced starter prompt for the first frontier ticket:
+  ````markdown
+  ```markdown
+  /implement .scratch/<feature-slug>/issues/01-<slug>.md
+  Context: .scratch/<feature-slug>/spec.md#Lxx-Lyy
+  Seam: <Target Public Architectural Seam>
+  Verification: <Deterministic Test / Typecheck Command>
+  Guardrails: Follow TDD Red-Green-Refactor, zero any, preserve settled architecture, no lazy truncation.
+  ```
+  ````
+  Instruct the user to clear the context (`/clear`) to start the ticket in a fresh, sharp context window.
+
+- **Parallel multi-agent execution** $\rightarrow$ Output the fenced starter prompt for [`/implement-spec`](../implement-spec/SKILL.md):
+  ````markdown
+  ```markdown
+  /implement-spec .scratch/<feature-slug>/spec.md
+  Tracker: .scratch/<feature-slug>/issues/
+  Mode: Parallel Worktree Swarm (Git worktree 'share')
+  Verification: <Deterministic Test / Typecheck Command>
+  ```
+  ````
