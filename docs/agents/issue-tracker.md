@@ -25,3 +25,10 @@ Used by `/wayfinder` to manage deep exploratory efforts. The **map** is a file w
 - **Frontier**: Scan `.scratch/<effort>/issues/` for files that are open, unblocked, and unclaimed. The first in numerical order wins.
 - **Claim**: Set `Status: claimed` and save before commencing work.
 - **Resolve**: Append the answer under an `## Answer` heading, set `Status: resolved`, and append a context pointer (gist + relative link) to the map's *Decisions-so-far* in `map.md`.
+
+## Antigravity Artifacts vs. Repository Assets
+
+Interactive markdown artifacts generated during sessions (such as review summaries, design trees, or task graphs) live in the Antigravity AppData brain directory (`<appDataDir>/brain/<conversation-id>/`), NOT in the project repository:
+- **Never use relative repository paths** (e.g. `./artifact.md` or `../artifact.md`) in persistent repository files (`PROJECT_STATE.md`, `spec.md`, `issues/*.md`) to link to session artifacts. Doing so will trigger `[BROKEN_INTERNAL_LINK]` violations during mechanical integrity checks.
+- Refer to session artifacts by their descriptive code label in repository docs (e.g., `` `track-2-code-review.md` artifact ``), reserving clickable markdown links for files that physically exist within the repository clone.
+
