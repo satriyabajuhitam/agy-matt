@@ -84,7 +84,7 @@ Generate a standalone HTML report combining **Tailwind CSS**, **Mermaid.js**, an
      ```bash
      ./scripts/serve-report.sh .scratch/reports/<timestamp>-<slug>.html
      ```
-   - Present the live, clickable terminal URL to the user (e.g. `http://localhost:4173/.scratch/reports/<timestamp>-<slug>.html` or LAN IP on WSL2).
+   - Present the live, clickable terminal URL to the user (e.g. `http://localhost:4173/<timestamp>-<slug>.html` or LAN IP on WSL2).
    - Alternatively, render an interactive inline Antigravity Markdown / HTML Artifact for quick in-editor inspection.
 
 ### Candidate Card Requirements

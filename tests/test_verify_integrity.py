@@ -572,6 +572,16 @@ class TestTemplateValidator(unittest.TestCase):
             errors = self.validator.validate_template_assets(tmppath)
             self.assertTrue(any(err.category == "TEMPLATE_EMPTY" and "report-template.html" in err.message for err in errors))
 
+    def test_validate_templates_check_core_assets_does_not_duplicate_empty_error(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "report-template.html").write_text("   \n", encoding="utf-8")
+            (tmppath / "report-tokens.css").write_text(":root {}", encoding="utf-8")
+            (tmppath / "prototype-switcher.html").write_text("<aside></aside>", encoding="utf-8")
+            count, errors = self.validator.validate_templates(tmppath, check_core_assets=True)
+            empty_errors = [err for err in errors if err.category == "TEMPLATE_EMPTY" and "report-template.html" in err.message]
+            self.assertEqual(len(empty_errors), 1, "TEMPLATE_EMPTY must be reported exactly once without duplicate diagnostic reporting")
+
     def test_validate_templates_scans_html_and_css(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)

@@ -295,6 +295,15 @@ class TestPrototypeSwitcherHtml(unittest.TestCase):
             "Switcher styling must integrate design tokens or CSS variables",
         )
 
+    def test_switcher_event_loop_safety_and_no_synthetic_popstate(self):
+        """Verifies switcher dispatches variantchange and avoids synthetic popstate in setVariant."""
+        self.assertIn('new CustomEvent("variantchange"', self.html_content)
+        self.assertNotIn(
+            'new Event("popstate")',
+            self.html_content,
+            "Switcher must not dispatch synthetic popstate events inside setVariant() to prevent event loops",
+        )
+
 
 class TestPrototypeSpikeDemoHtml(unittest.TestCase):
     """Verifies tests/fixtures/prototype_spike_demo.html is a fully functional demo spike."""
@@ -332,6 +341,14 @@ class TestPrototypeSpikeDemoHtml(unittest.TestCase):
             "Demo spike must embed the prototype switcher component",
         )
         self.assertIn("report-tokens.css", self.html_content)
+
+    def test_demo_spike_event_loop_safety(self):
+        """Verifies demo spike fixture also does not dispatch synthetic popstate events."""
+        self.assertNotIn(
+            'new Event("popstate")',
+            self.html_content,
+            "Demo spike fixture must not dispatch synthetic popstate events",
+        )
 
 
 if __name__ == "__main__":

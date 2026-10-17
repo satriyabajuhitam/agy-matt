@@ -266,6 +266,12 @@ PERMITTED_MANIFEST_KEYS: set[str] = {
 class ManifestValidator:
     """Validates plugin.json manifest conformance and hooks.json lifecycle definitions."""
 
+    CORE_TEMPLATE_ASSETS: tuple[str, ...] = (
+        "report-template.html",
+        "report-tokens.css",
+        "prototype-switcher.html",
+    )
+
     def validate_manifest(self, manifest_path: Path, skills_dir: Path) -> list[ValidationError]:
         errors: list[ValidationError] = []
         if not manifest_path.exists():
@@ -538,13 +544,7 @@ class ManifestValidator:
         if not templates_dir.exists():
             return [ValidationError(templates_dir, "TEMPLATE_NOT_FOUND", "templates/ directory does not exist")]
 
-        required_assets = [
-            "report-template.html",
-            "report-tokens.css",
-            "prototype-switcher.html",
-        ]
-
-        for asset in required_assets:
+        for asset in self.CORE_TEMPLATE_ASSETS:
             target = templates_dir / asset
             if not target.exists():
                 errors.append(
@@ -604,7 +604,13 @@ class ManifestValidator:
             elif "hooks" in t_file.parts or t_file.name.endswith("-hooks.json"):
                 errors.extend(self.validate_hooks(t_file))
 
+        core_asset_paths = {
+            templates_dir / asset for asset in self.CORE_TEMPLATE_ASSETS
+        } if check_core_assets else set()
+
         for asset_file in html_files + css_files:
+            if check_core_assets and asset_file in core_asset_paths:
+                continue
             try:
                 content = asset_file.read_text(encoding="utf-8")
                 if not content.strip():

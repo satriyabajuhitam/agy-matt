@@ -135,16 +135,17 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 
 
 
-### Track 3: Generative UI & Visual Report Presets (Developer Experience) — Completed (4/4 Tickets) 🎉
-- **Status**: 🏁 100% Generative UI & Visual Report Presets Completed. All 4 tickets resolved and verified.
+### Track 3: Generative UI & Visual Report Presets (Developer Experience) — Completed (5/5 Tickets) 🎉
+- **Status**: 🏁 100% Generative UI & Visual Report Presets Completed & Remediated. All 5 tickets resolved and verified.
   - Formal spec published at [`.scratch/track-3-generative-ui/spec.md`](./.scratch/track-3-generative-ui/spec.md) (All 12 User Stories fulfilled).
   - Architectural decisions recorded in [`docs/adr/0003-generative-ui-and-visual-report-presets.md`](./docs/adr/0003-generative-ui-and-visual-report-presets.md).
   - Domain vocabulary updated in [`GLOSSARY.md`](./GLOSSARY.md).
-  - Active Frontier: **Track 3 fully completed**. Ready for PR review and proceeding to Track 4.
+  - Active Frontier: **Track 3 fully completed**. Ready for PR review (`/pr`) and merging `feat/track-3-generative-ui` into `main`.
 - [x] [**`01-core-report-preview-server.md`**](./.scratch/track-3-generative-ui/issues/01-core-report-preview-server.md) *(Completed)*: Zero-dependency local HTTP preview server CLI (`scripts/serve-report.sh` & `scripts/internal/report_server.py`) with dynamic port fallback (default `4173`), `0.0.0.0` WSL2/LAN binding, 10-minute idle timeout safeguard, clickable terminal URLs, cross-platform browser opener (`wslview`/`explorer.exe`/`xdg-open`), and 18 unit tests in `tests/test_report_server.py`.
 - [x] [**`02-design-tokens-and-report-preset.md`**](./.scratch/track-3-generative-ui/issues/02-design-tokens-and-report-preset.md) *(Completed)*: Design Token Specification (`templates/report-tokens.css`) for light/dark themes and responsive visual architecture report template (`templates/report-template.html`) with Before/After Mermaid.js diagrams and Ousterhout depth criteria badges, verified with 11 unit tests in `tests/test_report_templates.py`.
 - [x] [**`03-floating-prototype-switcher.md`**](./.scratch/track-3-generative-ui/issues/03-floating-prototype-switcher.md) *(Completed)*: Standalone, zero-dependency floating variant switcher bar (`templates/prototype-switcher.html`) with URL query parameter synchronization (`?variant=A|B|C`), hotkeys (`1`, `2`, `3`), DOM `[data-variant]` visibility management, and interactive demo spike in `tests/fixtures/prototype_spike_demo.html`. 20/20 unit tests in `tests/test_report_templates.py` and 106/106 total suite passing.
 - [x] [**`04-integrity-and-skill-integration.md`**](./.scratch/track-3-generative-ui/issues/04-integrity-and-skill-integration.md) *(Completed)*: Mechanical integrity validator (`scripts/internal/verify_integrity.py`) extended to validate core template assets (`templates/*.html`, `templates/*.css`), enforce executable `0755` permissions and `#!/usr/bin/env bash` on `scripts/serve-report.sh`, and verify internal links across templates and fixtures. Updated operational runbooks for `skills/improve-codebase-architecture/SKILL.md` and `skills/prototype/SKILL.md` with preview server workflows and `.scratch/reports/` / `.scratch/prototypes/` storage paths. 115/115 unit tests and 14/14 behavioral tests passing.
+- [x] [**`05-code-review-remediation.md`**](./.scratch/track-3-generative-ui/issues/05-code-review-remediation.md) *(Completed)*: Code review remediation resolving event loop recursion in `templates/prototype-switcher.html`, daemon exception logging and signal helper (`_bind_shutdown_signals`) in `scripts/internal/report_server.py`, deduplicating template checks via `CORE_TEMPLATE_ASSETS` in `scripts/internal/verify_integrity.py`, and aligning example URLs in skill runbooks. 120/120 unit tests and 14/14 behavioral tests passing.
 
 ### Track 4: Phase 2 Skills Expansion (Community & Pedagogical Skills)
 - [ ] **`to-questionnaire`**: Targeted questionnaires and structured interview forms when blocked on external human domain knowledge.

@@ -61,7 +61,7 @@ Serve prototype spikes instantly using the zero-dependency report preview server
 ```bash
 ./scripts/serve-report.sh .scratch/prototypes/<timestamp>-<slug>.html
 ```
-The server outputs clickable local and LAN URLs (e.g. `http://localhost:4173/.scratch/prototypes/<name>.html`), automatically handles cross-platform browser opening (`wslview`, `explorer.exe`, `xdg-open`), and shuts down after 10 minutes of inactivity.
+The server outputs clickable local and LAN URLs (e.g. `http://localhost:4173/<name>.html` or `http://localhost:4173/<timestamp>-<slug>.html`), automatically handles cross-platform browser opening (`wslview`, `explorer.exe`, `xdg-open`), and shuts down after 10 minutes of inactivity.
 
 ### Generative UI & Interactive Artifacts
 In Google Antigravity, Logic Prototypes can also be rendered directly as an interactive HTML Artifact in the IDE. Bang Ben can test and click through state transitions directly without starting background servers.

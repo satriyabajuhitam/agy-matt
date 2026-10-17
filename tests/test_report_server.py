@@ -293,5 +293,49 @@ class TestDaemonAndCliIntegration(unittest.TestCase):
         self.assertFalse(self.pid_file.exists(), "PID file should be cleaned up on stop")
 
 
+class TestSignalBindingAndDaemonHardening(unittest.TestCase):
+    """Tests signal binding consolidation and daemon error handling."""
+
+    def test_bind_shutdown_signals_registers_sigint_and_sigterm(self):
+        """Verifies _bind_shutdown_signals registers handlers and executes cleanly."""
+        server_mock = MagicMock()
+        server_mock.watchdog = MagicMock()
+        extra_called = [False]
+
+        with patch("signal.signal") as mock_signal:
+            handler = report_server._bind_shutdown_signals(
+                server_mock,
+                on_shutdown_extra=lambda: extra_called.__setitem__(0, True),
+            )
+            self.assertTrue(callable(handler))
+            self.assertEqual(mock_signal.call_count, 2)
+            registered_signals = [call[0][0] for call in mock_signal.call_args_list]
+            self.assertIn(signal.SIGINT, registered_signals)
+            self.assertIn(signal.SIGTERM, registered_signals)
+
+            with patch("threading.Thread") as mock_thread:
+                handler(signal.SIGTERM, None)
+                self.assertTrue(extra_called[0])
+                server_mock.watchdog.stop.assert_called_once()
+                mock_thread.assert_called_once()
+
+    def test_daemon_logs_unhandled_exception_to_stderr(self):
+        """Verifies daemon child loop logs unhandled exceptions to sys.stderr before unlinking PID."""
+        pid_file = MagicMock()
+        with patch.object(report_server, "create_server", side_effect=RuntimeError("Simulated server failure")):
+            with patch("sys.stderr.write") as mock_stderr_write:
+                with patch("sys.exit") as mock_exit:
+                    report_server.run_daemon_child(
+                        target_path="/test",
+                        port=4173,
+                        host="0.0.0.0",
+                        timeout=60,
+                        pid_file=pid_file,
+                    )
+                    self.assertTrue(any("Simulated server failure" in str(c) for c in mock_stderr_write.call_args_list))
+                    pid_file.unlink.assert_called_with(missing_ok=True)
+                    mock_exit.assert_called_once_with(1)
+
+
 if __name__ == "__main__":
     unittest.main()

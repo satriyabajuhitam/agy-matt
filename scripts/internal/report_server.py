@@ -305,6 +305,39 @@ def parse_args(argv=None):
     return args
 
 
+def _bind_shutdown_signals(server: "ReportServer", on_shutdown_extra=None):
+    """Registers SIGINT and SIGTERM handlers to cleanly terminate the server."""
+    def sig_handler(signum, frame):
+        if on_shutdown_extra:
+            try:
+                on_shutdown_extra()
+            except Exception:
+                pass
+        if server.watchdog:
+            server.watchdog.stop()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGINT, sig_handler)
+    signal.signal(signal.SIGTERM, sig_handler)
+    return sig_handler
+
+
+def run_daemon_child(target_path: str, port: int, host: str, timeout: int, pid_file: pathlib.Path):
+    """Executes the daemon server loop in the decoupled child process."""
+    exit_code = 0
+    try:
+        server = create_server(target_path=target_path, port=port, timeout=timeout, host=host)
+        _bind_shutdown_signals(server, on_shutdown_extra=lambda: pid_file.unlink(missing_ok=True))
+        server.serve_forever()
+    except Exception as exc:
+        sys.stderr.write(f"Daemon error: {exc}\n")
+        sys.stderr.flush()
+        exit_code = 1
+    finally:
+        pid_file.unlink(missing_ok=True)
+    sys.exit(exit_code)
+
+
 def run_daemon_fork(target_path: str, port: int, host: str, timeout: int, pid_file: pathlib.Path, no_open: bool):
     """Forks into a background daemon process and records the PID."""
     pid_file.parent.mkdir(parents=True, exist_ok=True)
@@ -343,25 +376,13 @@ def run_daemon_fork(target_path: str, port: int, host: str, timeout: int, pid_fi
     os.dup2(devnull, sys.stdout.fileno())
     os.dup2(devnull, sys.stderr.fileno())
 
-    # Start server
-    try:
-        server = create_server(target_path=target_path, port=port, timeout=timeout, host=host)
-
-        def sig_handler(signum, frame):
-            pid_file.unlink(missing_ok=True)
-            if server.watchdog:
-                server.watchdog.stop()
-            threading.Thread(target=server.shutdown, daemon=True).start()
-
-        signal.signal(signal.SIGTERM, sig_handler)
-        signal.signal(signal.SIGINT, sig_handler)
-
-        server.serve_forever()
-    except Exception:
-        pass
-    finally:
-        pid_file.unlink(missing_ok=True)
-    sys.exit(0)
+    run_daemon_child(
+        target_path=target_path,
+        port=port,
+        host=host,
+        timeout=timeout,
+        pid_file=pid_file,
+    )
 
 
 def main(argv=None) -> int:
@@ -436,15 +457,11 @@ def main(argv=None) -> int:
         host=args.host,
     )
 
-    def sig_handler(signum, frame):
+    def on_foreground_shutdown():
         sys.stdout.write("\nShutting down preview server...\n")
         sys.stdout.flush()
-        if server.watchdog:
-            server.watchdog.stop()
-        threading.Thread(target=server.shutdown, daemon=True).start()
 
-    signal.signal(signal.SIGINT, sig_handler)
-    signal.signal(signal.SIGTERM, sig_handler)
+    _bind_shutdown_signals(server, on_shutdown_extra=on_foreground_shutdown)
 
     try:
         server.serve_forever()
