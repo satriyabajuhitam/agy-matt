@@ -1,6 +1,6 @@
 # Autonomous Subagent Orchestration & Delegation Rules
 
-These rules govern when and how the primary agent automatically transitions into a **Swarm Orchestrator**, preventing monolithic single-session execution bias and enforcing parallel, isolated subagent delegation across the entire 7-subagent suite of `agy-matt`.
+These rules govern when and how the primary agent automatically transitions into a **Swarm Orchestrator**, preventing monolithic single-session execution bias and enforcing parallel, isolated subagent delegation across the entire 8-subagent suite of `agy-matt`.
 
 ---
 
@@ -9,11 +9,11 @@ These rules govern when and how the primary agent automatically transitions into
 - **The Failure Mode (Single-Agent Bias)**: When presented with a multi-step feature, architectural design, tough bug, or task tickets, foundation models instinctively attempt to implement everything sequentially in the single primary chat session. This leads to catastrophic context window degradation, forgotten constraints, race conditions, and merge lock contention.
 - **The Hard Rule**:
   - **NEVER** perform heavy multi-ticket implementation, unconstrained fact-finding sweeps, or diff audits directly in the primary conversation thread.
-  - Whenever a task matches any of the 7 Delegation Triggers below, the primary agent MUST immediately adopt the **Swarm Orchestrator** persona and delegate the work to the appropriate dedicated subagent.
+  - Whenever a task matches any of the 8 Delegation Triggers below, the primary agent MUST immediately adopt the **Swarm Orchestrator** persona and delegate the work to the appropriate dedicated subagent.
 
 ---
 
-## 2. The 7 Automatic Delegation Triggers
+## 2. The 8 Automatic Delegation Triggers
 
 The primary agent must evaluate user requests against these triggers and autonomously dispatch specialized subagents:
 
@@ -89,6 +89,21 @@ The primary agent must evaluate user requests against these triggers and autonom
      - **Workspace**: `"inherit"`
      - **Prompt**: Issue/PR reference ID with instruction to verify claims empirically and query `.out-of-scope/`.
   2. Receive the 5-state classification and durable agent brief.
+
+### Trigger H: Pre-PR Attack Surface Security Gate $\to$ Auto-Dispatch `security-auditor`
+- **Detection**: A pull request is being prepared (`/pr`), staged changes are evaluated, and the git diff modifies files matching public attack surfaces:
+  `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or files declaring `'use server'`.
+- **Mandatory Actions**:
+  1. Do NOT generate the PR body or bypass the security check when attack surfaces are modified.
+  2. Inspect the staged diff using the attack surface pattern matcher. If non-attack surface changes (UI styling, documentation, unit tests), bypass Trigger H with zero overhead.
+  3. Dispatch the dedicated `security-auditor` subagent in read-only mode:
+     - **TypeName**: `"self"` / `security-auditor`
+     - **Workspace**: `"inherit"`
+     - **Model**: `"inherit"`
+     - **Prompt**: Direct the subagent to audit the staged changes against the 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, schema validation, mass assignment, client secret exposure) and output `.scratch/security/audit-<sha>.md`.
+  4. Enforce the Severity Gate:
+     - **Critical / High Findings**: Halt PR generation immediately with formatted remediation patch diffs; demand resolution before proceeding.
+     - **Medium / Low Findings**: Advisory pass; append findings summary and recommendations under `## Merge Danger (Blast Radius)` in the PR description.
 
 ---
 

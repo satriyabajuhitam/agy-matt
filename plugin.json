@@ -5,7 +5,11 @@
   "version": "0.1.0",
   "skills": [
     "./skills/codemod",
-    "./skills/scenario"
+    "./skills/scenario",
+    "./skills/security-audit"
+  ],
+  "agents": [
+    "./agents/security-auditor.md"
   ],
   "suggestedPrompts": [
     "Help me choose the right engineering flow for my task (/ask-matt)",
@@ -19,6 +23,7 @@
     "Guidelines for authoring agent-consumed markdown (/writing-for-agents)",
     "Implement a full specification across a multi-ticket Git worktree swarm (/implement-spec)",
     "Execute deterministic AST codemods with auto-rollback (/codemod)",
-    "Generate type-safe mock and database state fixtures (/scenario)"
+    "Generate type-safe mock and database state fixtures (/scenario)",
+    "Audit staged changes or server attack surfaces for security vulnerabilities (/security-audit)"
   ]
 }

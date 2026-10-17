@@ -5,6 +5,7 @@ skills/code-review/resources/fowler-smells.md, rules/typescript-standards.md,
 and rules/AGENTS.md.
 """
 
+import re
 import unittest
 from pathlib import Path
 
@@ -92,6 +93,12 @@ class TestCodeReviewerAndDomExemptions(unittest.TestCase):
         agents_rule_file = REPO_ROOT / "rules" / "AGENTS.md"
         self.assertTrue(agents_rule_file.is_file(), "rules/AGENTS.md must exist")
         content = agents_rule_file.read_text(encoding="utf-8")
+
+        # Resolve Antigravity @[label](path) includes if present
+        for match in re.finditer(r"@\[[^\]]*\]\(([^)]+)\)", content):
+            inc_file = (REPO_ROOT / "rules" / match.group(1)).resolve()
+            if inc_file.is_file():
+                content += "\n" + inc_file.read_text(encoding="utf-8")
 
         # Consolidated rules section 2 must permit scoped DOM event assertions
         self.assertIn("HTMLInputElement", content)
