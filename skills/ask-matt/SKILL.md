@@ -2,7 +2,7 @@
 name: ask-matt
 description: >-
   Determine which engineering skill or flow fits your current situation.
-  Acts as the master router over Matt Pocock's complete 22-skill engineering ecosystem,
+  Acts as the master router over Matt Pocock's complete 24-skill engineering ecosystem,
   mapping your starting point across the 6 official categories and phase boundary decision gates.
 ---
 
@@ -49,6 +49,8 @@ flowchart TD
         ROUTER -- "Hard bug / flaky regression" --> ENG2["/diagnosing-bugs<br/>(Tight loop + probe tags)"]
         ROUTER -- "Human secret / cloud cutover" --> ENG3["/wizard<br/>(Interactive bash wizard)"]
         ROUTER -- "Untangle module coupling" --> ENG4["/improve-codebase-architecture<br/>(Deepen modules, HTML report)"]
+        ROUTER -- "Wide AST symbol refactor" --> ENG5["/codemod<br/>(AST transforms, <2s rollback)"]
+        ROUTER -- "Relational test fixtures & seeds" --> ENG6["/scenario<br/>(Type-safe factories, memory/db)"]
         ENG1 --> MF1
         ENG2 --> MF6
     end
@@ -133,6 +135,10 @@ The canonical highway for delivering verified features into production:
   - Generates an interactive, idempotent bash wizard script with automatic browser launching and GitHub secret synchronization.
 - **Untangle Module Coupling & Deepen Architecture $\to$ `/improve-codebase-architecture`**:
   - Surveys the codebase for shallow modules, models deepening opportunities, and presents Before/After visual HTML reports.
+- **Wide AST Refactoring or Caller Migration $\to$ `/codemod`**:
+  - Executes targeted TypeScript Abstract Syntax Tree (AST) transformations across dozens or hundreds of files in $<2$ seconds, protected by a deterministic 3-step auto-rollback gate.
+- **Type-Safe Test Fixtures, Seed Data, or Mock State $\to$ `/scenario`**:
+  - Generates TypeScript factory functions directly from ORM/schema domain models in either in-memory mode (`--memory`) for fast TDD or database mode (`--db`) with topological FK insertion.
 
 ---
 
@@ -159,7 +165,7 @@ When transitioning between major development phases, evaluate this ordered decis
 
 ---
 
-## Routing Quick-Reference Matrix (22 Skills)
+## Routing Quick-Reference Matrix (24 Skills)
 
 | Situation / User Goal | Recommended Category | Primary Command / Action |
 | :--- | :--- | :--- |
@@ -180,6 +186,8 @@ When transitioning between major development phases, evaluate this ordered decis
 | Dealing with hard bug, flaky test, or regression | `engineering` | Run `/diagnosing-bugs` |
 | Need human secret setup, OAuth, or cloud cutover | `engineering` | Run `/wizard` |
 | Want to refactor shallow modules into deep modules | `engineering` | Run `/improve-codebase-architecture` |
+| Need wide AST symbol refactoring or caller migration across dozens of files | `engineering` | Run `/codemod` |
+| Need type-safe relational test fixtures, seed data, or mock state models | `engineering` | Run `/scenario` |
 | Need guidance on deep module design & seams | `reference-skills` | Consult `/codebase-design` |
 | Need to clarify domain terms & record ADRs | `reference-skills` | Run `/domain-modeling` |
 | Need pure TDD red-green-refactor loop | `reference-skills` | Run `/tdd` |
