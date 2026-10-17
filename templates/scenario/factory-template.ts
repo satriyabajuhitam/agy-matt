@@ -10,19 +10,7 @@
  */
 
 // ============================================================================
-// 1. Utility Types
-// ============================================================================
-
-export type DeepPartial<T> = T extends Function
-  ? T
-  : T extends Array<infer U>
-  ? DeepPartial<U>[]
-  : T extends object
-  ? { [P in keyof T]?: DeepPartial<T[P]> }
-  : T;
-
-// ============================================================================
-// 2. Deterministic Sequence Generator & Counter Registry
+// 1. Deterministic Sequence Generator & Counter Registry
 // ============================================================================
 
 const activeSequences: Array<{ reset: () => void }> = [];
@@ -60,10 +48,14 @@ export function resetSequences(): void {
 }
 
 // ============================================================================
-// 3. Factory Definition Contract
+// 2. Factory Definition Contract
 // ============================================================================
 
-export interface FactoryConfig<TModel, TInput, TClient> {
+export interface FactoryConfig<
+  TModel extends Record<string, unknown>,
+  TInput extends Record<string, unknown> = Partial<TModel>,
+  TClient = unknown
+> {
   /**
    * Generates default attributes for the in-memory model.
    * Can invoke sequence generators for unique fields (id, email, slugs).
@@ -83,7 +75,11 @@ export interface FactoryConfig<TModel, TInput, TClient> {
   insert?: (data: TInput, client: TClient) => Promise<TModel>;
 }
 
-export interface Factory<TModel, TInput, TClient> {
+export interface Factory<
+  TModel extends Record<string, unknown>,
+  TInput extends Record<string, unknown> = Partial<TModel>,
+  TClient = unknown
+> {
   /**
    * Mode `--memory`: Generates a pure in-memory JavaScript object.
    * Fast, zero-dependency, and ideal for TDD unit tests, UI prototype variants, and mocks.
@@ -108,11 +104,24 @@ export interface Factory<TModel, TInput, TClient> {
 }
 
 /**
+ * Type-safe default input mapping that merges default model attributes with caller overrides.
+ * Used when a custom `toInput` transformation is not specified in the factory configuration.
+ */
+function defaultMapToInput<
+  TModel extends Record<string, unknown>,
+  TInput extends Record<string, unknown>
+>(defaults: TModel, overrides?: Partial<TInput>): TInput {
+  return Object.assign({}, defaults, overrides) as TInput;
+}
+
+/**
  * Defines a dual-mode type-safe factory for a given domain entity.
  */
-export function defineFactory<TModel extends Record<string, unknown>, TInput = Partial<TModel>, TClient = unknown>(
-  config: FactoryConfig<TModel, TInput, TClient>
-): Factory<TModel, TInput, TClient> {
+export function defineFactory<
+  TModel extends Record<string, unknown>,
+  TInput extends Record<string, unknown> = Partial<TModel>,
+  TClient = unknown
+>(config: FactoryConfig<TModel, TInput, TClient>): Factory<TModel, TInput, TClient> {
   return {
     build(overrides?: Partial<TModel>): TModel {
       const defaults = config.defaultAttributes();
@@ -124,16 +133,20 @@ export function defineFactory<TModel extends Record<string, unknown>, TInput = P
 
     async create(overrides?: Partial<TInput>, client?: TClient): Promise<TModel> {
       const defaults = config.defaultAttributes();
-      const input = config.toInput
-        ? config.toInput(defaults, overrides)
-        : ({ ...defaults, ...overrides } as unknown as TInput);
 
       if (config.insert && client) {
+        const input = config.toInput
+          ? config.toInput(defaults, overrides)
+          : defaultMapToInput(defaults, overrides);
         return config.insert(input, client);
       }
 
-      // If no insert handler or client is supplied, return in-memory representation
-      return input as unknown as TModel;
+      // Mode `--memory` fallback: when no relational insert handler or client is supplied,
+      // return the in-memory domain model with merged attributes.
+      return {
+        ...defaults,
+        ...overrides,
+      } as TModel;
     },
 
     buildList(count: number, overrides?: Partial<TModel>): TModel[] {
@@ -155,42 +168,7 @@ export function defineFactory<TModel extends Record<string, unknown>, TInput = P
 }
 
 // ============================================================================
-// 4. Scenario Composer Function
-// ============================================================================
-
-export type ScenarioHandler<TResult, TClient> = (client: TClient) => Promise<TResult>;
-export type ScenarioRegistry<TClient> = Record<string, ScenarioHandler<unknown, TClient>>;
-
-/**
- * Composes multi-entity fixture graphs in strict foreign-key topological order.
- * Enables one-line test setup for complex relational states (e.g. multi-tenant active billing).
- *
- * @example
- * const { organization, admin, subscription } = await createScenario(
- *   'multi-tenant-active-billing',
- *   prismaClient,
- *   registeredScenarios
- * );
- */
-export async function createScenario<
-  TScenarios extends ScenarioRegistry<TClient>,
-  K extends keyof TScenarios,
-  TClient = unknown
->(
-  name: K,
-  client?: TClient,
-  customScenarios?: TScenarios
-): Promise<Awaited<ReturnType<TScenarios[K]>>> {
-  const registry = (customScenarios || defaultScenarios) as TScenarios;
-  const handler = registry[name];
-  if (!handler) {
-    throw new Error(`Scenario '${String(name)}' is not registered. Available: ${Object.keys(registry).join(", ")}`);
-  }
-  return (await handler(client as TClient)) as Awaited<ReturnType<TScenarios[K]>>;
-}
-
-// ============================================================================
-// 5. Example Reference Blueprint (Prisma & Drizzle Schema Inference)
+// 3. Example Reference Blueprint (Prisma & Drizzle Schema Inference)
 // ============================================================================
 
 /**
@@ -332,3 +310,53 @@ export const defaultScenarios = {
     return { organization, owner, members };
   },
 };
+
+// ============================================================================
+// 4. Multi-Entity Scenario Registry & Composer Function
+// ============================================================================
+
+export type ScenarioHandler<TResult, TClient> = (client?: TClient) => Promise<TResult>;
+export type ScenarioRegistry<TClient> = Record<string, ScenarioHandler<unknown, TClient>>;
+
+/**
+ * Composes multi-entity fixture graphs in strict foreign-key topological order.
+ * Enables one-line test setup for complex relational states (e.g. multi-tenant active billing).
+ *
+ * @example
+ * const { organization, admin, subscription } = await createScenario(
+ *   'multi-tenant-active-billing',
+ *   prismaClient
+ * );
+ */
+export async function createScenario<
+  TScenarios extends Record<string, ScenarioHandler<unknown, TClient>>,
+  K extends keyof TScenarios,
+  TClient = unknown
+>(
+  name: K,
+  client: TClient | undefined,
+  customScenarios: TScenarios
+): Promise<Awaited<ReturnType<TScenarios[K]>>>;
+
+export async function createScenario<K extends keyof typeof defaultScenarios>(
+  name: K,
+  client?: MockDatabaseClient
+): Promise<Awaited<ReturnType<(typeof defaultScenarios)[K]>>>;
+
+export async function createScenario(
+  name: string,
+  client?: unknown,
+  customScenarios?: Record<string, ScenarioHandler<unknown, unknown>>
+): Promise<unknown> {
+  const registry = customScenarios ?? defaultScenarios;
+  if (!Object.prototype.hasOwnProperty.call(registry, name)) {
+    throw new Error(
+      `Scenario '${name}' is not registered. Available: ${Object.keys(registry).join(", ")}`
+    );
+  }
+  const handler = registry[name as keyof typeof registry];
+  if (typeof handler !== "function") {
+    throw new Error(`Scenario '${name}' is not a valid callable scenario handler.`);
+  }
+  return await handler(client);
+}

@@ -109,6 +109,43 @@ class TestScenarioFactoryTemplate(unittest.TestCase):
         self.assertNotIn(": any", content, "Template must not use unconstrained : any")
         self.assertNotIn("as any", content, "Template must not use as any casts")
 
+    def test_no_double_casting_in_template(self):
+        """Verifies template has zero double-casting (as unknown as ...) adhering to rules/typescript-standards.md § 3."""
+        content = TEMPLATE_PATH.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "as unknown as",
+            content,
+            "Template must not contain double-casting ('as unknown as')",
+        )
+
+    def test_no_speculative_generality_deep_partial(self):
+        """Verifies template eliminates Fowler Smell #9 by removing unreferenced DeepPartial<T>."""
+        content = TEMPLATE_PATH.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "DeepPartial",
+            content,
+            "Template must not define unreferenced speculative utility DeepPartial<T>",
+        )
+
+    def test_create_scenario_sound_narrowing_and_no_blind_assertions(self):
+        """Verifies createScenario eliminates blind type assertions in favor of runtime narrowing."""
+        content = TEMPLATE_PATH.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "as TScenarios",
+            content,
+            "createScenario must not use blind assertion 'as TScenarios'",
+        )
+        self.assertNotIn(
+            "client as TClient",
+            content,
+            "createScenario must not use blind assertion 'client as TClient'",
+        )
+        self.assertIn(
+            'typeof handler !== "function"',
+            content,
+            "createScenario must perform runtime type narrowing verifying handler callable",
+        )
+
 
 class TestScenarioBehavioralExecution(unittest.TestCase):
     """Runs behavioral Node.js evaluation on the template's factory logic."""
