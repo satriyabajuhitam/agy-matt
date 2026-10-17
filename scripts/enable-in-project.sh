@@ -12,14 +12,12 @@ PLUGINS_DIR="${AGENTS_DIR}/plugins"
 SKILLS_DIR="${AGENTS_DIR}/skills"
 CONFIG_FILE="${AGENTS_DIR}/plugins.json"
 BOOSTER_ROOT="/srv/agy-workspaces/booster"
-SOURCE_PLUGIN="${BOOSTER_ROOT}/agy-matt"
 
-echo "Enabling agy-matt in project: ${RESOLVED_DIR}"
+echo "Enabling agy-matt declaratively in: ${RESOLVED_DIR}"
 
 mkdir -p "${AGENTS_DIR}"
-mkdir -p "${PLUGINS_DIR}"
 
-# 1. Clean up any legacy duplicate skill symlinks in .agents/skills/
+# 1. Clean up legacy skill symlinks in .agents/skills/ (prevents skill duplication)
 if [[ -d "${SKILLS_DIR}" ]]; then
   for f in "${SKILLS_DIR}"/*; do
     if [[ -L "$f" ]]; then
@@ -31,11 +29,12 @@ if [[ -d "${SKILLS_DIR}" ]]; then
   done
 fi
 
-# 2. Create Workspace Plugin Symlink (Antigravity natively loads all 22 skills, rules, subagents)
-ln -sf "${SOURCE_PLUGIN}" "${PLUGINS_DIR}/agy-matt"
-echo "✔ Linked workspace plugin at ${PLUGINS_DIR}/agy-matt"
+# 2. Clean up legacy plugin symlink in .agents/plugins/agy-matt (prevents dual-path duplication)
+if [[ -L "${PLUGINS_DIR}/agy-matt" || -e "${PLUGINS_DIR}/agy-matt" ]]; then
+  rm -rf "${PLUGINS_DIR}/agy-matt"
+fi
 
-# 3. Update .agents/plugins.json (Declarative manifest for team sharing)
+# 3. Update .agents/plugins.json (Pure declarative manifest)
 if [[ -f "${CONFIG_FILE}" ]]; then
   echo "Updating existing ${CONFIG_FILE}..."
   python3 -c '
@@ -90,5 +89,5 @@ EOF
 fi
 
 echo ""
-echo "🎉 agy-matt is now 100% enabled for ${RESOLVED_DIR}!"
+echo "🎉 agy-matt is now cleanly declared in ${RESOLVED_DIR}/.agents/plugins.json!"
 echo "All 22 skills are active without duplication."
