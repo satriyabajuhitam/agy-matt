@@ -106,6 +106,7 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 
 ### Track 1: Mechanical Integrity & Self-Verification (High Leverage) — Completed (4/4 Tickets) 🎉
 - **Status**: 🏁 100% Mechanical Integrity Self-Verification Completed.
+  - Pull Request: [PR #1 (`feat/track-1-mechanical-integrity`)](https://github.com/satriyabajuhitam/agy-matt/pull/1)
   - Architectural decisions recorded in [`docs/adr/0001-zero-dependency-plugin-integrity-validator.md`](./docs/adr/0001-zero-dependency-plugin-integrity-validator.md).
   - Domain concepts committed in [`GLOSSARY.md`](./GLOSSARY.md).
   - Formal spec published at [`.scratch/track-1-integrity/spec.md`](./.scratch/track-1-integrity/spec.md) (`Status: ready-for-agent`, 9 User Stories fulfilled).
