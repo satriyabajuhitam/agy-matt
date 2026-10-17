@@ -96,6 +96,23 @@ _Avoid_: Security hook, PR gate, commit checker
 The architectural rule requiring that every database mutation query explicitly filters by `tenantId` or verified `session.userId` derived from server context, preventing Broken Object Level Authorization (BOLA/IDOR) vulnerabilities.
 _Avoid_: Multi-tenant filter, user check
 
+**Ready-to-Run Starter Prompt**:
+A standardized, copy-pasteable markdown code block embedded in task tickets and completion summaries, enabling developers to instantly launch single-ticket execution (`/implement`), post-implementation reviews (`/code-review`), or pull request creation (`/pr`) in fresh conversation sessions without manually drafting instructions or context.
+_Avoid_: Ticket command, starter snippet
+
+**Structured Subagent Brief**:
+A standardized, 6-field operational instruction format (`Role & Objective`, `Exact File/Line Pointers`, `Architectural Seam`, `Verification Command`, `Strict Guardrails`, `Completion Protocol`) passed to subagents during swarm delegation, replacing ambiguous prose prompts with zero-hallucination execution parameters.
+_Avoid_: Subagent prompt, task description
+
+**Prompt Engineering Discipline**:
+The systematic authoring standards for agent-to-agent and agent-to-human instructions, enforcing semantic XML delimiters, positive steering, context-load budgeting, and anti-truncation rigor to guarantee deterministic execution across frontier foundation models.
+_Avoid_: Prompt hacking, prompt crafting
+
+**High-Signal Context Pointer**:
+A compact file and line anchor reference (`file.ts#L10-L50`) paired with explicit semantic boundaries, providing subagents with sufficient operational context to navigate codebases without consuming context load through raw file dumps.
+_Avoid_: File link, code dump
+
+
 
 
 
