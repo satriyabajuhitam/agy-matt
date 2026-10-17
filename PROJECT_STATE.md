@@ -170,15 +170,16 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [x] [**`05-fullstack-integration-and-verification.md`**](./.scratch/track-5-fullstack-adaptations/issues/05-fullstack-integration-and-verification.md) *(Completed)*: End-to-end integration across all Track 5 components, `skills/implement-spec/SKILL.md` Step 3 and `WORKTREE-SWARM.md` worktree provisioner hookup, 132/132 unit tests and 32/32 behavioral tests passing, and 10/10 user stories verified.
 
 ### Track 6: Macro-Refactoring & Fixtures Engine (High Leverage)
-- **Status**: 🎯 Active Frontier — Specification published; ready for Task Graph DAG decomposition (`/to-tickets`).
+- **Status**: 🎯 Active Frontier — Specification published; Task Graph decomposed into 4 vertical slice tickets.
   - Formal spec published at [`.scratch/track-6-macro-and-fixtures/spec.md`](./.scratch/track-6-macro-and-fixtures/spec.md) (All 10 User Stories established).
   - Architectural decisions locked in [`docs/adr/0005-macro-refactoring-and-state-fixtures.md`](./docs/adr/0005-macro-refactoring-and-state-fixtures.md).
   - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md).
-  - Roadmap Blueprint: [`expanded-skills-roadmap.md`](file:///home/agyuser/.gemini/antigravity/brain/dea4baec-ef54-4c8c-b2ec-d2422f45084f/expanded-skills-roadmap.md).
-- [ ] **`01-core-codemod-engine`**: Standalone `/codemod` skill and TypeScript AST transformer runner with 3-step auto-rollback gate (`skills/codemod/` & `templates/codemod/transformer-template.ts`).
-- [ ] **`02-dual-mode-scenario-engine`**: `/scenario` skill with dual-mode generation: In-Memory (`--memory`) typed factories and Relational DB (`--db`) seeders for worktree databases (`skills/scenario/`).
-- [ ] **`03-flow-harmonization`**: Integrate `/codemod` into `skills/to-tickets/SKILL.md` (Expand-Contract Migrate acceleration) and `/scenario` into `skills/tdd/SKILL.md` and `skills/prototype/SKILL.md`. Update `/ask-matt` master router.
-- [ ] **`04-verification-and-integrity`**: Unit and behavioral test suites for codemod auto-rollback and scenario generation, and verify plugin mechanical integrity via `./scripts/verify-plugin-integrity.sh --run-tests`.
+  - Task Graph Artifact: `track-6-task-graph.md` (Mermaid DAG & The Frontier).
+  - Active Frontier: **Tickets 01 and 02 are unblocked** and ready for concurrent implementation via Git worktrees.
+- [ ] [**`01-core-codemod-engine.md`**](./.scratch/track-6-macro-and-fixtures/issues/01-core-codemod-engine.md): Standalone `/codemod` skill and TypeScript AST transformer runner with 3-step auto-rollback gate (`skills/codemod/` & `templates/codemod/transformer-template.ts`).
+- [ ] [**`02-dual-mode-scenario-engine.md`**](./.scratch/track-6-macro-and-fixtures/issues/02-dual-mode-scenario-engine.md): `/scenario` skill with dual-mode generation: In-Memory (`--memory`) typed factories and Relational DB (`--db`) seeders for worktree databases (`skills/scenario/`).
+- [ ] [**`03-flow-harmonization.md`**](./.scratch/track-6-macro-and-fixtures/issues/03-flow-harmonization.md): Integrate `/codemod` into `skills/to-tickets/SKILL.md` (Expand-Contract Migrate acceleration) and `/scenario` into `skills/tdd/SKILL.md` and `skills/prototype/SKILL.md`. Update `/ask-matt` master router.
+- [ ] [**`04-verification-and-integrity.md`**](./.scratch/track-6-macro-and-fixtures/issues/04-verification-and-integrity.md): Unit and behavioral test suites for codemod auto-rollback and scenario generation, and verify plugin mechanical integrity via `./scripts/verify-plugin-integrity.sh --run-tests`.
 
 ### Track 7: Semantic Defense-in-Depth & Pre-PR Security Gate
 - **Status**: ⏳ Queued — Follows Track 6.
