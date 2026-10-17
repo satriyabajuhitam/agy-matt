@@ -176,6 +176,7 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
   - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md).
   - Task Graph Artifact: `track-6-task-graph.md` (Mermaid DAG & The Frontier).
   - Two-Axis Code Review Remediation: Resolved in Ticket 05 (`templates/scenario/factory-template.ts`).
+  - Session Retrospective: `session-retro-track-6.md` (Environment audit: added template TypeScript quality checks in `scripts/internal/verify_integrity.py` and created root `CODING_STANDARDS.md` pointer).
   - Active Frontier: **Track 6 fully completed**. Ready to proceed to Track 7.
 - [x] [**`01-core-codemod-engine.md`**](./.scratch/track-6-macro-and-fixtures/issues/01-core-codemod-engine.md) *(Completed)*: Standalone `/codemod` skill (`skills/codemod/SKILL.md`), executable CLI runner (`scripts/codemod.sh`) with 3-step auto-rollback gate, transformer templates (`templates/codemod/ts-morph-transformer.ts` and `templates/codemod/native-ts-transformer.ts`), and 11 unit tests in `tests/test_codemod.py`.
 - [x] [**`02-dual-mode-scenario-engine.md`**](./.scratch/track-6-macro-and-fixtures/issues/02-dual-mode-scenario-engine.md) *(Completed)*: Standalone `/scenario` skill (`skills/scenario/SKILL.md`), type-safe factory blueprint (`templates/scenario/factory-template.ts`) supporting Mode `--memory` and Mode `--db`, deterministic sequence counters, multi-entity scenario composer (`createScenario`), and 9 unit tests in `tests/test_scenario.py`.
