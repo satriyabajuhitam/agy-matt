@@ -72,6 +72,7 @@ flowchart TD
    - Recompute dependencies: All dependent vertical slices (Tickets 02, 03, 04) are promoted to **THE FRONTIER**.
 4. For each newly unblocked vertical ticket (up to max concurrency limit `N`, typically 2 to 4):
    - Create a worktree branch: `git worktree add -b ticket/<id>-<slug> .worktrees/<id> feat/spec-<name>`.
+   - Provision the worktree environment using [`scripts/setup-worktree-env.sh`](../../../scripts/setup-worktree-env.sh) (`./scripts/setup-worktree-env.sh --worktree-dir .worktrees/<id> --ticket-id <id>`).
    - Dispatch concurrent `spec-implementer` subagents targeted at `.worktrees/<id>`.
 5. When any subagent reports completion:
    - Merge `ticket/<id>-<slug>` into `feat/spec-<name>`.
@@ -90,6 +91,9 @@ git branch feat/spec-auth-system main
 
 # Spawn an isolated worktree for ticket 101 based on the integration branch
 git worktree add -b ticket/101-auth-schema .worktrees/ticket-101 feat/spec-auth-system
+
+# Provision the isolated worktree environment (.env.test, symlinked node_modules, isolated DB)
+./scripts/setup-worktree-env.sh --worktree-dir .worktrees/ticket-101 --ticket-id 101
 ```
 
 ### Pre-Completion Synchronization (Inside Subagent Worktree)

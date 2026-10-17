@@ -88,6 +88,10 @@ If the specification requires broad external API research or deep exploration ac
 1. Identify all tickets currently in `UNBLOCKED` state (all prerequisites met or no dependencies). This forms **The Frontier**.
 2. For each unblocked ticket (up to concurrency limit of 2 to 4 parallel workers):
    - Determine worktree branch name: `ticket/<ticket-id>-<slug>`.
+   - Provision the worktree runtime environment (replicate `.env.test`, symlink parent `node_modules`, and inject isolated test database configurations) using [`scripts/setup-worktree-env.sh`](../../scripts/setup-worktree-env.sh):
+     ```bash
+     ./scripts/setup-worktree-env.sh --worktree-dir .worktrees/<ticket-id> --ticket-id <ticket-id>
+     ```
    - Dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using Antigravity's `invoke_subagent`:
      ```json
      {
