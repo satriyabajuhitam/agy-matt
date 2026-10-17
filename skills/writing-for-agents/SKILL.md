@@ -125,6 +125,68 @@ Sediment consists of stale defensive rules accumulated from long-resolved bugs. 
 
 ---
 
+## 7. Prompt Engineering for Agents & Subagents
+
+Authoring instructions that agents execute in downstream sessions or delegate to autonomous subagents requires a dual-session architecture and strict prompt engineering discipline.
+
+### The Session Architecture Model
+
+1. **Command Center Sessions (`/to-tickets`, `/implement-spec`)**:
+   - The primary conversation where upstream planning, grilling (`/grill-with-docs`), and specification (`/to-spec`) occurred.
+   - Holds the complete, unpolluted domain context, architectural rationale, and global task graph state.
+   - **The Zero-Click Push Invariant**: Synthesizes and outputs ready-to-run starter prompts for **ALL tickets (01 to N)** upfront, eliminating tedious manual prompt drafting.
+   - Collects developer progress reports, updates the active DAG frontier, and generates final handoff prompts (`/code-review`, `/security-audit`, `/pr`).
+
+2. **Worker Sessions (`/implement`)**:
+   - Ephemeral, single-ticket implementation environments dedicated strictly to the Red-Green-Refactor loop.
+   - **Worker Session Hygiene**: Concludes with verified compiler checks (`tsc --noEmit`), test passes, git commits, and a concise completion notice instructing the developer to report back to the Command Center session.
+   - **Strict Ban on Downstream Drift**: Worker sessions must NEVER generate downstream ticket starter prompts or review handoffs. All downstream prompts originate from the Command Center holding complete inception context.
+
+### The Structured Subagent Brief Contract
+
+When delegating tasks to autonomous subagents via `invoke_subagent`, the prompt must adhere to the 6-field schema using explicit semantic XML tags:
+
+```markdown
+<role_and_objective>
+Single-responsibility job title, mission, and expected deliverable.
+</role_and_objective>
+
+<context_pointers>
+- Ticket: docs/tickets/01-feature.md
+- Spec Section: docs/specs/feature.md#L45-L80
+- Branch: feat/feature-slug (worktree: ticket/01-feature)
+- Relevant Files: src/core/module.ts#L12-L35 (Domain interface seam)
+</context_pointers>
+
+<architectural_seam>
+The exact public module interface, route handler, or boundary to verify.
+</architectural_seam>
+
+<verification_gate>
+Deterministic terminal check (e.g., `tsc --noEmit && npm test -- path/to/test.ts`).
+</verification_gate>
+
+<strict_guardrails>
+Non-negotiable invariants: TDD Red-Green-Refactor, zero any, no internal mocking, anti-truncation.
+</strict_guardrails>
+
+<completion_protocol>
+Report via send_message: status (COMPLETED), commit SHA, diff summary, and verification output.
+</completion_protocol>
+```
+
+### Patterns vs. Anti-Patterns for Agent Handoffs
+
+| Dimension | Anti-Pattern ❌ | High-Signal Pattern ✅ |
+| :--- | :--- | :--- |
+| **Context Delivery** | **Raw Spec Dumping**: Copying hundreds of lines of specs, markdown files, or conversation logs into the subagent prompt. | **High-Signal Context Pointers**: Passing relative paths with line range anchors (`#Lxx-Lyy`) and semantic descriptions; agent inspects via `view_file`. |
+| **Steering Tone** | **The Negation Trap**: Stacking negative prohibitions (*"Do NOT use any, never mock internals, don't write big files"*). | **Positive Steering with Paired Alternatives**: Directly stating target behavior (*"Use `unknown` with runtime narrowing; mock only external network boundaries"*). |
+| **Completion Criteria** | **Vague Platitudes**: *"Ensure the code is robust and tests pass."* | **Deterministic Verification Gate**: Hard terminal proof commands (`tsc --noEmit && npm test`) with zero exit code requirement. |
+| **Multi-Session Coordination** | **Worker Session Drift**: Worker agent attempts to guess next ticket prompt with degraded, single-ticket context. | **Command Center Report-Back**: Worker instructs developer to return to Command Center session where complete DAG state lives. |
+
+---
+
 ## Reference Guides
 - [SKILL-MECHANICS.md](references/SKILL-MECHANICS.md): Frontmatter schemas, invocation models, and router skill mechanics.
 - [AUDIT-CHECKLIST.md](references/AUDIT-CHECKLIST.md): Actionable 5-dimension audit checklist for reviewing and pruning agent documentation.
+

@@ -70,29 +70,10 @@ Before declaring the implementation complete:
    git commit -m "feat(<scope>): <concise description of verified slice>"
    ```
    *Note*: `.scratch/` is intentionally git-ignored for local issue tracking and scratch work; do not attempt to stage `.scratch/` files. Only stage tracked repository code, tests, and configurations.
-4. **Phase Boundary Transition (Zero-Click Push)**:
+4. **Phase Boundary Transition (Report-Back Hygiene)**:
    - Update the ticket status in the tracker to `resolved` / close issue.
-   - **Next Frontier Ticket Handoff**: If more tickets remain in the spec/feature DAG, identify the newly unblocked ticket on the active frontier and output its **Ready-to-Run Starter Prompt**:
-     ````markdown
-     ```markdown
-     /implement .scratch/<feature-slug>/issues/<NN>-<slug>.md
-     Context: .scratch/<feature-slug>/spec.md#Lxx-Lyy
-     Seam: <Target Public Architectural Seam>
-     Verification: <Deterministic Test / Typecheck Command>
-     Guardrails: Follow TDD Red-Green-Refactor, zero any, preserve settled architecture, no lazy truncation.
-     ```
-     ````
-     Advise the user to clear the context (`/clear`) to start the next unblocked ticket on the frontier with a fresh, sharp context window.
-   - **Final Spec Completion Handoff**: If all tickets in the spec/feature are now resolved, output the ready-to-run starter prompt for [`/code-review`](../code-review/SKILL.md):
-     ````markdown
-     ```markdown
-     /code-review <base-ref> --spec .scratch/<feature-slug>/spec.md
-     Branch: <current-branch>
-     Context: Spec User Stories at .scratch/<feature-slug>/spec.md
-     Instructions:
-     1. Audit Axis A (Standards against Fowler smells & Total TypeScript rigor).
-     2. Audit Axis B (Spec Conformance against User Stories US1-USNN).
-     3. Report findings side-by-side without blending verdicts.
-     ```
-     ````
-     Instruct the user to clear context (`/clear`) or open a new conversation tab to run the review in an unpolluted context.
+   - Output a clean completion summary (verified criteria, test command results, commit SHA).
+   - **Report-Back Instruction**: Advise the developer to return to the **Command Center session** (the original `/to-tickets` conversation) to report completion and receive the next unblocked ticket prompt or code-review handoff:
+     > *"✅ Ticket `<NN>` completed and verified. Return to your Command Center session (`/to-tickets`) and report: `Ticket <NN> completed` to proceed."*
+   - **No Downstream Prompt Generation**: Do NOT attempt to generate downstream ticket prompts or `/code-review` prompts from within this worker session. This preserves worker context window hygiene and ensures all subsequent prompts are synthesized by the Command Center agent holding complete architectural inception context.
+

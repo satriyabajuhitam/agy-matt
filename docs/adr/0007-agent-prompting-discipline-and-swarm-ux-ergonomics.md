@@ -12,11 +12,12 @@ When developers use `agy-matt` to build complex software, two major ergonomic fr
 ## Decision
 We establish an integrated prompt engineering and UX ergonomics framework consisting of three core pillars:
 
-1. **Ready-to-Run Starter Prompts (The Zero-Click Push Invariant)**:
-   - **Zero-Click Invariant**: At each major lifecycle junction, the primary agent automatically writes ready-to-run starter prompts into the conversation and markdown artifacts without asking for opt-in confirmation round-trips, eliminating unnecessary conversational friction.
-   - **Junction 1 & 2 (Ticket Execution)**: Both local ticket templates (`.scratch/<feature>/issues/<NN>-<slug>.md`) and GitHub issue templates include a standardized `## Ready-to-Run Starter Prompt` section containing a fenced code block (`/implement <ticket-path>`). Unblocked frontier tickets print these blocks in chat and DAG artifacts for instant copy-paste into fresh sessions.
-   - **Junction 3 (Post-Implementation Review)**: When the final ticket of a spec is completed (in `/implement` or `/implement-spec`), the agent automatically outputs a dedicated, fenced starter prompt for `/code-review <base-ref> --spec <spec-path>` with dual-axis instructions for an unpolluted review session.
-   - **Junction 4 (Pre-PR Delivery)**: Upon receiving `PASS` / `CONFORMANT` review verdicts, the reviewer automatically outputs a fenced starter prompt for `/pr` and `/security-audit --staged` to expedite branch shipping.
+1. **Command Center & Report-Back Prompt Architecture (The Zero-Click Push Invariant)**:
+   - **Command Center as Single Source of Inception Context**: The primary conversation session originating from `/grill-with-docs`, `/to-spec`, and `/to-tickets` holds the complete, unpolluted domain context, architectural rationale, and task graph state. It serves as the authoritative Command Center.
+   - **Upfront Full-Graph Ticket Prompts**: When `/to-tickets` concludes in the Command Center, the agent automatically outputs ready-to-run starter prompts for **ALL tickets (01 through N)** in both the conversation response and the DAG task graph artifact, without requiring opt-in confirmation round-trips.
+   - **Worker Session Hygiene (`/implement`)**: Ephemeral worker sessions created for single tickets focus exclusively on test-driven implementation, compiler verification (`tsc --noEmit`), and git commits. Worker sessions do NOT generate downstream ticket prompts or review prompts, avoiding context drift and token exhaustion. Upon completion, the worker simply outputs a completion summary instructing the developer to report back to the Command Center session.
+   - **The Report-Back Loop**: Developers return to the Command Center session to report ticket progress (e.g. *"tickets 01 and 02 completed"*). The Command Center evaluates the updated DAG state, confirms unblocked frontier tickets, and when all tickets are completed, automatically outputs the dedicated, fenced starter prompt for `/code-review <base-ref> --spec <spec-path>` in a fresh session, followed by `/pr` and `/security-audit --staged` once review passes.
+
 
 
 

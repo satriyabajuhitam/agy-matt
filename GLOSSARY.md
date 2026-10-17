@@ -112,6 +112,19 @@ _Avoid_: Prompt hacking, prompt crafting
 A compact file and line anchor reference (`file.ts#L10-L50`) paired with explicit semantic boundaries, providing subagents with sufficient operational context to navigate codebases without consuming context load through raw file dumps.
 _Avoid_: File link, code dump
 
+**Command Center Session**:
+The primary conversation session originating from `/grill-with-docs`, `/to-spec`, and `/to-tickets` that retains full architectural inception context, serving as the single source of truth for flow orchestration, task graph state, upfront ticket prompt generation, and review handoffs.
+_Avoid_: Main chat, planning thread
+
+**Worker Session**:
+An ephemeral, single-ticket implementation conversation session (`/implement <ticket-path>`) focused strictly on test-driven development, compiler verification, and commit execution without orchestration overhead or responsibility for generating downstream prompts.
+_Avoid_: Coding session, dev tab
+
+**Report-Back Loop**:
+The development interaction pattern where developers return to the Command Center session to report ticket completion and receive prompt handoffs for subsequent unblocked tickets or post-implementation reviews.
+_Avoid_: Status check, ticket reporting
+
+
 
 
 

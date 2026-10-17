@@ -13,3 +13,5 @@ This master rules document serves as the canonical entrypoint for the `agy-matt`
 @[Architectural Principles & Deep Module Standards](./architectural-principles.md)
 
 @[Autonomous Subagent Orchestration & Swarm Triggers](./subagent-orchestration.md)
+
+@[Prompt Engineering Discipline & Context Architecture](./prompt-engineering-discipline.md)

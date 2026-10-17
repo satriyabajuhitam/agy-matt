@@ -12,7 +12,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-@unittest.skip("Ticket 01: Pending execution")
 class TestStarterPromptTemplates(unittest.TestCase):
     """Test suite for Ticket 01: Starter Prompt Templates & Runbook Handoffs."""
 
@@ -91,14 +90,19 @@ class TestStarterPromptTemplates(unittest.TestCase):
         content = skill_file.read_text(encoding="utf-8")
 
         self.assertIn(
-            "Ready-to-Run Starter Prompt",
+            "Command Center session",
             content,
-            "skills/implement/SKILL.md completion steps must output Ready-to-Run Starter Prompt",
+            "skills/implement/SKILL.md completion steps must direct developer back to Command Center session",
         )
         self.assertIn(
-            "/code-review",
+            "No Downstream Prompt Generation",
             content,
-            "skills/implement/SKILL.md must include starter prompt for /code-review upon completion of final ticket",
+            "skills/implement/SKILL.md must prohibit generating downstream prompts in worker session",
+        )
+        self.assertIn(
+            "Report-Back Instruction",
+            content,
+            "skills/implement/SKILL.md must specify report-back instruction to Command Center",
         )
 
     def test_code_review_skill_completion_handoff(self):
@@ -234,6 +238,83 @@ class TestStructuredSubagentBrief(unittest.TestCase):
             "Ready-to-Run Starter Prompt",
             content,
             "skills/implement-spec/SKILL.md must have Ready-to-Run Starter Prompt section or block",
+        )
+
+
+class TestPromptEngineeringDiscipline(unittest.TestCase):
+    """Test suite for Ticket 03: Prompt Engineering Discipline & Meta-Engineering Documentation."""
+
+    def test_prompt_engineering_discipline_rule_exists_and_content(self):
+        rule_file = REPO_ROOT / "rules" / "prompt-engineering-discipline.md"
+        self.assertTrue(
+            rule_file.is_file(),
+            "rules/prompt-engineering-discipline.md must exist",
+        )
+        content = rule_file.read_text(encoding="utf-8")
+
+        # Concrete instructions for semantic XML tagging
+        self.assertIn("Semantic XML", content)
+        self.assertIn("<objective>", content)
+        self.assertIn("<context>", content)
+        self.assertIn("<constraints>", content)
+        self.assertIn("<instruction>", content)
+        self.assertIn("<verification>", content)
+
+        # Positive behavioral steering
+        self.assertIn("Positive", content)
+        self.assertIn("Negation Trap", content)
+
+        # Context-load budgeting
+        self.assertIn("Context-Load", content)
+        self.assertIn("No-Op", content)
+
+        # Chain-of-thought elicitation
+        self.assertIn("Chain-of-Thought", content)
+
+    def test_agents_master_composer_includes_prompt_engineering_rule(self):
+        composer_file = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(composer_file.is_file(), "rules/AGENTS.md must exist")
+        content = composer_file.read_text(encoding="utf-8")
+
+        # Dynamic Antigravity include directive @[...](...prompt-engineering-discipline.md)
+        self.assertTrue(
+            re.search(
+                r"@\[.*?\]\(\.?/?prompt-engineering-discipline\.md\)",
+                content,
+            ),
+            "rules/AGENTS.md must include rules/prompt-engineering-discipline.md via Antigravity include directive",
+        )
+
+    def test_writing_for_agents_prompt_engineering_section(self):
+        skill_file = REPO_ROOT / "skills" / "writing-for-agents" / "SKILL.md"
+        self.assertTrue(skill_file.is_file(), "skills/writing-for-agents/SKILL.md must exist")
+        content = skill_file.read_text(encoding="utf-8")
+
+        # Dedicated section on Prompt Engineering for Agents & Subagents
+        self.assertIn(
+            "Prompt Engineering for Agents & Subagents",
+            content,
+            "skills/writing-for-agents/SKILL.md must contain dedicated Prompt Engineering for Agents & Subagents section",
+        )
+        self.assertIn(
+            "Command Center",
+            content,
+            "skills/writing-for-agents/SKILL.md must explain Command Center vs. Worker session model",
+        )
+        self.assertIn(
+            "Worker Session",
+            content,
+            "skills/writing-for-agents/SKILL.md must explain Worker session hygiene",
+        )
+        self.assertIn(
+            "Structured Subagent Brief",
+            content,
+            "skills/writing-for-agents/SKILL.md must document Structured Subagent Brief contract",
+        )
+        self.assertIn(
+            "Anti-Pattern",
+            content,
+            "skills/writing-for-agents/SKILL.md must provide patterns and anti-patterns",
         )
 
 
