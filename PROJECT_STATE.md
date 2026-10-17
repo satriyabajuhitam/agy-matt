@@ -153,15 +153,19 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [ ] **`wait-what`**: Mid-conversation jargon, concept, and mental model decoder for unfamiliar codebases and deep abstractions.
 - [ ] **`teach`**: Multi-session pedagogical workspace guide for interactive codebase onboarding and architecture walkthroughs.
 
-### Track 5: Full-Stack Workflow Adaptations (Hardening & Swarm Ergonomics)
-- **Status**: 🧭 Architecture Settled via `/grill-with-docs`. Ready for `/to-spec`.
+### Track 5: Full-Stack Workflow Adaptations (Hardening & Swarm Ergonomics) — In Progress (1/5 Tickets)
+- **Status**: 🏁 Formal Spec & Task Graph Published. Ticket 01 completed and verified.
+  - Formal spec published at [`.scratch/track-5-fullstack-adaptations/spec.md`](./.scratch/track-5-fullstack-adaptations/spec.md).
   - Architectural decisions locked in [`docs/adr/0004-fullstack-workflow-adaptations.md`](./docs/adr/0004-fullstack-workflow-adaptations.md).
-  - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md) (Foundation-First Slicing, Embedded Database Isolation, Worktree Environment Provisioner).
-  - Planned Implementation:
-    - [ ] **`01-harmonize-task-graph-slicing`**: Amend `skills/to-tickets/SKILL.md` to authorize Ticket 01 Foundation Horizontal slices for relational schemas.
-    - [ ] **`02-worktree-env-provisioner`**: Implement `scripts/setup-worktree-env.sh` for `.env.test` copy, `node_modules` symlinking, and isolated DB allocation.
-    - [ ] **`03-adaptive-gate-monorepo-upgrade`**: Upgrade `scripts/internal/adaptive_gate.py` with monorepo detection, Prisma/Next code gen pre-checks, test runner inclusion, and 180s timeout.
-    - [ ] **`04-code-reviewer-and-dom-exemptions`**: Update `agents/code-reviewer.md` (Middle Man & Shotgun Surgery full-stack exceptions) and `rules/typescript-standards.md` (scoped DOM `as` assertions).
+  - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md).
+  - Task Graph Artifact: `track-5-task-graph.md` (Mermaid DAG & The Frontier).
+  - Active Frontier: **Tickets 02, 03, 04** are unblocked and executable in parallel.
+- [x] [**`01-harmonize-task-graph-slicing.md`**](./.scratch/track-5-fullstack-adaptations/issues/01-harmonize-task-graph-slicing.md) *(Completed)*: Amend `skills/to-tickets/SKILL.md` to authorize Ticket 01 Foundation Horizontal slices for relational schemas, and harmonize `WORKTREE-SWARM.md`.
+- [ ] [**`02-worktree-env-provisioner.md`**](./.scratch/track-5-fullstack-adaptations/issues/02-worktree-env-provisioner.md) *(Frontier)*: Implement `scripts/setup-worktree-env.sh` for `.env.test` replication, `node_modules` symlinking, and isolated DB allocation, with behavioral tests in `tests/test_setup_worktree_env.sh`.
+- [ ] [**`03-adaptive-gate-monorepo-upgrade.md`**](./.scratch/track-5-fullstack-adaptations/issues/03-adaptive-gate-monorepo-upgrade.md) *(Frontier)*: Upgrade `scripts/internal/adaptive_gate.py` with monorepo detection, Prisma/Next code gen pre-checks, test runner inclusion, and 180s timeout.
+- [ ] [**`04-code-reviewer-and-dom-exemptions.md`**](./.scratch/track-5-fullstack-adaptations/issues/04-code-reviewer-and-dom-exemptions.md) *(Frontier)*: Update `agents/code-reviewer.md` (Middle Man & Shotgun Surgery full-stack exceptions) and `rules/typescript-standards.md` (scoped DOM `as` assertions).
+- [ ] [**`05-fullstack-integration-and-verification.md`**](./.scratch/track-5-fullstack-adaptations/issues/05-fullstack-integration-and-verification.md) *(Blocked by 01-04)*: End-to-end integration across all Track 5 components, `implement-spec` dispatch hookup, and 100% test suite verification.
+
 
 
 

@@ -60,5 +60,18 @@ _Avoid_: Variant selector, toggle widget
 A standardized set of semantic CSS custom properties (`templates/report-tokens.css`) defining surfaces, typography, seams, leakage indicators, and recommendation badges across light and dark themes for generative UI artifacts.
 _Avoid_: Color palette, style sheet
 
+**Foundation-First Slicing**:
+The task graph decomposition strategy for full-stack specifications where Ticket 01 (Foundation Horizontal) establishes core schemas, database migrations, base layouts, and auth boundaries, after which all downstream tickets (Ticket 02+) are strictly executed as tracer-bullet vertical slices.
+_Avoid_: Pure horizontal layering, ungrounded vertical slicing
+
+**Embedded Database Isolation**:
+The integration testing strategy executing real database engines in-process (such as PGlite WebAssembly or isolated in-memory SQLite instances) per subagent Git worktree, satisfying Matt Pocock's zero-internal-mocking invariant without requiring a Docker daemon.
+_Avoid_: External database container, shared database locking
+
+**Worktree Environment Provisioner**:
+The automated setup utility (`scripts/setup-worktree-env.sh`) that provisions Git worktrees with necessary uncommitted artifacts (`.env.test`, symlinked `node_modules`, and isolated test database names) prior to subagent dispatch.
+_Avoid_: Manual worktree setup, repetitive npm installation
+
+
 
 

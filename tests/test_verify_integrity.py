@@ -168,6 +168,27 @@ class TestFrontmatterValidator(unittest.TestCase):
             errors = self.validator.validate_agent(agent_file)
             self.assertTrue(any("tools" in err.message for err in errors))
 
+    def test_skills_harmonized_slicing_content(self):
+        to_tickets = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        worktree_swarm = REPO_ROOT / "skills" / "implement-spec" / "references" / "WORKTREE-SWARM.md"
+        implement_spec = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
+
+        if to_tickets.exists():
+            content = to_tickets.read_text(encoding="utf-8")
+            self.assertIn("Foundation-First Slicing", content)
+            self.assertIn("Ticket 01 (Foundation Horizontal)", content)
+            self.assertNotIn("Never cut horizontally", content)
+
+        if worktree_swarm.exists():
+            content = worktree_swarm.read_text(encoding="utf-8")
+            self.assertIn("Foundation-First Slicing", content)
+            self.assertIn("Ticket 01: Foundation Horizontal", content)
+
+        if implement_spec.exists():
+            content = implement_spec.read_text(encoding="utf-8")
+            self.assertIn("Foundation-First Slicing", content)
+            self.assertIn("Unified Slicing Protocol", content)
+
 
 class TestManifestValidator(unittest.TestCase):
     def setUp(self):
