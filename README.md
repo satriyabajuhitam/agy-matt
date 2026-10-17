@@ -31,41 +31,45 @@ Clone the repository and run the bundled installer script:
 git clone https://github.com/<your-org>/agy-matt.git
 cd agy-matt
 
-# 1. Global Install via Symlink (Default & Recommended)
+# 1. Global Install via Symlink (Disabled by Default)
 ./install.sh
 
-# 2. Global Install via Physical Copy (Independent snapshot)
-./install.sh --copy
+# 2. Enable Declaratively in a Specific Project (Recommended)
+# Run from inside target project or pass project path:
+bash /srv/agy-workspaces/booster/agy-matt/scripts/enable-in-project.sh /path/to/your/project
 
-# 3. Project-Specific Install (Workspace scope)
-./install.sh --project /path/to/your/project
+# 3. Project-Specific Install (Physical copy)
+./install.sh --copy --project /path/to/your/project
 ```
 
 ---
 
-### Method 2: Manual Symlink (Direct CLI)
+### 📦 Declarative Per-Project Enablement (Recommended Workflow)
 
-If you prefer executing standard terminal commands without using the script:
+To keep `agy-matt` cleanly separated and activated **only in projects that require it**, `agy-matt` installs with `"disabled": true` globally by default.
 
-#### A. Global Scope (All Workspaces)
-Create a symbolic link directly inside Antigravity's global plugin configuration:
+To enable it for a project:
 
+#### Option A: Quick Activation Script
+Run the turnkey script:
 ```bash
-# Ensure target plugins directory exists
-mkdir -p ~/.gemini/config/plugins
-
-# Create symlink pointing to your cloned agy-matt directory
-ln -s "$(pwd)" ~/.gemini/config/plugins/agy-matt
+# Inside your target project root:
+bash /srv/agy-workspaces/booster/agy-matt/scripts/enable-in-project.sh
 ```
 
-#### B. Project / Workspace Scope
-Install into a specific project repository so it's scoped only to that workspace:
+#### Option B: Manual Declarative Config (`.agents/plugins.json`)
+Create or update `.agents/plugins.json` in your project root:
 
-```bash
-# Inside your target project repository
-mkdir -p .agents/plugins
-ln -s "/absolute/path/to/agy-matt" .agents/plugins/agy-matt
+```json
+{
+  "entries": [
+    {
+      "path": "~/.gemini/config/plugins/agy-matt"
+    }
+  ]
+}
 ```
+*Commit `.agents/plugins.json` to your git repository so any team member with `agy-matt` installed automatically activates it.*
 
 ---
 

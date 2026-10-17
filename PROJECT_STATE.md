@@ -89,11 +89,20 @@ Specially architected to counter Gemini 3.8 / Argon negative behaviors and enfor
 
 ---
 
-## 5. Architectural Milestone & Next Capabilities
+## 5. Deployment & Declarative Enablement Architecture
 
-With all **22 core engineering skills** ported and classified into the 6 official categories (`getting-started`, `main-flow`, `shaping`, `engineering`, `reference-skills`, `productivity-skills`), plus dedicated subagents, hooks, and model guardrails, the plugin represents a complete, autonomous development operating system.
+- **Global Installation (Disabled by Default)**: Symlinked globally at `~/.gemini/config/plugins/agy-matt` with `"disabled": true` in `plugin.json` and `"enabled": false` in `~/.gemini/config/config.json`.
+- **Declarative Activation (`.agents/plugins.json`)**: Available on-demand per project using standard Antigravity declared configurations.
+- **Turnkey Activator**: Includes executable helper [`scripts/enable-in-project.sh`](./scripts/enable-in-project.sh) and template [`templates/plugins.json`](./templates/plugins.json).
+
+---
+
+## 6. Architectural Milestone & Next Capabilities
+
+With all **22 core engineering skills** ported and classified into the 6 official categories (`getting-started`, `main-flow`, `shaping`, `engineering`, `reference-skills`, `productivity-skills`), plus dedicated subagents, hooks, model guardrails, and declarative project-level activation, the plugin represents a complete, autonomous development operating system.
 
 ### Potential Future Extensions (Phase 2):
 - [ ] **`to-questionnaire`**: Targeted questionnaires when blocked on external human knowledge.
 - [ ] **`wait-what`**: Mid-conversation jargon and mental model decoder.
 - [ ] **`teach`**: Multi-session pedagogical workspace guide.
+
