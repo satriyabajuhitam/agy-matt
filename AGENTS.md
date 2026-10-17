@@ -13,6 +13,7 @@ This repository houses the official **Antigravity Plugin (`plugin.json`)** porti
 2. **Language Policy**: Conversational interactions with Bang Ben are conducted in Indonesian (Bahasa Indonesia). All codebase files, skill runbooks, subagent definitions, hooks, documentation, and artifacts must be authored in English.
 3. **Autonomous State Tracking**: The agent MUST ALWAYS update `PROJECT_STATE.md` proactively and autonomously whenever any skill, subagent, or hook is added, modified, or completed. NEVER wait for Bang Ben to request an update.
 4. **Session Startup Protocol**: On turn 1 of every new session, immediately inspect `PROJECT_STATE.md` and `ARCHITECTURE.md` to restore full context and resume work seamlessly without asking Bang Ben for reminders.
+5. **Pure Plugin Layout**: This repository is a 100% standalone Antigravity Plugin (`plugin.json` + Python 3 stdlib + Bash + JSON/Markdown). There is **no `package.json`, `npm`, or `node_modules`**. All mechanical verification is executed via `./scripts/verify-plugin-integrity.sh`.
 
 ## Standalone Skills Completed (22 / 22) — 100% Milestone Reached! 🎉
 
