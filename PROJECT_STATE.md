@@ -78,9 +78,10 @@ The 22 engineering skills are organized into 6 distinct, cohesive architectural 
 
 ---
 
-## 4. Bundled Modular Rules (`rules/`)
+## 4. Bundled Rules Architecture (`rules/`)
 
-Specially architected to counter Gemini 3.8 / Argon negative behaviors and enforce Total TypeScript rigor:
+Specially architected to counter Gemini 3.8 / Argon negative behaviors and enforce Total TypeScript rigor. In accordance with the Antigravity Plugin Specification, all standards are consolidated into **`rules/AGENTS.md`** for automatic engine ingestion whenever `agy-matt` is active, while retaining modular reference docs:
+- [`rules/AGENTS.md`](./rules/AGENTS.md): **Authoritative consolidated plugin rule** ingested automatically by Antigravity in workspaces declaring `agy-matt` in `.agents/plugins.json`.
 - [`rules/gemini-behavior-guardrails.md`](./rules/gemini-behavior-guardrails.md): Enforces anti-truncation (no ellipsis/placeholders), read-before-write inspection, anti-sycophancy, recommend-and-stop discipline, and prohibits premature victory declarations.
 - [`rules/subagent-orchestration.md`](./rules/subagent-orchestration.md): Enforces autonomous transition to Swarm Orchestrator with 7 automated triggers (A through G covering the complete 7-subagent suite), anti-monolithic bias, sparse context pointers, concurrency caps (2-4 workers), reactive wakeup, and Git worktree lifecycle management.
 - [`rules/typescript-standards.md`](./rules/typescript-standards.md): Total TypeScript standards: strict ban on `any`, native inference over clutter, parse at boundaries with schemas, and ban on blind casts (`as`).
@@ -91,9 +92,9 @@ Specially architected to counter Gemini 3.8 / Argon negative behaviors and enfor
 
 ## 5. Deployment & Declarative Enablement Architecture
 
-- **Global Installation (Disabled by Default)**: Symlinked globally at `~/.gemini/config/plugins/agy-matt` with `"disabled": true` in `plugin.json` and `"enabled": false` in `~/.gemini/config/config.json`.
-- **Declarative Activation (`.agents/plugins.json`)**: Available on-demand per project using standard Antigravity declared configurations.
+- **Project-Scoped Declarative Activation (`.agents/plugins.json`)**: In line with user requirements, `agy-matt` is NOT installed globally across all projects. Instead, it is enabled selectively in target workspaces (`agy-memory`, `agy-switcher`, `agy-telemote`) using standard Antigravity declared configurations (`.agents/plugins.json`).
 - **Turnkey Activator**: Includes executable helper [`scripts/enable-in-project.sh`](./scripts/enable-in-project.sh) and template [`templates/plugins.json`](./templates/plugins.json).
+
 
 ---
 
