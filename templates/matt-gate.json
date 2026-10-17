@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Matt Quality Gate Configuration",
+  "description": "Project-level declarative override for the agy-matt Adaptive Quality Gate (Tier 2 in cascade priority). Copy this template to .agents/matt-gate.json in target repositories to define explicit test or build verification commands.",
+  "enabled": true,
+  "command": "./scripts/custom-verify.sh",
+  "timeout": 60
+}

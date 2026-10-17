@@ -331,6 +331,223 @@ class TestHooksValidator(unittest.TestCase):
             errors = self.validator.validate_hooks(hooks_file)
             self.assertTrue(any(err.category == "HOOKS_MALFORMED" for err in errors))
 
+    def test_validate_hooks_with_timeout_and_valid_script(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            scripts_dir = tmppath / "scripts"
+            scripts_dir.mkdir(parents=True)
+            gate_sh = scripts_dir / "adaptive-gate.sh"
+            gate_sh.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+            os.chmod(gate_sh, 0o755)
+
+            hooks_file = tmppath / "hooks.json"
+            hooks_file.write_text(
+                '{\n'
+                '  "matt-quality-gate": {\n'
+                '    "enabled": true,\n'
+                '    "Stop": [\n'
+                '      {\n'
+                '        "type": "command",\n'
+                '        "command": "./scripts/adaptive-gate.sh",\n'
+                '        "timeout": 60\n'
+                '      }\n'
+                '    ]\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_hooks(hooks_file)
+            self.assertEqual(errors, [])
+
+    def test_validate_hooks_missing_local_script(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hooks_file = Path(tmpdir) / "hooks.json"
+            hooks_file.write_text(
+                '{\n'
+                '  "matt-quality-gate": {\n'
+                '    "Stop": [\n'
+                '      {\n'
+                '        "type": "command",\n'
+                '        "command": "./scripts/nonexistent-gate.sh",\n'
+                '        "timeout": 60\n'
+                '      }\n'
+                '    ]\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_hooks(hooks_file)
+            self.assertTrue(any(err.category == "HOOKS_MISSING_SCRIPT" for err in errors))
+
+    def test_validate_hooks_invalid_timeout(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hooks_file = Path(tmpdir) / "hooks.json"
+            hooks_file.write_text(
+                '{\n'
+                '  "matt-quality-gate": {\n'
+                '    "Stop": [\n'
+                '      {\n'
+                '        "type": "command",\n'
+                '        "command": "npm test",\n'
+                '        "timeout": -10\n'
+                '      }\n'
+                '    ]\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_hooks(hooks_file)
+            self.assertTrue(any(err.category == "HOOKS_MALFORMED_TIMEOUT" for err in errors))
+
+    def test_validate_hooks_invalid_type(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hooks_file = Path(tmpdir) / "hooks.json"
+            hooks_file.write_text(
+                '{\n'
+                '  "matt-quality-gate": {\n'
+                '    "Stop": [\n'
+                '      {\n'
+                '        "type": "http",\n'
+                '        "command": "npm test"\n'
+                '      }\n'
+                '    ]\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_hooks(hooks_file)
+            self.assertTrue(any(err.category == "HOOKS_MALFORMED_TYPE" for err in errors))
+
+    def test_validate_hooks_grouped_post_tool_use(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hooks_file = Path(tmpdir) / "hooks.json"
+            hooks_file.write_text(
+                '{\n'
+                '  "auto-formatter": {\n'
+                '    "enabled": true,\n'
+                '    "PostToolUse": [\n'
+                '      {\n'
+                '        "matcher": "run_command|replace_file_content|write_to_file",\n'
+                '        "hooks": [\n'
+                '          {\n'
+                '            "type": "command",\n'
+                '            "command": "npx prettier --write . >/dev/null 2>&1 || true; echo \\"{}\\"",\n'
+                '            "timeout": 15\n'
+                '          }\n'
+                '        ]\n'
+                '      }\n'
+                '    ]\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_hooks(hooks_file)
+            self.assertEqual(errors, [])
+
+    def test_validate_hooks_grouped_invalid_matcher(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hooks_file = Path(tmpdir) / "hooks.json"
+            hooks_file.write_text(
+                '{\n'
+                '  "auto-formatter": {\n'
+                '    "PostToolUse": [\n'
+                '      {\n'
+                '        "matcher": 123,\n'
+                '        "hooks": [\n'
+                '          {\n'
+                '            "command": "echo \\"{}\\""\n'
+                '          }\n'
+                '        ]\n'
+                '      }\n'
+                '    ]\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_hooks(hooks_file)
+            self.assertTrue(any(err.category == "HOOKS_MALFORMED_MATCHER" for err in errors))
+
+    def test_validate_hooks_grouped_missing_hooks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hooks_file = Path(tmpdir) / "hooks.json"
+            hooks_file.write_text(
+                '{\n'
+                '  "auto-formatter": {\n'
+                '    "PostToolUse": [\n'
+                '      {\n'
+                '        "matcher": "run_command"\n'
+                '      }\n'
+                '    ]\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_hooks(hooks_file)
+            self.assertTrue(any(err.category == "HOOKS_MALFORMED_GROUP" for err in errors))
+
+    def test_validate_gate_config_clean(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_file = Path(tmpdir) / "matt-gate.json"
+            config_file.write_text(
+                '{\n'
+                '  "$schema": "https://json-schema.org/draft/2020-12/schema",\n'
+                '  "title": "Matt Quality Gate Configuration",\n'
+                '  "description": "Project override",\n'
+                '  "enabled": true,\n'
+                '  "command": "./scripts/custom-verify.sh",\n'
+                '  "timeout": 45\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_gate_config(config_file)
+            self.assertEqual(errors, [])
+
+    def test_validate_gate_config_invalid_types(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_file = Path(tmpdir) / "matt-gate.json"
+            config_file.write_text(
+                '{\n'
+                '  "enabled": "not_a_bool",\n'
+                '  "command": 123,\n'
+                '  "timeout": -10\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_gate_config(config_file)
+            self.assertTrue(any(err.category == "CONFIG_MALFORMED_FIELD" for err in errors))
+
+
+class TestTemplateValidator(unittest.TestCase):
+    def setUp(self):
+        if ManifestValidator is None:
+            self.fail("ManifestValidator could not be imported (RED phase)")
+        self.validator = ManifestValidator()
+
+    def test_validate_templates_live_repo(self):
+        templates_dir = REPO_ROOT / "templates"
+        self.assertTrue(templates_dir.exists(), "templates/ directory does not exist")
+        count, errors = self.validator.validate_templates(templates_dir)
+        self.assertEqual(errors, [], f"Expected 0 errors in templates, got: {errors}")
+        self.assertGreaterEqual(count, 3)
+
+    def test_validate_templates_malformed_json(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            bad_json = tmppath / "bad.json"
+            bad_json.write_text("{ malformed", encoding="utf-8")
+            count, errors = self.validator.validate_templates(tmppath)
+            self.assertEqual(count, 1)
+            self.assertTrue(any(err.category == "TEMPLATE_MALFORMED_JSON" for err in errors))
+
+    def test_validate_templates_non_dict_root(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            arr_json = tmppath / "array.json"
+            arr_json.write_text("[1, 2, 3]", encoding="utf-8")
+            count, errors = self.validator.validate_templates(tmppath)
+            self.assertEqual(count, 1)
+            self.assertTrue(any(err.category == "TEMPLATE_MALFORMED_JSON" for err in errors))
+
 
 class TestCLIExecution(unittest.TestCase):
     def test_script_exists_and_is_executable(self):

@@ -364,6 +364,91 @@ class ManifestValidator:
                     )
                 )
 
+            # Check hook type if specified
+            hook_type = item.get("type")
+            if hook_type is not None and hook_type != "command":
+                errors.append(
+                    ValidationError(
+                        hooks_path,
+                        "HOOKS_MALFORMED_TYPE",
+                        f"Hook entry in '{scope}' has unsupported type '{hook_type}' (permitted: 'command')",
+                    )
+                )
+
+            # Check timeout if specified
+            timeout = item.get("timeout")
+            if timeout is not None:
+                if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
+                    errors.append(
+                        ValidationError(
+                            hooks_path,
+                            "HOOKS_MALFORMED_TIMEOUT",
+                            f"Hook entry in '{scope}' has invalid timeout '{timeout}' (must be a positive integer)",
+                        )
+                    )
+
+            # Check referenced local scripts if command points to a local script (e.g. ./scripts/...)
+            if isinstance(command, str):
+                cmd_stripped = command.strip()
+                if cmd_stripped.startswith("./"):
+                    script_token = cmd_stripped.split()[0]
+                    script_rel = script_token[2:]
+                    target_script = hooks_path.parent / script_rel
+                    # Fallback for templates placed in subdirectories (e.g. templates/hooks/ -> root_dir)
+                    if not target_script.exists():
+                        alt_target = hooks_path.resolve().parents[1] / script_rel if len(hooks_path.resolve().parents) > 1 else None
+                        if alt_target and alt_target.exists():
+                            target_script = alt_target
+                        else:
+                            alt_root = hooks_path.resolve().parents[2] / script_rel if len(hooks_path.resolve().parents) > 2 else None
+                            if alt_root and alt_root.exists():
+                                target_script = alt_root
+                    if not target_script.exists():
+                        errors.append(
+                            ValidationError(
+                                hooks_path,
+                                "HOOKS_MISSING_SCRIPT",
+                                f"Hook script '{script_token}' in '{scope}' does not exist relative to hooks root",
+                            )
+                        )
+                    elif not os.access(target_script, os.X_OK):
+                        errors.append(
+                            ValidationError(
+                                hooks_path,
+                                "HOOKS_SCRIPT_NOT_EXECUTABLE",
+                                f"Hook script '{script_token}' in '{scope}' is not executable (+x)",
+                            )
+                        )
+
+        def check_event_item(item: Any, scope: str):
+            if not isinstance(item, dict):
+                errors.append(ValidationError(hooks_path, "HOOKS_MALFORMED_COMMAND", f"Hook entry in '{scope}' must be an object"))
+                return
+            if "matcher" in item or "hooks" in item:
+                matcher = item.get("matcher")
+                if matcher is None or not isinstance(matcher, str):
+                    errors.append(
+                        ValidationError(
+                            hooks_path,
+                            "HOOKS_MALFORMED_MATCHER",
+                            f"Grouped hook entry in '{scope}' has missing, empty, or non-string 'matcher'",
+                        )
+                    )
+                grouped_hooks = item.get("hooks")
+                if not isinstance(grouped_hooks, list) or len(grouped_hooks) == 0:
+                    errors.append(
+                        ValidationError(
+                            hooks_path,
+                            "HOOKS_MALFORMED_GROUP",
+                            f"Grouped hook entry in '{scope}' must contain a non-empty 'hooks' list",
+                        )
+                    )
+                else:
+                    for idx, sub_hook in enumerate(grouped_hooks):
+                        check_hook_item(sub_hook, f"{scope}[matcher='{matcher}'].hooks[{idx}]")
+            else:
+                check_hook_item(item, scope)
+
         for bundle_key, bundle_val in data.items():
             if isinstance(bundle_val, dict):
                 for event_key, event_val in bundle_val.items():
@@ -371,14 +456,162 @@ class ManifestValidator:
                         continue
                     if isinstance(event_val, list):
                         for hook in event_val:
-                            check_hook_item(hook, f"{bundle_key}.{event_key}")
+                            check_event_item(hook, f"{bundle_key}.{event_key}")
                     elif isinstance(event_val, dict):
-                        check_hook_item(event_val, f"{bundle_key}.{event_key}")
+                        check_event_item(event_val, f"{bundle_key}.{event_key}")
             elif isinstance(bundle_val, list):
                 for hook in bundle_val:
-                    check_hook_item(hook, bundle_key)
+                    check_event_item(hook, bundle_key)
 
         return errors
+
+    def validate_gate_config(self, config_path: Path) -> list[ValidationError]:
+        """Validates declarative quality gate configuration (.agents/matt-gate.json or templates/matt-gate.json)."""
+        errors: list[ValidationError] = []
+        if not config_path.exists():
+            return [ValidationError(config_path, "CONFIG_NOT_FOUND", f"Configuration file not found: {config_path.name}")]
+
+        try:
+            content = config_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [ValidationError(config_path, "FILE_READ_ERROR", f"Could not read config file: {exc}")]
+
+        try:
+            data = json.loads(content)
+        except Exception as exc:
+            return [ValidationError(config_path, "CONFIG_MALFORMED", f"Invalid JSON in {config_path.name}: {exc}")]
+
+        if not isinstance(data, dict):
+            return [ValidationError(config_path, "CONFIG_MALFORMED", f"Root of {config_path.name} must be a JSON object")]
+
+        permitted_keys = {"$schema", "title", "description", "enabled", "command", "timeout"}
+        for k in data.keys():
+            if k not in permitted_keys:
+                errors.append(
+                    ValidationError(
+                        config_path,
+                        "CONFIG_ILLEGAL_FIELD",
+                        f"Unrecognized field '{k}' in {config_path.name} (permitted: {sorted(permitted_keys)})",
+                    )
+                )
+
+        if "enabled" in data and not isinstance(data["enabled"], bool):
+            errors.append(
+                ValidationError(
+                    config_path,
+                    "CONFIG_MALFORMED_FIELD",
+                    f"Field 'enabled' in {config_path.name} must be a boolean",
+                )
+            )
+
+        if "command" in data:
+            if not isinstance(data["command"], str) or not data["command"].strip():
+                errors.append(
+                    ValidationError(
+                        config_path,
+                        "CONFIG_MALFORMED_FIELD",
+                        f"Field 'command' in {config_path.name} must be a non-empty string",
+                    )
+                )
+
+        if "timeout" in data:
+            timeout = data["timeout"]
+            if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
+                errors.append(
+                    ValidationError(
+                        config_path,
+                        "CONFIG_MALFORMED_FIELD",
+                        f"Field 'timeout' in {config_path.name} must be a positive integer",
+                    )
+                )
+
+        return errors
+
+    def validate_templates(self, templates_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates all JSON template files in templates/ (including templates/hooks/*.json).
+        Ensures valid JSON syntax, and executes specific schema validators where applicable.
+        """
+        errors: list[ValidationError] = []
+        if not templates_dir.exists():
+            return 0, errors
+
+        template_files = sorted(templates_dir.rglob("*.json"))
+        for t_file in template_files:
+            try:
+                content = t_file.read_text(encoding="utf-8")
+                data = json.loads(content)
+            except Exception as exc:
+                errors.append(ValidationError(t_file, "TEMPLATE_MALFORMED_JSON", f"Invalid JSON in {t_file.name}: {exc}"))
+                continue
+
+            if not isinstance(data, dict):
+                errors.append(ValidationError(t_file, "TEMPLATE_MALFORMED_JSON", f"Root of {t_file.name} must be a JSON object"))
+                continue
+
+            # Route to specialized validator if applicable
+            if t_file.name == "matt-gate.json":
+                errors.extend(self.validate_gate_config(t_file))
+            elif "hooks" in t_file.parts or t_file.name.endswith("-hooks.json"):
+                errors.extend(self.validate_hooks(t_file))
+
+        return len(template_files), errors
+
+    def validate_scripts(self, scripts_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates executable bits and shebang declarations across scripts/ and scripts/internal/.
+        """
+        errors: list[ValidationError] = []
+        if not scripts_dir.exists():
+            return 0, errors
+
+        scanned = 0
+        # Check all .sh files in scripts/
+        for sh_path in sorted(scripts_dir.glob("*.sh")):
+            scanned += 1
+            if not os.access(sh_path, os.X_OK):
+                errors.append(
+                    ValidationError(
+                        sh_path,
+                        "SCRIPT_NOT_EXECUTABLE",
+                        f"Shell script {sh_path.name} is missing executable bit (+x)",
+                    )
+                )
+            try:
+                first_line = sh_path.read_text(encoding="utf-8").splitlines()[0] if sh_path.stat().st_size > 0 else ""
+                if not first_line.startswith("#!"):
+                    errors.append(
+                        ValidationError(
+                            sh_path,
+                            "SCRIPT_MISSING_SHEBANG",
+                            f"Shell script {sh_path.name} is missing shebang line",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(ValidationError(sh_path, "FILE_READ_ERROR", f"Could not read {sh_path.name}: {exc}"))
+
+        # Check internal python scripts in scripts/internal/
+        internal_dir = scripts_dir / "internal"
+        if internal_dir.exists():
+            for py_path in sorted(internal_dir.glob("*.py")):
+                scanned += 1
+                try:
+                    content = py_path.read_text(encoding="utf-8")
+                    compile(content, str(py_path), "exec")
+                except SyntaxError as syn_err:
+                    errors.append(
+                        ValidationError(
+                            py_path,
+                            "SCRIPT_SYNTAX_ERROR",
+                            f"Python script {py_path.name} has syntax error: {syn_err}",
+                            line=syn_err.lineno,
+                        )
+                    )
+                except Exception as exc:
+                    errors.append(ValidationError(py_path, "FILE_READ_ERROR", f"Could not read {py_path.name}: {exc}"))
+
+        return scanned, errors
+
 
 
 SKIPPED_SCHEMES: tuple[str, ...] = (
@@ -718,7 +951,30 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         if verbose or not h_errors:
             reporter.report_success("hooks.json schema & lifecycle command declarations", 1)
 
-    # 3. Offline internal link integrity validation
+    # 3. Declarative templates & quality gate configuration validation
+    templates_dir = root_dir / "templates"
+    templates_scanned = 0
+    if templates_dir.exists():
+        templates_scanned, t_errors = manifest_validator.validate_templates(templates_dir)
+        all_errors.extend(t_errors)
+        if verbose or not t_errors:
+            reporter.report_success("templates/*.json declarative configurations & presets", templates_scanned)
+
+    project_gate_path = root_dir / ".agents" / "matt-gate.json"
+    if project_gate_path.exists():
+        p_gate_errors = manifest_validator.validate_gate_config(project_gate_path)
+        all_errors.extend(p_gate_errors)
+        if verbose or not p_gate_errors:
+            reporter.report_success(".agents/matt-gate.json project declarative override", 1)
+
+    # 4. Scripts permissions & syntax integrity validation
+    scripts_dir = root_dir / "scripts"
+    scripts_scanned, script_errors = manifest_validator.validate_scripts(scripts_dir)
+    all_errors.extend(script_errors)
+    if verbose or not script_errors:
+        reporter.report_success("scripts permissions and shebang declarations", scripts_scanned)
+
+    # 5. Offline internal link integrity validation
     link_validator = LinkIntegrityValidator()
     doc_count, link_count, link_errors = link_validator.validate_all(root_dir)
     all_errors.extend(link_errors)
