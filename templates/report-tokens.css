@@ -1,0 +1,243 @@
+/**
+ * Antigravity Architecture Report Design Tokens
+ * templates/report-tokens.css
+ *
+ * Authoritative semantic design tokens and offline-first fallback styling
+ * for generative UI architecture reports, visual deepening reviews, and
+ * prototype switcher interfaces.
+ *
+ * Conforms to ADR 0003 and GLOSSARY.md standards.
+ */
+
+:root {
+  /* ==========================================================================
+     Surfaces & Backgrounds (Light Mode)
+     ========================================================================== */
+  --surface-canvas: #fafaf9;     /* stone-50 background */
+  --surface-card: #ffffff;       /* clean card background */
+  --surface-subtle: #f1f5f9;     /* slate-100 secondary container */
+  --surface-elevated: #ffffff;   /* modal/elevated surface */
+
+  /* ==========================================================================
+     Typography & Text Contrast (Light Mode)
+     ========================================================================== */
+  --text-primary: #0f172a;       /* slate-900 high contrast */
+  --text-secondary: #334155;     /* slate-700 readable body */
+  --text-muted: #64748b;         /* slate-500 secondary info */
+  --text-on-dark: #f8fafc;       /* slate-50 text on deep backgrounds */
+
+  /* ==========================================================================
+     Borders & Dividers
+     ========================================================================== */
+  --border-subtle: #e2e8f0;      /* slate-200 border */
+  --border-default: #cbd5e1;     /* slate-300 border */
+  --border-strong: #94a3b8;      /* slate-400 border */
+
+  /* ==========================================================================
+     Architectural Seams, Depth & Leakage (Ousterhout Criteria)
+     ========================================================================== */
+  --seam-border: #cbd5e1;        /* standard module boundary */
+  --seam-test: #0284c7;          /* sky-600 dashed test seam */
+  --seam-leak: #dc2626;          /* crimson red-600 architectural leakage */
+  --seam-deep: #0f172a;          /* deep module core slate-900 / emerald */
+  --seam-deep-accent: #047857;   /* emerald-700 depth indicator */
+
+  /* ==========================================================================
+     Recommendation Badges (Ousterhout Tiers)
+     ========================================================================== */
+  --badge-strong: #059669;             /* emerald-600 */
+  --badge-strong-bg: #ecfdf5;          /* emerald-50 */
+  --badge-strong-text: #065f46;        /* emerald-800 */
+  --badge-strong-border: #a7f3d0;      /* emerald-200 */
+
+  --badge-exploring: #d97706;          /* amber-600 */
+  --badge-exploring-bg: #fffbeb;       /* amber-50 */
+  --badge-exploring-text: #92400e;     /* amber-800 */
+  --badge-exploring-border: #fde68a;   /* amber-200 */
+
+  --badge-speculative: #64748b;        /* slate-500 */
+  --badge-speculative-bg: #f8fafc;     /* slate-50 */
+  --badge-speculative-text: #334155;   /* slate-700 */
+  --badge-speculative-border: #cbd5e1; /* slate-300 */
+
+  /* Category tag styling */
+  --category-tag-bg: #f1f5f9;
+  --category-tag-text: #475569;
+  --category-tag-border: #e2e8f0;
+
+  /* Font Families */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  /* Focus & Focus-Visible */
+  --focus-ring: #0284c7;
+}
+
+/* ==========================================================================
+   Dark Theme Overrides: Media Query (Automatic OS Preference)
+   ========================================================================== */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --surface-canvas: #090d16;
+    --surface-card: #131b2e;
+    --surface-subtle: #1e293b;
+    --surface-elevated: #26334d;
+
+    --text-primary: #f8fafc;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
+
+    --border-subtle: #26334d;
+    --border-default: #334155;
+    --border-strong: #475569;
+
+    --seam-border: #334155;
+    --seam-test: #38bdf8;
+    --seam-leak: #ef4444;
+    --seam-deep: #020617;
+    --seam-deep-accent: #10b981;
+
+    --badge-strong: #10b981;
+    --badge-strong-bg: #064e3b;
+    --badge-strong-text: #a7f3d0;
+    --badge-strong-border: #047857;
+
+    --badge-exploring: #f59e0b;
+    --badge-exploring-bg: #78350f;
+    --badge-exploring-text: #fde68a;
+    --badge-exploring-border: #b45309;
+
+    --badge-speculative: #94a3b8;
+    --badge-speculative-bg: #1e293b;
+    --badge-speculative-text: #e2e8f0;
+    --badge-speculative-border: #475569;
+
+    --category-tag-bg: #1e293b;
+    --category-tag-text: #cbd5e1;
+    --category-tag-border: #334155;
+
+    --focus-ring: #38bdf8;
+  }
+}
+
+/* ==========================================================================
+   Dark Theme Overrides: Explicit [data-theme="dark"] Selector
+   ========================================================================== */
+[data-theme="dark"],
+html[data-theme="dark"] {
+  --surface-canvas: #090d16;
+  --surface-card: #131b2e;
+  --surface-subtle: #1e293b;
+  --surface-elevated: #26334d;
+
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  --border-subtle: #26334d;
+  --border-default: #334155;
+  --border-strong: #475569;
+
+  --seam-border: #334155;
+  --seam-test: #38bdf8;
+  --seam-leak: #ef4444;
+  --seam-deep: #020617;
+  --seam-deep-accent: #10b981;
+
+  --badge-strong: #10b981;
+  --badge-strong-bg: #064e3b;
+  --badge-strong-text: #a7f3d0;
+  --badge-strong-border: #047857;
+
+  --badge-exploring: #f59e0b;
+  --badge-exploring-bg: #78350f;
+  --badge-exploring-text: #fde68a;
+  --badge-exploring-border: #b45309;
+
+  --badge-speculative: #94a3b8;
+  --badge-speculative-bg: #1e293b;
+  --badge-speculative-text: #e2e8f0;
+  --badge-speculative-border: #475569;
+
+  --category-tag-bg: #1e293b;
+  --category-tag-text: #cbd5e1;
+  --category-tag-border: #334155;
+
+  --focus-ring: #38bdf8;
+}
+
+/* ==========================================================================
+   Offline Fallback & Core Structural Classes
+   Ensures complete legibility even when Tailwind CDN is unreachable.
+   ========================================================================== */
+body {
+  background-color: var(--surface-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  margin: 0;
+  padding: 0;
+  line-height: 1.5;
+}
+
+.report-container {
+  max-width: 72rem;
+  margin-left: auto;
+  margin-right: auto;
+  padding: 2.5rem 1.5rem;
+}
+
+.report-card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  padding: 1.5rem;
+  margin-bottom: 2rem;
+  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05);
+}
+
+.report-header {
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 1.5rem;
+  margin-bottom: 2rem;
+}
+
+/* Badge variants */
+.badge-strong {
+  background-color: var(--badge-strong-bg);
+  color: var(--badge-strong-text);
+  border: 1px solid var(--badge-strong-border);
+}
+
+.badge-exploring {
+  background-color: var(--badge-exploring-bg);
+  color: var(--badge-exploring-text);
+  border: 1px solid var(--badge-exploring-border);
+}
+
+.badge-speculative {
+  background-color: var(--badge-speculative-bg);
+  color: var(--badge-speculative-text);
+  border: 1px solid var(--badge-speculative-border);
+}
+
+.category-tag {
+  background-color: var(--category-tag-bg);
+  color: var(--category-tag-text);
+  border: 1px solid var(--category-tag-border);
+  font-family: var(--font-mono);
+}
+
+/* Architectural Diagrams and Seams */
+.seam-line {
+  stroke-dasharray: 4 4;
+}
+
+.seam-leak {
+  stroke: var(--seam-leak) !important;
+  stroke-width: 2.5px !important;
+}
+
+.seam-deep-card {
+  background: linear-gradient(135deg, var(--seam-deep), #1e293b);
+  border: 2px solid var(--seam-deep-accent);
+}

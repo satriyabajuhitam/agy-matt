@@ -136,12 +136,15 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 
 
 ### Track 3: Generative UI & Visual Report Presets (Developer Experience)
-- [ ] **`templates/report-template.html`**:
-  - Clean, standalone, responsive HTML/CSS template for Before/After architecture reports produced by `/improve-codebase-architecture`.
-- [ ] **`templates/prototype-switcher.html`**:
-  - Floating variant switcher bar template for rapid UI spikes created by `/prototype`.
-- [ ] **Standardized Design Tokens**:
-  - Embed minimal, modern styling guidelines for generative UI artifacts.
+- **Status**: 🚀 Implementation In Progress (2/4 Tickets Completed).
+  - Formal spec published at [`.scratch/track-3-generative-ui/spec.md`](./.scratch/track-3-generative-ui/spec.md) (All 12 User Stories mapped).
+  - Architectural decisions recorded in [`docs/adr/0003-generative-ui-and-visual-report-presets.md`](./docs/adr/0003-generative-ui-and-visual-report-presets.md).
+  - Domain vocabulary updated in [`GLOSSARY.md`](./GLOSSARY.md).
+  - Active Frontier: **Ticket 03** (`03-floating-prototype-switcher.md`, unblocked by `02`).
+- [x] [**`01-core-report-preview-server.md`**](./.scratch/track-3-generative-ui/issues/01-core-report-preview-server.md) *(Completed)*: Zero-dependency local HTTP preview server CLI (`scripts/serve-report.sh` & `scripts/internal/report_server.py`) with dynamic port fallback (default `4173`), `0.0.0.0` WSL2/LAN binding, 10-minute idle timeout safeguard, clickable terminal URLs, cross-platform browser opener (`wslview`/`explorer.exe`/`xdg-open`), and 18 unit tests in `tests/test_report_server.py`.
+- [x] [**`02-design-tokens-and-report-preset.md`**](./.scratch/track-3-generative-ui/issues/02-design-tokens-and-report-preset.md) *(Completed)*: Design Token Specification (`templates/report-tokens.css`) for light/dark themes and responsive visual architecture report template (`templates/report-template.html`) with Before/After Mermaid.js diagrams and Ousterhout depth criteria badges, verified with 11 unit tests in `tests/test_report_templates.py`.
+- [ ] [**`03-floating-prototype-switcher.md`**](./.scratch/track-3-generative-ui/issues/03-floating-prototype-switcher.md) *(Frontier)*: Standalone, zero-dependency floating variant switcher bar (`templates/prototype-switcher.html`) with URL query parameter synchronization (`?variant=A|B|C`), hotkeys (`1`, `2`, `3`), and demo spike in `tests/fixtures/prototype_spike_demo.html`. (Unblocked - ready for `/implement`).
+- [ ] [**`04-integrity-and-skill-integration.md`**](./.scratch/track-3-generative-ui/issues/04-integrity-and-skill-integration.md): Extend `scripts/internal/verify_integrity.py` to validate `templates/` assets and script permissions, update `skills/improve-codebase-architecture/SKILL.md` and `skills/prototype/SKILL.md` runbooks, and verify 100% test pass on `./scripts/verify-plugin-integrity.sh`. (Blocked by: `01`, `02`, `03`).
 
 ### Track 4: Phase 2 Skills Expansion (Community & Pedagogical Skills)
 - [ ] **`to-questionnaire`**: Targeted questionnaires and structured interview forms when blocked on external human domain knowledge.
