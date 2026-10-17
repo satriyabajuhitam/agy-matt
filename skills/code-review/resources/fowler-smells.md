@@ -38,6 +38,7 @@ This baseline provides a standardized catalog of 12 Fowler code smells (_Refacto
 ### 7. Shotgun Surgery
 - **What it is**: A single conceptual change forces many small, scattered edits across disparate modules.
 - **Remedy**: Reorganize the code so that logic that changes together resides in the same deep module.
+- **Full-Stack Exemption**: Adding or altering a relational database column naturally touches the ORM schema, database migration, domain service, and UI form. When changes represent a cohesive vertical data slice, do not flag as Shotgun Surgery.
 
 ### 8. Divergent Change
 - **What it is**: A single module or file is modified for several unrelated reasons or features.
@@ -54,6 +55,7 @@ This baseline provides a standardized catalog of 12 Fowler code smells (_Refacto
 ### 11. Middle Man
 - **What it is**: A class or helper function that does little else besides forwarding calls to another target.
 - **Remedy**: Remove the middleman and call the underlying service directly.
+- **Full-Stack Exemption**: Thin HTTP/RPC controllers, Next.js Route Handlers, Remix actions/loaders, and Server Action adapters that parse/validate boundary requests and delegate to application services are legitimate boundary adapters, not Middle Man smells.
 
 ### 12. Refused Bequest
 - **What it is**: A subclass or interface implementer that overrides, ignores, or throws on most inherited methods.

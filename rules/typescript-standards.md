@@ -41,6 +41,7 @@ These standards enforce Matt Pocock's (Total TypeScript) core engineering philos
   - Narrow unions using discriminant properties (`switch (event.type)`).
   - Validate shapes at runtime before casting.
   - If a cast seems unavoidable, isolate it within a single dedicated, well-tested boundary adapter or custom type predicate function.
+- **Permitted Exception (Scoped DOM Assertions)**: Scoped type assertions on browser DOM event targets (e.g., `e.target as HTMLInputElement`, `as HTMLSelectElement`, `as HTMLFormElement`) are explicitly permitted where standard DOM event typing lacks specific target elements and runtime narrowing produces unnecessary abstraction sprawl.
 - **Never Use `@ts-ignore` / `@ts-nocheck`**: Fixing the type signature is mandatory. Suppressing the compiler is considered broken code.
 
 ---
