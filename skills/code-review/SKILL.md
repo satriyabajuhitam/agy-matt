@@ -78,3 +78,31 @@ Synthesize the subagent reports side-by-side using the [Review Artifact Template
 - Quote affected code hunks and specific requirements.
 - Conclude with the worst issue *within each axis*.
 - **Storage & Git Invariant**: Render the authoritative review artifact in the session artifact directory (`<conversation-artifacts>/code-review-<id>.md`). Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
+
+### Step 6: Post-Review Delivery Handoff (Zero-Click Push)
+Enforce the **Zero-Click Push Invariant** upon concluding the review:
+- If either axis yields `FAIL` or blocking non-conformance:
+  Instruct the user to address violations in an active ticket or revision session before re-reviewing.
+- If both axes yield `PASS` / `CONFORMANT`:
+  Automatically output the **Ready-to-Run Starter Prompts** for security gating and PR creation directly in chat:
+
+  1. **Pre-PR Security Gate** (mandatory if attack surfaces `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/auth/**` were modified):
+     ````markdown
+     ```markdown
+     /security-audit --staged
+     Branch: <current-branch>
+     Target: Staged changes against 5 full-stack threat vectors
+     Verification: Ensure zero Critical/High vulnerabilities before PR generation
+     ```
+     ````
+
+  2. **Pull Request Synthesis**:
+     ````markdown
+     ```markdown
+     /pr
+     Branch: <current-branch>
+     Base: <base-ref>
+     Pre-PR Gate: Run /security-audit --staged if attack surfaces were modified.
+     Instructions: Synthesize evidence-driven PR description with visual architecture summary and merge danger assessment.
+     ```
+     ````

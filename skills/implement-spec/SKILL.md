@@ -79,7 +79,7 @@ flowchart TD
 ### Step 2: (Optional) Initial Shared Exploration Subagent
 
 If the specification requires broad external API research or deep exploration across unfamiliar legacy code:
-1. Spawn a single `research` subagent to conduct exploration before launching implementers.
+1. Spawn a single `research` subagent formatted with the 6-field **Structured Subagent Brief** to conduct exploration before launching implementers.
 2. Direct the subagent to write its notes into a shared directory outside the repo or in `.scratch/exploration-notes.md`.
 3. This allows downstream `spec-implementer` subagents to focus purely on TDD implementation rather than repetitive codebase discovery.
 
@@ -92,7 +92,7 @@ If the specification requires broad external API research or deep exploration ac
      ```bash
      ./scripts/setup-worktree-env.sh --worktree-dir .worktrees/<ticket-id> --ticket-id <ticket-id>
      ```
-   - Dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using Antigravity's `invoke_subagent`:
+   - Dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using Antigravity's `invoke_subagent` formatted with the **Structured Subagent Brief**:
      ```json
      {
        "Subagents": [
@@ -100,7 +100,7 @@ If the specification requires broad external API research or deep exploration ac
            "TypeName": "self",
            "Role": "Ticket Implementer (<ticket-id>)",
            "Workspace": "share",
-           "Prompt": "Implement ticket <ticket-id> adhering strictly to agents/spec-implementer.md.\nIntegration Branch: feat/spec-<spec-name>\nTicket Pointer: docs/tickets/<ticket-file>.md\nSpec Pointer: docs/specs/<spec-name>.md#L<start>-L<end>\nShared Notes: .scratch/exploration-notes.md"
+           "Prompt": "<role_and_objective>\nImplement ticket <ticket-id> adhering strictly to agents/spec-implementer.md and TDD red-green-refactor loop.\n</role_and_objective>\n\n<context_pointers>\n- Ticket: docs/tickets/<ticket-file>.md\n- Spec Section: docs/specs/<spec-name>.md#L<start>-L<end>\n- Branch: feat/spec-<spec-name> (Worktree: ticket/<ticket-id>-<slug>)\n- Shared Notes: .scratch/exploration-notes.md\n</context_pointers>\n\n<architectural_seam>\nTarget module public API or route handler specified in ticket execution notes.\n</architectural_seam>\n\n<verification_gate>\nDeterministic test command and compiler check (tsc --noEmit && npm test).\n</verification_gate>\n\n<strict_guardrails>\nStrict TDD Red-Green-Refactor, zero unconstrained any, no internal mocking, preserve settled architecture, no lazy truncation.\n</strict_guardrails>\n\n<completion_protocol>\nReport via send_message: status (COMPLETED), worktree branch ref, commit SHA, diff summary, and verification output.\n</completion_protocol>"
          }
        ]
      }
@@ -140,7 +140,19 @@ Once every ticket in the DAG has been merged into the integration branch:
 1. Run `/code-review` on the full integration branch diff against `main`:
    - **Standards Axis**: Verify strict TypeScript standards, deep module boundaries, zero unconstrained `any`, and no dead code.
    - **Spec Axis**: Verify 100% conformance against the original specification document and user stories.
-2. If the review surfaces any critical findings or smells, dispatch a single polish subagent to resolve them on the integration branch before merging.
+2. Generate the **Ready-to-Run Starter Prompt** for the code review handoff:
+   ````markdown
+   ```markdown
+   /code-review <base-ref> --spec docs/specs/<spec-name>.md
+   Branch: feat/spec-<spec-name>
+   Context: Spec User Stories at docs/specs/<spec-name>.md
+   Instructions:
+   1. Audit Axis A (Standards against Fowler smells & Total TypeScript rigor).
+   2. Audit Axis B (Spec Conformance against User Stories).
+   3. Report findings side-by-side without blending verdicts.
+   ```
+   ````
+3. If the review surfaces any critical findings or smells, dispatch a single polish subagent to resolve them on the integration branch before merging.
 
 ### Step 6: PR Delivery & Worktree Teardown
 

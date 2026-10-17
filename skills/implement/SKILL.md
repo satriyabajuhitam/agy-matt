@@ -70,6 +70,10 @@ Before declaring the implementation complete:
    git commit -m "feat(<scope>): <concise description of verified slice>"
    ```
    *Note*: `.scratch/` is intentionally git-ignored for local issue tracking and scratch work; do not attempt to stage `.scratch/` files. Only stage tracked repository code, tests, and configurations.
-4. **Phase Boundary Transition**:
+4. **Phase Boundary Transition (Report-Back Hygiene)**:
    - Update the ticket status in the tracker to `resolved` / close issue.
-   - Advise the user to clear the context (`/clear`) to start the next unblocked ticket on the frontier with a fresh, sharp context window.
+   - Output a clean completion summary (verified criteria, test command results, commit SHA).
+   - **Report-Back Instruction**: Advise the developer to return to the **Command Center session** (the original `/to-tickets` conversation) to report completion and receive the next unblocked ticket prompt or code-review handoff:
+     > *"✅ Ticket `<NN>` completed and verified. Return to your Command Center session (`/to-tickets`) and report: `Ticket <NN> completed` to proceed."*
+   - **No Downstream Prompt Generation**: Do NOT attempt to generate downstream ticket prompts or `/code-review` prompts from within this worker session. This preserves worker context window hygiene and ensures all subsequent prompts are synthesized by the Command Center agent holding complete architectural inception context.
+
