@@ -649,8 +649,8 @@ class ManifestValidator:
                     )
                 )
 
-            # Specific rules for serve-report.sh
-            if sh_path.name == "serve-report.sh":
+            # Specific rules for serve-report.sh and setup-worktree-env.sh
+            if sh_path.name in ("serve-report.sh", "setup-worktree-env.sh"):
                 mode = sh_path.stat().st_mode & 0o777
                 if mode != 0o755:
                     errors.append(
@@ -671,7 +671,7 @@ class ManifestValidator:
                             f"Shell script {sh_path.name} is missing shebang line",
                         )
                     )
-                elif sh_path.name == "serve-report.sh" and first_line.strip() != "#!/usr/bin/env bash":
+                elif sh_path.name in ("serve-report.sh", "setup-worktree-env.sh") and first_line.strip() != "#!/usr/bin/env bash":
                     errors.append(
                         ValidationError(
                             sh_path,

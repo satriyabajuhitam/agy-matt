@@ -69,6 +69,7 @@ Before declaring the implementation complete:
    ```bash
    git commit -m "feat(<scope>): <concise description of verified slice>"
    ```
+   *Note*: `.scratch/` is intentionally git-ignored for local issue tracking and scratch work; do not attempt to stage `.scratch/` files. Only stage tracked repository code, tests, and configurations.
 4. **Phase Boundary Transition**:
    - Update the ticket status in the tracker to `resolved` / close issue.
    - Advise the user to clear the context (`/clear`) to start the next unblocked ticket on the frontier with a fresh, sharp context window.

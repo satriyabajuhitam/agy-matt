@@ -21,7 +21,78 @@ import subprocess
 import sys
 from typing import Any, Dict, Optional, Tuple
 
-DEFAULT_TIMEOUT = 60
+DEFAULT_TIMEOUT = 180
+
+
+def is_monorepo(repo_dir: Path) -> bool:
+    """Detect whether repo uses monorepo workspace tooling."""
+    if (repo_dir / "pnpm-workspace.yaml").is_file():
+        return True
+    if (repo_dir / "turbo.json").is_file():
+        return True
+    if (repo_dir / "lerna.json").is_file():
+        return True
+    pkg_file = repo_dir / "package.json"
+    if pkg_file.is_file():
+        try:
+            pkg_data = json.loads(pkg_file.read_text(encoding="utf-8"))
+            if isinstance(pkg_data, dict) and "workspaces" in pkg_data:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def is_schema_modified(repo_dir: Path) -> bool:
+    """Check if database schema files (e.g. Prisma) exist and are modified/uncommitted."""
+    schema_prisma = repo_dir / "prisma" / "schema.prisma"
+    root_prisma = repo_dir / "schema.prisma"
+    if not schema_prisma.is_file() and not root_prisma.is_file():
+        return False
+
+    # Check git status if in a git repository
+    try:
+        proc = subprocess.run(
+            ["git", "status", "--porcelain", "--", "prisma/schema.prisma", "schema.prisma"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode == 0:
+            return bool(proc.stdout.strip())
+    except Exception:
+        pass
+
+    # If git check is unavailable or fails (e.g. non-git directory), default to True when schema exists
+    return True
+
+
+def get_package_test_runner(repo_dir: Path, require_test_script: bool = False) -> Optional[str]:
+    """Resolve test runner command for package.json projects."""
+    pkg_file = repo_dir / "package.json"
+    if not pkg_file.is_file():
+        return None
+
+    if require_test_script:
+        try:
+            pkg_data = json.loads(pkg_file.read_text(encoding="utf-8"))
+            if not isinstance(pkg_data, dict):
+                return None
+            scripts = pkg_data.get("scripts", {})
+            if not isinstance(scripts, dict):
+                return None
+            test_val = str(scripts.get("test", "")).strip()
+            if not test_val or "no test specified" in test_val:
+                return None
+        except Exception:
+            return None
+
+    if (repo_dir / "pnpm-workspace.yaml").is_file() or (repo_dir / "pnpm-lock.yaml").is_file():
+        return "pnpm test"
+    if (repo_dir / "bun.lockb").is_file() or (repo_dir / "bun.lock").is_file():
+        return "bun test"
+    return "npm test"
 
 
 def parse_hook_input(raw_input: str) -> Dict[str, Any]:
@@ -87,27 +158,44 @@ def resolve_verification_runner(repo_dir: Path) -> Tuple[Optional[str], int]:
             pass
 
     # Tier 3: Toolchain heuristics
-    # 1. TypeScript
-    if (repo_dir / "tsconfig.json").is_file():
-        return "tsc --noEmit", DEFAULT_TIMEOUT
+    monorepo = is_monorepo(repo_dir)
+    schema_modified = is_schema_modified(repo_dir)
+    has_tsconfig = (repo_dir / "tsconfig.json").is_file()
+    has_package = (repo_dir / "package.json").is_file()
 
-    # 2. Node / JavaScript ecosystem
-    if (repo_dir / "package.json").is_file():
-        if (repo_dir / "pnpm-lock.yaml").is_file():
-            return "pnpm test", DEFAULT_TIMEOUT
-        if (repo_dir / "bun.lockb").is_file() or (repo_dir / "bun.lock").is_file():
-            return "bun test", DEFAULT_TIMEOUT
-        return "npm test", DEFAULT_TIMEOUT
+    # 1. TypeScript and/or Monorepo / Node ecosystem
+    if has_tsconfig or monorepo or has_package:
+        steps = []
+        if schema_modified:
+            steps.append("npx prisma generate")
 
-    # 3. Rust
+        if has_tsconfig:
+            steps.append("tsc -b" if monorepo else "tsc --noEmit")
+            test_cmd = get_package_test_runner(repo_dir, require_test_script=True)
+            if test_cmd:
+                steps.append(test_cmd)
+        elif monorepo:
+            test_cmd = get_package_test_runner(repo_dir, require_test_script=False)
+            if not test_cmd:
+                test_cmd = "pnpm test" if (repo_dir / "pnpm-workspace.yaml").is_file() else "npm test"
+            steps.append(test_cmd)
+        elif has_package:
+            test_cmd = get_package_test_runner(repo_dir, require_test_script=False)
+            if test_cmd:
+                steps.append(test_cmd)
+
+        if steps:
+            return " && ".join(steps), DEFAULT_TIMEOUT
+
+    # 2. Rust
     if (repo_dir / "Cargo.toml").is_file():
         return "cargo test --quiet", DEFAULT_TIMEOUT
 
-    # 4. Go
+    # 3. Go
     if (repo_dir / "go.mod").is_file():
         return "go test ./...", DEFAULT_TIMEOUT
 
-    # 5. Python
+    # 4. Python
     if (repo_dir / "pytest.ini").is_file() or (repo_dir / "pyproject.toml").is_file():
         return "pytest", DEFAULT_TIMEOUT
 

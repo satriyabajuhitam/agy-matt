@@ -189,6 +189,144 @@ class TestAdaptiveGateUnit(unittest.TestCase):
             cmd, _ = resolve_verification_runner(tmppath)
             self.assertEqual(cmd, "pytest")
 
+    def test_default_timeout_is_180(self):
+        self.assertEqual(DEFAULT_TIMEOUT, 180)
+
+    def test_tier3_monorepo_composite_typecheck(self):
+        # pnpm-workspace.yaml + tsconfig.json -> tsc -b
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "pnpm-workspace.yaml").write_text("")
+            (tmppath / "tsconfig.json").write_text("{}")
+            cmd, timeout = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, "tsc -b")
+            self.assertEqual(timeout, 180)
+
+        # turbo.json + tsconfig.json -> tsc -b
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "turbo.json").write_text("{}")
+            (tmppath / "tsconfig.json").write_text("{}")
+            cmd, _ = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, "tsc -b")
+
+        # lerna.json + tsconfig.json -> tsc -b
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "lerna.json").write_text("{}")
+            (tmppath / "tsconfig.json").write_text("{}")
+            cmd, _ = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, "tsc -b")
+
+        # pnpm-workspace.yaml alone (without tsconfig.json) -> pnpm test
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "pnpm-workspace.yaml").write_text("")
+            cmd, _ = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, "pnpm test")
+
+    def test_tier3_schema_generation_chaining(self):
+        # prisma/schema.prisma present without git repo -> chains npx prisma generate
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            prisma_dir = tmppath / "prisma"
+            prisma_dir.mkdir(parents=True)
+            (prisma_dir / "schema.prisma").write_text("model User { id Int @id }")
+            (tmppath / "tsconfig.json").write_text("{}")
+            cmd, _ = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, "npx prisma generate && tsc --noEmit")
+
+        # In git repo with clean/committed schema -> does NOT chain npx prisma generate
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=str(tmppath), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.email", "bot@example.com"], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "config", "user.name", "Test Bot"], cwd=str(tmppath), check=True)
+            prisma_dir = tmppath / "prisma"
+            prisma_dir.mkdir(parents=True)
+            schema_file = prisma_dir / "schema.prisma"
+            schema_file.write_text("model User { id Int @id }")
+            (tmppath / "tsconfig.json").write_text("{}")
+            subprocess.run(["git", "add", "."], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "commit", "-m", "initial commit"], cwd=str(tmppath), capture_output=True, check=True)
+
+            # Clean repo: schema is not modified
+            cmd, _ = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, "tsc --noEmit")
+
+            # Modify schema: git status shows modification -> chains npx prisma generate
+            schema_file.write_text("model User { id Int @id\n email String }")
+            cmd_mod, _ = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd_mod, "npx prisma generate && tsc --noEmit")
+
+    def test_tier3_package_test_runner_chaining_with_tsconfig(self):
+        # tsconfig.json + package.json with test script -> tsc --noEmit && npm test
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "tsconfig.json").write_text("{}")
+            (tmppath / "package.json").write_text(json.dumps({
+                "scripts": {"test": "vitest run"}
+            }))
+            cmd, _ = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, "tsc --noEmit && npm test")
+
+        # tsconfig.json + package.json with test script + pnpm-lock.yaml -> tsc --noEmit && pnpm test
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "tsconfig.json").write_text("{}")
+            (tmppath / "package.json").write_text(json.dumps({
+                "scripts": {"test": "vitest run"}
+            }))
+            (tmppath / "pnpm-lock.yaml").write_text("")
+            cmd, _ = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, "tsc --noEmit && pnpm test")
+
+        # tsconfig.json + package.json with test script + bun.lock -> tsc --noEmit && bun test
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "tsconfig.json").write_text("{}")
+            (tmppath / "package.json").write_text(json.dumps({
+                "scripts": {"test": "bun test"}
+            }))
+            (tmppath / "bun.lock").write_text("")
+            cmd, _ = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, "tsc --noEmit && bun test")
+
+        # Monorepo + tsconfig.json + package.json with test script -> tsc -b && pnpm test
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "pnpm-workspace.yaml").write_text("")
+            (tmppath / "tsconfig.json").write_text("{}")
+            (tmppath / "package.json").write_text(json.dumps({
+                "scripts": {"test": "pnpm -r test"}
+            }))
+            cmd, _ = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, "tsc -b && pnpm test")
+
+        # Schema + Monorepo + tsconfig.json + package.json with test script -> npx prisma generate && tsc -b && pnpm test
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            prisma_dir = tmppath / "prisma"
+            prisma_dir.mkdir(parents=True)
+            (prisma_dir / "schema.prisma").write_text("model User { id Int @id }")
+            (tmppath / "pnpm-workspace.yaml").write_text("")
+            (tmppath / "tsconfig.json").write_text("{}")
+            (tmppath / "package.json").write_text(json.dumps({
+                "scripts": {"test": "pnpm -r test"}
+            }))
+            cmd, _ = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, "npx prisma generate && tsc -b && pnpm test")
+
+        # tsconfig.json + package.json WITHOUT test script -> tsc --noEmit (no test chained)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "tsconfig.json").write_text("{}")
+            (tmppath / "package.json").write_text(json.dumps({
+                "scripts": {"build": "tsc"}
+            }))
+            cmd, _ = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, "tsc --noEmit")
+
     def test_tier4_graceful_fallback(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)

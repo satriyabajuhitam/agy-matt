@@ -51,3 +51,12 @@ These guardrails directly counter known negative behavioral tendencies, over-eag
 - **The Hard Rule**:
   - Verbal declarations of success without recent, verifiable tool execution output are treated as hallucinations.
   - You may only declare a task, ticket, or milestone complete **AFTER** executing the build/test commands (`tsc --noEmit`, test suites, `./scripts/verify-build.sh`) and observing exit code 0 with clean output in the tool response.
+
+---
+
+## 6. Host Sandbox Incompatibility & Execution Protocol
+
+- **The Failure Mode**: Antigravity runtime environments with custom filesystem sandbox policies may fail standard sandboxed commands due to unsupported wildcard globs (`sandbox configuration error: readonly /etc/*: globs not supported`).
+- **The Hard Rule**:
+  - When operating on host environments with glob configuration constraints, execute terminal commands with `BypassSandbox: true`.
+  - Avoid redundant failing sandboxed tool round-trips when this host constraint has been detected and recorded in session state.

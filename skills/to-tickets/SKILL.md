@@ -14,9 +14,10 @@ Deconstruct a plan, technical specification (`spec.md`), or architecture convers
 
 ## Core Invariants
 
-### 1. Vertical Slices (Tracer Bullets) Over Horizontal Layers
-- **Never cut horizontally**: Do not create tickets split by technical layer (e.g., "build database tables", then "build API endpoints").
-- **Cut vertically**: Every ticket cuts a thin, complete slice through the stack (*schema $\to$ logic $\to$ API $\to$ tests $\to$ UI/CLI*).
+### 1. Vertical Slices (Tracer Bullets) & Foundation-First Slicing
+- **Vertical Slices by Default**: Standard feature work cuts a thin, complete slice through the stack (*schema $\to$ logic $\to$ API $\to$ tests $\to$ UI/CLI*).
+- **Foundation-First Slicing (Full-Stack Relational Systems)**: When building applications backed by relational databases (e.g., Prisma, Drizzle, PostgreSQL, SQLite), **Ticket 01 (Foundation Horizontal)** is explicitly authorized to establish core domain models, initial database migrations, base layouts, and authentication context boundaries. This establishes a stable schema foundation and prevents migration collisions across parallel Git worktrees.
+- **Strict Prohibition on Pure Horizontal Layering**: Outside of Ticket 01 foundation, never decompose a spec into purely horizontal technical layers (e.g., Ticket 02 = all endpoints, Ticket 03 = all UI). All downstream tickets (**Ticket 02+**) must remain strict tracer-bullet vertical slices.
 - **Self-Contained & Verifiable**: Every finished ticket is demonstrable and verifiable on its own.
 - **Context Sizing**: Every ticket must be sized to fit within a single fresh context window (~150k token smart zone).
 
@@ -35,7 +36,9 @@ Tickets produced by `/to-tickets` are already fully specified and tagged with `r
 
 ### Step 1: Gather Context & Inspect Prefactoring
 1. Read the source specification from `spec.md`, issue reference, or current conversation.
-2. Check for prefactoring opportunities: *"Make the change easy, then make the easy change."* Ticket `01` should ideally establish clean seams or prefactor modules before feature logic is added.
+2. Check for prefactoring and foundational opportunities: *"Make the change easy, then make the easy change."*
+   - **Standalone Libraries & Utilities**: Ticket `01` should ideally establish clean seams, types, or prefactor modules before feature logic is added.
+   - **Full-Stack Relational Applications**: Apply **Foundation-First Slicing** by assigning Ticket `01` to core schemas, database migrations, base layouts, and auth boundaries to unblock parallel worktree swarms without schema churn.
 
 ### Step 2: Establish the DAG & Blocking Edges
 1. Formulate tracer-bullet tickets numbered sequentially (`01`, `02`, ...).
