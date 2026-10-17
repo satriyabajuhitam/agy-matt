@@ -7,6 +7,10 @@ node_modules/
 .scratch/
 .worktrees/
 
+# Python
+__pycache__/
+*.py[cod]
+
 # OS & Logs
 *.log
 .DS_Store

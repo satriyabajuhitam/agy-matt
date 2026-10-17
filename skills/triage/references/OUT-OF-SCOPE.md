@@ -96,4 +96,4 @@ Write to `.out-of-scope/` **ONLY** when an **enhancement** is intentionally reje
 If product strategy shifts or foundational refactoring removes the blocking constraint:
 - Delete or move the `.out-of-scope/<concept>.md` document.
 - Past issues remain closed as historical records; do not retroactively mass-reopen old issues.
-- The new incoming issue that triggered reconsideration proceeds through normal triage into [`grill-with-docs`](../grill-with-docs/SKILL.md) and [`to-spec`](../to-spec/SKILL.md).
+- The new incoming issue that triggered reconsideration proceeds through normal triage into [`grill-with-docs`](../../grill-with-docs/SKILL.md) and [`to-spec`](../../to-spec/SKILL.md).

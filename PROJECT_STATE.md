@@ -92,18 +92,51 @@ Specially architected to counter Gemini 3.8 / Argon negative behaviors and enfor
 
 ## 5. Deployment & Declarative Enablement Architecture
 
-- **Project-Scoped Declarative Activation (`.agents/plugins.json`)**: In line with user requirements, `agy-matt` is NOT installed globally across all projects. Instead, it is enabled selectively in target workspaces (`agy-memory`, `agy-switcher`, `agy-telemote`) using standard Antigravity declared configurations (`.agents/plugins.json`).
+- **Project-Scoped Declarative Activation (`.agents/plugins.json`)**: In line with user requirements, `agy-matt` is NOT installed globally across all projects. Instead, it is enabled selectively in target workspaces (`agy-memory`, `agy-switcher`, `agy-telemote`), and is now also declaratively activated in its home workspace (`agy-matt`) for self-hosting / dogfooding development.
 - **Turnkey Activator**: Includes executable helper [`scripts/enable-in-project.sh`](./scripts/enable-in-project.sh) and template [`templates/plugins.json`](./templates/plugins.json).
 
 
 ---
 
-## 6. Architectural Milestone & Next Capabilities
+## 6. Architectural Milestone & Active Optimization Roadmap
 
 With all **22 core engineering skills** ported and classified into the 6 official categories (`getting-started`, `main-flow`, `shaping`, `engineering`, `reference-skills`, `productivity-skills`), plus dedicated subagents, hooks, model guardrails, and declarative project-level activation, the plugin represents a complete, autonomous development operating system.
 
-### Potential Future Extensions (Phase 2):
-- [ ] **`to-questionnaire`**: Targeted questionnaires when blocked on external human knowledge.
-- [ ] **`wait-what`**: Mid-conversation jargon and mental model decoder.
-- [ ] **`teach`**: Multi-session pedagogical workspace guide.
+The following active roadmap tracks upcoming optimizations, tooling hardenings, and Phase 2 capability expansions:
+
+### Track 1: Mechanical Integrity & Self-Verification (High Leverage) — Completed (4/4 Tickets) 🎉
+- **Status**: 🏁 100% Mechanical Integrity Self-Verification Completed.
+  - Pull Request: [PR #1 (`feat/track-1-mechanical-integrity`)](https://github.com/satriyabajuhitam/agy-matt/pull/1)
+  - Architectural decisions recorded in [`docs/adr/0001-zero-dependency-plugin-integrity-validator.md`](./docs/adr/0001-zero-dependency-plugin-integrity-validator.md).
+  - Domain concepts committed in [`GLOSSARY.md`](./GLOSSARY.md).
+  - Formal spec published at [`.scratch/track-1-integrity/spec.md`](./.scratch/track-1-integrity/spec.md) (`Status: ready-for-agent`, 9 User Stories fulfilled).
+  - Active Frontier: **Track 1 fully completed**. Ready to proceed to Track 2.
+- [x] **`01-core-cli-and-frontmatter-validator.md`** *(Completed)*: Core CLI entrypoint (`scripts/verify-plugin-integrity.sh`) & YAML frontmatter + strict naming invariant validator (`scripts/internal/verify_integrity.py`). Verified 22 skills, 7 subagents, 15/15 unit tests passing.
+- [x] **`02-manifest-and-hooks-sync.md`** *(Completed)*: `plugin.json` schema validation, `suggestedPrompts` cross-reference to `skills/`, and `hooks.json` lifecycle command validation. 28/28 unit tests passing.
+- [x] **`03-offline-link-integrity.md`** *(Completed)*: Offline Markdown internal relative paths, workspace URIs, heading anchors (`#slug`), and code line anchors (`#L10-L20`) validation across 84 documents and 178 links. 34/34 unit tests passing.
+- [x] **`04-git-hook-and-ci-recipe.md`** *(Completed)*: Git pre-commit installer (`scripts/install-git-hooks.sh`) and `hooks.json` Stop gate (enforcing integrity locally and on agent termination; CI workflow disabled per user direction). Verified pre-commit rejection and quality gate; 40/40 unit tests passing.
+
+
+
+### Track 2: Adaptive Lifecycle Hooks & Swarm Hygiene (Resilience & Ergonomics)
+- [ ] **Adaptive Test/Compiler Detection in `hooks.json`**:
+  - Dynamically detect project test runners (`./scripts/verify-build.sh`, `pnpm test`, `bun test`, `npm test`, `cargo test`, `go test`) without requiring rigid pre-configuration.
+- [ ] **`scripts/prune-worktrees.sh`**:
+  - Automated lifecycle helper cleaning up orphaned Git worktrees and temporary branches created during parallel `/implement-spec` swarms (`Workspace: "share"`).
+- [ ] **`PostToolUse` Instant Feedback Hook**:
+  - Optional non-blocking compiler warning check immediately following file modifications.
+
+### Track 3: Generative UI & Visual Report Presets (Developer Experience)
+- [ ] **`templates/report-template.html`**:
+  - Clean, standalone, responsive HTML/CSS template for Before/After architecture reports produced by `/improve-codebase-architecture`.
+- [ ] **`templates/prototype-switcher.html`**:
+  - Floating variant switcher bar template for rapid UI spikes created by `/prototype`.
+- [ ] **Standardized Design Tokens**:
+  - Embed minimal, modern styling guidelines for generative UI artifacts.
+
+### Track 4: Phase 2 Skills Expansion (Community & Pedagogical Skills)
+- [ ] **`to-questionnaire`**: Targeted questionnaires and structured interview forms when blocked on external human domain knowledge.
+- [ ] **`wait-what`**: Mid-conversation jargon, concept, and mental model decoder for unfamiliar codebases and deep abstractions.
+- [ ] **`teach`**: Multi-session pedagogical workspace guide for interactive codebase onboarding and architecture walkthroughs.
+
 
