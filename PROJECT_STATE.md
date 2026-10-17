@@ -171,6 +171,7 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 
 ### Track 6: Macro-Refactoring & Fixtures Engine (High Leverage) — Completed (5/5 Tickets) 🎉
 - **Status**: 🏁 100% Macro-Refactoring & Fixtures Engine Completed. All 5 tickets resolved, standards-remediated, and mechanically verified.
+  - Pull Request: [PR #5 (`feat/track-6-macro-and-fixtures`)](https://github.com/satriyabajuhitam/agy-matt/pull/5)
   - Formal spec published at [`.scratch/track-6-macro-and-fixtures/spec.md`](./.scratch/track-6-macro-and-fixtures/spec.md) (All 10 User Stories fulfilled).
   - Architectural decisions locked in [`docs/adr/0005-macro-refactoring-and-state-fixtures.md`](./docs/adr/0005-macro-refactoring-and-state-fixtures.md).
   - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md).
