@@ -120,6 +120,7 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 
 ### Track 2: Adaptive Lifecycle Hooks & Swarm Hygiene (Resilience & Ergonomics) — Completed (5/5 Tickets) 🎉
 - **Status**: 🏁 100% Adaptive Lifecycle Hooks & Swarm Hygiene Completed. All 5 tickets resolved and verified.
+  - Pull Request: [PR #2 (`feat/track-2-lifecycle-and-hygiene`)](https://github.com/satriyabajuhitam/agy-matt/pull/2)
   - Formal spec published at [`.scratch/track-2-lifecycle-and-hygiene/spec.md`](./.scratch/track-2-lifecycle-and-hygiene/spec.md) (All 12 User Stories fulfilled).
   - Architectural decisions recorded in [`docs/adr/0002-adaptive-lifecycle-hooks-and-swarm-hygiene.md`](./docs/adr/0002-adaptive-lifecycle-hooks-and-swarm-hygiene.md).
   - Domain concepts committed in [`GLOSSARY.md`](./GLOSSARY.md).
