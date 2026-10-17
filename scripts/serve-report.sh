@@ -14,7 +14,7 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 1
 fi
 
-REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || (cd "${SCRIPT_DIR}/.." && pwd))"
 
 # Execute core preview server runner with arguments forwarded
 exec python3 "${SCRIPT_DIR}/internal/report_server.py" "$@"

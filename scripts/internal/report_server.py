@@ -391,17 +391,11 @@ def main(argv=None) -> int:
         file_subpath = target_path.name
     else:
         file_subpath = ""
-
-    local_url = f"http://localhost:{allocated_port}/{file_subpath}".rstrip("/")
     if file_subpath:
         local_url = f"http://localhost:{allocated_port}/{file_subpath}"
-    else:
-        local_url = f"http://localhost:{allocated_port}/"
-
-    network_url = f"http://{lan_ip}:{allocated_port}/{file_subpath}".rstrip("/")
-    if file_subpath:
         network_url = f"http://{lan_ip}:{allocated_port}/{file_subpath}"
     else:
+        local_url = f"http://localhost:{allocated_port}/"
         network_url = f"http://{lan_ip}:{allocated_port}/"
 
     browser_msg, _ = launch_browser(local_url, no_open=args.no_open)
