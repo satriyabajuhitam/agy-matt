@@ -49,3 +49,17 @@ This repository houses the official **Antigravity Plugin (`plugin.json`)** porti
 
 ### Productivity Skills (1)
 - [`skills/writing-for-agents/`](./skills/writing-for-agents/): Meta-engineering reference for authoring agent-consumed markdown (skills, AGENTS.md, context pointers). Covers the two loads, progressive disclosure, completion criteria, leading words, and no-op pruning.
+
+---
+
+## Agent skills
+
+### Issue tracker
+Issues and specifications live as Markdown files in `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+Standard 5-role triage vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+Single-context repository layout (`GLOSSARY.md` at root + `docs/adr/`). See `docs/agents/domain.md`.
+
