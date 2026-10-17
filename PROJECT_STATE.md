@@ -137,10 +137,11 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 
 ### Track 3: Generative UI & Visual Report Presets (Developer Experience) — Completed (5/5 Tickets) 🎉
 - **Status**: 🏁 100% Generative UI & Visual Report Presets Completed & Remediated. All 5 tickets resolved and verified.
+  - Pull Request: [PR #3 (`feat/track-3-generative-ui`)](https://github.com/satriyabajuhitam/agy-matt/pull/3)
   - Formal spec published at [`.scratch/track-3-generative-ui/spec.md`](./.scratch/track-3-generative-ui/spec.md) (All 12 User Stories fulfilled).
   - Architectural decisions recorded in [`docs/adr/0003-generative-ui-and-visual-report-presets.md`](./docs/adr/0003-generative-ui-and-visual-report-presets.md).
   - Domain vocabulary updated in [`GLOSSARY.md`](./GLOSSARY.md).
-  - Active Frontier: **Track 3 fully completed**. Ready for PR review (`/pr`) and merging `feat/track-3-generative-ui` into `main`.
+  - Active Frontier: **Track 3 fully completed and PR #3 published**. Ready for merge into `main` and proceeding to Track 4.
 - [x] [**`01-core-report-preview-server.md`**](./.scratch/track-3-generative-ui/issues/01-core-report-preview-server.md) *(Completed)*: Zero-dependency local HTTP preview server CLI (`scripts/serve-report.sh` & `scripts/internal/report_server.py`) with dynamic port fallback (default `4173`), `0.0.0.0` WSL2/LAN binding, 10-minute idle timeout safeguard, clickable terminal URLs, cross-platform browser opener (`wslview`/`explorer.exe`/`xdg-open`), and 18 unit tests in `tests/test_report_server.py`.
 - [x] [**`02-design-tokens-and-report-preset.md`**](./.scratch/track-3-generative-ui/issues/02-design-tokens-and-report-preset.md) *(Completed)*: Design Token Specification (`templates/report-tokens.css`) for light/dark themes and responsive visual architecture report template (`templates/report-template.html`) with Before/After Mermaid.js diagrams and Ousterhout depth criteria badges, verified with 11 unit tests in `tests/test_report_templates.py`.
 - [x] [**`03-floating-prototype-switcher.md`**](./.scratch/track-3-generative-ui/issues/03-floating-prototype-switcher.md) *(Completed)*: Standalone, zero-dependency floating variant switcher bar (`templates/prototype-switcher.html`) with URL query parameter synchronization (`?variant=A|B|C`), hotkeys (`1`, `2`, `3`), DOM `[data-variant]` visibility management, and interactive demo spike in `tests/fixtures/prototype_spike_demo.html`. 20/20 unit tests in `tests/test_report_templates.py` and 106/106 total suite passing.
@@ -151,5 +152,16 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [ ] **`to-questionnaire`**: Targeted questionnaires and structured interview forms when blocked on external human domain knowledge.
 - [ ] **`wait-what`**: Mid-conversation jargon, concept, and mental model decoder for unfamiliar codebases and deep abstractions.
 - [ ] **`teach`**: Multi-session pedagogical workspace guide for interactive codebase onboarding and architecture walkthroughs.
+
+### Track 5: Full-Stack Workflow Adaptations (Hardening & Swarm Ergonomics)
+- **Status**: 🧭 Architecture Settled via `/grill-with-docs`. Ready for `/to-spec`.
+  - Architectural decisions locked in [`docs/adr/0004-fullstack-workflow-adaptations.md`](./docs/adr/0004-fullstack-workflow-adaptations.md).
+  - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md) (Foundation-First Slicing, Embedded Database Isolation, Worktree Environment Provisioner).
+  - Planned Implementation:
+    - [ ] **`01-harmonize-task-graph-slicing`**: Amend `skills/to-tickets/SKILL.md` to authorize Ticket 01 Foundation Horizontal slices for relational schemas.
+    - [ ] **`02-worktree-env-provisioner`**: Implement `scripts/setup-worktree-env.sh` for `.env.test` copy, `node_modules` symlinking, and isolated DB allocation.
+    - [ ] **`03-adaptive-gate-monorepo-upgrade`**: Upgrade `scripts/internal/adaptive_gate.py` with monorepo detection, Prisma/Next code gen pre-checks, test runner inclusion, and 180s timeout.
+    - [ ] **`04-code-reviewer-and-dom-exemptions`**: Update `agents/code-reviewer.md` (Middle Man & Shotgun Surgery full-stack exceptions) and `rules/typescript-standards.md` (scoped DOM `as` assertions).
+
 
 
