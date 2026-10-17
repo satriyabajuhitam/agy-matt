@@ -389,7 +389,8 @@ SKIPPED_SCHEMES: tuple[str, ...] = (
     "conversation://",
 )
 
-WORKSPACE_ROOT_PREFIX: str = "/srv/agy-workspaces/booster/agy-matt"
+# Canonical workspace path used as fallback alias for documentation cross-references
+CANONICAL_REPO_PREFIX: str = "/srv/agy-workspaces/booster/agy-matt"
 LINK_PATTERN: re.Pattern = re.compile(
     r"!?\[([^\]]*)\]\((<[^>]+>|[^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)"
 )
@@ -529,8 +530,13 @@ class LinkIntegrityValidator:
                 # Resolve target file path
                 if url_part.startswith("file://"):
                     raw_path = unquote(url_part[7:])
-                    if raw_path.startswith(WORKSPACE_ROOT_PREFIX):
-                        rel = raw_path[len(WORKSPACE_ROOT_PREFIX):].lstrip("/")
+                    resolved_root = root_dir.resolve().as_posix()
+                    if raw_path.startswith(resolved_root):
+                        rel = raw_path[len(resolved_root):].lstrip("/")
+                        target_path = (root_dir / rel).resolve()
+                    elif raw_path.startswith(CANONICAL_REPO_PREFIX):
+                        # Dynamic fallback for cross-environment portability
+                        rel = raw_path[len(CANONICAL_REPO_PREFIX):].lstrip("/")
                         target_path = (root_dir / rel).resolve()
                     else:
                         p = Path(raw_path)
