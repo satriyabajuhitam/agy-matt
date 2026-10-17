@@ -159,46 +159,53 @@ class TestHooksQualityGate(unittest.TestCase):
         quality_gate = data.get("matt-quality-gate", {})
         stop_hooks = quality_gate.get("Stop", [])
 
-        # Look for command containing verify-plugin-integrity.sh
+        # Look for command containing adaptive-gate.sh
         found = False
+        timeout_ok = False
         for hook in stop_hooks:
             cmd = hook.get("command", "")
-            if "./scripts/verify-plugin-integrity.sh" in cmd:
+            if "./scripts/adaptive-gate.sh" in cmd:
                 found = True
+                if hook.get("timeout") == 60:
+                    timeout_ok = True
                 break
 
         self.assertTrue(
             found,
-            "hooks.json must contain a Stop hook running ./scripts/verify-plugin-integrity.sh",
+            "hooks.json must contain a Stop hook running ./scripts/adaptive-gate.sh",
+        )
+        self.assertTrue(
+            timeout_ok,
+            "hooks.json Stop hook running ./scripts/adaptive-gate.sh must specify a 60-second timeout",
         )
 
     def test_hooks_quality_gate_stop_behavior(self):
-        """Simulate execution of the integrity check command in hooks.json when verification fails."""
+        """Simulate execution of the adaptive quality gate Stop hook on clean repository."""
         hooks_path = REPO_ROOT / "hooks.json"
         content = hooks_path.read_text(encoding="utf-8")
         data = json.loads(content)
 
         stop_hooks = data.get("matt-quality-gate", {}).get("Stop", [])
-        integrity_hook = None
+        gate_hook = None
         for hook in stop_hooks:
-            if "./scripts/verify-plugin-integrity.sh" in hook.get("command", ""):
-                integrity_hook = hook
+            if "./scripts/adaptive-gate.sh" in hook.get("command", ""):
+                gate_hook = hook
                 break
 
-        if integrity_hook is None:
-            self.fail("No integrity Stop hook found in hooks.json")
+        if gate_hook is None:
+            self.fail("No adaptive-gate.sh Stop hook found in hooks.json")
 
-        cmd = integrity_hook["command"]
+        cmd = gate_hook["command"]
 
-        # Run command against live clean repo (must NOT output continue decision)
+        # Run command against live clean repo (must output {} and exit 0)
         res_clean = subprocess.run(
             ["bash", "-c", cmd],
             cwd=str(REPO_ROOT),
+            input='{"terminationReason": "NO_TOOL_CALL"}',
             capture_output=True,
             text=True,
         )
         self.assertEqual(res_clean.returncode, 0)
-        # Should not request continue if clean
         clean_out = res_clean.stdout.strip()
         if clean_out and clean_out != "{}":
             clean_json = json.loads(clean_out)

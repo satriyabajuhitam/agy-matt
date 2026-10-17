@@ -4,8 +4,8 @@
     "Stop": [
       {
         "type": "command",
-        "command": "bash -c 'if [ -f ./scripts/verify-plugin-integrity.sh ]; then ./scripts/verify-plugin-integrity.sh > /dev/null 2>&1 || echo \"{\\\"decision\\\": \\\"continue\\\", \\\"reason\\\": \\\"Quality Gate: ./scripts/verify-plugin-integrity.sh failed. Fix plugin integrity violations (frontmatter, manifest, hooks, or links) before concluding.\\\"}\"; else echo \"{}\"; fi'",
-        "timeout": 30
+        "command": "./scripts/adaptive-gate.sh",
+        "timeout": 60
       }
     ]
   }
