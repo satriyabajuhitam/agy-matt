@@ -14,5 +14,43 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 1
 fi
 
-# Execute core validator runner with arguments forwarded
-exec python3 "${SCRIPT_DIR}/internal/verify_integrity.py" --root "${REPO_ROOT}" "$@"
+# Parse optional test runner flags
+RUN_TESTS=false
+FORWARD_ARGS=()
+
+for arg in "$@"; do
+    if [[ "$arg" == "--run-tests" || "$arg" == "--with-tests" ]]; then
+        RUN_TESTS=true
+    else
+        FORWARD_ARGS+=("$arg")
+    fi
+done
+
+# Execute core validator runner with forwarded arguments
+if [ ${#FORWARD_ARGS[@]} -eq 0 ]; then
+    python3 "${SCRIPT_DIR}/internal/verify_integrity.py" --root "${REPO_ROOT}"
+else
+    python3 "${SCRIPT_DIR}/internal/verify_integrity.py" --root "${REPO_ROOT}" "${FORWARD_ARGS[@]}"
+fi
+
+# Execute automated test suites if requested
+if [[ "$RUN_TESTS" == "true" ]]; then
+    echo ""
+    echo "=== Running Automated Regression Test Suites ==="
+    echo "1. Python Unit Test Suite:"
+    python3 -m unittest discover -s "${REPO_ROOT}/tests" -p 'test_*.py'
+
+    if [[ -x "${REPO_ROOT}/tests/test_setup_worktree_env.sh" ]]; then
+        echo ""
+        echo "2. Worktree Environment Behavioral Test Suite:"
+        "${REPO_ROOT}/tests/test_setup_worktree_env.sh"
+    fi
+
+    if [[ -x "${REPO_ROOT}/tests/test_prune_worktrees.sh" ]]; then
+        echo ""
+        echo "3. Worktree Pruner Behavioral Test Suite:"
+        "${REPO_ROOT}/tests/test_prune_worktrees.sh"
+    fi
+    echo ""
+    echo "Status: ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED."
+fi

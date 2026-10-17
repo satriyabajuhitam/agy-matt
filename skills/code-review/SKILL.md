@@ -77,3 +77,4 @@ Synthesize the subagent reports side-by-side using the [Review Artifact Template
 - Present `## Standards Review` and `## Spec Review` under distinct headers.
 - Quote affected code hunks and specific requirements.
 - Conclude with the worst issue *within each axis*.
+- **Storage & Git Invariant**: Render the authoritative review artifact in the session artifact directory (`<conversation-artifacts>/code-review-<id>.md`). Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
