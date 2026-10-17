@@ -648,7 +648,52 @@ class ManifestValidator:
             except Exception as exc:
                 errors.append(ValidationError(asset_file, "FILE_READ_ERROR", f"Could not read {asset_file.name}: {exc}"))
 
-        total_scanned = len(json_files) + len(html_files) + len(css_files)
+        ts_files = sorted(templates_dir.rglob("*.ts"))
+        for ts_file in ts_files:
+            try:
+                content = ts_file.read_text(encoding="utf-8")
+                if not content.strip():
+                    errors.append(
+                        ValidationError(
+                            ts_file,
+                            "TEMPLATE_EMPTY",
+                            f"Template asset '{ts_file.name}' is empty",
+                        )
+                    )
+                    continue
+
+                for line_idx, line in enumerate(content.splitlines(), start=1):
+                    # Check banned double-casting (as unknown as TargetType)
+                    if "as unknown as" in line:
+                        errors.append(
+                            ValidationError(
+                                ts_file,
+                                "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
+                                f"Banned TypeScript pattern 'as unknown as' found in {ts_file.name}:{line_idx}",
+                            )
+                        )
+                    # Check unconstrained any (: any or as any)
+                    if ": any" in line or "as any" in line:
+                        errors.append(
+                            ValidationError(
+                                ts_file,
+                                "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
+                                f"Banned TypeScript pattern 'any' found in {ts_file.name}:{line_idx}",
+                            )
+                        )
+                    # Check banned compiler suppressions
+                    if "@ts-ignore" in line or "@ts-nocheck" in line:
+                        errors.append(
+                            ValidationError(
+                                ts_file,
+                                "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
+                                f"Banned TypeScript compiler suppression found in {ts_file.name}:{line_idx}",
+                            )
+                        )
+            except Exception as exc:
+                errors.append(ValidationError(ts_file, "FILE_READ_ERROR", f"Could not read {ts_file.name}: {exc}"))
+
+        total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files)
         return total_scanned, errors
 
     def validate_scripts(self, scripts_dir: Path) -> tuple[int, list[ValidationError]]:
