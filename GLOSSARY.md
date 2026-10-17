@@ -28,3 +28,20 @@ _Avoid_: Name convention, directory mapping
 The practice of validating markdown relative paths and workspace-scoped file URIs strictly against local disk state without network calls or remote DNS resolution.
 _Avoid_: Link crawling, remote validation
 
+**Adaptive Quality Gate**:
+The automated lifecycle inspection mechanism (`scripts/adaptive-gate.sh`) that dynamically interrogates the workspace project to resolve and execute the appropriate verification runner (`verify-build.sh`, `tsc`, `cargo`, `go`, `pytest`) on agent `Stop` events without requiring static pre-configuration.
+_Avoid_: Test script, stop hook
+
+**Swarm Hygiene**:
+The automated maintenance and garbage collection (`scripts/prune-worktrees.sh`) of ephemeral Git worktrees and temporary ticket branches spawned by parallel subagents (`Workspace: "share"`), preventing directory locking and orphan branch accumulation.
+_Avoid_: Worktree cleanup, branch deletion
+
+**Termination Reason Filtering**:
+The lifecycle hook protocol filtering `terminationReason` payloads to ensure quality gate continuations (`decision: "continue"`) only trigger on natural agent completion (`NO_TOOL_CALL`), preventing infinite blocking loops when the user cancels or an error occurs.
+_Avoid_: Hook filtering, cancel bypass
+
+**Cascade Detection Priority**:
+The deterministic 4-tier precedence order used by the Adaptive Quality Gate to select test/typecheck runners: explicit local script $\rightarrow$ declarative config $\rightarrow$ toolchain heuristics $\rightarrow$ graceful fallback.
+_Avoid_: Runner order, fallback order
+
+
