@@ -84,6 +84,18 @@ _Avoid_: Revert script, undo edit
 A dual-mode fixture and state generator (`skills/scenario/`) that synthesizes TypeScript factory functions directly derived from domain ORM models (Prisma/Drizzle) for fast in-memory TDD unit tests (`--memory`) and topologically ordered relational database seeding (`--db`).
 _Avoid_: Dummy data generator, mock maker
 
+**Semantic Security Audit**:
+An automated, zero-dependency static inspection (`skills/security-audit/`) evaluating staged git diffs against 5 full-stack vulnerability vectors (BOLA/IDOR tenancy, unauthenticated server actions, mass assignment, client secret leakage, XSS sinks) prior to pull request generation.
+_Avoid_: Vulnerability scan, DAST test, penetration test
+
+**Trigger H (Attack Surface Security Gate)**:
+The autonomous subagent orchestration trigger dispatching `agents/security-auditor.md` conditionally during `/pr` if and only if git diff touches public attack surfaces (`**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, `middleware.ts`), bypassing execution on purely presentational changes.
+_Avoid_: Security hook, PR gate, commit checker
+
+**Tenancy Isolation Invariant**:
+The architectural rule requiring that every database mutation query explicitly filters by `tenantId` or verified `session.userId` derived from server context, preventing Broken Object Level Authorization (BOLA/IDOR) vulnerabilities.
+_Avoid_: Multi-tenant filter, user check
+
 
 
 
