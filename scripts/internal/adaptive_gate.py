@@ -40,13 +40,11 @@ def parse_hook_input(raw_input: str) -> Dict[str, Any]:
 def should_bypass(payload: Dict[str, Any]) -> bool:
     """
     Check if the hook check should be bypassed.
-    Bypasses when terminationReason is USER_CANCELED or ERROR to prevent
-    trapping the user or infinite agent loops.
+    Enforces quality checks exclusively on natural turn completions (NO_TOOL_CALL).
+    Bypasses when terminationReason is USER_CANCELED, ERROR, or any non-natural reason.
     """
     reason = payload.get("terminationReason")
-    if reason in ("USER_CANCELED", "ERROR"):
-        return True
-    return False
+    return reason != "NO_TOOL_CALL"
 
 
 def resolve_verification_runner(repo_dir: Path) -> Tuple[Optional[str], int]:
@@ -97,8 +95,6 @@ def resolve_verification_runner(repo_dir: Path) -> Tuple[Optional[str], int]:
             return "pnpm test", DEFAULT_TIMEOUT
         if (repo_dir / "bun.lockb").is_file() or (repo_dir / "bun.lock").is_file():
             return "bun test", DEFAULT_TIMEOUT
-        if (repo_dir / "yarn.lock").is_file():
-            return "yarn test", DEFAULT_TIMEOUT
         return "npm test", DEFAULT_TIMEOUT
 
     # 3. Rust
@@ -182,13 +178,16 @@ def main() -> None:
 
     stdin_text = ""
     try:
-        if not sys.stdin.isatty():
+        if sys.stdin.isatty():
+            # In interactive terminal manual invocation, default to NO_TOOL_CALL to run the gate
+            stdin_text = json.dumps({"terminationReason": "NO_TOOL_CALL"})
+        else:
             stdin_text = sys.stdin.read()
     except Exception:
         stdin_text = ""
 
     result = run_adaptive_gate(repo_dir, stdin_text)
-    print(json.dumps(result))
+    print(format_gate_response(result.get("decision"), result.get("reason")))
     sys.exit(0)
 
 

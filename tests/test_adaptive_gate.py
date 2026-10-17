@@ -39,23 +39,26 @@ class TestAdaptiveGateUnit(unittest.TestCase):
             self.fail("scripts.internal.adaptive_gate could not be imported (RED phase)")
 
     def test_termination_reason_filtering(self):
-        # USER_CANCELED and ERROR must bypass
+        # USER_CANCELED, ERROR, and non-natural reasons must bypass
         canceled = parse_hook_input('{"terminationReason": "USER_CANCELED"}')
         self.assertTrue(should_bypass(canceled))
 
         error = parse_hook_input('{"terminationReason": "ERROR"}')
         self.assertTrue(should_bypass(error))
 
+        other = parse_hook_input('{"terminationReason": "MAX_TURNS"}')
+        self.assertTrue(should_bypass(other))
+
         # NO_TOOL_CALL must NOT bypass (must run gate)
         no_tool = parse_hook_input('{"terminationReason": "NO_TOOL_CALL"}')
         self.assertFalse(should_bypass(no_tool))
 
-        # Invalid JSON or empty string must not crash and should default safely
+        # Invalid JSON or empty string must bypass safely (not NO_TOOL_CALL)
         empty = parse_hook_input("")
-        self.assertFalse(should_bypass(empty))
+        self.assertTrue(should_bypass(empty))
 
         malformed = parse_hook_input("invalid json")
-        self.assertFalse(should_bypass(malformed))
+        self.assertTrue(should_bypass(malformed))
 
     def test_tier1_explicit_scripts(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -128,13 +131,6 @@ class TestAdaptiveGateUnit(unittest.TestCase):
             (tmppath / "bun.lockb").write_text("")
             cmd, _ = resolve_verification_runner(tmppath)
             self.assertEqual(cmd, "bun test")
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            (tmppath / "package.json").write_text("{}")
-            (tmppath / "yarn.lock").write_text("")
-            cmd, _ = resolve_verification_runner(tmppath)
-            self.assertEqual(cmd, "yarn test")
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
