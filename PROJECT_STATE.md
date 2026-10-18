@@ -221,12 +221,16 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [ ] **`teach`**: Multi-session pedagogical workspace guide for interactive codebase onboarding and architecture walkthroughs.
 
 ### Track 9: Catalog Integrity Evals, Anti-Rationalization & Autonomous Quality Gates (Architectural Leap)
-- **Status**: 📋 Planned & Grounded — Synthesized from comprehensive comparative study of `addyosmani/agent-skills` (see artifact `agent-skills-comparative-study.md`).
-  - Active Frontier: Ready for execution following user prioritization.
-- [ ] **`01-manifest-sync-and-routing-evaluator.md`**: Synchronize `plugin.json` to register all 25 skills and 8 agents, build zero-dependency Python 3 TF-IDF evaluator (`scripts/internal/verify_routing.py`) with pairwise owner outranking assertions for negative prompts, and implement cross-catalog collision gate (warn $\ge 0.50$, error $\ge 0.75$, min rank-1 $95\%$) integrated into `verify-plugin-integrity.sh`.
+- **Status**: 📋 Active Grilling Settled — Synthesized from comprehensive comparative study of `addyosmani/agent-skills` (see artifact `agent-skills-comparative-study.md`).
+  - Manifest Sync: Completed in [`aff9c7a`](https://github.com/satriyabajuhitam/agy-matt/commit/aff9c7a) (25 skills & 8 agents registered, completeness checks enforced).
+  - Architectural decisions locked in [`docs/adr/0008-zero-dependency-lexical-routing-evaluator-and-collision-gate.md`](./docs/adr/0008-zero-dependency-lexical-routing-evaluator-and-collision-gate.md).
+  - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md) (`Lexical Routing Evaluator`, `Pairwise Owner Assertion`, `Collision Gate`, `Skill Case Evaluation Suite`).
+  - Active Frontier: **Ticket 01 design settled via `/grill-with-docs`**. Ready for implementation (`/implement`).
+- [ ] **`01-manifest-sync-and-routing-evaluator.md`**: Build zero-dependency Python 3 TF-IDF evaluator (`scripts/internal/verify_routing.py`) with pairwise owner outranking assertions for negative prompts, author evaluation suite (`evals/cases/*.json`), and implement cross-catalog collision gate (warn $\ge 0.50$, error $\ge 0.75$, min rank-1 $95\%$) integrated into `verify-plugin-integrity.sh`.
 - [ ] **`02-skill-anatomy-hardening.md`**: Embed localized `Common Rationalizations` and `Red Flags` tables directly inside core operational skills (`skills/tdd`, `skills/implement`, `skills/code-review`, `skills/diagnosing-bugs`) to prevent isolated subagent degradation, and enforce positive trigger phrases (`use when`) in skill frontmatter validation.
 - [ ] **`03-declarative-quality-gates.md`**: Introduce declarative quality contracts via `templates/CONSTRAINTS.md` (numerical thresholds + expiring exemptions) and `templates/definition-of-done.md`, and enhance `scripts/internal/adaptive_gate.py` to parse and enforce local repository constraints.
 - [ ] **`04-pre-release-gate-and-research-cache.md`**: Adopt the `/ship` parallel 1-turn fan-out pattern (synthesizing `code-reviewer` and `security-auditor` into a unified `GO / NO-GO` verdict with mandatory rollback plan), and implement `hooks/research-cache.sh` with SHA-256 and HTTP 304 conditional revalidation for token-efficient web research.
+
 
 
 

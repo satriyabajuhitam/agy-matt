@@ -124,6 +124,23 @@ _Avoid_: Coding session, dev tab
 The development interaction pattern where developers return to the Command Center session to report ticket completion and receive prompt handoffs for subsequent unblocked tickets or post-implementation reviews.
 _Avoid_: Status check, ticket reporting
 
+**Lexical Routing Evaluator**:
+A deterministic, zero-dependency TF-IDF engine (`scripts/internal/verify_routing.py`) that evaluates and ranks skill relevance against natural language test prompts using weighted term frequencies ($2\times$ weight on skill name) and suffix stemming.
+_Avoid_: Semantic router, LLM classifier
+
+**Pairwise Owner Assertion**:
+A routing evaluation invariant for negative prompt cases requiring that a declared owning skill strictly outranks the target skill under test, preventing false passes (*vacuous pass*).
+_Avoid_: Negative test check, owner check
+
+**Collision Gate**:
+An automated mechanical integrity barrier calculating pairwise cosine similarities across all skill descriptions in `skills/*/SKILL.md`, emitting warnings for similarities $\ge 0.50$ and hard CI errors for similarities $\ge 0.75$ to prevent routing ambiguity and duplicate triggers.
+_Avoid_: Duplicate check, similarity threshold
+
+**Skill Case Evaluation Suite**:
+A collection of declarative JSON test specifications stored under `evals/cases/<skill-slug>.json` defining positive trigger prompts and negative owner assertions used to benchmark routing fidelity.
+_Avoid_: Prompt tests, eval benchmarks
+
+
 
 
 
