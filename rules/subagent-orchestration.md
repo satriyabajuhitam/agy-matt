@@ -75,7 +75,7 @@ The primary agent must evaluate user requests against these triggers and autonom
   2. Dispatch the dedicated `bug-diagnoser` subagent in the background:
      - **TypeName**: `"self"` / `bug-diagnoser`
      - **Workspace**: `"share"` or `"branch"`
-     - **Prompt**: Direct the subagent to establish a tight, red-capable pass/fail reproduction command (<5s) and instrument tagged debug probes (`[DEBUG-xxxx]`).
+     - **Prompt**: Direct the subagent to establish a tight, red-capable pass/fail reproduction command (<5s) and instrument tagged debug probes (`[DEBUG-xxxx]`). Enforce the Attack the Premise circuit breaker: halt on 2 consecutive test failures, isolating `<shared_premise>` and `<falsification_test>`.
   3. Once the root cause is proven with a failing regression test, fold the verified fix into the primary branch.
 
 ### Trigger D: External Fact-Finding & API Discovery $\to$ Auto-Dispatch `primary-researcher`

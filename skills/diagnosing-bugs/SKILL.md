@@ -35,6 +35,8 @@ flowchart TD
     P3 --> P3_GATE["Interactive Checkpoint via ask_question<br/>(Developer confirms or re-ranks hypotheses)"]
     P3_GATE --> P4["Phase 4: Instrument<br/>(Tagged probes [DEBUG-xxxx], test one variable at a time)"]
     P4 --> P5["Phase 5: Fix + Regression Test<br/>(Write test at correct seam -> Apply fix -> Verify green)"]
+    P5 -->|2 Consecutive Failures| CB["Attack the Premise Circuit Breaker<br/>(Isolate &lt;shared_premise&gt; &amp; run &lt;falsification_test&gt;)"]
+    CB --> P3
     P5 -->|No Correct Seam Exists| P5_SEAM["Log Architectural Finding<br/>(Route to /improve-codebase-architecture)"]
     P5 --> P6["Phase 6: Cleanup & Document<br/>(Verify original loop green, purge [DEBUG-xxxx], record fix)"]
 ```
@@ -102,7 +104,10 @@ Run the loop and verify it fails with the exact failure mode reported by the dev
    - Strip away inputs, caller parameters, configuration flags, and data payloads **one at a time**.
    - Re-run the loop after each cut.
    - Retain only what is strictly necessary to trigger the failure.
-3. **Phase 2 Completion Gate**:
+3. **Premise Examination During Minimisation**:
+   - Every cut tests an implicit premise regarding which inputs, configurations, or modules are load-bearing.
+   - If repeated cuts produce contradictory failures or fail to reproduce, immediately inspect the baseline assumptions about which component is failing.
+4. **Phase 2 Completion Gate**:
    - Every remaining element in the scenario is **load-bearing** (removing any one element causes the loop to pass).
 
 ---
@@ -126,6 +131,36 @@ Ranked Diagnostic Hypotheses:
 3. Database connection pool exhaustion during concurrent sync calls.
 ```
 Developers frequently possess domain context that re-ranks hypotheses immediately. If the developer is away, proceed testing in ranked order.
+
+### The Attack the Premise Circuit Breaker (2-Failure Invariant)
+
+Debugging agents frequently enter looping repair cycles because multiple sequential patches share the same unexamined false premise (e.g., assuming an object is null at call site A when it was dropped at boundary B, or assuming an asynchronous event completed when it was swallowed silently).
+
+> **The 2-Failure Circuit Breaker**:
+> If **two consecutive fix attempts or hypothesis predictions fail** against the same deterministic regression test command (`exit code != 0`), the circuit breaker trips immediately.
+>
+> **A third patch attempt is STRICTLY PROHIBITED.** The agent is forbidden from writing, modifying, or iterating on code fixes until the underlying premise is explicitly isolated and empirically falsified.
+
+#### The Circuit Breaker Protocol:
+1. **Halt Patching**: Immediately stop applying code fixes or editing implementation files.
+2. **Isolate the Shared Premise**: Extract and document the hidden assumption that was common to both failed attempts using the `<shared_premise>` block:
+   ```markdown
+   <shared_premise>
+   [Explicit statement of the underlying assumption or mental model common to both failed attempts.
+   What did both patches assume to be true about data flow, execution order, state mutation, or API contracts?]
+   </shared_premise>
+   ```
+3. **Execute Falsification Probe**: Formulate and run a targeted probe (tagged log probe `[DEBUG-xxxx]`, standalone assertion spike, or runtime inspection) specifically designed to test whether the shared premise holds:
+   ```markdown
+   <falsification_test>
+   [Command, tagged probe [DEBUG-xxxx], or targeted assertion executed to directly prove or disprove this premise]
+   [Observed empirical output / runtime trace]
+   [Verdict: FALSIFIED | CONFIRMED]
+   </falsification_test>
+   ```
+4. **Pivot Hypotheses**:
+   - If the premise is **FALSIFIED**: Discard all hypotheses anchored to that premise. Formulate 2–3 fresh hypotheses addressing the true observed reality.
+   - If the premise is **CONFIRMED**: Re-examine why both implementations failed despite a valid premise, checking for secondary failure modes or environmental side-effects.
 
 ---
 
@@ -156,11 +191,16 @@ A correct seam exercises the bug pattern as it occurs at the real call site. If 
 
 > **Crucial Finding**: If no correct seam exists, **that is an architectural finding**. Document it, flag the need for interface deepening via [`improve-codebase-architecture`](../improve-codebase-architecture/SKILL.md), and proceed with the nearest available integration seam.
 
-### Execution Cycle:
+### Execution Cycle & Circuit Breaker Gate:
 1. Convert the minimised repro into a permanent regression test at the verified seam.
 2. Run the test and confirm it fails (red).
-3. Apply the targeted code fix.
-4. Run the test and confirm it passes (green).
+3. Apply targeted code fix (Attempt 1).
+4. Run the test command:
+   - If green: proceed to Step 5.
+   - If red (Attempt 1 fails): Analyze failure output, refine fix, and apply Attempt 2.
+   - If red again (Attempt 2 fails on the same test command):
+     **CIRCUIT BREAKER TRIPPED.** Stop editing code immediately. A third patch attempt is STRICTLY PROHIBITED.
+     Halt execution, invoke the Attack the Premise protocol in Phase 3, record `<shared_premise>`, and execute a `<falsification_test>` before modifying any more code.
 5. Re-run the original Phase 1 feedback loop against the un-minimised scenario to confirm the end-to-end fix.
 
 ---
@@ -188,6 +228,7 @@ Bug diagnosis is the phase most susceptible to cognitive shortcuts and premature
 | *"I can leave `[DEBUG-xxxx]` log statements in place for future observability."* | **Zero probe pollution.** Debug probes are temporary diagnostic instruments. All `[DEBUG-xxxx]` logs must be completely purged before declaring the ticket resolved. |
 | *"The fix is obvious, so I'll apply it now and write a regression test afterwards."* | **Premature fix fallacy.** Applying fixes before locking in a failing regression test risks fixing the symptom rather than the root cause and provides no proof that the regression is prevented. |
 | *"No existing test file covers this module, so I'll skip adding a regression test."* | **Every bug fix requires an automated regression guard.** If no test seam exists, log an architectural finding for interface deepening, but construct an integration test at the nearest public boundary. |
+| *"Attempt 2 failed, but I have another quick tweak to try for Attempt 3."* | **Attack the Premise circuit breaker tripped.** Two consecutive failures on the same test command indicate both attempts share an unexamined false premise. Writing a third patch attempt is strictly forbidden. Isolate the `<shared_premise>` and execute a targeted `<falsification_test>` probe before proceeding. |
 
 ---
 
@@ -200,4 +241,5 @@ Halt diagnosis and re-examine state if any of these red flags are observed:
 - Testing multiple variables simultaneously during probe instrumentation rather than isolating single variables.
 - Leaving `[DEBUG-xxxx]` probe strings in repository source files (`git grep '[DEBUG-'` must return zero results).
 - Claiming a bug is resolved without verifying that the original Phase 1 feedback loop command now passes cleanly (green).
+- Attempting a third bug patch after two consecutive test failures on the same command without writing down the `<shared_premise>` and executing a `<falsification_test>`.
 
