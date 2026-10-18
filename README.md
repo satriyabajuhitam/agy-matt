@@ -19,93 +19,69 @@ Empowers developers and autonomous AI agents with a comprehensive development op
 
 ## ⚡ Quickstart & Installation Guide
 
-`agy-matt` follows the **Global Install + Project-Level Declarative Enablement** workflow:
-1. **Machine-Wide Install (Disabled by Default)**: The plugin is symlinked globally into Antigravity with `"disabled": true` so it never pollutes unrelated sessions or workspaces.
-2. **Project-Level Declaration (On-Demand)**: Projects activate `agy-matt` by declaring it in `.agents/plugins.json`.
+Conforming to official [Google Antigravity Plugin Specifications](https://antigravity.google/docs/plugins/) and [ADR 0010](./docs/adr/0010-workspace-scoped-plugin-distribution.md), `agy-matt` is designed as a **Workspace-Scoped Plugin by Default**:
+- **Why Workspace-Scoped?**: `agy-matt` packages 25 skills, 8 subagents, and 7 strict behavioral/TypeScript rules. Restricting the plugin strictly to target project roots (`.agents/plugins/agy-matt/`) prevents token context bloat, hook execution overhead, and rule intrusion on non-TypeScript projects (e.g., Python, Go, DevOps, or Markdown wikis). Global machine-level installation is officially classified as an anti-pattern.
+- **Canonical Discovery Standard**: Placed directly inside `.agents/plugins/agy-matt/`, the plugin is automatically discovered across the Antigravity App, CLI (`agy`), and standalone IDE without requiring secondary configuration files (`plugins.json`).
 
 ---
 
-### Step 1: Install Globally on Machine (Once)
+### Step 1: Enable in Your Target Project (Dual-Strategy)
 
-Clone the repository and run the default installer:
+We provide the bundled [`scripts/enable-in-project.sh`](./scripts/enable-in-project.sh) activator supporting both local booster development and collaborative team repositories:
+
+#### Option A: Local Development (Symlink Mode — Default)
+Best for local workstations and active development across sister projects (e.g. within `/srv/agy-workspaces/booster/`):
 
 ```bash
-git clone https://github.com/<your-org>/agy-matt.git /srv/agy-workspaces/booster/agy-matt
-cd /srv/agy-workspaces/booster/agy-matt
-./install.sh
+# Run from within agy-matt pointing to target project:
+./scripts/enable-in-project.sh /path/to/my-project
+
+# Or run from inside your target project root:
+/path/to/agy-matt/scripts/enable-in-project.sh
 ```
 
-> **Why Symlink is Recommended ⭐**: The default installer creates a symbolic link (`~/.gemini/config/plugins/agy-matt` -> repository directory). Running `git pull` instantly updates your skills, subagents, and rules without reinstallation.
+> **Automated Git Hygiene**: The script automatically appends `.agents/plugins/agy-matt` to the target project's `.gitignore`, ensuring machine-local symlinks never leak into team commits.
 
----
-
-### Step 2: Enable in Your Target Project (Declarative Default)
-
-Navigate to any project repository where you want to use the Matt Pocock engineering suite:
-
-#### Method A: Turnkey Activation Script (Fastest)
-Run the bundled script from inside your target project root (or pass the project path):
+#### Option B: Collaborative Team Repositories (Git Submodule Mode)
+Best when committing the project to GitHub so teammates automatically receive `agy-matt` upon cloning:
 
 ```bash
-# Inside your project root:
-bash /srv/agy-workspaces/booster/agy-matt/scripts/enable-in-project.sh
+# Add as a Git submodule via the activator:
+./scripts/enable-in-project.sh /path/to/my-project --submodule
 
-# Or with an explicit directory path:
-bash /srv/agy-workspaces/booster/agy-matt/scripts/enable-in-project.sh /path/to/my-project
+# Or manually using Git CLI:
+cd /path/to/my-project
+git submodule add https://github.com/satriyabajuhitam/agy-matt.git .agents/plugins/agy-matt
 ```
-
-#### Method B: Manual Declarative Manifest (`.agents/plugins.json`)
-Create or update `.agents/plugins.json` in your project root:
-
-```json
-{
-  "entries": [
-    {
-      "path": "/srv/agy-workspaces/booster",
-      "include_only": [
-        "agy-matt"
-      ]
-    }
-  ]
-}
-```
-
-> **VCS-Friendly Team Sharing**: Commit `.agents/plugins.json` to your repository. Any teammate who has `agy-matt` installed on their machine will automatically have it active when opening the project.
 
 ---
 
-### Step 3: Verification & Launch
+### Step 2: Verification & Launch
 
-1. **Restart Google Antigravity** or open a **New Session** in your project workspace.
-2. Verify activation by typing `/ask-matt` into the chat prompt to launch the Master Flow Router!
+1. **Open or Reload Session**: Open a session in your target project workspace.
+2. **Verify Active Skills**: Type `/ask-matt` into the chat prompt to launch the Master Flow Router and explore available workflows!
 
 ---
 
-### 🔄 Alternative Installation Options
+### 🔄 Self-Hosting / Dogfooding
 
-- **Project-Specific Physical Copy**:
-  To install a standalone physical copy isolated in a single project without global linking:
-  ```bash
-  ./install.sh --copy --project /path/to/your/project
-  ```
-- **Global Physical Copy**:
-  ```bash
-  ./install.sh --copy
-  ```
+When developing inside the `agy-matt` repository itself, the plugin activates its own skills via a relative self-hosting symlink (`.agents/plugins/agy-matt -> ../..`). Running `./scripts/enable-in-project.sh .` automatically sets up this link.
 
 ---
 
 ### 🧹 Uninstallation
 
-To remove the plugin cleanly at any time:
+To disable or remove `agy-matt` from a project:
 
 ```bash
-# Using the uninstaller script:
-./uninstall.sh
+# For Symlink Mode (Local):
+rm -f .agents/plugins/agy-matt
 
-# Or manual removal:
-rm -rf ~/.gemini/config/plugins/agy-matt
+# For Submodule Mode (Team):
+git submodule deinit -f .agents/plugins/agy-matt
+git rm -f .agents/plugins/agy-matt
 ```
+
 
 ---
 
