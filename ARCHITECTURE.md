@@ -98,12 +98,18 @@ Matt Pocock's `/wayfinder` navigates massive greenfield uncertainty (*Fog of War
 ├── ARCHITECTURE.md           # Authoritative architectural design (this file)
 ├── PROJECT_STATE.md          # Real-time progress and active roadmap
 ├── hooks.json                # Bundled lifecycle quality gates (Stop & PostToolUse)
-├── rules/                    # 5 Modular rules governing model behavior and standards
+├── rules/                    # 6 Modular rules governing model behavior and standards
+│   ├── AGENTS.md             # Canonical Master Composer entrypoint (Antigravity @[label](path))
 │   ├── gemini-behavior-guardrails.md # Anti-truncation, read-before-write, anti-sycophancy
 │   ├── subagent-orchestration.md     # Swarm orchestrator rules & 8 automated triggers (Triggers A-H)
+│   ├── prompt-engineering-discipline.md # XML delimiters, prompt patterns & context budgeting
 │   ├── typescript-standards.md       # Total TypeScript standards (zero any, Zod boundaries)
 │   ├── tdd-and-verification.md       # Red-green-refactor loop & empirical proofs
 │   └── architectural-principles.md   # Deep modules, deletion test, ADR gates
+├── evals/                    # 25 Declarative routing evaluation test cases
+│   └── cases/*.json          # Positive prompts & negative pairwise owner assertions
+├── hooks/                    # Mechanical lifecycle hook scripts
+│   └── research-cache.sh     # PreToolUse HTTP 304 conditional cache revalidator
 ├── agents/                   # 8 Dedicated specialized subagents
 │   ├── spec-implementer.md   # Autonomous ticket builder on Git worktrees
 │   ├── code-reviewer.md      # Standards & Spec 2-axis diff reviewer

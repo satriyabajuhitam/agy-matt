@@ -33,9 +33,20 @@ All subagents, code reviewers, and automated checks audit against these modular 
   - Prohibition of premature victory ("False Green").
 
 - **Autonomous Subagent Orchestration & Swarm Triggers**: [`rules/subagent-orchestration.md`](./rules/subagent-orchestration.md)
-  - Anti-monolithic bias; 7 automated delegation triggers (Triggers A through G).
+  - Anti-monolithic bias; 8 automated delegation triggers (Triggers A through H).
   - Sparse context pointers (`file#Lxx-Lyy`); ban on raw context dumping.
   - Concurrency caps (2–4 workers) and reactive wakeup without polling loops.
+
+- **Prompt Engineering Discipline**: [`rules/prompt-engineering-discipline.md`](./rules/prompt-engineering-discipline.md)
+  - Semantic XML delimiters (`<context_pointers>`, `<verification_gate>`, etc.).
+  - Context load budgeting and positive behavioral steering.
+  - Structured 6-field brief schema for subagent delegations.
+
+- **Shell & Hook Script Resilience Standards**:
+  - **Fail-Fast Boundaries**: All bash scripts must begin with `set -euo pipefail`.
+  - **Bounded Network Calls**: All network invocations (`curl`, `wget`) MUST declare explicit connection and execution time bounds (e.g., `curl -s --connect-timeout 3 --max-time 10`). Unbounded CLI network commands are rejected by `scripts/internal/verify_integrity.py`.
+  - **Fail-Safe Pre-Tool Hooks**: Pre-tool hooks must default to exit code `0` on network or parsing failure to prevent blocking user sessions, reserving non-zero exits strictly for intentional stop gates.
+  - **Idempotency**: File creations and modifications (e.g. cache writes, `.env` updates) must be atomic or idempotent.
 
 - **Consolidated Master Rule**: [`rules/AGENTS.md`](./rules/AGENTS.md)
   - Ingested automatically by Google Antigravity across projects declaring `agy-matt` in `.agents/plugins.json`.

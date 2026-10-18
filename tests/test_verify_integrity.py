@@ -959,6 +959,29 @@ class TestScriptValidator(unittest.TestCase):
             scanned, errors = self.validator.validate_hook_scripts(tmppath)
             self.assertTrue(any(err.category == "SCRIPT_SYNTAX_ERROR" for err in errors))
 
+    def test_validate_hook_scripts_unbounded_curl(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            hook_sh = tmppath / "unbounded.sh"
+            hook_sh.write_text("#!/usr/bin/env bash\ncurl https://example.com\n", encoding="utf-8")
+            hook_sh.chmod(0o755)
+            scanned, errors = self.validator.validate_hook_scripts(tmppath)
+            self.assertEqual(scanned, 1)
+            network_errors = [e for e in errors if e.category == "SCRIPT_UNBOUNDED_NETWORK_CALL"]
+            self.assertEqual(len(network_errors), 1)
+            self.assertIn("--connect-timeout", network_errors[0].message)
+
+    def test_validate_hook_scripts_bounded_curl(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            hook_sh = tmppath / "bounded.sh"
+            hook_sh.write_text("#!/usr/bin/env bash\ncurl -s --connect-timeout 3 --max-time 10 https://example.com\n", encoding="utf-8")
+            hook_sh.chmod(0o755)
+            scanned, errors = self.validator.validate_hook_scripts(tmppath)
+            self.assertEqual(scanned, 1)
+            network_errors = [e for e in errors if e.category == "SCRIPT_UNBOUNDED_NETWORK_CALL"]
+            self.assertEqual(len(network_errors), 0)
+
 
 
 class TestCLIExecution(unittest.TestCase):

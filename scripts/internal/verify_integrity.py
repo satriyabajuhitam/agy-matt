@@ -1075,10 +1075,48 @@ class ManifestValidator:
         total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files) + len(md_files)
         return total_scanned, errors
 
+    def validate_shell_network_safety(self, script_path: Path, content: str) -> list[ValidationError]:
+        """
+        Validates that any network invocations (curl, wget) in shell scripts declare explicit timeouts.
+        - 'curl' must specify '--connect-timeout <seconds>' and ('--max-time <seconds>' or '-m <seconds>').
+        - 'wget' must specify ('--timeout <seconds>' or '-T <seconds>').
+        """
+        errors: list[ValidationError] = []
+        cleaned_content = re.sub(r"\\\s*\n", " ", content)
+        for line_idx, line in enumerate(cleaned_content.splitlines(), start=1):
+            line_trimmed = line.strip()
+            if line_trimmed.startswith("#"):
+                continue
+            if re.search(r"\bcurl\b", line):
+                has_connect_timeout = bool(re.search(r"--connect-timeout\s+\d+", line))
+                has_max_time = bool(re.search(r"(--max-time|-m)\s+\d+", line))
+                if not (has_connect_timeout and has_max_time):
+                    errors.append(
+                        ValidationError(
+                            script_path,
+                            "SCRIPT_UNBOUNDED_NETWORK_CALL",
+                            f"Shell script {script_path.name} line {line_idx} invokes 'curl' without both '--connect-timeout <seconds>' and '--max-time <seconds>' bounds",
+                            line=line_idx,
+                        )
+                    )
+            if re.search(r"\bwget\b", line):
+                has_timeout = bool(re.search(r"(--timeout|-T)\s+\d+", line))
+                if not has_timeout:
+                    errors.append(
+                        ValidationError(
+                            script_path,
+                            "SCRIPT_UNBOUNDED_NETWORK_CALL",
+                            f"Shell script {script_path.name} line {line_idx} invokes 'wget' without explicit timeout bounds ('--timeout <seconds>' or '-T <seconds>')",
+                            line=line_idx,
+                        )
+                    )
+        return errors
+
     def validate_hook_scripts(self, hooks_dir: Path) -> tuple[int, list[ValidationError]]:
         """
         Validates permissions, shebang, and bash syntax for hook scripts in hooks/.
         Enforces 0755 permissions and '#!/usr/bin/env bash' on hooks/research-cache.sh.
+        Also validates that network requests declare explicit timeouts.
         """
         errors: list[ValidationError] = []
         if not hooks_dir.exists():
@@ -1107,7 +1145,8 @@ class ManifestValidator:
                 )
 
             try:
-                lines = hook_sh.read_text(encoding="utf-8").splitlines() if hook_sh.stat().st_size > 0 else []
+                content = hook_sh.read_text(encoding="utf-8")
+                lines = content.splitlines() if hook_sh.stat().st_size > 0 else []
                 first_line = lines[0].strip() if lines else ""
                 if not first_line.startswith("#!"):
                     errors.append(
@@ -1125,6 +1164,8 @@ class ManifestValidator:
                             f"Hook script {hook_sh.name} must declare shebang '#!/usr/bin/env bash', got '{first_line}'",
                         )
                     )
+                # Validate network timeouts
+                errors.extend(self.validate_shell_network_safety(hook_sh, content))
             except Exception as exc:
                 errors.append(ValidationError(hook_sh, "FILE_READ_ERROR", f"Could not read {hook_sh.name}: {exc}"))
 
@@ -1207,6 +1248,9 @@ class ManifestValidator:
                             f"Script {sh_path.name} must declare shebang '#!/usr/bin/env bash', got '{first_line.strip()}'",
                         )
                     )
+                # Validate network timeouts
+                content = sh_path.read_text(encoding="utf-8")
+                errors.extend(self.validate_shell_network_safety(sh_path, content))
             except Exception as exc:
                 errors.append(ValidationError(sh_path, "FILE_READ_ERROR", f"Could not read {sh_path.name}: {exc}"))
 
