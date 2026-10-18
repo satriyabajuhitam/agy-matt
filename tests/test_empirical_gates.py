@@ -28,14 +28,12 @@ class TestEmpiricalQuestionGate(unittest.TestCase):
         self.assertTrue(guardrails_path.is_file(), "rules/gemini-behavior-guardrails.md must exist")
         content = guardrails_path.read_text(encoding="utf-8")
 
-        # Must contain Section 7 heading
         self.assertRegex(
             content,
             r"(?m)^##\s+7\.\s+Empirical Question Classification Invariant",
             "rules/gemini-behavior-guardrails.md must include Section 7 'Empirical Question Classification Invariant'",
         )
 
-        # Must mention prohibition of ask_question for empirical facts
         self.assertIn("ask_question", content)
         self.assertTrue(
             "Empirical Fact" in content or "empirical fact" in content.lower(),
@@ -46,7 +44,6 @@ class TestEmpiricalQuestionGate(unittest.TestCase):
             "Must define subjective preferences",
         )
 
-        # Must mention prototype escalation path (/prototype or prototype-builder)
         self.assertTrue(
             "/prototype" in content or "prototype-builder" in content,
             "Must document autonomous prototype escalation path",
@@ -58,14 +55,12 @@ class TestEmpiricalQuestionGate(unittest.TestCase):
         self.assertTrue(agents_rule_file.is_file(), "rules/AGENTS.md must exist")
         raw_content = agents_rule_file.read_text(encoding="utf-8")
 
-        # Must mention Empirical Question Classification Invariant
         self.assertIn(
             "Empirical Question Classification Invariant",
             raw_content,
             "rules/AGENTS.md must summarize Empirical Question Classification Invariant",
         )
 
-        # Resolved content through Antigravity @[label](path) directives
         full_content = raw_content
         for match in re.finditer(r"@\[[^\]]*\]\(([^)]+)\)", raw_content):
             inc_file = (REPO_ROOT / "rules" / match.group(1)).resolve()
@@ -81,7 +76,6 @@ class TestEmpiricalQuestionGate(unittest.TestCase):
         self.assertTrue(grilling_path.is_file(), "skills/grilling/SKILL.md must exist")
         content = grilling_path.read_text(encoding="utf-8")
 
-        # Must contain Step 2 classification gate
         self.assertTrue(
             re.search(r"###\s+Step 2.*?(Empirical|Classification)", content, re.IGNORECASE) is not None
             or "Empirical Question Classification" in content,
@@ -99,7 +93,6 @@ class TestEmpiricalQuestionGate(unittest.TestCase):
         self.assertTrue(implement_path.is_file(), "skills/implement/SKILL.md must exist")
         content = implement_path.read_text(encoding="utf-8")
 
-        # Step 1 must have preflight check for empirical verification
         self.assertTrue(
             "Empirical" in content and "runnable proof" in content.lower(),
             "skills/implement/SKILL.md must include pre-flight verification confirming technical forks settled by runnable proof",
@@ -116,18 +109,15 @@ class TestCleanCommentDiscipline(unittest.TestCase):
         self.assertTrue(ts_standards.is_file(), "rules/typescript-standards.md must exist")
         content = ts_standards.read_text(encoding="utf-8")
 
-        # Must have Section 6 on Clean Comment Discipline
         self.assertRegex(
             content,
             r"##\s*6\.\s*Clean Comment Discipline",
             "rules/typescript-standards.md must contain Section 6 ('Clean Comment Discipline')",
         )
 
-        # Must explicitly distinguish What-comments vs Why-comments
         self.assertIn("What-comment", content)
         self.assertIn("Why-comment", content)
 
-        # Must ban redundant syntax-repeating comments
         self.assertTrue(
             any(
                 phrase in content.lower()
@@ -141,7 +131,6 @@ class TestCleanCommentDiscipline(unittest.TestCase):
             "Section 6 must explicitly ban syntax-repeating comments",
         )
 
-        # Must provide code examples demonstrating bad (What-comment) vs good (Why-comment)
         self.assertIn("```typescript", content)
         self.assertTrue(
             "// ❌" in content and "// ✅" in content,
@@ -159,21 +148,18 @@ class TestCleanCommentDiscipline(unittest.TestCase):
         )
         content = fowler_file.read_text(encoding="utf-8")
 
-        # Must include Smell #13: Redundant / Obvious Comments
         self.assertRegex(
             content,
             r"###\s*13\.\s*(Redundant\s*/\s*)?Obvious Comments",
             "fowler-smells.md must include Smell #13 ('Redundant / Obvious Comments')",
         )
 
-        # Must describe detection criteria (What-comments vs Why-comments) and remedy
         self.assertTrue(
             "what" in content.lower() and "why" in content.lower(),
             "Smell #13 must contrast 'what' comments with 'why' comments",
         )
         self.assertIn("Remedy", content)
 
-        # Must include code example
         self.assertIn("```typescript", content)
 
     def test_code_reviewer_axis_a_inspects_smell_13(self):
@@ -182,7 +168,6 @@ class TestCleanCommentDiscipline(unittest.TestCase):
         self.assertTrue(reviewer_file.is_file(), "agents/code-reviewer.md must exist")
         content = reviewer_file.read_text(encoding="utf-8")
 
-        # Must mention Smell #13 or Obvious Comments in Axis A
         self.assertIn(
             "Obvious Comments",
             content,
@@ -203,10 +188,8 @@ class TestAttackThePremiseCircuitBreaker(unittest.TestCase):
         self.assertTrue(skill_file.is_file(), "skills/diagnosing-bugs/SKILL.md must exist")
         content = skill_file.read_text(encoding="utf-8")
 
-        # Must mention Attack the Premise Circuit Breaker
         self.assertIn("Attack the Premise", content)
 
-        # Phase 2 must reference premise examination when isolating load-bearing elements
         phase_2_match = re.search(r"##\s+Phase 2:.*?(?=##\s+Phase 3:)", content, re.DOTALL)
         self.assertIsNotNone(phase_2_match, "Must have Phase 2 section")
         phase_2_text = phase_2_match.group(0)
@@ -215,7 +198,6 @@ class TestAttackThePremiseCircuitBreaker(unittest.TestCase):
             "Phase 2 must examine assumptions behind load-bearing elements",
         )
 
-        # Phase 3 must define the 2-failure circuit breaker
         phase_3_match = re.search(r"##\s+Phase 3:.*?(?=##\s+Phase 4:)", content, re.DOTALL)
         self.assertIsNotNone(phase_3_match, "Must have Phase 3 section")
         phase_3_text = phase_3_match.group(0)
@@ -229,18 +211,15 @@ class TestAttackThePremiseCircuitBreaker(unittest.TestCase):
         self.assertIn("<falsification_test>", phase_3_text)
         self.assertIn("</falsification_test>", phase_3_text)
 
-        # Phase 3 or Phase 5 must prohibit 3rd patch attempt
         self.assertTrue(
             "third patch" in content.lower() or "3rd patch" in content.lower() or "third attempt" in content.lower(),
             "Must strictly prohibit a third patch attempt before falsifying shared premise",
         )
 
-        # Common Rationalizations must include the circuit breaker
         rationalizations_match = re.search(r"##\s+Common Rationalizations.*?(?=##\s+Red Flags)", content, re.DOTALL)
         self.assertIsNotNone(rationalizations_match, "Must have Common Rationalizations section")
         self.assertIn("premise", rationalizations_match.group(0).lower())
 
-        # Red flags must include circuit breaker violation
         red_flags_match = re.search(r"##\s+Red Flags.*", content, re.DOTALL)
         self.assertIsNotNone(red_flags_match, "Must have Red Flags section")
         self.assertTrue(
@@ -254,22 +233,18 @@ class TestAttackThePremiseCircuitBreaker(unittest.TestCase):
         self.assertTrue(agent_file.is_file(), "agents/bug-diagnoser.md must exist")
         content = agent_file.read_text(encoding="utf-8")
 
-        # Must mention Attack the Premise Circuit Breaker
         self.assertIn("Attack the Premise", content)
 
-        # Must enforce halting on 2 consecutive test failures
         self.assertTrue(
             "2 consecutive" in content or "two consecutive" in content,
             "agents/bug-diagnoser.md must enforce halting on 2 consecutive failures",
         )
 
-        # Must mandate XML schema tags
         self.assertIn("<shared_premise>", content)
         self.assertIn("</shared_premise>", content)
         self.assertIn("<falsification_test>", content)
         self.assertIn("</falsification_test>", content)
 
-        # Must prohibit third patch attempt until falsified
         self.assertTrue(
             "third" in content.lower() or "3rd" in content.lower() or "prohibit" in content.lower(),
             "agents/bug-diagnoser.md must prohibit premature 3rd patch attempt",
@@ -281,7 +256,6 @@ class TestAttackThePremiseCircuitBreaker(unittest.TestCase):
         self.assertTrue(orch_file.is_file(), "rules/subagent-orchestration.md must exist")
         content = orch_file.read_text(encoding="utf-8")
 
-        # Trigger C section must reference circuit breaker
         trigger_c_match = re.search(r"###\s+Trigger C:.*?(?=###\s+Trigger D:)", content, re.DOTALL)
         self.assertIsNotNone(trigger_c_match, "Must have Trigger C section")
         trigger_c_text = trigger_c_match.group(0)
@@ -301,7 +275,6 @@ class TestSubtractBeforeAddSlicing(unittest.TestCase):
         self.assertTrue(to_tickets_path.is_file(), "skills/to-tickets/SKILL.md must exist")
         content = to_tickets_path.read_text(encoding="utf-8")
 
-        # Must mention Subtract-Before-Add in Core Invariants
         self.assertIn("Subtract-Before-Add", content)
         self.assertTrue(
             "[PRUNE]" in content or "[SUBTRACT]" in content,
@@ -322,7 +295,6 @@ class TestSubtractBeforeAddSlicing(unittest.TestCase):
         self.assertTrue(to_tickets_path.is_file(), "skills/to-tickets/SKILL.md must exist")
         content = to_tickets_path.read_text(encoding="utf-8")
 
-        # Step 1 or Step 2 or DAG diagram must include PRUNE
         self.assertTrue(
             "[PRUNE]" in content or "PRUNE" in content,
             "skills/to-tickets/SKILL.md must reference PRUNE in runbook steps or DAG examples",
@@ -334,7 +306,6 @@ class TestSubtractBeforeAddSlicing(unittest.TestCase):
         self.assertTrue(implement_path.is_file(), "skills/implement/SKILL.md must exist")
         content = implement_path.read_text(encoding="utf-8")
 
-        # Step 1 must have explicit handling for [PRUNE] / [SUBTRACT] tickets
         self.assertTrue(
             "[PRUNE]" in content or "[SUBTRACT]" in content or "PRUNE" in content,
             "skills/implement/SKILL.md Step 1 must explicitly document [PRUNE] ticket verification",
@@ -344,7 +315,6 @@ class TestSubtractBeforeAddSlicing(unittest.TestCase):
             "skills/implement/SKILL.md must practice dead code verification",
         )
 
-        # Common Rationalizations or Red Flags must reference dead code / PRUNE
         self.assertTrue(
             "prune" in content.lower() or "dead code" in content.lower() or "subtract" in content.lower(),
             "skills/implement/SKILL.md rationalizations or red flags must cover dead code pruning",
@@ -360,13 +330,11 @@ class TestAdversarialInterrogationProtocol(unittest.TestCase):
         self.assertTrue(orch_path.is_file(), "rules/subagent-orchestration.md must exist")
         content = orch_path.read_text(encoding="utf-8")
 
-        # Must contain Trigger E section with Adversarial Interrogation Protocol
         self.assertIn("Trigger E:", content)
         self.assertIn("Two-Pass Adversarial Interrogation Protocol", content)
         self.assertIn("Pass 1 (Concurrent Generation)", content)
         self.assertIn("Pass 2 (Adversarial Cross-Critique)", content)
 
-        # Must mandate compiling a debate matrix before ask_question
         self.assertIn("Debate Matrix", content)
         self.assertIn("ask_question", content)
 
@@ -426,6 +394,61 @@ class TestAdversarialInterrogationProtocol(unittest.TestCase):
 class TestTrack10IntegrityValidator(unittest.TestCase):
     """Test suite for Ticket 06: Track 10 Verification Suite & Mechanical Integrity Hardening."""
 
+    def _setup_mock_workspace(self, root: Path, skip_step: str | None = None) -> None:
+        """Sets up a mock workspace with valid Track 10 invariant files, optionally skipping a step."""
+        rules_dir = root / "rules"
+        rules_dir.mkdir(parents=True, exist_ok=True)
+
+        if skip_step == "empirical_gate":
+            (rules_dir / "gemini-behavior-guardrails.md").write_text(
+                "# Guardrails\nNo section 7\n", encoding="utf-8"
+            )
+        else:
+            (rules_dir / "gemini-behavior-guardrails.md").write_text(
+                "## 7. Empirical Question Classification Invariant\nask_question\nObservable Empirical Fact vs Subjective\n/prototype\n",
+                encoding="utf-8",
+            )
+
+        if skip_step != "clean_comment":
+            (rules_dir / "typescript-standards.md").write_text(
+                "## 6. Clean Comment Discipline\nWhat-comment vs Why-comment\nsyntax repetition\n// ❌\n// ✅\n",
+                encoding="utf-8",
+            )
+
+        if skip_step == "adversarial_interrogation":
+            (rules_dir / "subagent-orchestration.md").write_text(
+                "### Trigger C\nAttack the Premise\n### Trigger E\nSingle design\n",
+                encoding="utf-8",
+            )
+        else:
+            (rules_dir / "subagent-orchestration.md").write_text(
+                "### Trigger C\nAttack the Premise\n### Trigger E\nTwo-Pass Adversarial Interrogation Protocol\nPass 1\nPass 2\n<role_and_objective>\n<context_pointers>\nDebate Matrix\n",
+                encoding="utf-8",
+            )
+
+        if skip_step != "circuit_breaker":
+            bugs_dir = root / "skills" / "diagnosing-bugs"
+            bugs_dir.mkdir(parents=True, exist_ok=True)
+            (bugs_dir / "SKILL.md").write_text(
+                "Attack the Premise\n2 consecutive\n<shared_premise>\n<falsification_test>\nthird patch\n",
+                encoding="utf-8",
+            )
+
+        fowler_dir = root / "skills" / "code-review" / "resources"
+        fowler_dir.mkdir(parents=True, exist_ok=True)
+        (fowler_dir / "fowler-smells.md").write_text(
+            "### 13. Obvious Comments\nwhat vs why\nRemedy\n```typescript\n",
+            encoding="utf-8",
+        )
+
+        if skip_step != "subtract_before_add":
+            to_tickets_dir = root / "skills" / "to-tickets"
+            to_tickets_dir.mkdir(parents=True, exist_ok=True)
+            (to_tickets_dir / "SKILL.md").write_text(
+                "Subtract-Before-Add\n[PRUNE]\ndead code\nreduced baseline\n",
+                encoding="utf-8",
+            )
+
     def test_validate_track_10_invariants_real_repo(self):
         """Verifies validate_track_10_invariants passes with 0 errors on real repo."""
         validator = ManifestValidator()
@@ -438,9 +461,7 @@ class TestTrack10IntegrityValidator(unittest.TestCase):
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            rules_dir = tmp_root / "rules"
-            rules_dir.mkdir()
-            (rules_dir / "gemini-behavior-guardrails.md").write_text("# Guardrails\nNo section 7\n", encoding="utf-8")
+            self._setup_mock_workspace(tmp_root, skip_step="empirical_gate")
             count, errors = validator.validate_track_10_invariants(tmp_root)
             self.assertTrue(
                 any(e.category == "TRACK10_EMPIRICAL_GATE_VIOLATION" for e in errors),
@@ -452,12 +473,7 @@ class TestTrack10IntegrityValidator(unittest.TestCase):
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            rules_dir = tmp_root / "rules"
-            rules_dir.mkdir()
-            (rules_dir / "gemini-behavior-guardrails.md").write_text(
-                "## 7. Empirical Question Classification Invariant\nask_question\nObservable Empirical Fact vs Subjective\n/prototype\n",
-                encoding="utf-8",
-            )
+            self._setup_mock_workspace(tmp_root, skip_step="circuit_breaker")
             count, errors = validator.validate_track_10_invariants(tmp_root)
             self.assertTrue(
                 any(e.category == "TRACK10_CIRCUIT_BREAKER_VIOLATION" for e in errors),
@@ -469,19 +485,7 @@ class TestTrack10IntegrityValidator(unittest.TestCase):
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            rules_dir = tmp_root / "rules"
-            rules_dir.mkdir()
-            (rules_dir / "gemini-behavior-guardrails.md").write_text(
-                "## 7. Empirical Question Classification Invariant\nask_question\nObservable Empirical Fact vs Subjective\n/prototype\n",
-                encoding="utf-8",
-            )
-            skills_dir = tmp_root / "skills"
-            bugs_dir = skills_dir / "diagnosing-bugs"
-            bugs_dir.mkdir(parents=True)
-            (bugs_dir / "SKILL.md").write_text(
-                "Attack the Premise\n2 consecutive\n<shared_premise>\n<falsification_test>\nthird patch\n",
-                encoding="utf-8",
-            )
+            self._setup_mock_workspace(tmp_root, skip_step="clean_comment")
             count, errors = validator.validate_track_10_invariants(tmp_root)
             self.assertTrue(
                 any(e.category == "TRACK10_CLEAN_COMMENT_VIOLATION" for e in errors),
@@ -493,29 +497,7 @@ class TestTrack10IntegrityValidator(unittest.TestCase):
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            rules_dir = tmp_root / "rules"
-            rules_dir.mkdir()
-            (rules_dir / "gemini-behavior-guardrails.md").write_text(
-                "## 7. Empirical Question Classification Invariant\nask_question\nObservable Empirical Fact vs Subjective\n/prototype\n",
-                encoding="utf-8",
-            )
-            (rules_dir / "typescript-standards.md").write_text(
-                "## 6. Clean Comment Discipline\nWhat-comment vs Why-comment\nsyntax repetition\n// ❌\n// ✅\n",
-                encoding="utf-8",
-            )
-            skills_dir = tmp_root / "skills"
-            bugs_dir = skills_dir / "diagnosing-bugs"
-            bugs_dir.mkdir(parents=True)
-            (bugs_dir / "SKILL.md").write_text(
-                "Attack the Premise\n2 consecutive\n<shared_premise>\n<falsification_test>\nthird patch\n",
-                encoding="utf-8",
-            )
-            fowler_dir = skills_dir / "code-review" / "resources"
-            fowler_dir.mkdir(parents=True)
-            (fowler_dir / "fowler-smells.md").write_text(
-                "### 13. Obvious Comments\nwhat vs why\nRemedy\n```typescript\n",
-                encoding="utf-8",
-            )
+            self._setup_mock_workspace(tmp_root, skip_step="subtract_before_add")
             count, errors = validator.validate_track_10_invariants(tmp_root)
             self.assertTrue(
                 any(e.category == "TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION" for e in errors),
@@ -527,39 +509,7 @@ class TestTrack10IntegrityValidator(unittest.TestCase):
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            rules_dir = tmp_root / "rules"
-            rules_dir.mkdir()
-            (rules_dir / "gemini-behavior-guardrails.md").write_text(
-                "## 7. Empirical Question Classification Invariant\nask_question\nObservable Empirical Fact vs Subjective\n/prototype\n",
-                encoding="utf-8",
-            )
-            (rules_dir / "typescript-standards.md").write_text(
-                "## 6. Clean Comment Discipline\nWhat-comment vs Why-comment\nsyntax repetition\n// ❌\n// ✅\n",
-                encoding="utf-8",
-            )
-            (rules_dir / "subagent-orchestration.md").write_text(
-                "### Trigger C\nAttack the Premise\n### Trigger E\nSingle design\n",
-                encoding="utf-8",
-            )
-            skills_dir = tmp_root / "skills"
-            bugs_dir = skills_dir / "diagnosing-bugs"
-            bugs_dir.mkdir(parents=True)
-            (bugs_dir / "SKILL.md").write_text(
-                "Attack the Premise\n2 consecutive\n<shared_premise>\n<falsification_test>\nthird patch\n",
-                encoding="utf-8",
-            )
-            fowler_dir = skills_dir / "code-review" / "resources"
-            fowler_dir.mkdir(parents=True)
-            (fowler_dir / "fowler-smells.md").write_text(
-                "### 13. Obvious Comments\nwhat vs why\nRemedy\n```typescript\n",
-                encoding="utf-8",
-            )
-            to_tickets_dir = skills_dir / "to-tickets"
-            to_tickets_dir.mkdir(parents=True)
-            (to_tickets_dir / "SKILL.md").write_text(
-                "Subtract-Before-Add\n[PRUNE]\ndead code\nreduced baseline\n",
-                encoding="utf-8",
-            )
+            self._setup_mock_workspace(tmp_root, skip_step="adversarial_interrogation")
             count, errors = validator.validate_track_10_invariants(tmp_root)
             self.assertTrue(
                 any(e.category == "TRACK10_ADVERSARIAL_INTERROGATION_VIOLATION" for e in errors),
@@ -569,5 +519,3 @@ class TestTrack10IntegrityValidator(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
