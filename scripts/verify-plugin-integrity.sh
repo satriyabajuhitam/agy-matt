@@ -61,6 +61,12 @@ if [[ "$RUN_TESTS" == "true" ]]; then
         echo "3. Worktree Pruner Behavioral Test Suite:"
         "${REPO_ROOT}/tests/test_prune_worktrees.sh"
     fi
+
+    if [[ -x "${REPO_ROOT}/tests/test_research_cache.sh" ]]; then
+        echo ""
+        echo "4. Research Cache Hook Behavioral Test Suite:"
+        "${REPO_ROOT}/tests/test_research_cache.sh"
+    fi
     echo ""
     echo "Status: ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED."
 fi

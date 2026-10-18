@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -1074,10 +1075,90 @@ class ManifestValidator:
         total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files) + len(md_files)
         return total_scanned, errors
 
-    def validate_scripts(self, scripts_dir: Path) -> tuple[int, list[ValidationError]]:
+    def validate_hook_scripts(self, hooks_dir: Path) -> tuple[int, list[ValidationError]]:
         """
-        Validates executable bits and shebang declarations across scripts/ and scripts/internal/.
-        Enforces 0755 permissions and '#!/usr/bin/env bash' on scripts/serve-report.sh.
+        Validates permissions, shebang, and bash syntax for hook scripts in hooks/.
+        Enforces 0755 permissions and '#!/usr/bin/env bash' on hooks/research-cache.sh.
+        """
+        errors: list[ValidationError] = []
+        if not hooks_dir.exists():
+            return 0, errors
+
+        scanned = 0
+        for hook_sh in sorted(hooks_dir.glob("*.sh")):
+            scanned += 1
+            if not os.access(hook_sh, os.X_OK):
+                errors.append(
+                    ValidationError(
+                        hook_sh,
+                        "SCRIPT_NOT_EXECUTABLE",
+                        f"Hook script {hook_sh.name} is missing executable bit (+x)",
+                    )
+                )
+
+            mode = hook_sh.stat().st_mode & 0o777
+            if mode != 0o755:
+                errors.append(
+                    ValidationError(
+                        hook_sh,
+                        "SCRIPT_INVALID_PERMISSIONS",
+                        f"Hook script {hook_sh.name} must have 0755 permissions, got {oct(mode)}",
+                    )
+                )
+
+            try:
+                lines = hook_sh.read_text(encoding="utf-8").splitlines() if hook_sh.stat().st_size > 0 else []
+                first_line = lines[0].strip() if lines else ""
+                if not first_line.startswith("#!"):
+                    errors.append(
+                        ValidationError(
+                            hook_sh,
+                            "SCRIPT_MISSING_SHEBANG",
+                            f"Hook script {hook_sh.name} is missing shebang line",
+                        )
+                    )
+                elif first_line != "#!/usr/bin/env bash":
+                    errors.append(
+                        ValidationError(
+                            hook_sh,
+                            "SCRIPT_INVALID_SHEBANG",
+                            f"Hook script {hook_sh.name} must declare shebang '#!/usr/bin/env bash', got '{first_line}'",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(ValidationError(hook_sh, "FILE_READ_ERROR", f"Could not read {hook_sh.name}: {exc}"))
+
+            # Validate bash syntax via bash -n
+            try:
+                syntax_check = subprocess.run(
+                    ["bash", "-n", str(hook_sh)],
+                    capture_output=True,
+                    text=True,
+                )
+                if syntax_check.returncode != 0:
+                    errors.append(
+                        ValidationError(
+                            hook_sh,
+                            "SCRIPT_SYNTAX_ERROR",
+                            f"Hook script {hook_sh.name} has syntax error: {syntax_check.stderr.strip()}",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(
+                    ValidationError(
+                        hook_sh,
+                        "SCRIPT_SYNTAX_ERROR",
+                        f"Could not verify syntax for {hook_sh.name}: {exc}",
+                    )
+                )
+
+        return scanned, errors
+
+    def validate_scripts(self, scripts_dir: Path, hooks_dir: Path | None = None) -> tuple[int, list[ValidationError]]:
+        """
+        Validates executable bits and shebang declarations across scripts/, scripts/internal/, and hooks/.
+        Enforces 0755 permissions and '#!/usr/bin/env bash' on scripts/serve-report.sh,
+        scripts/setup-worktree-env.sh, scripts/codemod.sh, and hooks/research-cache.sh.
         """
         errors: list[ValidationError] = []
         if not scripts_dir.exists():
@@ -1148,6 +1229,13 @@ class ManifestValidator:
                     )
                 except Exception as exc:
                     errors.append(ValidationError(py_path, "FILE_READ_ERROR", f"Could not read {py_path.name}: {exc}"))
+
+        # Check hook scripts in hooks/
+        resolved_hooks_dir = hooks_dir if hooks_dir is not None else (scripts_dir.parent / "hooks" if scripts_dir.parent else None)
+        if resolved_hooks_dir and resolved_hooks_dir.exists():
+            h_scanned, h_errors = self.validate_hook_scripts(resolved_hooks_dir)
+            scanned += h_scanned
+            errors.extend(h_errors)
 
         return scanned, errors
 
@@ -1525,10 +1613,11 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
 
     # 4. Scripts permissions & syntax integrity validation
     scripts_dir = root_dir / "scripts"
-    scripts_scanned, script_errors = manifest_validator.validate_scripts(scripts_dir)
+    hooks_dir = root_dir / "hooks"
+    scripts_scanned, script_errors = manifest_validator.validate_scripts(scripts_dir, hooks_dir=hooks_dir)
     all_errors.extend(script_errors)
     if verbose or not script_errors:
-        reporter.report_success("scripts permissions and shebang declarations", scripts_scanned)
+        reporter.report_success("scripts & hook scripts permissions, shebangs and syntax", scripts_scanned)
 
     # 5. Offline internal link integrity validation
     link_validator = LinkIntegrityValidator()

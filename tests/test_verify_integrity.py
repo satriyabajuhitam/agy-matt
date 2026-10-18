@@ -925,6 +925,41 @@ class TestScriptValidator(unittest.TestCase):
             scanned, errors = self.validator.validate_scripts(tmppath)
             self.assertTrue(any(err.category == "SCRIPT_INVALID_SHEBANG" for err in errors))
 
+    def test_validate_hook_scripts_live_repo(self):
+        hooks_dir = REPO_ROOT / "hooks"
+        self.assertTrue(hooks_dir.exists())
+        scanned, errors = self.validator.validate_hook_scripts(hooks_dir)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [], f"Expected 0 errors in hooks, got: {errors}")
+
+    def test_validate_hook_scripts_invalid_permissions(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            hook_sh = tmppath / "test-hook.sh"
+            hook_sh.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            hook_sh.chmod(0o644)
+            scanned, errors = self.validator.validate_hook_scripts(tmppath)
+            self.assertTrue(any(err.category == "SCRIPT_INVALID_PERMISSIONS" for err in errors))
+
+    def test_validate_hook_scripts_invalid_shebang(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            hook_sh = tmppath / "test-hook.sh"
+            hook_sh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            hook_sh.chmod(0o755)
+            scanned, errors = self.validator.validate_hook_scripts(tmppath)
+            self.assertTrue(any(err.category == "SCRIPT_INVALID_SHEBANG" for err in errors))
+
+    def test_validate_hook_scripts_syntax_error(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            hook_sh = tmppath / "test-hook.sh"
+            hook_sh.write_text("#!/usr/bin/env bash\nif [ 1 == 1 ; then\n  echo bad\n", encoding="utf-8")
+            hook_sh.chmod(0o755)
+            scanned, errors = self.validator.validate_hook_scripts(tmppath)
+            self.assertTrue(any(err.category == "SCRIPT_SYNTAX_ERROR" for err in errors))
+
+
 
 class TestCLIExecution(unittest.TestCase):
     def test_script_exists_and_is_executable(self):
