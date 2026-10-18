@@ -104,6 +104,8 @@ Specially architected to counter Gemini 3.8 / Argon negative behaviors and enfor
   - *Bi-Directional Transition Cleanliness*: Automatically prunes `.gitignore` when switching to `--submodule`, and de-indexes Git submodules when switching back to local symbolic links.
   - *Declarative Local Overrides*: Honors `AGY_MATT_SKIP_GATE=1` emergency bypass and project-level `CONSTRAINTS.md` thresholds.
   - *Submodule Self-Healing Diagnostics*: Introduces `./scripts/enable-in-project.sh --verify` to detect uninitialized submodules on fresh clones and print remediation commands.
+  - *Pull Request*: [PR #12 (`feat/adr-0011-workspace-plugin-hardening`)](https://github.com/satriyabajuhitam/agy-matt/pull/12)
+
 
 
 
