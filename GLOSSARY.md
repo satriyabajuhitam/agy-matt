@@ -168,6 +168,18 @@ _Avoid_: Pre-refactoring, cleanup ticket
 A cross-examination procedure during architectural design exploration where competing subagents actively critique the edge cases, cognitive load, and leakage risks of rival proposals before synthesizing recommendations for user review.
 _Avoid_: Design review, peer check
 
+**Workspace-Level Plugin Invariant**:
+The architectural rule designating `agy-matt` strictly as a workspace-scoped plugin activated within target project roots (`.agents/plugins/agy-matt`), prohibiting global machine-level installation to prevent context window bloat, hook execution overhead, and Total TypeScript / TDD rule intrusion on non-TypeScript projects.
+_Avoid_: Global plugin, system-wide plugin, default global installation
+
+**Canonical Plugin Discovery Root**:
+The standard native directory (`.agents/plugins/<plugin-name>/`) specified by official Google Antigravity documentation that is discovered automatically by the Antigravity App, CLI, and IDE without requiring secondary path configurations or JSON manifests.
+_Avoid_: Custom plugin path, json config override
+
+**Dual-Strategy Plugin Activation**:
+The deployment and onboarding pattern implemented in `scripts/enable-in-project.sh` providing machine-local symbolic links for rapid booster development and Git submodules (`--submodule`) for collaborative team repositories.
+_Avoid_: Hardcoded path injection, copy-paste installation
+
 
 
 

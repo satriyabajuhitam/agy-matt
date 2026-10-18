@@ -223,7 +223,7 @@ Complex architecture demands active stress-testing and deep exploratory planning
 │       ├── report_server.py  # Local HTTP preview server with idle timeout
 │       ├── verify_integrity.py # Frontmatter, links, manifest & schema validator
 │       └── verify_routing.py # Lexical routing evaluator & collision gate
-└── docs/adr/                 # 8 Architectural Decision Records
+└── docs/adr/                 # 10 Architectural Decision Records
     ├── 0001-zero-dependency-plugin-integrity-validator.md
     ├── 0002-adaptive-lifecycle-hooks-and-swarm-hygiene.md
     ├── 0003-generative-ui-and-visual-report-presets.md
@@ -231,7 +231,9 @@ Complex architecture demands active stress-testing and deep exploratory planning
     ├── 0005-macro-refactoring-and-state-fixtures.md
     ├── 0006-semantic-defense-in-depth-and-pre-pr-security-gate.md
     ├── 0007-agent-prompting-discipline-and-swarm-ux-ergonomics.md
-    └── 0008-zero-dependency-lexical-routing-evaluator-and-collision-gate.md
+    ├── 0008-zero-dependency-lexical-routing-evaluator-and-collision-gate.md
+    ├── 0009-empirical-gates-and-behavioral-hardening.md
+    └── 0010-workspace-scoped-plugin-distribution.md
 ```
 
 ---

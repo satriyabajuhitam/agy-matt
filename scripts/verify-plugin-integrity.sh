@@ -67,6 +67,12 @@ if [[ "$RUN_TESTS" == "true" ]]; then
         echo "4. Research Cache Hook Behavioral Test Suite:"
         "${REPO_ROOT}/tests/test_research_cache.sh"
     fi
+
+    if [[ -x "${REPO_ROOT}/tests/test_enable_in_project.sh" ]]; then
+        echo ""
+        echo "5. Project Activator Behavioral Test Suite:"
+        "${REPO_ROOT}/tests/test_enable_in_project.sh"
+    fi
     echo ""
     echo "Status: ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED."
 fi

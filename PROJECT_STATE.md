@@ -96,8 +96,8 @@ Specially architected to counter Gemini 3.8 / Argon negative behaviors and enfor
 
 ## 5. Deployment & Declarative Enablement Architecture
 
-- **Project-Scoped Declarative Activation (`.agents/plugins.json`)**: In line with user requirements, `agy-matt` is NOT installed globally across all projects. Instead, it is enabled selectively in target workspaces (`agy-memory`, `agy-switcher`, `agy-telemote`), and is now also declaratively activated in its home workspace (`agy-matt`) for self-hosting / dogfooding development.
-- **Turnkey Activator**: Includes executable helper [`scripts/enable-in-project.sh`](./scripts/enable-in-project.sh) and template [`templates/plugins.json`](./templates/plugins.json).
+- **Workspace-Level Canonical Discovery (`.agents/plugins/agy-matt/`)**: In line with official Google Antigravity specifications and [`docs/adr/0010-workspace-scoped-plugin-distribution.md`](./docs/adr/0010-workspace-scoped-plugin-distribution.md), `agy-matt` is strictly a **Workspace-Scoped Plugin by Default**. It is activated selectively in target workspaces (`.agents/plugins/agy-matt/` in `agy-memory`, `agy-switcher`, `agy-telemote`), completely preventing token context bloat, hook execution overhead, and rule intrusion in non-TypeScript projects. Global machine-level installation is classified as an anti-pattern.
+- **Dual-Strategy Plugin Activator**: Includes executable helper [`scripts/enable-in-project.sh`](./scripts/enable-in-project.sh) supporting machine-local symlinks with auto-`.gitignore` exclusion for rapid booster development, and `--submodule` for collaborative team repositories. Verified with 12/12 behavioral tests in [`tests/test_enable_in_project.sh`](./tests/test_enable_in_project.sh).
 
 
 ---
