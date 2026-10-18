@@ -1,0 +1,16 @@
+{
+  "skill_name": "research",
+  "trigger": {
+    "positive": [
+      "Investigate question against high-trust primary sources in background",
+      "Research documentation and RFC specifications into cited Markdown note",
+      "Fact-finding sweep tracing technical claims to cited Markdown note"
+    ],
+    "negative": [
+      {
+        "prompt": "Build throwaway code to rapidly answer a design question",
+        "owner": "prototype"
+      }
+    ]
+  }
+}

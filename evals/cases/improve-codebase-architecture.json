@@ -1,0 +1,16 @@
+{
+  "skill_name": "improve-codebase-architecture",
+  "trigger": {
+    "positive": [
+      "Scan codebase for deepening opportunities and present visual HTML report",
+      "Survey codebase to turn shallow modules into deep modules",
+      "Generate visual architecture report with before-after diagrams"
+    ],
+    "negative": [
+      {
+        "prompt": "Execute targeted TypeScript AST transform with auto-rollback",
+        "owner": "codemod"
+      }
+    ]
+  }
+}

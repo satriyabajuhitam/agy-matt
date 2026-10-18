@@ -3,7 +3,8 @@ name: tdd
 description: >-
   Test-driven development engine driving the red-green-refactor loop. Enforces vertical slicing,
   testing strictly at public seams, empirical test failure verification, and integration with
-  Antigravity lifecycle hooks.
+  Antigravity lifecycle hooks. Use when driving the red-green-refactor loop, writing behavior tests
+  before code, or verifying seams.
 ---
 
 # Test-Driven Development (Antigravity Edition)
@@ -105,6 +106,33 @@ flowchart TD
     npm test && npm run build
     ```
   - Hand off to [`/code-review`](../code-review/SKILL.md) to evaluate code smells, architectural alignment, and spec fidelity.
+
+---
+
+## Common Rationalizations
+
+Autonomous agents and developers often rationalize taking shortcuts during the TDD cycle. Recognize these rationalizations and adhere strictly to the empirical protocol:
+
+| Rationalization | Rebuttal / Hard Invariant |
+| :--- | :--- |
+| *"This feature is too simple to need a test first."* | **No feature is too simple.** If the feature is simple, writing the behavioral test takes under 30 seconds. Skipping TDD on "simple" code is the #1 origin of silent regressions. |
+| *"I'll write the implementation first, then add tests to verify it works."* | **Strict prohibition.** Tests written after implementation are inherently biased to pass and reflect the concrete implementation rather than verifying public seam behavioral contracts. |
+| *"I know what the code should do, so I don't need to see it fail red."* | **False green hazard.** A test that has never been observed failing cannot prove that the implementation is what made it pass. Seeing empirical red with expected failure reason is non-negotiable. |
+| *"Writing tests first slows down initial feature velocity."* | **Empirical inversion.** Writing tests first eliminates hours of interactive manual debugging, prevents context drift, and provides an immediate automated regression shield for subagents. |
+| *"I can mock this internal helper to test the logic faster."* | **Mocking internals is broken.** Mocking internal details binds tests to ephemeral implementation structure. Test strictly at public seams through observable outputs. |
+
+---
+
+## Red Flags
+
+If any of the following patterns appear during a TDD cycle, pause execution immediately and reset to the Red phase:
+
+- Writing production code before observing a failing test command in the terminal.
+- A test failure caused by syntax errors, broken imports, or missing dependencies rather than expected behavioral assertion failure.
+- Creating multiple tests simultaneously (horizontal slicing) instead of driving one seam per vertical tracer-bullet cycle.
+- Modifying test assertions to match incorrect implementation output instead of fixing production logic.
+- Mocking private functions, internal helpers, or database schema rows directly instead of exercising the public module interface.
+- Declaring victory without executing the test runner command and verifying an exit code of `0`.
 
 ---
 

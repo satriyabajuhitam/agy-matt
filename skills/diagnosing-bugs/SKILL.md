@@ -3,7 +3,8 @@ name: diagnosing-bugs
 description: >-
   Diagnosis loop for hard bugs, flakiness, and performance regressions. Builds a tight pass/fail
   feedback loop before hypothesizing, reproduces and minimizes to load-bearing elements,
-  tests falsifiable predictions, and verifies regression tests at correct seams.
+  tests falsifiable predictions, and verifies regression tests at correct seams. Use when
+  diagnosing hard bugs, intermittent flakiness, or performance regressions with a tight feedback loop.
 ---
 
 # Diagnosing Bugs (Antigravity Edition)
@@ -173,3 +174,30 @@ Verify all checklist items before declaring diagnosis complete:
 - [ ] **Probes Purged**: All `[DEBUG-...]` instrumentation lines removed (`git grep '[DEBUG-'` returns zero results).
 - [ ] **Scratch Harnesses Cleaned**: Any throwaway scripts in `.scratch/` removed or archived.
 - [ ] **Root Cause Documented**: The validated hypothesis and rationale recorded clearly in the commit message or PR description for future maintainers.
+
+---
+
+## Common Rationalizations
+
+Bug diagnosis is the phase most susceptible to cognitive shortcuts and premature hypothesizing. Rebuff these rationalizations immediately:
+
+| Rationalization | Rebuttal / Hard Invariant |
+| :--- | :--- |
+| *"I can see the bug in the code; I don't need to build a reproducible feedback loop."* | **Stop immediately.** Reading code to guess causes without a red-capable command is the primary failure mode of automated debugging. You must establish a reproducible pass/fail command first. |
+| *"The bug is flaky, so writing a deterministic test is impossible."* | **Flakiness can be bounded.** Increase iterations (e.g. 100 runs), inject concurrency stress, or freeze timing windows (`vi.useFakeTimers()`). A 50% reproduction rate is debuggable; guessing is not. |
+| *"I can leave `[DEBUG-xxxx]` log statements in place for future observability."* | **Zero probe pollution.** Debug probes are temporary diagnostic instruments. All `[DEBUG-xxxx]` logs must be completely purged before declaring the ticket resolved. |
+| *"The fix is obvious, so I'll apply it now and write a regression test afterwards."* | **Premature fix fallacy.** Applying fixes before locking in a failing regression test risks fixing the symptom rather than the root cause and provides no proof that the regression is prevented. |
+| *"No existing test file covers this module, so I'll skip adding a regression test."* | **Every bug fix requires an automated regression guard.** If no test seam exists, log an architectural finding for interface deepening, but construct an integration test at the nearest public boundary. |
+
+---
+
+## Red Flags
+
+Halt diagnosis and re-examine state if any of these red flags are observed:
+
+- Hypothesizing root causes or proposing code modifications before executing a command that fails on the bug.
+- Executing feedback loop commands that take minutes rather than seconds, slowing diagnostic iteration.
+- Testing multiple variables simultaneously during probe instrumentation rather than isolating single variables.
+- Leaving `[DEBUG-xxxx]` probe strings in repository source files (`git grep '[DEBUG-'` must return zero results).
+- Claiming a bug is resolved without verifying that the original Phase 1 feedback loop command now passes cleanly (green).
+

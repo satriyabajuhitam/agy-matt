@@ -1,0 +1,16 @@
+{
+  "skill_name": "diagnosing-bugs",
+  "trigger": {
+    "positive": [
+      "Diagnose hard bug with tight pass/fail feedback loop and falsifiable predictions",
+      "Isolate flaky failure and hunting regressions with tagged probes",
+      "Diagnosis loop for hard bugs flakiness and performance regressions"
+    ],
+    "negative": [
+      {
+        "prompt": "Drive red-green-refactor loop writing failing test first",
+        "owner": "tdd"
+      }
+    ]
+  }
+}

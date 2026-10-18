@@ -4,6 +4,7 @@ description: >-
   Build throwaway code to rapidly answer a design question. Routes to Logic Prototypes
   (single-file shareable HTML demos pushing state models) or UI Prototypes (radically
   different variants with a floating switcher bar).
+  Use when building throwaway spikes to rapidly answer design questions with HTML demos or variant switchers.
 ---
 
 # Prototype: Throwaway Spikes That Settle Uncertainties (Antigravity Edition)

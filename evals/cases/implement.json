@@ -1,0 +1,16 @@
+{
+  "skill_name": "implement",
+  "trigger": {
+    "positive": [
+      "Execute and deliver work based on assigned ticket with TDD",
+      "Implement single ticket from issue tracker with compiler checks and review",
+      "Deliver piece of work from settled plan committing verified slice"
+    ],
+    "negative": [
+      {
+        "prompt": "Orchestrate multi-ticket implementation across Git worktree swarm",
+        "owner": "implement-spec"
+      }
+    ]
+  }
+}

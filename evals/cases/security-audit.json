@@ -1,0 +1,16 @@
+{
+  "skill_name": "security-audit",
+  "trigger": {
+    "positive": [
+      "Conduct semantic defense-in-depth security audit on staged diffs and server attack surfaces",
+      "Audit attack surfaces against 5 threat vectors IDOR and unauthenticated actions",
+      "Run pre-PR security audit checking boundary schema validation and client secret exposure"
+    ],
+    "negative": [
+      {
+        "prompt": "Perform two-axis review of code changes along standards and spec",
+        "owner": "code-review"
+      }
+    ]
+  }
+}

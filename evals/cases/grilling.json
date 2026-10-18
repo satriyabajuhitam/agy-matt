@@ -1,0 +1,16 @@
+{
+  "skill_name": "grilling",
+  "trigger": {
+    "positive": [
+      "Conduct relentless interview rounds to stress-test a plan or design",
+      "Explore decision tree via rounds along the unblocked frontier",
+      "Grill me on my architectural proposal with recommended answers"
+    ],
+    "negative": [
+      {
+        "prompt": "Navigate massive greenfield uncertainty and chart fog map",
+        "owner": "wayfinder"
+      }
+    ]
+  }
+}

@@ -19,6 +19,8 @@ try:
     from scripts.internal.adaptive_gate import (
         DEFAULT_TIMEOUT,
         format_gate_response,
+        load_constraints,
+        parse_constraints,
         parse_hook_input,
         resolve_verification_runner,
         run_adaptive_gate,
@@ -27,6 +29,8 @@ try:
 except ImportError:
     DEFAULT_TIMEOUT = 60
     format_gate_response = None
+    load_constraints = None
+    parse_constraints = None
     parse_hook_input = None
     resolve_verification_runner = None
     run_adaptive_gate = None
@@ -525,7 +529,165 @@ class TestAdaptiveGateCLI(unittest.TestCase):
             self.assertIn("Verification from root", data.get("reason", ""))
 
 
+class TestConstraintsQualityGate(unittest.TestCase):
+    def setUp(self):
+        if parse_constraints is None or load_constraints is None:
+            self.fail("parse_constraints or load_constraints could not be imported (RED phase)")
+
+    def test_parse_constraints_thresholds_and_commands(self):
+        sample_md = """# Repository Constraints
+
+## Floor Rules
+- Ban on new `@ts-ignore` and `@ts-nocheck` comments.
+- Ban on new `eslint-disable` comments.
+- Ban on empty stubs or unfinished mock handlers.
+- Ban on deleted or skipped tests.
+
+## Numerical Thresholds
+
+| Dimension | Target Value | Verification Command | Notes |
+| :--- | :--- | :--- | :--- |
+| Type Safety | 0 errors | `tsc --noEmit` | Strict typechecking |
+| Lint & Hygiene | 0 errors | `npm run lint` | Linter rules |
+| Secret Scanning | 0 leaks | `gitleaks detect --redact` | Secrets detection |
+| Test Coverage | >= 80% | `npm run test:coverage` | Branch coverage |
+| Security | 0 high | - | Manual audit |
+
+## Expiring Exceptions
+
+| ID | Dimension | Rationale | Expiration Date | Owner |
+| :--- | :--- | :--- | :--- | :--- |
+| EXP-001 | Test Coverage | Legacy reporting module pending refactor | 2026-12-31 | @core-team |
+"""
+        parsed = parse_constraints(sample_md)
+        self.assertIn("floor_rules", parsed)
+        self.assertEqual(len(parsed["floor_rules"]), 4)
+
+        self.assertIn("thresholds", parsed)
+        self.assertEqual(len(parsed["thresholds"]), 5)
+        self.assertEqual(parsed["thresholds"][0]["dimension"], "Type Safety")
+        self.assertEqual(parsed["thresholds"][0]["target"], "0 errors")
+        self.assertEqual(parsed["thresholds"][0]["command"], "tsc --noEmit")
+
+        # Commands list must strip backticks and ignore empty / '-'
+        self.assertEqual(
+            parsed["commands"],
+            ["tsc --noEmit", "npm run lint", "gitleaks detect --redact", "npm run test:coverage"]
+        )
+
+    def test_parse_constraints_expiring_exceptions(self):
+        import datetime
+        sample_md = """# Constraints
+
+## Numerical Thresholds
+| Dimension | Target | Command |
+| :--- | :--- | :--- |
+| Types | 0 | `tsc --noEmit` |
+
+## Expiring Exceptions
+| ID | Dimension | Rationale | Expiration Date | Owner |
+| :--- | :--- | :--- | :--- | :--- |
+| EXP-001 | Coverage | Active exemption | 2026-12-31 | @dev1 |
+| EXP-002 | Lint | Expired exemption | 2026-01-01 | @dev2 |
+| EXP-003 | Security | Expired with ISO time | 2025-06-01T00:00:00Z | @sec |
+"""
+        ref_date = datetime.date(2026, 10, 18)
+        parsed = parse_constraints(sample_md, current_date=ref_date)
+
+        self.assertEqual(len(parsed["exceptions"]), 3)
+        self.assertFalse(parsed["exceptions"][0]["is_expired"])
+        self.assertTrue(parsed["exceptions"][1]["is_expired"])
+        self.assertTrue(parsed["exceptions"][2]["is_expired"])
+
+        expired_ids = [e["id"] for e in parsed["expired_exceptions"]]
+        self.assertEqual(expired_ids, ["EXP-002", "EXP-003"])
+
+    def test_adaptive_gate_rejects_expired_exception(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            constraints_file = tmppath / "CONSTRAINTS.md"
+            constraints_file.write_text("""# Project Constraints
+
+## Numerical Thresholds
+| Dimension | Target | Command |
+| :--- | :--- | :--- |
+| Build | 0 | echo "all ok" |
+
+## Expiring Exceptions
+| ID | Dimension | Rationale | Expiration Date | Owner |
+| :--- | :--- | :--- | :--- | :--- |
+| EXP-999 | Build | Old technical debt | 2020-01-01 | @legacy |
+""")
+
+            res = run_adaptive_gate(tmppath, '{"terminationReason": "NO_TOOL_CALL"}')
+            self.assertEqual(res.get("decision"), "continue")
+            self.assertIn("expired exception", res.get("reason", "").lower())
+            self.assertIn("EXP-999", res.get("reason", ""))
+            self.assertIn("2020-01-01", res.get("reason", ""))
+
+    def test_adaptive_gate_allows_valid_exception_and_executes_commands(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            constraints_file = tmppath / "CONSTRAINTS.md"
+            constraints_file.write_text("""# Project Constraints
+
+## Numerical Thresholds
+| Dimension | Target | Command |
+| :--- | :--- | :--- |
+| Build | 0 | echo "gate ok" |
+
+## Expiring Exceptions
+| ID | Dimension | Rationale | Expiration Date | Owner |
+| :--- | :--- | :--- | :--- | :--- |
+| EXP-FUTURE | Build | Future exemption | 2099-12-31 | @future |
+""")
+
+            # Should resolve verification runner command from CONSTRAINTS.md
+            cmd, timeout = resolve_verification_runner(tmppath)
+            self.assertEqual(cmd, 'echo "gate ok"')
+
+            # Gate execution passes
+            res = run_adaptive_gate(tmppath, '{"terminationReason": "NO_TOOL_CALL"}')
+            self.assertEqual(res, {})
+
+    def test_adaptive_gate_fails_when_threshold_command_fails(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            constraints_file = tmppath / "CONSTRAINTS.md"
+            constraints_file.write_text("""# Project Constraints
+
+## Numerical Thresholds
+| Dimension | Target | Command |
+| :--- | :--- | :--- |
+| Check | 0 | exit 42 |
+
+## Expiring Exceptions
+| ID | Dimension | Rationale | Expiration Date | Owner |
+| :--- | :--- | :--- | :--- | :--- |
+""")
+
+            res = run_adaptive_gate(tmppath, '{"terminationReason": "NO_TOOL_CALL"}')
+            self.assertEqual(res.get("decision"), "continue")
+            self.assertIn("42", res.get("reason", ""))
+
+    def test_adaptive_gate_bypasses_constraints_on_user_canceled(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            constraints_file = tmppath / "CONSTRAINTS.md"
+            constraints_file.write_text("""# Project Constraints
+
+## Expiring Exceptions
+| ID | Dimension | Rationale | Expiration Date | Owner |
+| :--- | :--- | :--- | :--- | :--- |
+| EXP-999 | Build | Old debt | 2020-01-01 | @legacy |
+""")
+
+            res = run_adaptive_gate(tmppath, '{"terminationReason": "USER_CANCELED"}')
+            self.assertEqual(res, {})
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 

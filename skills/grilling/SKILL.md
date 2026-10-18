@@ -4,6 +4,7 @@ description: >-
   Conduct a relentless, structured interview to stress-test a plan, decision, or design.
   Explores the decision tree via rounds along the unblocked frontier, recommending answers
   and delegating fact-finding to background subagents until all branches are settled.
+  Use when stress-testing a plan, decision, or architecture through a relentless structured interview.
 ---
 
 # Grilling: The Structured Interview Primitive (Antigravity Edition)

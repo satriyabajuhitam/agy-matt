@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -155,6 +156,12 @@ def parse_frontmatter(content: str) -> dict[str, Any]:
 class FrontmatterValidator:
     """Validates frontmatter and strict naming invariants for skills and agents."""
 
+    TRIGGER_PATTERN: re.Pattern[str] = re.compile(
+        r"\buse (this )?when\b|\buse (before|after|during)\b", re.IGNORECASE
+    )
+    CORE_OPERATIONAL_SKILLS: set[str] = {"tdd", "implement", "code-review", "diagnosing-bugs"}
+    REQUIRED_CORE_SECTIONS: list[str] = ["## Common Rationalizations", "## Red Flags"]
+
     def validate_skill(self, skill_path: Path) -> list[ValidationError]:
         errors: list[ValidationError] = []
         try:
@@ -185,6 +192,29 @@ class FrontmatterValidator:
         description = data.get("description")
         if not description or not isinstance(description, str) or not description.strip():
             errors.append(ValidationError(skill_path, "MISSING_FIELD", "Missing or empty required field 'description'"))
+        elif not self.TRIGGER_PATTERN.search(description):
+            errors.append(
+                ValidationError(
+                    skill_path,
+                    "TRIGGER_PHRASE_MISSING",
+                    f"Skill description lacks explicit trigger phrasing matching '\\buse (this )?when\\b|\\buse (before|after|during)\\b': '{description}'",
+                )
+            )
+
+        # Validate required anatomy sections for core operational skills
+        skill_name = name if isinstance(name, str) and name else expected_name
+        if skill_name in self.CORE_OPERATIONAL_SKILLS:
+            for section in self.REQUIRED_CORE_SECTIONS:
+                section_title = section.lstrip("#").strip()
+                pattern = rf"^##\s+{re.escape(section_title)}\b"
+                if not re.search(pattern, content, re.MULTILINE):
+                    errors.append(
+                        ValidationError(
+                            skill_path,
+                            "MISSING_SECTION",
+                            f"Core operational skill '{skill_name}' is missing required section '{section}'",
+                        )
+                    )
 
         return errors
 
@@ -272,6 +302,8 @@ class ManifestValidator:
         "report-template.html",
         "report-tokens.css",
         "prototype-switcher.html",
+        "CONSTRAINTS.md",
+        "definition-of-done.md",
     )
 
     def validate_manifest(self, manifest_path: Path, skills_dir: Path) -> list[ValidationError]:
@@ -807,9 +839,123 @@ class ManifestValidator:
 
         return errors
 
+    def validate_constraints_template(self, constraints_path: Path) -> list[ValidationError]:
+        """Validates templates/CONSTRAINTS.md syntax, floor rules, numerical thresholds, and expiring exceptions."""
+        errors: list[ValidationError] = []
+        try:
+            content = constraints_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [ValidationError(constraints_path, "FILE_READ_ERROR", f"Could not read {constraints_path.name}: {exc}")]
+
+        if not content.strip():
+            return [ValidationError(constraints_path, "TEMPLATE_EMPTY", f"Template '{constraints_path.name}' is empty")]
+
+        # Floor Rules section and required invariants
+        if "## Floor Rules" not in content:
+            errors.append(
+                ValidationError(
+                    constraints_path,
+                    "CONSTRAINTS_MISSING_FLOOR_RULES",
+                    "Missing '## Floor Rules' section in CONSTRAINTS.md",
+                )
+            )
+        else:
+            floor_content = content.split("## Floor Rules", 1)[1]
+            if "## " in floor_content:
+                floor_content = floor_content.split("## ", 1)[0]
+            required_floor_tokens = ["@ts-ignore", "eslint-disable", "stub", "deleted"]
+            for token in required_floor_tokens:
+                if token.lower() not in floor_content.lower():
+                    errors.append(
+                        ValidationError(
+                            constraints_path,
+                            "CONSTRAINTS_FLOOR_RULE_MISSING",
+                            f"Floor rules in CONSTRAINTS.md missing mandatory invariant regarding '{token}'",
+                        )
+                    )
+
+        # Numerical Thresholds table
+        if "## Numerical Thresholds" not in content:
+            errors.append(
+                ValidationError(
+                    constraints_path,
+                    "CONSTRAINTS_MISSING_THRESHOLDS",
+                    "Missing '## Numerical Thresholds' section in CONSTRAINTS.md",
+                )
+            )
+        else:
+            thresh_content = content.split("## Numerical Thresholds", 1)[1]
+            if "## " in thresh_content:
+                thresh_content = thresh_content.split("## ", 1)[0]
+            if not re.search(r"\|\s*Dimension\s*\|\s*Target\s*(?:Value)?\s*\|\s*Verification Command\s*\|", thresh_content, re.IGNORECASE):
+                errors.append(
+                    ValidationError(
+                        constraints_path,
+                        "CONSTRAINTS_MALFORMED_THRESHOLDS_TABLE",
+                        "Numerical Thresholds table missing required columns (Dimension, Target Value, Verification Command)",
+                    )
+                )
+
+        # Expiring Exceptions table
+        if "## Expiring Exceptions" not in content:
+            errors.append(
+                ValidationError(
+                    constraints_path,
+                    "CONSTRAINTS_MISSING_EXCEPTIONS",
+                    "Missing '## Expiring Exceptions' section in CONSTRAINTS.md",
+                )
+            )
+        else:
+            exc_content = content.split("## Expiring Exceptions", 1)[1]
+            if "## " in exc_content:
+                exc_content = exc_content.split("## ", 1)[0]
+            if not re.search(r"\|\s*ID\s*\|\s*Dimension\s*\|\s*Rationale\s*\|\s*Expiration Date\s*\|", exc_content, re.IGNORECASE):
+                errors.append(
+                    ValidationError(
+                        constraints_path,
+                        "CONSTRAINTS_MALFORMED_EXCEPTIONS_TABLE",
+                        "Expiring Exceptions table missing required columns (ID, Dimension, Rationale, Expiration Date)",
+                    )
+                )
+
+        return errors
+
+    def validate_definition_of_done_template(self, dod_path: Path) -> list[ValidationError]:
+        """Validates templates/definition-of-done.md defining release criteria across all SDLC phases."""
+        errors: list[ValidationError] = []
+        try:
+            content = dod_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [ValidationError(dod_path, "FILE_READ_ERROR", f"Could not read {dod_path.name}: {exc}")]
+
+        if not content.strip():
+            return [ValidationError(dod_path, "TEMPLATE_EMPTY", f"Template '{dod_path.name}' is empty")]
+
+        sdlc_phases = ["Correctness", "Quality", "Integration", "Documentation", "Ship-readiness"]
+        for phase in sdlc_phases:
+            if phase.lower() not in content.lower():
+                errors.append(
+                    ValidationError(
+                        dod_path,
+                        "DOD_MISSING_SDLC_PHASE",
+                        f"Missing required SDLC phase '{phase}' in definition-of-done.md",
+                    )
+                )
+
+        if "- [ ]" not in content:
+            errors.append(
+                ValidationError(
+                    dod_path,
+                    "DOD_MISSING_CHECKLIST",
+                    "definition-of-done.md is missing standing checklist items ('- [ ]')",
+                )
+            )
+
+        return errors
+
     def validate_templates(self, templates_dir: Path, check_core_assets: bool = False) -> tuple[int, list[ValidationError]]:
         """
-        Validates all JSON, HTML, and CSS template files in templates/ (including templates/hooks/*.json).
+        Validates all JSON, HTML, CSS, TS, and Markdown template files in templates/ (including templates/hooks/*.json).
         Ensures valid JSON syntax, readable non-empty assets, and executes specific schema validators where applicable.
         """
         errors: list[ValidationError] = []
@@ -822,6 +968,7 @@ class ManifestValidator:
         json_files = sorted(templates_dir.rglob("*.json"))
         html_files = sorted(templates_dir.rglob("*.html"))
         css_files = sorted(templates_dir.rglob("*.css"))
+        md_files = sorted(templates_dir.glob("*.md"))
 
         for t_file in json_files:
             try:
@@ -860,6 +1007,25 @@ class ManifestValidator:
                     )
             except Exception as exc:
                 errors.append(ValidationError(asset_file, "FILE_READ_ERROR", f"Could not read {asset_file.name}: {exc}"))
+
+        for md_file in md_files:
+            if md_file.name == "CONSTRAINTS.md":
+                errors.extend(self.validate_constraints_template(md_file))
+            elif md_file.name == "definition-of-done.md":
+                errors.extend(self.validate_definition_of_done_template(md_file))
+            else:
+                try:
+                    content = md_file.read_text(encoding="utf-8")
+                    if not content.strip():
+                        errors.append(
+                            ValidationError(
+                                md_file,
+                                "TEMPLATE_EMPTY",
+                                f"Template file '{md_file.name}' is empty",
+                            )
+                        )
+                except Exception as exc:
+                    errors.append(ValidationError(md_file, "FILE_READ_ERROR", f"Could not read {md_file.name}: {exc}"))
 
         ts_files = sorted(templates_dir.rglob("*.ts"))
         for ts_file in ts_files:
@@ -906,13 +1072,134 @@ class ManifestValidator:
             except Exception as exc:
                 errors.append(ValidationError(ts_file, "FILE_READ_ERROR", f"Could not read {ts_file.name}: {exc}"))
 
-        total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files)
+        total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files) + len(md_files)
         return total_scanned, errors
 
-    def validate_scripts(self, scripts_dir: Path) -> tuple[int, list[ValidationError]]:
+    def validate_shell_network_safety(self, script_path: Path, content: str) -> list[ValidationError]:
         """
-        Validates executable bits and shebang declarations across scripts/ and scripts/internal/.
-        Enforces 0755 permissions and '#!/usr/bin/env bash' on scripts/serve-report.sh.
+        Validates that any network invocations (curl, wget) in shell scripts declare explicit timeouts.
+        - 'curl' must specify '--connect-timeout <seconds>' and ('--max-time <seconds>' or '-m <seconds>').
+        - 'wget' must specify ('--timeout <seconds>' or '-T <seconds>').
+        """
+        errors: list[ValidationError] = []
+        cleaned_content = re.sub(r"\\\s*\n", " ", content)
+        for line_idx, line in enumerate(cleaned_content.splitlines(), start=1):
+            line_trimmed = line.strip()
+            if line_trimmed.startswith("#"):
+                continue
+            if re.search(r"\bcurl\b", line):
+                has_connect_timeout = bool(re.search(r"--connect-timeout\s+\d+", line))
+                has_max_time = bool(re.search(r"(--max-time|-m)\s+\d+", line))
+                if not (has_connect_timeout and has_max_time):
+                    errors.append(
+                        ValidationError(
+                            script_path,
+                            "SCRIPT_UNBOUNDED_NETWORK_CALL",
+                            f"Shell script {script_path.name} line {line_idx} invokes 'curl' without both '--connect-timeout <seconds>' and '--max-time <seconds>' bounds",
+                            line=line_idx,
+                        )
+                    )
+            if re.search(r"\bwget\b", line):
+                has_timeout = bool(re.search(r"(--timeout|-T)\s+\d+", line))
+                if not has_timeout:
+                    errors.append(
+                        ValidationError(
+                            script_path,
+                            "SCRIPT_UNBOUNDED_NETWORK_CALL",
+                            f"Shell script {script_path.name} line {line_idx} invokes 'wget' without explicit timeout bounds ('--timeout <seconds>' or '-T <seconds>')",
+                            line=line_idx,
+                        )
+                    )
+        return errors
+
+    def validate_hook_scripts(self, hooks_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates permissions, shebang, and bash syntax for hook scripts in hooks/.
+        Enforces 0755 permissions and '#!/usr/bin/env bash' on hooks/research-cache.sh.
+        Also validates that network requests declare explicit timeouts.
+        """
+        errors: list[ValidationError] = []
+        if not hooks_dir.exists():
+            return 0, errors
+
+        scanned = 0
+        for hook_sh in sorted(hooks_dir.glob("*.sh")):
+            scanned += 1
+            if not os.access(hook_sh, os.X_OK):
+                errors.append(
+                    ValidationError(
+                        hook_sh,
+                        "SCRIPT_NOT_EXECUTABLE",
+                        f"Hook script {hook_sh.name} is missing executable bit (+x)",
+                    )
+                )
+
+            mode = hook_sh.stat().st_mode & 0o777
+            if mode != 0o755:
+                errors.append(
+                    ValidationError(
+                        hook_sh,
+                        "SCRIPT_INVALID_PERMISSIONS",
+                        f"Hook script {hook_sh.name} must have 0755 permissions, got {oct(mode)}",
+                    )
+                )
+
+            try:
+                content = hook_sh.read_text(encoding="utf-8")
+                lines = content.splitlines() if hook_sh.stat().st_size > 0 else []
+                first_line = lines[0].strip() if lines else ""
+                if not first_line.startswith("#!"):
+                    errors.append(
+                        ValidationError(
+                            hook_sh,
+                            "SCRIPT_MISSING_SHEBANG",
+                            f"Hook script {hook_sh.name} is missing shebang line",
+                        )
+                    )
+                elif first_line != "#!/usr/bin/env bash":
+                    errors.append(
+                        ValidationError(
+                            hook_sh,
+                            "SCRIPT_INVALID_SHEBANG",
+                            f"Hook script {hook_sh.name} must declare shebang '#!/usr/bin/env bash', got '{first_line}'",
+                        )
+                    )
+                # Validate network timeouts
+                errors.extend(self.validate_shell_network_safety(hook_sh, content))
+            except Exception as exc:
+                errors.append(ValidationError(hook_sh, "FILE_READ_ERROR", f"Could not read {hook_sh.name}: {exc}"))
+
+            # Validate bash syntax via bash -n
+            try:
+                syntax_check = subprocess.run(
+                    ["bash", "-n", str(hook_sh)],
+                    capture_output=True,
+                    text=True,
+                )
+                if syntax_check.returncode != 0:
+                    errors.append(
+                        ValidationError(
+                            hook_sh,
+                            "SCRIPT_SYNTAX_ERROR",
+                            f"Hook script {hook_sh.name} has syntax error: {syntax_check.stderr.strip()}",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(
+                    ValidationError(
+                        hook_sh,
+                        "SCRIPT_SYNTAX_ERROR",
+                        f"Could not verify syntax for {hook_sh.name}: {exc}",
+                    )
+                )
+
+        return scanned, errors
+
+    def validate_scripts(self, scripts_dir: Path, hooks_dir: Path | None = None) -> tuple[int, list[ValidationError]]:
+        """
+        Validates executable bits and shebang declarations across scripts/, scripts/internal/, and hooks/.
+        Enforces 0755 permissions and '#!/usr/bin/env bash' on scripts/serve-report.sh,
+        scripts/setup-worktree-env.sh, scripts/codemod.sh, and hooks/research-cache.sh.
         """
         errors: list[ValidationError] = []
         if not scripts_dir.exists():
@@ -961,6 +1248,9 @@ class ManifestValidator:
                             f"Script {sh_path.name} must declare shebang '#!/usr/bin/env bash', got '{first_line.strip()}'",
                         )
                     )
+                # Validate network timeouts
+                content = sh_path.read_text(encoding="utf-8")
+                errors.extend(self.validate_shell_network_safety(sh_path, content))
             except Exception as exc:
                 errors.append(ValidationError(sh_path, "FILE_READ_ERROR", f"Could not read {sh_path.name}: {exc}"))
 
@@ -983,6 +1273,13 @@ class ManifestValidator:
                     )
                 except Exception as exc:
                     errors.append(ValidationError(py_path, "FILE_READ_ERROR", f"Could not read {py_path.name}: {exc}"))
+
+        # Check hook scripts in hooks/
+        resolved_hooks_dir = hooks_dir if hooks_dir is not None else (scripts_dir.parent / "hooks" if scripts_dir.parent else None)
+        if resolved_hooks_dir and resolved_hooks_dir.exists():
+            h_scanned, h_errors = self.validate_hook_scripts(resolved_hooks_dir)
+            scanned += h_scanned
+            errors.extend(h_errors)
 
         return scanned, errors
 
@@ -1360,10 +1657,11 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
 
     # 4. Scripts permissions & syntax integrity validation
     scripts_dir = root_dir / "scripts"
-    scripts_scanned, script_errors = manifest_validator.validate_scripts(scripts_dir)
+    hooks_dir = root_dir / "hooks"
+    scripts_scanned, script_errors = manifest_validator.validate_scripts(scripts_dir, hooks_dir=hooks_dir)
     all_errors.extend(script_errors)
     if verbose or not script_errors:
-        reporter.report_success("scripts permissions and shebang declarations", scripts_scanned)
+        reporter.report_success("scripts & hook scripts permissions, shebangs and syntax", scripts_scanned)
 
     # 5. Offline internal link integrity validation
     link_validator = LinkIntegrityValidator()

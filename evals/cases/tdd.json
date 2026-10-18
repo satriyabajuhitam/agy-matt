@@ -1,0 +1,16 @@
+{
+  "skill_name": "tdd",
+  "trigger": {
+    "positive": [
+      "Test-driven development engine driving the red-green-refactor loop",
+      "Enforce vertical slicing and test strictly at public seams",
+      "Drive strict red-green-refactor loop with empirical test failure verification"
+    ],
+    "negative": [
+      {
+        "prompt": "Deliver piece of work based on assigned ticket and commit to branch",
+        "owner": "implement"
+      }
+    ]
+  }
+}

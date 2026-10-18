@@ -1,0 +1,16 @@
+{
+  "skill_name": "codebase-design",
+  "trigger": {
+    "positive": [
+      "How do I design deep modules and place architectural seams?",
+      "Design module interfaces using the Design It Twice pattern",
+      "Evaluate interface design against the deletion test"
+    ],
+    "negative": [
+      {
+        "prompt": "Scan codebase for shallow modules and generate visual report",
+        "owner": "improve-codebase-architecture"
+      }
+    ]
+  }
+}

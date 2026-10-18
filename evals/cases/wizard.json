@@ -1,0 +1,16 @@
+{
+  "skill_name": "wizard",
+  "trigger": {
+    "positive": [
+      "Generate interactive bash wizard for human manual procedures and cloud provisioning",
+      "Create interactive bash wizard walking human through secrets and OAuth cutovers",
+      "Author guided bash wizard script for infrastructure credentials"
+    ],
+    "negative": [
+      {
+        "prompt": "Build throwaway spike code to rapidly answer design question",
+        "owner": "prototype"
+      }
+    ]
+  }
+}

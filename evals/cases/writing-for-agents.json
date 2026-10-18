@@ -1,0 +1,16 @@
+{
+  "skill_name": "writing-for-agents",
+  "trigger": {
+    "positive": [
+      "Reference and meta-engineering discipline for authoring agent-consumed markdown",
+      "Guide for writing skills and AGENTS.md managing context vs cognitive load",
+      "Document authoring discipline covering progressive disclosure and no-op pruning"
+    ],
+    "negative": [
+      {
+        "prompt": "Configure repository issue tracker triage labels and domain doc layout",
+        "owner": "setup-matt-pocock-skills"
+      }
+    ]
+  }
+}

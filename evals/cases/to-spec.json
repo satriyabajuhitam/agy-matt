@@ -1,0 +1,16 @@
+{
+  "skill_name": "to-spec",
+  "trigger": {
+    "positive": [
+      "Synthesize technical specification with testing seams and exhaustive user stories",
+      "Draft exhaustive publishable technical spec ready-for-agent",
+      "Synthesize conversation and decisions into complete technical specification"
+    ],
+    "negative": [
+      {
+        "prompt": "Deconstruct technical specification into DAG of independent tickets",
+        "owner": "to-tickets"
+      }
+    ]
+  }
+}

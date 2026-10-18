@@ -1,0 +1,16 @@
+{
+  "skill_name": "grill-with-docs",
+  "trigger": {
+    "positive": [
+      "Orchestrate stateful grilling interview in repo updating GLOSSARY.md and ADRs",
+      "Grill me on feature design while crystallizing ADRs and domain glossary",
+      "Combined grilling interview and domain-modeling documentation session"
+    ],
+    "negative": [
+      {
+        "prompt": "Conduct relentless interview rounds along unblocked frontier",
+        "owner": "grilling"
+      }
+    ]
+  }
+}

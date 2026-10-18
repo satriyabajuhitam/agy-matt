@@ -1,0 +1,16 @@
+{
+  "skill_name": "domain-modeling",
+  "trigger": {
+    "positive": [
+      "Actively build and challenge domain model updating GLOSSARY.md and ADRs",
+      "Sharpen domain vocabulary and document architectural decisions in docs/adr/",
+      "Record high-impact architectural decisions as ADRs in repository"
+    ],
+    "negative": [
+      {
+        "prompt": "Conduct stateful grilling interview in repository updating ADRs",
+        "owner": "grill-with-docs"
+      }
+    ]
+  }
+}

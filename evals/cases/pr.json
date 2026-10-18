@@ -1,0 +1,16 @@
+{
+  "skill_name": "pr",
+  "trigger": {
+    "positive": [
+      "Author evidence-driven pull request body with visual architecture summaries",
+      "Draft PR description with before-after evidence and merge danger assessment",
+      "Generate pull request summary with component trees and blast radius"
+    ],
+    "negative": [
+      {
+        "prompt": "Perform two-axis review of code changes against standards and spec",
+        "owner": "code-review"
+      }
+    ]
+  }
+}

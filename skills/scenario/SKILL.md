@@ -4,6 +4,7 @@ description: >-
   Dual-mode, type-safe fixture and state generator synthesizing TypeScript factory functions
   derived directly from ORM domain models. Supports in-memory mocks (--memory) for unit TDD
   and relational seeders (--db) with foreign-key topological order for isolated worktree databases.
+  Use when generating type-safe fixtures and state factories for in-memory mocks or relational databases.
 ---
 
 # /scenario: Dual-Mode Type-Safe Scenario Fixture Engine

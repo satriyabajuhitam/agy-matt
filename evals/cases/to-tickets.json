@@ -1,0 +1,16 @@
+{
+  "skill_name": "to-tickets",
+  "trigger": {
+    "positive": [
+      "Deconstruct technical specification into DAG of independent tracer-bullet tickets",
+      "Break down spec into task graph tickets with blocking edges and Mermaid visualization",
+      "Map blocking edges and decompose plan into tracer-bullet tickets"
+    ],
+    "negative": [
+      {
+        "prompt": "Synthesize conversation and architectural decisions into technical specification",
+        "owner": "to-spec"
+      }
+    ]
+  }
+}

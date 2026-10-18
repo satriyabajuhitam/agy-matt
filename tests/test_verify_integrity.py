@@ -102,7 +102,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             skill_dir.mkdir(parents=True)
             skill_file = skill_dir / "SKILL.md"
             skill_file.write_text(
-                "---\nname: sample-skill\ndescription: A valid skill\n---\n# Content\n",
+                "---\nname: sample-skill\ndescription: Sample skill for tests. Use when testing valid skills.\n---\n# Content\n",
                 encoding="utf-8",
             )
             errors = self.validator.validate_skill(skill_file)
@@ -114,7 +114,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             skill_dir.mkdir(parents=True)
             skill_file = skill_dir / "SKILL.md"
             skill_file.write_text(
-                "---\nname: different-name\ndescription: Mismatched name\n---\n# Content\n",
+                "---\nname: different-name\ndescription: Sample mismatch skill. Use when testing mismatched names.\n---\n# Content\n",
                 encoding="utf-8",
             )
             errors = self.validator.validate_skill(skill_file)
@@ -131,6 +131,89 @@ class TestFrontmatterValidator(unittest.TestCase):
             )
             errors = self.validator.validate_skill(skill_file)
             self.assertTrue(any("description" in err.message for err in errors))
+
+    def test_validate_skill_trigger_phrase_enforcement(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            skill_dir = Path(tmpdir) / "skills" / "sample-skill"
+            skill_dir.mkdir(parents=True)
+            skill_file = skill_dir / "SKILL.md"
+
+            # 1. Passive / purely descriptive without trigger phrase -> fails
+            skill_file.write_text(
+                "---\nname: sample-skill\ndescription: A passive description without any trigger keywords.\n---\n# Content\n",
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_skill(skill_file)
+            self.assertTrue(any(err.category == "TRIGGER_PHRASE_MISSING" for err in errors))
+
+            # 2. Supported trigger phrases -> passes
+            valid_triggers = [
+                "A helpful skill. Use when developing components.",
+                "A helpful skill. Use this when running tests.",
+                "A helpful skill. Use before starting implementation.",
+                "A helpful skill. Use after completing a coding session.",
+                "A helpful skill. Use during architecture review.",
+            ]
+            for trigger_desc in valid_triggers:
+                skill_file.write_text(
+                    f"---\nname: sample-skill\ndescription: {trigger_desc}\n---\n# Content\n",
+                    encoding="utf-8",
+                )
+                errors = self.validator.validate_skill(skill_file)
+                trigger_errors = [e for e in errors if e.category == "TRIGGER_PHRASE_MISSING"]
+                self.assertEqual(trigger_errors, [], f"Trigger '{trigger_desc}' should have passed")
+
+    def test_validate_core_operational_skill_sections(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            skills_dir = Path(tmpdir) / "skills"
+
+            for core_skill in ["tdd", "implement", "code-review", "diagnosing-bugs"]:
+                skill_dir = skills_dir / core_skill
+                skill_dir.mkdir(parents=True, exist_ok=True)
+                skill_file = skill_dir / "SKILL.md"
+
+                # Missing both sections -> 2 errors
+                skill_file.write_text(
+                    f"---\nname: {core_skill}\ndescription: Core skill. Use when executing core tasks.\n---\n# Main\n",
+                    encoding="utf-8",
+                )
+                errors = self.validator.validate_skill(skill_file)
+                section_errors = [e for e in errors if e.category == "MISSING_SECTION"]
+                self.assertEqual(len(section_errors), 2)
+                self.assertTrue(any("Common Rationalizations" in e.message for e in section_errors))
+                self.assertTrue(any("Red Flags" in e.message for e in section_errors))
+
+                # Missing only Red Flags -> 1 error
+                skill_file.write_text(
+                    f"---\nname: {core_skill}\ndescription: Core skill. Use when executing core tasks.\n---\n# Main\n\n## Common Rationalizations\nSome table\n",
+                    encoding="utf-8",
+                )
+                errors = self.validator.validate_skill(skill_file)
+                section_errors = [e for e in errors if e.category == "MISSING_SECTION"]
+                self.assertEqual(len(section_errors), 1)
+                self.assertTrue(any("Red Flags" in e.message for e in section_errors))
+
+                # Both sections present -> 0 errors
+                skill_file.write_text(
+                    f"---\nname: {core_skill}\ndescription: Core skill. Use when executing core tasks.\n---\n# Main\n\n## Common Rationalizations\nSome table\n\n## Red Flags\nSome items\n",
+                    encoding="utf-8",
+                )
+                errors = self.validator.validate_skill(skill_file)
+                section_errors = [e for e in errors if e.category == "MISSING_SECTION"]
+                self.assertEqual(section_errors, [])
+
+            # Non-core skill does not require these sections
+            non_core_dir = skills_dir / "other-skill"
+            non_core_dir.mkdir(parents=True, exist_ok=True)
+            non_core_file = non_core_dir / "SKILL.md"
+            non_core_file.write_text(
+                "---\nname: other-skill\ndescription: Other skill. Use when performing other tasks.\n---\n# Main\n",
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_skill(non_core_file)
+            section_errors = [e for e in errors if e.category == "MISSING_SECTION"]
+            self.assertEqual(section_errors, [])
+
 
     def test_validate_agent_clean(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -841,6 +924,64 @@ class TestScriptValidator(unittest.TestCase):
             serve_sh.chmod(0o755)
             scanned, errors = self.validator.validate_scripts(tmppath)
             self.assertTrue(any(err.category == "SCRIPT_INVALID_SHEBANG" for err in errors))
+
+    def test_validate_hook_scripts_live_repo(self):
+        hooks_dir = REPO_ROOT / "hooks"
+        self.assertTrue(hooks_dir.exists())
+        scanned, errors = self.validator.validate_hook_scripts(hooks_dir)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [], f"Expected 0 errors in hooks, got: {errors}")
+
+    def test_validate_hook_scripts_invalid_permissions(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            hook_sh = tmppath / "test-hook.sh"
+            hook_sh.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            hook_sh.chmod(0o644)
+            scanned, errors = self.validator.validate_hook_scripts(tmppath)
+            self.assertTrue(any(err.category == "SCRIPT_INVALID_PERMISSIONS" for err in errors))
+
+    def test_validate_hook_scripts_invalid_shebang(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            hook_sh = tmppath / "test-hook.sh"
+            hook_sh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            hook_sh.chmod(0o755)
+            scanned, errors = self.validator.validate_hook_scripts(tmppath)
+            self.assertTrue(any(err.category == "SCRIPT_INVALID_SHEBANG" for err in errors))
+
+    def test_validate_hook_scripts_syntax_error(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            hook_sh = tmppath / "test-hook.sh"
+            hook_sh.write_text("#!/usr/bin/env bash\nif [ 1 == 1 ; then\n  echo bad\n", encoding="utf-8")
+            hook_sh.chmod(0o755)
+            scanned, errors = self.validator.validate_hook_scripts(tmppath)
+            self.assertTrue(any(err.category == "SCRIPT_SYNTAX_ERROR" for err in errors))
+
+    def test_validate_hook_scripts_unbounded_curl(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            hook_sh = tmppath / "unbounded.sh"
+            hook_sh.write_text("#!/usr/bin/env bash\ncurl https://example.com\n", encoding="utf-8")
+            hook_sh.chmod(0o755)
+            scanned, errors = self.validator.validate_hook_scripts(tmppath)
+            self.assertEqual(scanned, 1)
+            network_errors = [e for e in errors if e.category == "SCRIPT_UNBOUNDED_NETWORK_CALL"]
+            self.assertEqual(len(network_errors), 1)
+            self.assertIn("--connect-timeout", network_errors[0].message)
+
+    def test_validate_hook_scripts_bounded_curl(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            hook_sh = tmppath / "bounded.sh"
+            hook_sh.write_text("#!/usr/bin/env bash\ncurl -s --connect-timeout 3 --max-time 10 https://example.com\n", encoding="utf-8")
+            hook_sh.chmod(0o755)
+            scanned, errors = self.validator.validate_hook_scripts(tmppath)
+            self.assertEqual(scanned, 1)
+            network_errors = [e for e in errors if e.category == "SCRIPT_UNBOUNDED_NETWORK_CALL"]
+            self.assertEqual(len(network_errors), 0)
+
 
 
 class TestCLIExecution(unittest.TestCase):

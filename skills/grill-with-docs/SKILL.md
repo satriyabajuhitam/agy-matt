@@ -4,6 +4,7 @@ description: >-
   Orchestrate a stateful grilling interview in a repository to sharpen a plan or design,
   actively updating GLOSSARY.md and creating ADRs as decisions crystallize.
   Combines the grilling interview engine with domain-modeling documentation.
+  Use when conducting a stateful grilling interview to sharpen designs while crystallizing ADRs and updating domain docs.
 ---
 
 # Grill With Docs: Stateful Architecture Interview (Antigravity Edition)

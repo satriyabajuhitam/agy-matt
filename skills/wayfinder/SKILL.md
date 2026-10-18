@@ -4,6 +4,7 @@ description: >-
   Navigate and chart massive, foggy greenfield initiatives or complex architectural overhauls
   as a shared map of decision tickets. Resolves decisions one by one, dispatches background
   research subagents and isolated prototype branches, and hands off to /to-spec when the route clears.
+  Use when navigating and mapping massive, foggy greenfield initiatives or architectural overhauls.
 ---
 
 # Wayfinder: Architecture Decision Navigator (Antigravity Edition)

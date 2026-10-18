@@ -3,6 +3,7 @@ name: triage
 description: >-
   Move issues and external pull requests through a finite state machine of triage roles,
   categorize, verify claims empirically, grill if underspecified, and write durable agent briefs.
+  Use when triaging inbound issues and external PRs through a 5-state machine and writing agent briefs.
 ---
 
 # Triage (Antigravity Edition)

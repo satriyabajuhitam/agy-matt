@@ -140,6 +140,14 @@ _Avoid_: Duplicate check, similarity threshold
 A collection of declarative JSON test specifications stored under `evals/cases/<skill-slug>.json` defining positive trigger prompts and negative owner assertions used to benchmark routing fidelity.
 _Avoid_: Prompt tests, eval benchmarks
 
+**Pre-Release Fan-Out Gate**:
+A concurrent 1-turn release orchestration pattern (`/ship`) within `skills/pr/SKILL.md` that simultaneously dispatches `code-reviewer` and `security-auditor` in parallel, synthesizing findings into a unified `GO | NO-GO` verdict and enforcing a mandatory Rollback Plan (trigger conditions, rollback procedure, estimated RTO) for all releases.
+_Avoid_: Release gate, ship checklist
+
+**WebFetch Research Cache Hook**:
+A deterministic Antigravity `PreToolUse` lifecycle hook (`hooks/research-cache.sh`) that hashes target URLs via SHA-256 and validates cached HTTP responses using `curl -I --header "If-None-Match: <etag>"`, immediately returning exit code 2 on HTTP 304 Not Modified responses to stream cached content directly to the model and bypass redundant external fetches.
+_Avoid_: Web cache, URL proxy
+
 
 
 

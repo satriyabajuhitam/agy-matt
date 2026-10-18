@@ -10,13 +10,13 @@
 - **Plugin Manifest**: [`plugin.json`](./plugin.json)
 - **Architectural Blueprint**: [`ARCHITECTURE.md`](./ARCHITECTURE.md) *(Mandatory reading for all agent sessions)*
 - **User**: Bang Ben (Conversation in Indonesian, all code/files/artifacts in English)
-- **Mission**: Transform Matt Pocock's complete 22-skill suite into an autonomous agentic development operating system featuring native subagents, TDD lifecycle hooks, interactive decision gates, and Git worktree orchestration.
+- **Mission**: Transform Matt Pocock's complete 25-skill suite into an autonomous agentic development operating system featuring native subagents, TDD lifecycle hooks, interactive decision gates, and Git worktree orchestration.
 
 ---
 
-## 2. Completed Skills (22 / 22) — 100% Core Milestone Reached! 🎉
+## 2. Completed Skills (25 / 25) — 100% Core Milestone Reached! 🎉
 
-The 22 engineering skills are organized into 6 distinct, cohesive architectural categories:
+The 25 engineering skills are organized into 6 distinct, cohesive architectural categories:
 
 ### 🚀 Getting Started (2 Skills)
 | Skill | Path | Category | Core Responsibility |
@@ -41,7 +41,7 @@ The 22 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`prototype`** | [`skills/prototype/`](./skills/prototype/) | `shaping` | Throwaway spike engine settling design questions. Routes to Logic Prototypes (single-file HTML demo pushing state models) or UI Prototypes (3 radically different variants with floating switcher). |
 | **`research`** | [`skills/research/`](./skills/research/) | `shaping` | Delegated background fact-finding engine. Traces claims to high-trust primary sources (Tier 1/2), generates cited Markdown notes, and enforces bounded subagents to prevent recursive loops. |
 
-### ⚙️ Engineering (5 Skills)
+### ⚙️ Engineering (8 Skills)
 | Skill | Path | Category | Core Responsibility |
 | :--- | :--- | :--- | :--- |
 | **`improve-codebase-architecture`** | [`skills/improve-codebase-architecture/`](./skills/improve-codebase-architecture/) | `engineering` | Architectural survey engine proposing deepening opportunities (turning shallow modules into deep modules). Generates standalone visual HTML reports with side-by-side Before/After diagrams and runs grilling loops. |
@@ -49,6 +49,9 @@ The 22 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`triage`** | [`skills/triage/`](./skills/triage/) | `engineering` | Inbound issue and external PR triage engine. Manages 5-state FSM (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), verifies claims empirically, detects redundancy and `.out-of-scope/` prior rejections, and writes durable agent briefs. |
 | **`wizard`** | [`skills/wizard/`](./skills/wizard/) | `engineering` | Interactive bash wizard generator for human-only steps (secrets, cloud infra, OAuth, cutovers). Features cross-platform browser opening, idempotent `.env` writes, and GitHub Actions secret synchronization. |
 | **`implement-spec`** | [`skills/implement-spec/`](./skills/implement-spec/) | `engineering` | Multi-ticket task graph orchestrator: computes unblocked frontiers, runs concurrent worker subagents on Git worktrees (`Workspace: "share"`), integrates continuously, and closes specs. |
+| **`codemod`** | [`skills/codemod/`](./skills/codemod/) | `engineering` | Targeted TypeScript Abstract Syntax Tree (AST) transformer (<2s execution) protected by a deterministic 3-step auto-rollback gate. |
+| **`scenario`** | [`skills/scenario/`](./skills/scenario/) | `engineering` | Dual-mode, type-safe fixture and state generator synthesizing TypeScript factory functions from ORM domain models (in-memory mocks and relational DB seeders). |
+| **`security-audit`** | [`skills/security-audit/`](./skills/security-audit/) | `engineering` | Semantic defense-in-depth security auditor evaluating diffs and attack surfaces against 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, boundary input validation, mass assignment, client secret leaks). |
 
 ### 📚 Reference Skills (5 Skills)
 | Skill | Path | Category | Core Responsibility |
@@ -84,7 +87,7 @@ The 22 engineering skills are organized into 6 distinct, cohesive architectural 
 Specially architected to counter Gemini 3.8 / Argon negative behaviors and enforce Total TypeScript rigor. Conforming to the Google Antigravity Customization Specification, the rules architecture employs the **Master Composer with Native Include Pattern** (`@[label](path)`), keeping modular rule files as standalone sources of truth while dynamically composing them under `rules/AGENTS.md` for seamless engine ingestion:
 - [`rules/AGENTS.md`](./rules/AGENTS.md): **Canonical Master Composer entrypoint** dynamically including modular rule files via Antigravity `@[label](path)` directives. Ingested automatically by Antigravity in workspaces declaring `agy-matt` in `.agents/plugins.json`.
 - [`rules/gemini-behavior-guardrails.md`](./rules/gemini-behavior-guardrails.md): Enforces anti-truncation (no ellipsis/placeholders), read-before-write inspection, anti-sycophancy, recommend-and-stop discipline, and prohibits premature victory declarations.
-- [`rules/subagent-orchestration.md`](./rules/subagent-orchestration.md): Enforces autonomous transition to Swarm Orchestrator with 7 automated triggers (A through G covering the complete 7-subagent suite), anti-monolithic bias, sparse context pointers, concurrency caps (2-4 workers), reactive wakeup, and Git worktree lifecycle management.
+- [`rules/subagent-orchestration.md`](./rules/subagent-orchestration.md): Enforces autonomous transition to Swarm Orchestrator with 8 automated triggers (Triggers A through H covering the complete 8-subagent suite), anti-monolithic bias, sparse context pointers, concurrency caps (2-4 workers), reactive wakeup, and Git worktree lifecycle management.
 - [`rules/typescript-standards.md`](./rules/typescript-standards.md): Total TypeScript standards: strict ban on `any`, native inference over clutter, parse at boundaries with schemas, and ban on blind casts (`as`).
 - [`rules/tdd-and-verification.md`](./rules/tdd-and-verification.md): Enforces the Red-Green-Refactor invariant, highest architectural seams, ban on mocking internals, and terminal output as ground truth.
 - [`rules/architectural-principles.md`](./rules/architectural-principles.md): Deep modules over shallow sprawl (Ousterhout principles), deletion test verification, domain glossary integrity (`GLOSSARY.md`), and "never reopen settled plans".
@@ -101,7 +104,7 @@ Specially architected to counter Gemini 3.8 / Argon negative behaviors and enfor
 
 ## 6. Architectural Milestone & Active Optimization Roadmap
 
-With all **22 core engineering skills** ported and classified into the 6 official categories (`getting-started`, `main-flow`, `shaping`, `engineering`, `reference-skills`, `productivity-skills`), plus dedicated subagents, hooks, model guardrails, and declarative project-level activation, the plugin represents a complete, autonomous development operating system.
+With all **25 core engineering skills** ported and classified into the 6 official categories (`getting-started`, `main-flow`, `shaping`, `engineering`, `reference-skills`, `productivity-skills`), plus dedicated subagents, hooks, model guardrails, and declarative project-level activation, the plugin represents a complete, autonomous development operating system.
 
 The following active roadmap tracks upcoming optimizations, tooling hardenings, and Phase 2 capability expansions:
 
@@ -220,16 +223,20 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [ ] **`wait-what`**: Mid-conversation jargon, concept, and mental model decoder for unfamiliar codebases and deep abstractions.
 - [ ] **`teach`**: Multi-session pedagogical workspace guide for interactive codebase onboarding and architecture walkthroughs.
 
-### Track 9: Catalog Integrity Evals, Anti-Rationalization & Autonomous Quality Gates (Architectural Leap)
-- **Status**: 📋 Active Grilling Settled — Synthesized from comprehensive comparative study of `addyosmani/agent-skills` (see artifact `agent-skills-comparative-study.md`).
+### Track 9: Catalog Integrity Evals, Anti-Rationalization & Autonomous Quality Gates (Architectural Leap) — Completed (4/4 Tickets) 🎉
+- **Status**: 🏁 100% Catalog Integrity Evals, Anti-Rationalization & Autonomous Quality Gates Completed & Verified. All 4 tickets resolved, reviewed, and published.
+  - Pull Request: [PR #8 (`feat/track-9-integrity-evals`)](https://github.com/satriyabajuhitam/agy-matt/pull/8)
+  - Formal spec published at [`.scratch/track-9-integrity-evals/spec.md`](./.scratch/track-9-integrity-evals/spec.md) (All 12 User Stories fulfilled).
+  - Two-Axis Code Review: `track-9-code-review.md` artifact (Standards: **PASS** / Spec: **CONFORMANT**).
+  - Session Retrospective: `track-9-retro.md` (4 environment enhancements C1-C4 applied and verified: unbounded network call validator in `verify_integrity.py`, shell script resilience standards in `CODING_STANDARDS.md`, `ARCHITECTURE.md` directory layout synchronization, and `BypassSandbox: true` subagent brief directive).
   - Manifest Sync: Completed in [`aff9c7a`](https://github.com/satriyabajuhitam/agy-matt/commit/aff9c7a) (25 skills & 8 agents registered, completeness checks enforced).
   - Architectural decisions locked in [`docs/adr/0008-zero-dependency-lexical-routing-evaluator-and-collision-gate.md`](./docs/adr/0008-zero-dependency-lexical-routing-evaluator-and-collision-gate.md).
-  - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md) (`Lexical Routing Evaluator`, `Pairwise Owner Assertion`, `Collision Gate`, `Skill Case Evaluation Suite`).
-  - Active Frontier: **Ticket 01 on active Frontier** ([`.scratch/track-9-integrity-evals/issues/01-routing-evaluator-and-collision-gate.md`](./.scratch/track-9-integrity-evals/issues/01-routing-evaluator-and-collision-gate.md)).
-- [ ] [**`01-routing-evaluator-and-collision-gate.md`**](./.scratch/track-9-integrity-evals/issues/01-routing-evaluator-and-collision-gate.md): Build zero-dependency Python 3 TF-IDF evaluator (`scripts/internal/verify_routing.py`) with pairwise owner outranking assertions for negative prompts, author evaluation suite (`evals/cases/*.json`), and implement cross-catalog collision gate (warn $\ge 0.50$, error $\ge 0.75$, min rank-1 $95\%$) integrated into `verify-plugin-integrity.sh`.
-- [ ] [**`02-skill-anatomy-hardening.md`**](./.scratch/track-9-integrity-evals/issues/02-skill-anatomy-hardening.md): Embed localized `Common Rationalizations` and `Red Flags` tables directly inside core operational skills (`skills/tdd`, `skills/implement`, `skills/code-review`, `skills/diagnosing-bugs`) to prevent isolated subagent degradation, and enforce positive trigger phrases (`use when`) in skill frontmatter validation.
-- [ ] [**`03-declarative-quality-gates.md`**](./.scratch/track-9-integrity-evals/issues/03-declarative-quality-gates.md): Introduce declarative quality contracts via `templates/CONSTRAINTS.md` (numerical thresholds + expiring exemptions) and `templates/definition-of-done.md`, and enhance `scripts/internal/adaptive_gate.py` to parse and enforce local repository constraints.
-- [ ] [**`04-pre-release-gate-and-research-cache.md`**](./.scratch/track-9-integrity-evals/issues/04-pre-release-gate-and-research-cache.md): Adopt the `/ship` parallel 1-turn fan-out pattern (synthesizing `code-reviewer` and `security-auditor` into a unified `GO / NO-GO` verdict with mandatory rollback plan), and implement `hooks/research-cache.sh` with SHA-256 and HTTP 304 conditional revalidation for token-efficient web research.
+  - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md) (`Lexical Routing Evaluator`, `Pairwise Owner Assertion`, `Collision Gate`, `Skill Case Evaluation Suite`, `Pre-Release Fan-Out Gate`, `WebFetch Research Cache Hook`).
+  - Active Frontier: **Track 9 fully completed and PR #8 published**. Ready for merge into `main` and proceeding to Track 4 (Phase 2 Skills Expansion).
+- [x] [**`01-routing-evaluator-and-collision-gate.md`**](./.scratch/track-9-integrity-evals/issues/01-routing-evaluator-and-collision-gate.md) *(Completed)*: Zero-dependency Python 3 lexical routing evaluator (`scripts/internal/verify_routing.py`) with 2x name token weighting, suffix stemmer, pairwise owner assertions, collision matrix gate, 25 declarative eval cases (`evals/cases/*.json`), default execution with `--skip-routing` in `verify-plugin-integrity.sh`, and 10 unit tests in `tests/test_routing_evaluator.py`. 100% Rank-1 positive routing (75/75), 100% negative assertions (25/25), 0 description collisions, 248 unit tests and 32 behavioral tests passing.
+- [x] [**`02-skill-anatomy-hardening.md`**](./.scratch/track-9-integrity-evals/issues/02-skill-anatomy-hardening.md) *(Completed)*: Embedded localized `## Common Rationalizations` and `## Red Flags` tables directly inside core operational skills (`skills/tdd`, `skills/implement`, `skills/code-review`, `skills/diagnosing-bugs`) rebuffing shortcuts and model degradation, and enhanced `scripts/internal/verify_integrity.py` with trigger phrase validation (`\buse (this )?when\b|\buse (before|after|during)\b`) across all 25 skills and core section enforcement. Verified with 69/69 integrity unit tests, 256/256 total unit tests, and 0 collision / 100% routing accuracy via `./scripts/verify-plugin-integrity.sh`.
+- [x] [**`03-declarative-quality-gates.md`**](./.scratch/track-9-integrity-evals/issues/03-declarative-quality-gates.md) *(Completed)*: Authored standardized declarative quality templates `templates/CONSTRAINTS.md` (floor rules, numerical thresholds table, and expiring exceptions table with ISO-8601 dates) and `templates/definition-of-done.md` (unambiguous checklist across all 5 SDLC phases). Upgraded `scripts/internal/adaptive_gate.py` with `parse_constraints` and `load_constraints` to extract and execute numerical threshold commands under Tier 2 declarative resolution and reject expired exceptions on agent termination. Enhanced `scripts/internal/verify_integrity.py` with `validate_constraints_template` and `validate_definition_of_done_template` registered in `CORE_TEMPLATE_ASSETS`. Verified with 6 unit tests in `tests/test_adaptive_gate.py`, 256/256 total unit tests, 32 behavioral tests, and 100% clean verification via `./scripts/verify-plugin-integrity.sh --run-tests`.
+- [x] [**`04-pre-release-gate-and-research-cache.md`**](./.scratch/track-9-integrity-evals/issues/04-pre-release-gate-and-research-cache.md) *(Completed)*: Upgraded `skills/pr/SKILL.md` with Pre-Release Fan-Out Gate (`/ship` pattern) synthesizing parallel 1-turn dispatches (`code-reviewer` + `security-auditor`) into unified `## Ship Decision: GO | NO-GO` with mandatory Rollback Plan (trigger conditions, rollback procedure, estimated RTO). Authored executable `hooks/research-cache.sh` with SHA-256 URL hashing and HTTP 304 conditional revalidation (`curl -I --header "If-None-Match: <etag>"`) exiting with code 2 to stream cached bodies on 304 and fallback on modification. Registered `PreToolUse` web caching hook in `hooks.json`, enhanced `scripts/internal/verify_integrity.py` with hook scripts validation (`validate_hook_scripts`), and added 16 behavioral integration tests in `tests/test_research_cache.sh`. 262 unit tests, 48 behavioral tests, and 100% clean verification passed.
 
 
 

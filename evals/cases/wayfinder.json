@@ -1,0 +1,16 @@
+{
+  "skill_name": "wayfinder",
+  "trigger": {
+    "positive": [
+      "Navigate and chart massive foggy greenfield initiatives as shared map of decision tickets",
+      "Chart roadmap through high uncertainty greenfield initiative with fog DAG",
+      "Navigate massive greenfield uncertainty and resolve decision tickets one by one"
+    ],
+    "negative": [
+      {
+        "prompt": "Conduct relentless interview rounds to stress-test a plan",
+        "owner": "grilling"
+      }
+    ]
+  }
+}

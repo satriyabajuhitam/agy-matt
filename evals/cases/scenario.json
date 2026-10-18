@@ -1,0 +1,16 @@
+{
+  "skill_name": "scenario",
+  "trigger": {
+    "positive": [
+      "Dual-mode type-safe fixture and state generator synthesizing factory functions",
+      "Create scenario factory functions with sequence counters for unit TDD",
+      "Generate domain model fixtures supporting in-memory mocks and db seeders"
+    ],
+    "negative": [
+      {
+        "prompt": "Execute targeted TypeScript AST transformations across codebase",
+        "owner": "codemod"
+      }
+    ]
+  }
+}

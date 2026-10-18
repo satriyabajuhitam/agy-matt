@@ -90,4 +90,4 @@ fi
 
 echo ""
 echo "🎉 agy-matt is now cleanly declared in ${RESOLVED_DIR}/.agents/plugins.json!"
-echo "All 22 skills are active without duplication."
+echo "All 25 skills are active without duplication."
