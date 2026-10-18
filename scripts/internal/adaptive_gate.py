@@ -115,9 +115,45 @@ def should_bypass(payload: Dict[str, Any]) -> bool:
     Check if the hook check should be bypassed.
     Enforces quality checks exclusively on natural turn completions (NO_TOOL_CALL).
     Bypasses when terminationReason is USER_CANCELED, ERROR, or any non-natural reason.
+    Also honors emergency bypass via AGY_MATT_SKIP_GATE=1/true (ADR 0011).
     """
+    if os.environ.get("AGY_MATT_SKIP_GATE", "").strip().lower() in ("1", "true", "yes"):
+        return True
     reason = payload.get("terminationReason")
     return reason != "NO_TOOL_CALL"
+
+
+def resolve_target_repo(repo_dir: Optional[Path], payload: Dict[str, Any]) -> Path:
+    """
+    Resolve the authoritative target repository directory.
+    Priority order (ADR 0011):
+    1. Explicitly provided repo_dir (e.g. from CLI --root argument).
+    2. workspacePaths[0] from Antigravity hook stdin payload.
+    3. git rev-parse --show-toplevel heuristic (e.g. CLI invoked from subdirectory).
+    4. Current working directory fallback.
+    """
+    if repo_dir is not None:
+        return repo_dir.resolve()
+
+    workspace_paths = payload.get("workspacePaths", [])
+    if isinstance(workspace_paths, list) and workspace_paths:
+        first_path = str(workspace_paths[0]).strip()
+        if first_path:
+            return Path(first_path).resolve()
+
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return Path(proc.stdout.strip()).resolve()
+    except Exception:
+        pass
+
+    return Path.cwd().resolve()
 
 
 def parse_markdown_table_rows(lines: List[str]) -> List[Dict[str, str]]:
@@ -385,7 +421,7 @@ def format_gate_response(decision: Optional[str] = None, reason: Optional[str] =
     return "{}"
 
 
-def run_adaptive_gate(repo_dir: Path, stdin_text: str) -> Dict[str, Any]:
+def run_adaptive_gate(repo_dir: Optional[Path], stdin_text: str) -> Dict[str, Any]:
     """
     Execute the adaptive gate against the specified repository directory.
     Returns dictionary payload conforming to Stop hook schema:
@@ -396,8 +432,10 @@ def run_adaptive_gate(repo_dir: Path, stdin_text: str) -> Dict[str, Any]:
     if should_bypass(payload):
         return {}
 
+    target_dir = resolve_target_repo(repo_dir, payload)
+
     # Check for expired exceptions in CONSTRAINTS.md
-    constraints = load_constraints(repo_dir)
+    constraints = load_constraints(target_dir)
     if constraints and constraints.get("expired_exceptions"):
         expired = constraints["expired_exceptions"]
         lines = [f"Adaptive Quality Gate: {len(expired)} expired exception(s) found in CONSTRAINTS.md:"]
@@ -413,7 +451,7 @@ def run_adaptive_gate(repo_dir: Path, stdin_text: str) -> Dict[str, Any]:
             "reason": "\n".join(lines),
         }
 
-    cmd, timeout = resolve_verification_runner(repo_dir)
+    cmd, timeout = resolve_verification_runner(target_dir)
     if not cmd:
         return {}
 
@@ -421,7 +459,7 @@ def run_adaptive_gate(repo_dir: Path, stdin_text: str) -> Dict[str, Any]:
         proc = subprocess.run(
             cmd,
             shell=True,
-            cwd=str(repo_dir),
+            cwd=str(target_dir),
             text=True,
             capture_output=True,
             timeout=timeout,
@@ -456,7 +494,7 @@ def main() -> None:
     parser.add_argument("--root", type=str, default=None, help="Repository root path")
     args, _ = parser.parse_known_args()
 
-    repo_dir = Path(args.root).resolve() if args.root else Path.cwd().resolve()
+    explicit_root = Path(args.root).resolve() if args.root else None
 
     stdin_text = ""
     try:
@@ -468,7 +506,7 @@ def main() -> None:
     except Exception:
         stdin_text = ""
 
-    result = run_adaptive_gate(repo_dir, stdin_text)
+    result = run_adaptive_gate(explicit_root, stdin_text)
     print(format_gate_response(result.get("decision"), result.get("reason")))
     sys.exit(0)
 

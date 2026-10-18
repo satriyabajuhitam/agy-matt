@@ -180,6 +180,23 @@ _Avoid_: Custom plugin path, json config override
 The deployment and onboarding pattern implemented in `scripts/enable-in-project.sh` providing machine-local symbolic links for rapid booster development and Git submodules (`--submodule`) for collaborative team repositories.
 _Avoid_: Hardcoded path injection, copy-paste installation
 
+**Host Workspace Target Ingestion**:
+The lifecycle hook resolution mechanism extracting `workspacePaths[0]` from Antigravity's stdin metadata payload, ensuring quality gates inspect the host project rather than the plugin's own directory.
+_Avoid_: Working directory heuristic, repo git root guessing
+
+**Bi-Directional Plugin Transition**:
+The automated activation protocol in `scripts/enable-in-project.sh` that cleans `.gitignore` entries when moving to Git submodules and de-indexes submodules when switching back to local symbolic links.
+_Avoid_: Manual gitignore editing, dirty submodule state
+
+**Emergency Gate Bypass**:
+The declarative environment variable (`AGY_MATT_SKIP_GATE=1`) or configuration override allowing developers to temporarily bypass the Adaptive Quality Gate during rapid spikes without modifying plugin sources.
+_Avoid_: Disabling plugin, hacking hook scripts
+
+**Submodule Verification Diagnostic**:
+The automated integrity check (`scripts/enable-in-project.sh --verify`) detecting uninitialized or empty submodule directories (`.agents/plugins/agy-matt`) on fresh repository clones and providing one-click remediation.
+_Avoid_: Silent hook failure, broken clone triage
+
+
 
 
 
