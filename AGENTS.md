@@ -1,6 +1,6 @@
 # agy-matt: Matt Pocock Engineering Plugin for Google Antigravity
 
-This repository houses the official **Antigravity Plugin (`plugin.json`)** porting and optimizing Matt Pocock's complete 20-skill engineering methodology (Total TypeScript & AI Hero) into an autonomous, production-ready developer platform.
+This repository houses the official **Antigravity Plugin (`plugin.json`)** porting and optimizing Matt Pocock's complete 25-skill engineering methodology (Total TypeScript & AI Hero) into an autonomous, production-ready developer platform.
 
 ## Authoritative Documentation & State
 - **Architectural Blueprint & Antigravity Integration**: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
@@ -15,7 +15,7 @@ This repository houses the official **Antigravity Plugin (`plugin.json`)** porti
 4. **Session Startup Protocol**: On turn 1 of every new session, immediately inspect `PROJECT_STATE.md` and `ARCHITECTURE.md` to restore full context and resume work seamlessly without asking Bang Ben for reminders.
 5. **Pure Plugin Layout**: This repository is a 100% standalone Antigravity Plugin (`plugin.json` + Python 3 stdlib + Bash + JSON/Markdown). There is **no `package.json`, `npm`, or `node_modules`**. All mechanical verification is executed via `./scripts/verify-plugin-integrity.sh`.
 
-## Standalone Skills Completed (22 / 22) — 100% Milestone Reached! 🎉
+## Standalone Skills Completed (25 / 25) — 100% Milestone Reached! 🎉
 
 ### Getting Started (2)
 - [`skills/setup-matt-pocock-skills/`](./skills/setup-matt-pocock-skills/): Repo scaffolding for issue trackers and domain docs.
@@ -34,12 +34,15 @@ This repository houses the official **Antigravity Plugin (`plugin.json`)** porti
 - [`skills/prototype/`](./skills/prototype/): Throwaway spike engine settling design questions via Logic Prototypes (shareable HTML demos) or UI Prototypes (3 structural variants with floating switcher).
 - [`skills/research/`](./skills/research/): Delegated background fact-finding engine tracing primary sources into cited Markdown notes with bounded subagents.
 
-### Engineering (5)
+### Engineering (8)
 - [`skills/improve-codebase-architecture/`](./skills/improve-codebase-architecture/): Architectural survey engine proposing deepening opportunities (turning shallow modules into deep modules) via visual Before/After HTML reports.
 - [`skills/diagnosing-bugs/`](./skills/diagnosing-bugs/): Tight feedback loop for hard bugs, flakiness, and regressions with red-capable pass/fail commands and tagged probe instrumentation.
 - [`skills/triage/`](./skills/triage/): Inbound issue and external PR triage engine with 5-state machine, claim verification, redundancy check, .out-of-scope/ knowledge base, and agent briefs.
 - [`skills/wizard/`](./skills/wizard/): Interactive bash wizard generator for human-only steps (secrets, cloud infra, OAuth, cutovers). Features cross-platform browser opening, idempotent .env writes, and GitHub Actions secret synchronization.
 - [`skills/implement-spec/`](./skills/implement-spec/): Multi-ticket task graph orchestrator driving parallel worker subagents on Git worktrees (`Workspace: "share"`).
+- [`skills/codemod/`](./skills/codemod/): Targeted TypeScript Abstract Syntax Tree (AST) transformer (<2s execution) protected by a deterministic 3-step auto-rollback gate.
+- [`skills/scenario/`](./skills/scenario/): Dual-mode, type-safe fixture and state generator synthesizing TypeScript factory functions from ORM domain models (in-memory mocks and relational DB seeders).
+- [`skills/security-audit/`](./skills/security-audit/): Semantic defense-in-depth security auditor evaluating diffs and attack surfaces against 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, boundary input validation, mass assignment, client secret leaks).
 
 ### Reference Skills (5)
 - [`skills/pr/`](./skills/pr/): Evidence-driven pull request generator with visual architecture summaries (pseudocode, trees, diffs), empirical before/after evidence, and merge danger assessments.
@@ -50,6 +53,32 @@ This repository houses the official **Antigravity Plugin (`plugin.json`)** porti
 
 ### Productivity Skills (1)
 - [`skills/writing-for-agents/`](./skills/writing-for-agents/): Meta-engineering reference for authoring agent-consumed markdown (skills, AGENTS.md, context pointers). Covers the two loads, progressive disclosure, completion criteria, leading words, and no-op pruning.
+
+---
+
+## Dedicated Subagents (`agents/` — 8 Subagents)
+
+- **[`spec-implementer`](./agents/spec-implementer.md)**: Autonomous ticket builder operating in isolated Git worktrees (`Workspace: "share"`), enforcing vertical slice TDD and zero-error compilation.
+- **[`code-reviewer`](./agents/code-reviewer.md)**: Independent 2-axis reviewer auditing Standards violations and Spec conformance side-by-side.
+- **[`bug-diagnoser`](./agents/bug-diagnoser.md)**: Isolated bug reproduction and minimal feedback loop explorer.
+- **[`primary-researcher`](./agents/primary-researcher.md)**: Bounded fact-finding researcher tracing technical claims to high-trust Tier 1/2 primary sources and synthesizing cited markdown notes.
+- **[`design-explorer`](./agents/design-explorer.md)**: Architectural interface designer exploring deep module abstractions and contrasting trade-offs for the Design It Twice pattern.
+- **[`prototype-builder`](./agents/prototype-builder.md)**: Rapid throwaway spike builder constructing Logic Prototypes (single-file HTML demos) or UI Prototypes (3 structural variants with switcher) on isolated spike branches.
+- **[`issue-triager`](./agents/issue-triager.md)**: Inbound issue and external PR triage auditor evaluating claims empirically, querying `.out-of-scope/` prior art, and producing actionable agent briefs.
+- **[`security-auditor`](./agents/security-auditor.md)**: Dedicated semantic security auditor evaluating staged diffs and server attack surfaces against 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, schema validation, mass assignment, client secret exposure).
+
+---
+
+## Rules Architecture & Master Composer (`rules/` — 7 Rules)
+
+The plugin enforces Total TypeScript rigor and Gemini behavior guardrails via the **Master Composer with Native Include Pattern** (`@[label](path)`):
+- **[`rules/AGENTS.md`](./rules/AGENTS.md)**: Canonical entrypoint dynamically composing modular rules.
+- **[`rules/prompt-engineering-discipline.md`](./rules/prompt-engineering-discipline.md)**: Dual-session architecture, session hygiene, anti-drift invariants, and context budget management.
+- **[`rules/subagent-orchestration.md`](./rules/subagent-orchestration.md)**: 8 automatic delegation triggers (Triggers A through H) and the canonical 6-field Structured Subagent Brief contract.
+- **[`rules/gemini-behavior-guardrails.md`](./rules/gemini-behavior-guardrails.md)**: Anti-truncation, read-before-write inspection, anti-sycophancy, and "recommend-and-stop" enforcement.
+- **[`rules/typescript-standards.md`](./rules/typescript-standards.md)**: Zero tolerance on `any`, native inference over clutter, parse at boundaries with Zod, and strict cast bans.
+- **[`rules/tdd-and-verification.md`](./rules/tdd-and-verification.md)**: Red-Green-Refactor loop at verified public seams, zero internal mocking, and terminal output as truth.
+- **[`rules/architectural-principles.md`](./rules/architectural-principles.md)**: Deep modules over shallow sprawl, deletion test, domain glossary integrity, and never reopen settled plans.
 
 ---
 

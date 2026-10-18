@@ -10,13 +10,13 @@
 - **Plugin Manifest**: [`plugin.json`](./plugin.json)
 - **Architectural Blueprint**: [`ARCHITECTURE.md`](./ARCHITECTURE.md) *(Mandatory reading for all agent sessions)*
 - **User**: Bang Ben (Conversation in Indonesian, all code/files/artifacts in English)
-- **Mission**: Transform Matt Pocock's complete 22-skill suite into an autonomous agentic development operating system featuring native subagents, TDD lifecycle hooks, interactive decision gates, and Git worktree orchestration.
+- **Mission**: Transform Matt Pocock's complete 25-skill suite into an autonomous agentic development operating system featuring native subagents, TDD lifecycle hooks, interactive decision gates, and Git worktree orchestration.
 
 ---
 
-## 2. Completed Skills (22 / 22) — 100% Core Milestone Reached! 🎉
+## 2. Completed Skills (25 / 25) — 100% Core Milestone Reached! 🎉
 
-The 22 engineering skills are organized into 6 distinct, cohesive architectural categories:
+The 25 engineering skills are organized into 6 distinct, cohesive architectural categories:
 
 ### 🚀 Getting Started (2 Skills)
 | Skill | Path | Category | Core Responsibility |
@@ -41,7 +41,7 @@ The 22 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`prototype`** | [`skills/prototype/`](./skills/prototype/) | `shaping` | Throwaway spike engine settling design questions. Routes to Logic Prototypes (single-file HTML demo pushing state models) or UI Prototypes (3 radically different variants with floating switcher). |
 | **`research`** | [`skills/research/`](./skills/research/) | `shaping` | Delegated background fact-finding engine. Traces claims to high-trust primary sources (Tier 1/2), generates cited Markdown notes, and enforces bounded subagents to prevent recursive loops. |
 
-### ⚙️ Engineering (5 Skills)
+### ⚙️ Engineering (8 Skills)
 | Skill | Path | Category | Core Responsibility |
 | :--- | :--- | :--- | :--- |
 | **`improve-codebase-architecture`** | [`skills/improve-codebase-architecture/`](./skills/improve-codebase-architecture/) | `engineering` | Architectural survey engine proposing deepening opportunities (turning shallow modules into deep modules). Generates standalone visual HTML reports with side-by-side Before/After diagrams and runs grilling loops. |
@@ -49,6 +49,9 @@ The 22 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`triage`** | [`skills/triage/`](./skills/triage/) | `engineering` | Inbound issue and external PR triage engine. Manages 5-state FSM (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), verifies claims empirically, detects redundancy and `.out-of-scope/` prior rejections, and writes durable agent briefs. |
 | **`wizard`** | [`skills/wizard/`](./skills/wizard/) | `engineering` | Interactive bash wizard generator for human-only steps (secrets, cloud infra, OAuth, cutovers). Features cross-platform browser opening, idempotent `.env` writes, and GitHub Actions secret synchronization. |
 | **`implement-spec`** | [`skills/implement-spec/`](./skills/implement-spec/) | `engineering` | Multi-ticket task graph orchestrator: computes unblocked frontiers, runs concurrent worker subagents on Git worktrees (`Workspace: "share"`), integrates continuously, and closes specs. |
+| **`codemod`** | [`skills/codemod/`](./skills/codemod/) | `engineering` | Targeted TypeScript Abstract Syntax Tree (AST) transformer (<2s execution) protected by a deterministic 3-step auto-rollback gate. |
+| **`scenario`** | [`skills/scenario/`](./skills/scenario/) | `engineering` | Dual-mode, type-safe fixture and state generator synthesizing TypeScript factory functions from ORM domain models (in-memory mocks and relational DB seeders). |
+| **`security-audit`** | [`skills/security-audit/`](./skills/security-audit/) | `engineering` | Semantic defense-in-depth security auditor evaluating diffs and attack surfaces against 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, boundary input validation, mass assignment, client secret leaks). |
 
 ### 📚 Reference Skills (5 Skills)
 | Skill | Path | Category | Core Responsibility |
@@ -84,7 +87,7 @@ The 22 engineering skills are organized into 6 distinct, cohesive architectural 
 Specially architected to counter Gemini 3.8 / Argon negative behaviors and enforce Total TypeScript rigor. Conforming to the Google Antigravity Customization Specification, the rules architecture employs the **Master Composer with Native Include Pattern** (`@[label](path)`), keeping modular rule files as standalone sources of truth while dynamically composing them under `rules/AGENTS.md` for seamless engine ingestion:
 - [`rules/AGENTS.md`](./rules/AGENTS.md): **Canonical Master Composer entrypoint** dynamically including modular rule files via Antigravity `@[label](path)` directives. Ingested automatically by Antigravity in workspaces declaring `agy-matt` in `.agents/plugins.json`.
 - [`rules/gemini-behavior-guardrails.md`](./rules/gemini-behavior-guardrails.md): Enforces anti-truncation (no ellipsis/placeholders), read-before-write inspection, anti-sycophancy, recommend-and-stop discipline, and prohibits premature victory declarations.
-- [`rules/subagent-orchestration.md`](./rules/subagent-orchestration.md): Enforces autonomous transition to Swarm Orchestrator with 7 automated triggers (A through G covering the complete 7-subagent suite), anti-monolithic bias, sparse context pointers, concurrency caps (2-4 workers), reactive wakeup, and Git worktree lifecycle management.
+- [`rules/subagent-orchestration.md`](./rules/subagent-orchestration.md): Enforces autonomous transition to Swarm Orchestrator with 8 automated triggers (Triggers A through H covering the complete 8-subagent suite), anti-monolithic bias, sparse context pointers, concurrency caps (2-4 workers), reactive wakeup, and Git worktree lifecycle management.
 - [`rules/typescript-standards.md`](./rules/typescript-standards.md): Total TypeScript standards: strict ban on `any`, native inference over clutter, parse at boundaries with schemas, and ban on blind casts (`as`).
 - [`rules/tdd-and-verification.md`](./rules/tdd-and-verification.md): Enforces the Red-Green-Refactor invariant, highest architectural seams, ban on mocking internals, and terminal output as ground truth.
 - [`rules/architectural-principles.md`](./rules/architectural-principles.md): Deep modules over shallow sprawl (Ousterhout principles), deletion test verification, domain glossary integrity (`GLOSSARY.md`), and "never reopen settled plans".
@@ -101,7 +104,7 @@ Specially architected to counter Gemini 3.8 / Argon negative behaviors and enfor
 
 ## 6. Architectural Milestone & Active Optimization Roadmap
 
-With all **22 core engineering skills** ported and classified into the 6 official categories (`getting-started`, `main-flow`, `shaping`, `engineering`, `reference-skills`, `productivity-skills`), plus dedicated subagents, hooks, model guardrails, and declarative project-level activation, the plugin represents a complete, autonomous development operating system.
+With all **25 core engineering skills** ported and classified into the 6 official categories (`getting-started`, `main-flow`, `shaping`, `engineering`, `reference-skills`, `productivity-skills`), plus dedicated subagents, hooks, model guardrails, and declarative project-level activation, the plugin represents a complete, autonomous development operating system.
 
 The following active roadmap tracks upcoming optimizations, tooling hardenings, and Phase 2 capability expansions:
 
