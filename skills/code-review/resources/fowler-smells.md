@@ -1,6 +1,6 @@
 # Fowler Baseline Code Smells Reference
 
-This baseline provides a standardized catalog of 12 Fowler code smells (_Refactoring_, ch.3) used during the Standards review axis.
+This baseline provides a standardized catalog of 13 code smells (the 12 canonical Fowler smells from _Refactoring_, ch.3 plus Smell #13: Obvious Comments) used during the Standards review axis.
 
 > **Operational Precedence**:
 > 1. **Repo Standards Override**: Documented project standards always take precedence. If a repository standard endorses a pattern that the baseline flags, suppress the smell.
@@ -9,7 +9,7 @@ This baseline provides a standardized catalog of 12 Fowler code smells (_Refacto
 
 ---
 
-## The 12 Canonical Smells
+## The 13 Code Smells
 
 ### 1. Mysterious Name
 - **What it is**: A function, variable, parameter, or type whose name fails to reveal what it does, represents, or returns.
@@ -60,3 +60,24 @@ This baseline provides a standardized catalog of 12 Fowler code smells (_Refacto
 ### 12. Refused Bequest
 - **What it is**: A subclass or interface implementer that overrides, ignores, or throws on most inherited methods.
 - **Remedy**: Replace inheritance with composition.
+
+### 13. Redundant / Obvious Comments
+- **What it is**: AI-generated or developer comments that merely narrate what the code already makes obvious ("What-comments", e.g., `// return user`, `// check if valid`, `// loop through items`). These comments repeat syntax, clutter pull request diffs, rot as code changes, and waste context window tokens without providing rationale.
+- **Detection**: If deleting the comment leaves the code's behavior and intent completely clear to an engineer, the comment is redundant noise.
+- **Remedy**: Delete the comment. Restrict comments strictly to non-obvious "Why-comments" that document architectural invariants, external protocol/RFC requirements, security boundaries, or upstream bug workarounds that cannot be inferred from the code alone.
+- **Example**:
+  ```typescript
+  // ❌ Redundant "What-comment" (syntax repetition / smell)
+  // Loop through users and filter active
+  const activeUsers = users.filter((u) => u.isActive);
+
+  // ✅ Clean code without noise OR high-value "Why-comment"
+  // If self-explanatory, let the clean code speak:
+  const activeUsers = users.filter((u) => u.isActive);
+
+  // If documenting a non-obvious business constraint:
+  // Legacy billing webhooks require pending-cancellation accounts to remain active
+  // until the billing period boundary (Stripe subscription lifecycle invariant).
+  const billableUsers = users.filter((u) => u.isActive || u.isPendingCancellation);
+  ```
+
