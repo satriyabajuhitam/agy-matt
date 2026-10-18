@@ -57,3 +57,35 @@ These standards enforce Matt Pocock's (Total TypeScript) core engineering philos
 
 - Treat `tsc --noEmit` as an automated, non-negotiable proof of correctness.
 - Code is not finished when it "looks right in the editor"—it is only finished when the TypeScript compiler confirms zero errors and zero diagnostic warnings across the entire project.
+
+---
+
+## 6. Clean Comment Discipline & Ban on Obvious Comments
+
+- **The Anti-Pattern (Fowler Smell #13: Obvious Comments)**: AI models and developers under completion bias frequently litter code with redundant "What-comments" that merely restate what the syntax already makes obvious (e.g., `// return user`, `// iterate over items`, `// check if valid`). These syntax-repeating comments clutter diffs, waste token context, and quickly rot as code evolves.
+- **The Strict Ban**:
+  - **NEVER** write "What-comments" that merely repeat syntax or narrate executable code. If the code is readable, the comment is pure noise.
+  - Comments are strictly prohibited from repeating function names, variable assignments, loops, simple conditionals, or standard API calls.
+- **Where Comments Belong (The "Why-Comment" Invariant)**:
+  - Reserve comments exclusively for non-obvious context, rationale, and external constraints that the code cannot express on its own:
+    1. *Architectural Invariants & Non-Obvious Trade-offs*: Why a seemingly suboptimal data structure or algorithm was chosen over an intuitive alternative.
+    2. *External Protocols, Specs & Standards*: RFC citations, third-party API quirks, browser-specific edge cases, or cloud provider limitations.
+    3. *Security & Isolation Boundaries*: Justification for critical tenancy constraints, cryptographic operations, or sanitization steps.
+    4. *Upstream Bug Mitigations & Temporary Workarounds*: Direct links to upstream issues, PRs, or compiler defect trackers explaining why normal idioms fail.
+- **Anti-Pattern vs Clean Discipline**:
+  ```typescript
+  // ❌ Cluttered, redundant "What-comment" (syntax repetition / AI slop)
+  // Check if user is authenticated
+  if (!user.isAuthenticated) {
+    // Return unauthorized response
+    return new Response(null, { status: 401 });
+  }
+
+  // ✅ Clean, high-leverage "Why-comment" (external constraint / RFC rationale)
+  // Cloudflare Workers drop Authorization headers on cross-origin redirects (RFC 7235).
+  // Explicitly preserve the token in the session cookie before redirecting to auth gateway.
+  if (!user.isAuthenticated) {
+    return handleCrossDomainAuthRedirect(request);
+  }
+  ```
+
