@@ -177,6 +177,26 @@ class CollisionResult:
     severity: str  # "WARNING" or "ERROR"
 
 
+def compute_smooth_idf(doc_term_freqs: dict[str, dict[str, float]], n_docs: int) -> dict[str, float]:
+    """
+    Computes smooth inverse document frequency (IDF) for all unique terms in a corpus:
+    IDF(t) = ln((1 + N) / (1 + DF(t))) + 1.0
+    """
+    vocab: set[str] = set()
+    for tf in doc_term_freqs.values():
+        vocab.update(tf.keys())
+
+    df: dict[str, int] = {
+        token: sum(1 for tf in doc_term_freqs.values() if token in tf)
+        for token in vocab
+    }
+
+    return {
+        token: math.log((1.0 + n_docs) / (1.0 + df[token])) + 1.0
+        for token in vocab
+    }
+
+
 class CollisionMatrix:
     """
     Calculates pairwise cosine similarity matrix across all skill descriptions.
@@ -197,26 +217,16 @@ class CollisionMatrix:
         if n < 2:
             return []
 
-        # Build vocabulary and IDF across description term frequencies
-        vocab: set[str] = set()
-        doc_tokens: dict[str, dict[str, float]] = {}
-        for doc in self.documents:
-            tf = doc.description_term_frequencies
-            doc_tokens[doc.name] = tf
-            vocab.update(tf.keys())
-
-        df: dict[str, int] = {}
-        for token in vocab:
-            df[token] = sum(1 for tf in doc_tokens.values() if token in tf)
-
-        # Smooth IDF: ln((1 + N) / (1 + df)) + 1
-        idf = {token: math.log((1.0 + n) / (1.0 + df[token])) + 1.0 for token in vocab}
+        # Build IDF across description term frequencies
+        doc_tokens = {doc.name: doc.description_term_frequencies for doc in self.documents}
+        idf = compute_smooth_idf(doc_tokens, n)
 
         # Vectorize descriptions
-        vectors: dict[str, dict[str, float]] = {}
-        for doc in self.documents:
-            tf = doc_tokens[doc.name]
-            vectors[doc.name] = {token: tf[token] * idf[token] for token in tf}
+        vectors: dict[str, dict[str, float]] = {
+            doc.name: {token: tf[token] * idf[token] for token in tf}
+            for doc in self.documents
+            for tf in (doc_tokens[doc.name],)
+        }
 
         results: list[CollisionResult] = []
         for i in range(n):
@@ -244,25 +254,15 @@ class RoutingEngine:
         self._build_index()
 
     def _build_index(self) -> None:
-        vocab: set[str] = set()
-        doc_tfs: dict[str, dict[str, float]] = {}
-        for doc in self.documents:
-            tf = doc.term_frequencies
-            doc_tfs[doc.name] = tf
-            vocab.update(tf.keys())
-
-        df: dict[str, int] = {}
-        for token in vocab:
-            df[token] = sum(1 for tf in doc_tfs.values() if token in tf)
-
-        # Smooth IDF
-        self.idf = {token: math.log((1.0 + self.n_skills) / (1.0 + df[token])) + 1.0 for token in vocab}
+        doc_tfs = {doc.name: doc.term_frequencies for doc in self.documents}
+        self.idf = compute_smooth_idf(doc_tfs, self.n_skills)
 
         # Compute skill vectors
-        self.skill_vectors: dict[str, dict[str, float]] = {}
-        for doc in self.documents:
-            tf = doc_tfs[doc.name]
-            self.skill_vectors[doc.name] = {token: tf[token] * self.idf[token] for token in tf}
+        self.skill_vectors = {
+            doc.name: {token: tf[token] * self.idf[token] for token in tf}
+            for doc in self.documents
+            for tf in (doc_tfs[doc.name],)
+        }
 
     def route(self, prompt: str) -> list[tuple[str, float]]:
         """

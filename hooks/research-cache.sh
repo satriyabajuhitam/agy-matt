@@ -85,7 +85,7 @@ except Exception:
   if [[ -n "${CACHED_ETAG}" ]]; then
     # Perform conditional HTTP validation using HEAD request with If-None-Match header
     HEAD_OUTPUT="${TMP_DIR}/head_headers.txt"
-    if curl -s -I --header "If-None-Match: ${CACHED_ETAG}" "${TARGET_URL}" > "${HEAD_OUTPUT}" 2>/dev/null; then
+    if curl -s --connect-timeout 3 --max-time 10 -I --header "If-None-Match: ${CACHED_ETAG}" "${TARGET_URL}" > "${HEAD_OUTPUT}" 2>/dev/null; then
       if grep -qiE '^HTTP/[0-9.]+ 304|304 Not Modified' "${HEAD_OUTPUT}"; then
         # HTTP 304 Not Modified: Cache hit!
         # Output cached body and return exit code 2 immediately
@@ -107,7 +107,7 @@ fi
 FETCH_HEADERS="${TMP_DIR}/fetch_headers.txt"
 FETCH_BODY="${TMP_DIR}/fetch_body.txt"
 
-if curl -s -D "${FETCH_HEADERS}" -o "${FETCH_BODY}" "${TARGET_URL}" 2>/dev/null; then
+if curl -s --connect-timeout 3 --max-time 10 -D "${FETCH_HEADERS}" -o "${FETCH_BODY}" "${TARGET_URL}" 2>/dev/null; then
   # Extract ETag header if present
   NEW_ETAG=$(grep -i '^etag:' "${FETCH_HEADERS}" 2>/dev/null | head -n 1 | sed -e 's/^[eE][tT][aA][gG]:[[:space:]]*//' -e 's/[[:space:]\r\n]*$//' || true)
   NEW_LAST_MOD=$(grep -i '^last-modified:' "${FETCH_HEADERS}" 2>/dev/null | head -n 1 | sed -e 's/^[lL][aA][sS][tT]-[mM][oO][dD][iI][fF][iI][eE][dD]:[[:space:]]*//' -e 's/[[:space:]\r\n]*$//' || true)
