@@ -15,7 +15,6 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 0
 fi
 
-REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || echo "${PWD}")"
-
-# Execute adaptive gate runner with stdin forwarded, defaulting root to REPO_ROOT if not overridden
-exec python3 "${SCRIPT_DIR}/internal/adaptive_gate.py" --root "${REPO_ROOT}" "$@"
+# Execute adaptive gate runner with stdin forwarded.
+# Target workspace is dynamically resolved from Antigravity hook stdin payload workspacePaths[0] (ADR 0011).
+exec python3 "${SCRIPT_DIR}/internal/adaptive_gate.py" "$@"

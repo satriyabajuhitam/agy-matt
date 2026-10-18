@@ -191,6 +191,101 @@ else
   fail "Did not output self-hosting dogfooding setup message"
 fi
 
+# Test 10: Verification Diagnostic (--verify)
+echo "Test 10: Verification Diagnostic (--verify)"
+VERIFY_PROJ="${TEST_TMP_DIR}/verify_project"
+mkdir -p "$VERIFY_PROJ"
+
+# Case A: Plugin not installed -> verify must fail (exit code 1)
+if "$ENABLE_SCRIPT" "$VERIFY_PROJ" --verify >/dev/null 2>&1; then
+  fail "--verify should have failed on non-installed project"
+else
+  pass "--verify cleanly failed on project without agy-matt"
+fi
+
+# Case B: Healthy symlink -> verify must pass (exit code 0)
+"$ENABLE_SCRIPT" "$VERIFY_PROJ" --path "$PLUGIN_ROOT" >/dev/null
+if "$ENABLE_SCRIPT" "$VERIFY_PROJ" --verify >/dev/null 2>&1; then
+  pass "--verify cleanly succeeded on healthy symlink"
+else
+  fail "--verify failed on healthy symlink"
+fi
+
+# Test 11: Uninitialized Submodule Detection (--verify)
+echo "Test 11: Uninitialized Submodule Detection (--verify)"
+UNINIT_PROJ="${TEST_TMP_DIR}/uninit_project"
+mkdir -p "${UNINIT_PROJ}/.agents/plugins/agy-matt"
+# Directory exists, but plugin.json is absent (empty submodule clone)
+
+UNINIT_OUT=$("$ENABLE_SCRIPT" "$UNINIT_PROJ" --verify 2>&1 || true)
+if echo "$UNINIT_OUT" | grep -qi "uninitialized"; then
+  pass "--verify correctly identified uninitialized submodule"
+else
+  fail "--verify failed to detect uninitialized submodule: $UNINIT_OUT"
+fi
+
+if echo "$UNINIT_OUT" | grep -q "git submodule update --init --recursive"; then
+  pass "--verify provided actionable self-healing command"
+else
+  fail "--verify did not provide self-healing command"
+fi
+
+# Test 12: Bi-Directional Transition: Symlink to Submodule
+echo "Test 12: Bi-Directional Transition: Symlink to Submodule"
+TRANS_PROJ="${TEST_TMP_DIR}/trans_project"
+mkdir -p "$TRANS_PROJ"
+git -C "$TRANS_PROJ" init -q -b main
+git -C "$TRANS_PROJ" config user.name "Test User"
+git -C "$TRANS_PROJ" config user.email "test@example.com"
+touch "${TRANS_PROJ}/README.md"
+git -C "$TRANS_PROJ" add README.md
+git -C "$TRANS_PROJ" commit -m "init" -q
+
+# Step A: Enable in symlink mode -> adds to .gitignore
+"$ENABLE_SCRIPT" "$TRANS_PROJ" --path "$PLUGIN_ROOT" >/dev/null
+if grep -Fxq ".agents/plugins/agy-matt" "${TRANS_PROJ}/.gitignore"; then
+  pass "Initial symlink mode added .agents/plugins/agy-matt to .gitignore"
+else
+  fail ".gitignore missing entry before transition"
+fi
+
+# Step B: Transition to submodule mode -> auto-prunes .gitignore
+DUMMY_REMOTE="${TEST_TMP_DIR}/dummy_remote.git"
+git init --bare -q "$DUMMY_REMOTE"
+git clone -q "$PLUGIN_ROOT" "${TEST_TMP_DIR}/dummy_clone"
+git -C "${TEST_TMP_DIR}/dummy_clone" remote set-url origin "$DUMMY_REMOTE"
+git -C "${TEST_TMP_DIR}/dummy_clone" push -q origin HEAD:main
+
+"$ENABLE_SCRIPT" "$TRANS_PROJ" --submodule --repo "$DUMMY_REMOTE" >/dev/null
+
+if grep -Fxq ".agents/plugins/agy-matt" "${TRANS_PROJ}/.gitignore"; then
+  fail ".agents/plugins/agy-matt still in .gitignore after --submodule transition"
+else
+  pass "Successfully pruned .agents/plugins/agy-matt from .gitignore during --submodule transition"
+fi
+
+if [[ -d "${TRANS_PROJ}/.agents/plugins/agy-matt/.git" || -f "${TRANS_PROJ}/.agents/plugins/agy-matt/.git" ]]; then
+  pass "Successfully transitioned from symlink to Git submodule"
+else
+  fail "Submodule was not properly added after transition"
+fi
+
+# Test 13: Bi-Directional Transition: Submodule to Symlink
+echo "Test 13: Bi-Directional Transition: Submodule to Symlink"
+"$ENABLE_SCRIPT" "$TRANS_PROJ" --path "$PLUGIN_ROOT" >/dev/null
+
+if [[ -L "${TRANS_PROJ}/.agents/plugins/agy-matt" ]]; then
+  pass "Successfully converted submodule back to symlink"
+else
+  fail "Submodule was not converted to symlink"
+fi
+
+if grep -Fxq ".agents/plugins/agy-matt" "${TRANS_PROJ}/.gitignore"; then
+  pass "Re-added .agents/plugins/agy-matt to .gitignore after converting back to symlink"
+else
+  fail ".gitignore missing entry after converting back to symlink"
+fi
+
 echo "============================================================"
 echo "Behavioral Test Summary: ${PASSED_COUNT} passed, ${FAILED_COUNT} failed"
 echo "============================================================"
@@ -199,3 +294,4 @@ if [[ "$FAILED_COUNT" -gt 0 ]]; then
   exit 1
 fi
 exit 0
+

@@ -116,4 +116,6 @@ If GitHub is chosen and `gh` is authenticated, run `./scripts/setup-gh-labels.sh
 1. Verify that `docs/agents/issue-tracker.md` and `docs/agents/domain.md` exist and are readable.
 2. Verify that `AGENTS.md` (or equivalent) contains the `## Agent skills` section with accurate relative links.
 3. If local tracker is chosen, verify that `.scratch/` exists with proper `.gitignore` considerations.
-4. Report completion to the user.
+4. If `agy-matt` is mounted as a workspace plugin, run `./scripts/enable-in-project.sh --verify` to validate canonical discovery and submodule initialization status (ADR 0011).
+5. Report completion to the user.
+

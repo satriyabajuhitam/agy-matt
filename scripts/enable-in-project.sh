@@ -16,6 +16,7 @@ DEFAULT_SOURCE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DEFAULT_REPO_URL="https://github.com/satriyabajuhitam/agy-matt.git"
 
 MODE="symlink"
+VERIFY_ONLY=false
 SOURCE_DIR="${DEFAULT_SOURCE_DIR}"
 REPO_URL="${DEFAULT_REPO_URL}"
 TARGET_DIR=""
@@ -31,6 +32,7 @@ Arguments:
 
 Options:
   --submodule             Add as a Git submodule instead of a local symlink (Team mode)
+  --verify                Verify plugin installation and initialization status in TARGET_DIR
   --repo <URL>            Repository URL for git submodule (default: https://github.com/satriyabajuhitam/agy-matt.git)
   --path <PATH>           Path to agy-matt source directory for symlink mode
   -h, --help              Show this help message and exit
@@ -41,6 +43,9 @@ Examples:
 
   # Team repository (Git submodule mode):
   ./scripts/enable-in-project.sh /path/to/my-project --submodule
+
+  # Verify plugin installation status:
+  ./scripts/enable-in-project.sh /path/to/my-project --verify
 EOF
 }
 
@@ -53,6 +58,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --submodule)
       MODE="submodule"
+      shift
+      ;;
+    --verify)
+      VERIFY_ONLY=true
       shift
       ;;
     --repo)
@@ -94,6 +103,44 @@ PLUGIN_TARGET="${PLUGINS_DIR}/agy-matt"
 SKILLS_DIR="${AGENTS_DIR}/skills"
 CONFIG_FILE="${AGENTS_DIR}/plugins.json"
 GITIGNORE_FILE="${RESOLVED_DIR}/.gitignore"
+IGNORE_ENTRY=".agents/plugins/agy-matt"
+
+# Verification Diagnostic Mode (--verify) (ADR 0011)
+if [[ "$VERIFY_ONLY" == "true" ]]; then
+  echo "=================================================================="
+  echo "Verifying agy-matt in: ${RESOLVED_DIR}"
+  echo "=================================================================="
+  if [[ ! -e "${PLUGIN_TARGET}" && ! -L "${PLUGIN_TARGET}" ]]; then
+    echo "Error: agy-matt is not installed in ${RESOLVED_DIR} (${PLUGIN_TARGET} missing)." >&2
+    exit 1
+  fi
+
+  if [[ -L "${PLUGIN_TARGET}" ]]; then
+    link_target="$(readlink "${PLUGIN_TARGET}" || true)"
+    if [[ -f "${PLUGIN_TARGET}/plugin.json" ]]; then
+      echo "✓ Healthy: agy-matt is canonically enabled as a symbolic link."
+      echo "  Location: ${PLUGIN_TARGET} -> ${link_target}"
+      exit 0
+    else
+      echo "Error: Broken symlink at ${PLUGIN_TARGET} (pointing to ${link_target})." >&2
+      exit 1
+    fi
+  elif [[ -d "${PLUGIN_TARGET}" ]]; then
+    if [[ -f "${PLUGIN_TARGET}/plugin.json" ]]; then
+      echo "✓ Healthy: agy-matt is canonically enabled as a Git submodule/directory."
+      echo "  Location: ${PLUGIN_TARGET}"
+      exit 0
+    else
+      echo "Error: Uninitialized or empty Git submodule detected at ${PLUGIN_TARGET}." >&2
+      echo "Action Required: Initialize the submodule by running:" >&2
+      echo "  git submodule update --init --recursive .agents/plugins/agy-matt" >&2
+      exit 1
+    fi
+  else
+    echo "Error: Unknown file type at ${PLUGIN_TARGET}." >&2
+    exit 1
+  fi
+fi
 
 echo "=================================================================="
 echo "Enabling agy-matt in: ${RESOLVED_DIR}"
@@ -101,6 +148,7 @@ echo "Activation Mode:     ${MODE}"
 echo "=================================================================="
 
 mkdir -p "${PLUGINS_DIR}"
+
 
 # 1. Clean up legacy skill symlinks in .agents/skills/ (prevents skill duplication)
 if [[ -d "${SKILLS_DIR}" ]]; then
@@ -165,26 +213,57 @@ if [[ "$MODE" == "submodule" ]]; then
     exit 1
   fi
 
+  # Auto-prune from .gitignore if transitioning from symlink mode (ADR 0011)
+  if [[ -f "${GITIGNORE_FILE}" ]] && grep -Fxq "${IGNORE_ENTRY}" "${GITIGNORE_FILE}"; then
+    echo "Notice: Pruning ${IGNORE_ENTRY} from ${GITIGNORE_FILE} for submodule mode..."
+    python3 -c '
+import sys
+path, entry = sys.argv[1], sys.argv[2]
+with open(path, "r") as f:
+    lines = f.readlines()
+new_lines = []
+for line in lines:
+    if entry in line:
+        if new_lines and "agy-matt" in new_lines[-1]:
+            new_lines.pop()
+        continue
+    new_lines.append(line)
+with open(path, "w") as f:
+    f.writelines(new_lines)
+' "${GITIGNORE_FILE}" "${IGNORE_ENTRY}"
+  fi
+
   if [[ -L "${PLUGIN_TARGET}" ]]; then
     rm -f "${PLUGIN_TARGET}"
   fi
 
   if [[ -d "${PLUGIN_TARGET}/.git" || -f "${PLUGIN_TARGET}/.git" ]]; then
     echo "Submodule .agents/plugins/agy-matt already present. Updating..."
-    git -C "$RESOLVED_DIR" submodule update --init --recursive .agents/plugins/agy-matt
+    git -C "$RESOLVED_DIR" -c protocol.file.allow=always submodule update --init --recursive .agents/plugins/agy-matt
   elif [[ -d "${PLUGIN_TARGET}" ]]; then
     echo "Warning: Directory ${PLUGIN_TARGET} already exists and is not a submodule."
   else
     echo "Adding Git submodule from ${REPO_URL} into .agents/plugins/agy-matt..."
-    git -C "$RESOLVED_DIR" submodule add "${REPO_URL}" .agents/plugins/agy-matt
-    git -C "$RESOLVED_DIR" submodule update --init --recursive .agents/plugins/agy-matt
+    git -C "$RESOLVED_DIR" -c protocol.file.allow=always submodule add "${REPO_URL}" .agents/plugins/agy-matt
+    git -C "$RESOLVED_DIR" -c protocol.file.allow=always submodule update --init --recursive .agents/plugins/agy-matt
   fi
+
 else
   # Local / Symlink Mode (Default)
   RESOLVED_SOURCE="$(cd "$SOURCE_DIR" 2>/dev/null && pwd || echo "$SOURCE_DIR")"
   if [[ ! -f "${RESOLVED_SOURCE}/plugin.json" ]]; then
     echo "Error: Source directory '${RESOLVED_SOURCE}' does not appear to be agy-matt (plugin.json missing)." >&2
     exit 1
+  fi
+
+  # Clean de-index if transitioning from Git submodule mode (ADR 0011)
+  if git -C "$RESOLVED_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if git -C "$RESOLVED_DIR" submodule status .agents/plugins/agy-matt >/dev/null 2>&1 || [[ -f "${RESOLVED_DIR}/.gitmodules" && $(grep -c "agy-matt" "${RESOLVED_DIR}/.gitmodules" || true) -gt 0 ]]; then
+      echo "Notice: De-indexing existing submodule .agents/plugins/agy-matt for transition to symlink..."
+      git -C "$RESOLVED_DIR" submodule deinit -f .agents/plugins/agy-matt >/dev/null 2>&1 || true
+      git -C "$RESOLVED_DIR" rm -f .agents/plugins/agy-matt >/dev/null 2>&1 || true
+      rm -rf "${PLUGIN_TARGET}"
+    fi
   fi
 
   # Self-hosting / dogfooding mode: link to self via relative symlink
@@ -204,6 +283,7 @@ else
     echo "  ${PLUGIN_TARGET} -> ${RESOLVED_SOURCE}"
 
     # Auto-exclude in .gitignore to avoid committing machine-local symlink
+
     IGNORE_ENTRY=".agents/plugins/agy-matt"
     if [[ -f "${GITIGNORE_FILE}" ]]; then
       if ! grep -Fxq "${IGNORE_ENTRY}" "${GITIGNORE_FILE}"; then

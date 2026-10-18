@@ -64,6 +64,37 @@ class TestAdaptiveGateUnit(unittest.TestCase):
         malformed = parse_hook_input("invalid json")
         self.assertTrue(should_bypass(malformed))
 
+    def test_emergency_gate_bypass(self):
+        payload = parse_hook_input('{"terminationReason": "NO_TOOL_CALL"}')
+        try:
+            os.environ["AGY_MATT_SKIP_GATE"] = "1"
+            self.assertTrue(should_bypass(payload))
+            os.environ["AGY_MATT_SKIP_GATE"] = "true"
+            self.assertTrue(should_bypass(payload))
+            os.environ["AGY_MATT_SKIP_GATE"] = "0"
+            self.assertFalse(should_bypass(payload))
+        finally:
+            os.environ.pop("AGY_MATT_SKIP_GATE", None)
+
+    def test_workspace_paths_target_ingestion(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            scripts_dir = tmppath / "scripts"
+            scripts_dir.mkdir(parents=True)
+            build_sh = scripts_dir / "verify-build.sh"
+            build_sh.write_text("#!/bin/bash\nexit 0\n")
+            build_sh.chmod(build_sh.stat().st_mode | stat.S_IEXEC)
+
+            # Stdin payload containing workspacePaths from Antigravity
+            payload_str = json.dumps({
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(tmppath)]
+            })
+
+            # When repo_dir is None (not explicitly forced), it must resolve from workspacePaths
+            res = run_adaptive_gate(None, payload_str)
+            self.assertEqual(res, {})
+
     def test_tier1_explicit_scripts(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
