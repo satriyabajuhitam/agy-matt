@@ -5,7 +5,7 @@ Zero-dependency Adaptive Quality Gate Engine for Antigravity Stop hooks.
 
 Evaluates an unyielding 4-tier cascade priority:
 - Tier 1: Explicit project verification script (./scripts/verify-build.sh or ./scripts/verify-plugin-integrity.sh)
-- Tier 2: Declarative project configuration (.agents/matt-gate.json)
+- Tier 2: Declarative project configuration (.agents/matt-gate.json, CONSTRAINTS.md)
 - Tier 3: Toolchain heuristics (tsconfig.json, package.json, Cargo.toml, go.mod, pytest.ini/pyproject.toml)
 - Tier 4: Graceful fallback ({}) guaranteeing zero false-positive blocks.
 
@@ -14,12 +14,14 @@ and bypasses immediately on USER_CANCELED or ERROR.
 """
 
 import argparse
+import datetime
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_TIMEOUT = 180
 
@@ -118,11 +120,180 @@ def should_bypass(payload: Dict[str, Any]) -> bool:
     return reason != "NO_TOOL_CALL"
 
 
+def parse_markdown_table_rows(lines: List[str]) -> List[Dict[str, str]]:
+    """Helper to parse a single markdown table into a list of row dicts."""
+    rows: List[Dict[str, str]] = []
+    headers: List[str] = []
+
+    for line in lines:
+        stripped = line.strip()
+        if not (stripped.startswith("|") and stripped.endswith("|")):
+            continue
+        cells = [c.strip() for c in stripped.split("|")]
+        cols = cells[1:-1]
+        if not cols:
+            continue
+        # Check if separator row
+        if all(re.match(r"^:?-+:?$", c) for c in cols):
+            continue
+        if not headers:
+            headers = [c.strip().lower() for c in cols]
+        else:
+            row_dict: Dict[str, str] = {}
+            for idx, h in enumerate(headers):
+                val = cols[idx] if idx < len(cols) else ""
+                row_dict[h] = val
+            rows.append(row_dict)
+    return rows
+
+
+def parse_constraints(content: str, current_date: Optional[datetime.date] = None) -> Dict[str, Any]:
+    """
+    Parse a CONSTRAINTS.md document into structured dictionary:
+    - floor_rules: list of string rules
+    - thresholds: list of numerical threshold definitions
+    - commands: list of non-empty verification commands to run
+    - exceptions: list of all exceptions with expiry metadata
+    - expired_exceptions: list of exceptions whose expiration_date < current_date
+    """
+    if current_date is None:
+        current_date = datetime.date.today()
+
+    floor_rules: List[str] = []
+    thresholds: List[Dict[str, str]] = []
+    commands: List[str] = []
+    exceptions: List[Dict[str, Any]] = []
+    expired_exceptions: List[Dict[str, Any]] = []
+
+    lines = content.splitlines()
+    current_section = ""
+    section_lines: Dict[str, List[str]] = {}
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            heading = stripped[3:].strip().lower()
+            if "floor" in heading:
+                current_section = "floor"
+            elif "threshold" in heading or "numerical" in heading:
+                current_section = "thresholds"
+            elif "exception" in heading:
+                current_section = "exceptions"
+            else:
+                current_section = heading
+            section_lines.setdefault(current_section, [])
+            continue
+
+        if current_section:
+            section_lines.setdefault(current_section, []).append(line)
+
+    # 1. Parse Floor Rules
+    for line in section_lines.get("floor", []):
+        s = line.strip()
+        m = re.match(r"^(?:[-*]|\d+\.)\s+(.+)$", s)
+        if m:
+            floor_rules.append(m.group(1).strip())
+
+    # 2. Parse Numerical Thresholds
+    thresh_rows = parse_markdown_table_rows(section_lines.get("thresholds", []))
+    for row in thresh_rows:
+        dim = ""
+        target = ""
+        cmd = ""
+        notes = ""
+        for k, v in row.items():
+            if "dim" in k or "metric" in k:
+                dim = v
+            elif "target" in k or "value" in k or "goal" in k:
+                target = v
+            elif "command" in k or "verification" in k or "check" in k or "test" in k:
+                cmd = v
+            elif "note" in k or "desc" in k:
+                notes = v
+
+        clean_cmd = cmd.strip().strip("`").strip()
+        thresholds.append({
+            "dimension": dim,
+            "target": target,
+            "command": clean_cmd,
+            "notes": notes,
+        })
+        if clean_cmd and clean_cmd not in ("-", "n/a", "none", "N/A"):
+            commands.append(clean_cmd)
+
+    # 3. Parse Expiring Exceptions
+    exc_rows = parse_markdown_table_rows(section_lines.get("exceptions", []))
+    for row in exc_rows:
+        exc_id = ""
+        dim = ""
+        rat = ""
+        date_str = ""
+        owner = ""
+        for k, v in row.items():
+            if k == "id" or "id" in k:
+                exc_id = v
+            elif "dim" in k or "rule" in k or "target" in k:
+                dim = v
+            elif "rationale" in k or "reason" in k or "desc" in k:
+                rat = v
+            elif "date" in k or "expir" in k or "due" in k:
+                date_str = v
+            elif "owner" in k:
+                owner = v
+
+        is_expired = False
+        parsed_date_str = ""
+        date_match = re.search(r"(\d{4}-\d{2}-\d{2})", date_str)
+        if date_match:
+            parsed_date_str = date_match.group(1)
+            try:
+                exp_date = datetime.date.fromisoformat(parsed_date_str)
+                is_expired = exp_date < current_date
+            except Exception:
+                is_expired = False
+
+        exc_record = {
+            "id": exc_id,
+            "dimension": dim,
+            "rationale": rat,
+            "expiration_date": parsed_date_str or date_str,
+            "is_expired": is_expired,
+            "owner": owner,
+        }
+        exceptions.append(exc_record)
+        if is_expired:
+            expired_exceptions.append(exc_record)
+
+    return {
+        "floor_rules": floor_rules,
+        "thresholds": thresholds,
+        "commands": commands,
+        "exceptions": exceptions,
+        "expired_exceptions": expired_exceptions,
+    }
+
+
+def load_constraints(repo_dir: Path, current_date: Optional[datetime.date] = None) -> Optional[Dict[str, Any]]:
+    """Load and parse CONSTRAINTS.md from repo root or .agents directory."""
+    constraints_path = repo_dir / "CONSTRAINTS.md"
+    if not constraints_path.is_file():
+        alt_path = repo_dir / ".agents" / "CONSTRAINTS.md"
+        if alt_path.is_file():
+            constraints_path = alt_path
+        else:
+            return None
+    try:
+        content = constraints_path.read_text(encoding="utf-8")
+        return parse_constraints(content, current_date=current_date)
+    except Exception:
+        return None
+
+
 def resolve_verification_runner(repo_dir: Path) -> Tuple[Optional[str], int]:
     """
     Resolve the verification command and timeout using the 4-tier cascade:
     Tier 1: Explicit scripts (./scripts/verify-build.sh, ./scripts/verify-plugin-integrity.sh)
-    Tier 2: Declarative config (.agents/matt-gate.json)
+    Tier 2: Declarative config (.agents/matt-gate.json, CONSTRAINTS.md)
     Tier 3: Toolchain manifests (tsconfig, package.json, Cargo.toml, go.mod, pytest)
     Tier 4: None (Graceful fallback)
     """
@@ -136,7 +307,7 @@ def resolve_verification_runner(repo_dir: Path) -> Tuple[Optional[str], int]:
     if verify_plugin.is_file():
         return "./scripts/verify-plugin-integrity.sh", DEFAULT_TIMEOUT
 
-    # Tier 2: Declarative project configuration (.agents/matt-gate.json)
+    # Tier 2: Declarative project configuration (.agents/matt-gate.json, CONSTRAINTS.md)
     config_file = repo_dir / ".agents" / "matt-gate.json"
     if config_file.is_file():
         try:
@@ -156,6 +327,10 @@ def resolve_verification_runner(repo_dir: Path) -> Tuple[Optional[str], int]:
                     return command.strip(), timeout
         except Exception:
             pass
+
+    constraints = load_constraints(repo_dir)
+    if constraints and constraints.get("commands"):
+        return " && ".join(constraints["commands"]), DEFAULT_TIMEOUT
 
     # Tier 3: Toolchain heuristics
     monorepo = is_monorepo(repo_dir)
@@ -220,6 +395,23 @@ def run_adaptive_gate(repo_dir: Path, stdin_text: str) -> Dict[str, Any]:
     payload = parse_hook_input(stdin_text)
     if should_bypass(payload):
         return {}
+
+    # Check for expired exceptions in CONSTRAINTS.md
+    constraints = load_constraints(repo_dir)
+    if constraints and constraints.get("expired_exceptions"):
+        expired = constraints["expired_exceptions"]
+        lines = [f"Adaptive Quality Gate: {len(expired)} expired exception(s) found in CONSTRAINTS.md:"]
+        for exp in expired:
+            exp_id = exp.get("id", "UNKNOWN")
+            exp_dim = exp.get("dimension", "")
+            exp_date = exp.get("expiration_date", "")
+            exp_rat = exp.get("rationale", "")
+            lines.append(f"- {exp_id} ({exp_dim}, expired on {exp_date}): {exp_rat}")
+        lines.append("Please renew exception with an updated expiration date or resolve the underlying constraint.")
+        return {
+            "decision": "continue",
+            "reason": "\n".join(lines),
+        }
 
     cmd, timeout = resolve_verification_runner(repo_dir)
     if not cmd:
