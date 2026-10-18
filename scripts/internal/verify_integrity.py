@@ -317,11 +317,13 @@ class ManifestValidator:
             )
 
         # Validate skills manifest array
+        # Validate skills manifest array
         skills = data.get("skills")
         if skills is not None:
             if not isinstance(skills, list):
                 errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field 'skills' must be an array of strings"))
             else:
+                declared_skills = set()
                 for idx, item in enumerate(skills):
                     if not isinstance(item, str):
                         errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", f"Entry {idx} in 'skills' must be a string"))
@@ -338,6 +340,23 @@ class ManifestValidator:
                                 f"Skills manifest entry '{item}' does not exist (expected at {clean_item}/SKILL.md)",
                             )
                         )
+                    if clean_item.startswith("skills/"):
+                        declared_skills.add(clean_item[len("skills/"):])
+                    else:
+                        declared_skills.add(Path(clean_item).name)
+
+                # Completeness check: all skills on disk must be declared
+                if skills_dir.exists():
+                    for skill_folder in sorted(skills_dir.iterdir()):
+                        if skill_folder.is_dir() and (skill_folder / "SKILL.md").exists():
+                            if skill_folder.name not in declared_skills:
+                                errors.append(
+                                    ValidationError(
+                                        manifest_path,
+                                        "MANIFEST_MISSING_SKILL",
+                                        f"Skill '{skill_folder.name}' exists on disk but is not declared in plugin.json 'skills' array",
+                                    )
+                                )
 
         # Validate agents manifest array
         agents = data.get("agents")
@@ -345,6 +364,7 @@ class ManifestValidator:
             if not isinstance(agents, list):
                 errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field 'agents' must be an array of strings"))
             else:
+                declared_agents = set()
                 for idx, item in enumerate(agents):
                     if not isinstance(item, str):
                         errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", f"Entry {idx} in 'agents' must be a string"))
@@ -364,6 +384,26 @@ class ManifestValidator:
                                 f"Agents manifest entry '{item}' does not exist (expected at {clean_item} or {clean_item}.md)",
                             )
                         )
+                    clean_agent = clean_item
+                    if clean_agent.startswith("agents/"):
+                        clean_agent = clean_agent[len("agents/"):]
+                    if clean_agent.endswith(".md"):
+                        clean_agent = clean_agent[:-3]
+                    declared_agents.add(clean_agent)
+
+                # Completeness check: all agents on disk must be declared
+                agents_dir = manifest_path.parent / "agents"
+                if agents_dir.exists():
+                    for agent_file in sorted(agents_dir.glob("*.md")):
+                        if agent_file.is_file():
+                            if agent_file.stem not in declared_agents:
+                                errors.append(
+                                    ValidationError(
+                                        manifest_path,
+                                        "MANIFEST_MISSING_AGENT",
+                                        f"Agent '{agent_file.name}' exists on disk but is not declared in plugin.json 'agents' array",
+                                    )
+                                )
 
         # Validate suggestedPrompts cross-references
         suggested_prompts = data.get("suggestedPrompts")

@@ -380,6 +380,47 @@ class TestManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "MALFORMED_FIELD" for err in errors))
 
+    def test_validate_manifest_missing_declared_skill(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            (skills_dir / "skill-a").mkdir(parents=True)
+            (skills_dir / "skill-a" / "SKILL.md").write_text("---\nname: skill-a\ndescription: Test A\n---\n")
+            (skills_dir / "skill-b").mkdir(parents=True)
+            (skills_dir / "skill-b" / "SKILL.md").write_text("---\nname: skill-b\ndescription: Test B\n---\n")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "skills": ["./skills/skill-a"]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MANIFEST_MISSING_SKILL" and "skill-b" in err.message for err in errors))
+
+    def test_validate_manifest_missing_declared_agent(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            agents_dir = tmppath / "agents"
+            agents_dir.mkdir(parents=True)
+            (agents_dir / "agent-a.md").write_text("---\nname: agent-a\ndescription: Test A\ntools:\n  - view_file\n---\n")
+            (agents_dir / "agent-b.md").write_text("---\nname: agent-b\ndescription: Test B\ntools:\n  - view_file\n---\n")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "agents": ["./agents/agent-a.md"]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MANIFEST_MISSING_AGENT" and "agent-b.md" in err.message for err in errors))
+
+
 
 class TestHooksValidator(unittest.TestCase):
     def setUp(self):
