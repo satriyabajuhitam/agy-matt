@@ -1,0 +1,16 @@
+{
+  "skill_name": "retro",
+  "trigger": {
+    "positive": [
+      "Conduct retrospective on coding session to audit agent environment",
+      "Analyze session friction across 7 categories and synthesize lifecycle hooks",
+      "Run session retro to turn mechanical mistakes into automated checks"
+    ],
+    "negative": [
+      {
+        "prompt": "Audit staged diff for Fowler code smells and spec conformance",
+        "owner": "code-review"
+      }
+    ]
+  }
+}

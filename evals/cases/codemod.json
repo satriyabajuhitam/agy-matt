@@ -1,0 +1,16 @@
+{
+  "skill_name": "codemod",
+  "trigger": {
+    "positive": [
+      "Execute targeted TypeScript AST transformations across the codebase",
+      "Run codemod with auto-rollback gate to migrate API calls",
+      "Apply AST refactoring script safely across TypeScript files"
+    ],
+    "negative": [
+      {
+        "prompt": "Synthesize TypeScript factory functions and mock state fixtures",
+        "owner": "scenario"
+      }
+    ]
+  }
+}

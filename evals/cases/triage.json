@@ -1,0 +1,16 @@
+{
+  "skill_name": "triage",
+  "trigger": {
+    "positive": [
+      "Move issues and external pull requests through finite state machine triage",
+      "Triage inbound issue with empirical claim verification and agent brief",
+      "Categorize inbound issues verify claims and check out-of-scope knowledge base"
+    ],
+    "negative": [
+      {
+        "prompt": "Diagnosis loop for hard bugs flakiness and performance regressions",
+        "owner": "diagnosing-bugs"
+      }
+    ]
+  }
+}

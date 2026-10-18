@@ -1,0 +1,16 @@
+{
+  "skill_name": "ask-matt",
+  "trigger": {
+    "positive": [
+      "Which engineering skill or flow fits my current situation?",
+      "Help me choose the right flow across the 25 skills and phase boundaries",
+      "Determine which engineering flow fits my current task or decision gate"
+    ],
+    "negative": [
+      {
+        "prompt": "Setup GitHub issue tracker and labels in repository",
+        "owner": "setup-matt-pocock-skills"
+      }
+    ]
+  }
+}

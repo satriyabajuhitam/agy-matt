@@ -1,0 +1,16 @@
+{
+  "skill_name": "implement-spec",
+  "trigger": {
+    "positive": [
+      "Orchestrate multi-ticket implementation across parallel Git worktree swarm",
+      "Manage DAG frontier and coordinate worktree swarm for spec",
+      "Execute technical specification across parallel Git worktree subagent swarm"
+    ],
+    "negative": [
+      {
+        "prompt": "Deconstruct technical specification into DAG of tracer-bullet tickets",
+        "owner": "to-tickets"
+      }
+    ]
+  }
+}

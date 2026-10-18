@@ -1,0 +1,16 @@
+{
+  "skill_name": "code-review",
+  "trigger": {
+    "positive": [
+      "Perform two-axis review of code changes against standards and spec",
+      "Review git diff for Fowler code smells and spec conformance",
+      "Run isolated subagent code review on my staged diff"
+    ],
+    "negative": [
+      {
+        "prompt": "Scan codebase for deep module architectural opportunities",
+        "owner": "improve-codebase-architecture"
+      }
+    ]
+  }
+}

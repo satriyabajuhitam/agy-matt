@@ -1,0 +1,16 @@
+{
+  "skill_name": "prototype",
+  "trigger": {
+    "positive": [
+      "Build throwaway spike code to rapidly answer design question",
+      "Create logic prototype demo or UI prototype with floating switcher",
+      "Construct throwaway HTML prototype spike settling interaction design"
+    ],
+    "negative": [
+      {
+        "prompt": "Investigate technical question against primary sources in background",
+        "owner": "research"
+      }
+    ]
+  }
+}

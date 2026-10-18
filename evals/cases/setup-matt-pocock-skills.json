@@ -1,0 +1,16 @@
+{
+  "skill_name": "setup-matt-pocock-skills",
+  "trigger": {
+    "positive": [
+      "Configure repository for Matt Pocock engineering skills and issue tracker",
+      "Set up repository issue tracker triage labels and domain doc layout",
+      "Configure repository layout with triage label vocabulary and domain documentation"
+    ],
+    "negative": [
+      {
+        "prompt": "Determine which engineering skill or flow fits your current situation",
+        "owner": "ask-matt"
+      }
+    ]
+  }
+}
