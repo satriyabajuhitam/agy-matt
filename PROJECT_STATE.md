@@ -98,6 +98,7 @@ Specially architected to counter Gemini 3.8 / Argon negative behaviors and enfor
 
 - **Workspace-Level Canonical Discovery (`.agents/plugins/agy-matt/`)**: In line with official Google Antigravity specifications and [`docs/adr/0010-workspace-scoped-plugin-distribution.md`](./docs/adr/0010-workspace-scoped-plugin-distribution.md), `agy-matt` is strictly a **Workspace-Scoped Plugin by Default**. It is activated selectively in target workspaces (`.agents/plugins/agy-matt/` in `agy-memory`, `agy-switcher`, `agy-telemote`), completely preventing token context bloat, hook execution overhead, and rule intrusion in non-TypeScript projects. Global machine-level installation is classified as an anti-pattern.
 - **Dual-Strategy Plugin Activator**: Includes executable helper [`scripts/enable-in-project.sh`](./scripts/enable-in-project.sh) supporting machine-local symlinks with auto-`.gitignore` exclusion for rapid booster development, and `--submodule` for collaborative team repositories. Verified with 12/12 behavioral tests in [`tests/test_enable_in_project.sh`](./tests/test_enable_in_project.sh).
+- **Pull Request**: [PR #10 (`feat/adr-0010-workspace-scoped-plugin`)](https://github.com/satriyabajuhitam/agy-matt/pull/10)
 
 
 ---
