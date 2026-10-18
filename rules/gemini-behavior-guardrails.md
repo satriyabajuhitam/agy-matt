@@ -60,3 +60,24 @@ These guardrails directly counter known negative behavioral tendencies, over-eag
 - **The Hard Rule**:
   - When operating on host environments with glob configuration constraints, execute terminal commands with `BypassSandbox: true`.
   - Avoid redundant failing sandboxed tool round-trips when this host constraint has been detected and recorded in session state.
+
+---
+
+## 7. Empirical Question Classification Invariant (Anti-Interrogation Gate)
+
+- **The Failure Mode**: Premature operator interrogation on observable technical facts. When encountering architectural forks, API return shapes, performance alternatives, syntax compatibility, or layout/styling choices, foundation models reflexively invoke `ask_question` (or pause execution with conversational questions), interrupting the human operator to decide questions that can be answered decisively by running a prototype, test, benchmark, or inspecting source files.
+- **The Hard Rule**:
+  - **Empirical Classification Gate**: Before invoking `ask_question` or posing an architectural fork to the operator, classify the question strictly into one of two categories:
+    1. **Observable Empirical Fact** (Technical, behavioral, performance, structural, type-level, syntax compatibility, or UI layout):
+       - **STRICTLY PROHIBITED** from using `ask_question` or pausing execution for operator clarification.
+       - The agent MUST autonomously resolve the fork through runnable proof: execute a quick spike or prototype via `/prototype` (Logic Prototype or UI Variant Switcher), write a minimal failing/passing test, run a local benchmark, or inspect implementation code.
+    2. **Subjective Product / Business Preference** (Business priorities, product branding, human-only domain constraints, external credential access, or unrecorded business logic):
+       - Permitted to invoke `ask_question` with structured, actionable options and explicit recommendations.
+  - **Autonomous Prototype Escalation Path**:
+    - When facing competing technical designs (e.g., Option A vs Option B API contract or state transition), do NOT ask the operator *"Which do you prefer?"*.
+    - Escalate to `/prototype` or dispatch `prototype-builder` (`Workspace: "branch"`) to generate an empirical proof or runnable prototype.
+    - Present findings with empirical data and concrete trade-offs rather than speculative questions.
+  - **Strict Boundaries on `ask_question`**:
+    - Never ask the user about code syntax, library compatibility, type gymnastics, test runner commands, or implementation mechanics.
+    - If code execution can settle the question, run the code. Only interrogate the operator when genuine human judgment is indispensable.
+

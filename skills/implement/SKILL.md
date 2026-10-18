@@ -43,6 +43,7 @@ flowchart TD
 1. Read the ticket from the issue tracker (`docs/agents/issue-tracker.md`) or spec.
 2. State the ticket title and acceptance criteria explicitly before modifying any file.
 3. Verify that you are working on the intended branch (`git branch --show-current`).
+4. **Empirical Gate Pre-Flight**: Confirm that all technical, behavioral, and structural forks in the ticket are settled by runnable proof or verified specifications. Under the **Empirical Question Classification Invariant**, never interrupt the operator via `ask_question` for observable technical choices; resolve empirical ambiguities autonomously through spike tests, `/prototype`, or direct code inspection.
 
 ### Step 2: Drive TDD at the Seam
 1. Apply the [TDD Skill](../tdd/SKILL.md) at the pre-agreed architectural seam.
@@ -91,6 +92,7 @@ When executing assigned tickets, models and agents frequently rationalize shortc
 | *"Running compiler checks after every change is slow; I'll run `tsc` at the end."* | **Compound error cascade.** Delaying compiler checks accumulates compounding type mismatches that become exponentially harder to isolate. Check types frequently (`tsc --noEmit`). |
 | *"This ticket is minor, so we can skip the two-axis code review."* | **Every commit requires review.** Two-axis review ensures both Standards and Spec conformance. Unreviewed changes silently introduce code smells and scope drift. |
 | *"I don't need to run the full test suite since my new test passes."* | **Cross-module regression risk.** Local green does not guarantee global green. Always verify the full test suite before committing changes to the branch. |
+| *"I should ask the operator which API return shape or component style they prefer before writing code."* | **Empirical Question Gate.** Strictly prohibited from using `ask_question` for observable technical forks. Resolve empirical ambiguity through rapid prototyping (`/prototype`), test spikes, or benchmarks. Reserve user questioning solely for genuine business/product preferences. |
 
 ---
 
@@ -104,4 +106,5 @@ Halt implementation immediately if any of these red flags are detected:
 - Committing code while `tsc --noEmit` reports diagnostic warnings or compiler errors.
 - Attempting to stage files inside `.scratch/` (ephemeral local state must remain git-ignored).
 - Generating downstream ticket prompts or continuing to subsequent tickets from within an isolated worker session.
+- Invoking `ask_question` for technical, behavioral, or performance decisions that could be resolved empirically through prototyping or test execution.
 

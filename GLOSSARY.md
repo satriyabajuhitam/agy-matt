@@ -148,6 +148,27 @@ _Avoid_: Release gate, ship checklist
 A deterministic Antigravity `PreToolUse` lifecycle hook (`hooks/research-cache.sh`) that hashes target URLs via SHA-256 and validates cached HTTP responses using `curl -I --header "If-None-Match: <etag>"`, immediately returning exit code 2 on HTTP 304 Not Modified responses to stream cached content directly to the model and bypass redundant external fetches.
 _Avoid_: Web cache, URL proxy
 
+**Empirical Question Gate**:
+An autonomous decision invariant prohibiting agents from asking users technical, behavioral, or architectural choices via `ask_question` whenever the answer can be determined empirically by running a prototype, test, benchmark, or code inspection.
+_Avoid_: User inquiry, decision prompt
+
+**Clean Comment Discipline**:
+The code hygiene standard (Fowler Smell #13: Obvious Comments) prohibiting redundant comments that merely describe syntax or obvious operations ("What-comments"), while requiring concise rationale strictly for non-obvious constraints, business rules, or security invariants ("Why-comments").
+_Avoid_: Commenting standards, docstring rules
+
+**Attack the Premise Circuit Breaker**:
+A diagnostic debugging invariant requiring that when two consecutive bug fix attempts fail on the same regression gate, the agent must halt further patches, explicitly extract the shared premise between both attempts, and directly falsify that premise before proceeding.
+_Avoid_: Retry limit, debug loop breaker
+
+**Subtract-Before-Add Step**:
+An architectural sequencing discipline requiring the explicit removal or deprecation of dead code and obsolete layers prior to building new abstractions or implementing expanded functionality on top of a module.
+_Avoid_: Pre-refactoring, cleanup ticket
+
+**Adversarial Interrogation Protocol**:
+A cross-examination procedure during architectural design exploration where competing subagents actively critique the edge cases, cognitive load, and leakage risks of rival proposals before synthesizing recommendations for user review.
+_Avoid_: Design review, peer check
+
+
 
 
 
