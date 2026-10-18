@@ -93,11 +93,44 @@ The primary agent must evaluate user requests against these triggers and autonom
 - **Detection**: Designing a new architectural module boundary, or executing the "Design It Twice" pattern under `/codebase-design`.
 - **Mandatory Actions**:
   1. Do NOT settle on the first obvious interface design.
-  2. Dispatch 2 to 3 parallel `design-explorer` subagents with contrasting design briefs:
-     - **Designer 1**: Minimalist (1-3 entry points, max leverage).
-     - **Designer 2**: Extensible (fluent builders, composable pipelines).
-     - **Designer 3**: Common-Path Zero-Config (optimized for 90% of callers).
-  3. Collate the proposals and present a side-by-side trade-off matrix to the user via `ask_question`.
+  2. **Two-Pass Adversarial Interrogation Protocol**:
+     - **Pass 1 (Concurrent Generation)**: Dispatch 2 to 3 parallel `design-explorer` subagents (`Workspace: "inherit"`, `Model: "pro"`) with contrasting archetypal briefs:
+       - **Designer 1**: Minimalist (1-3 entry points, maximum leverage, hides all internal machinery).
+       - **Designer 2**: Extensible (composable pipelines, fluent builders, middleware hooks).
+       - **Designer 3**: Common-Path Zero-Config (single-function convenience for 90% of callers with sensible defaults).
+     - **Pass 2 (Adversarial Cross-Critique)**: Upon receiving initial proposals via `send_message`, do NOT immediately present them to the user. Instead, cross-dispatch each proposal to rival subagents for adversarial cross-examination using the **Subagent Critique Prompt Format**:
+       ```markdown
+       <role_and_objective>
+       Adversarially cross-examine rival interface proposal from Designer {Rival_ID}. Articulate 2-3 concrete technical criticisms focusing on:
+       1. Edge-Case Vulnerabilities & Unhandled Failure Modes
+       2. Hidden Cognitive Load & Friction at Call Sites
+       3. Leaky Abstractions & Seam Fragility
+       </role_and_objective>
+
+       <context_pointers>
+       - Target Module: {Target Module Path or Interface Seam}
+       - Rival Archetype: {Minimalist | Extensible | Common-Path}
+       - Rival Proposal Payload: {Summary or excerpt of rival interface proposal}
+       </context_pointers>
+
+       <verification_gate>
+       Verify criticisms against Total TypeScript standards, the Deletion Test, and Two-Adapter Law.
+       </verification_gate>
+
+       <completion_protocol>
+       Report structured critique via send_message: list 2-3 concrete criticisms and 1 counter-defense or potential hybrid synthesis.
+       </completion_protocol>
+       ```
+  3. **Debate Matrix Compilation & Operator Presentation**:
+     - Compile the proposals and cross-critiques into a unified **Cross-Examination Debate Matrix**:
+       | Dimension / Criterion | Variant A (Minimalist) | Variant B (Extensible) | Variant C (Common-Path) |
+       | :--- | :--- | :--- | :--- |
+       | **Interface Surface** | 1-2 functions | Builder / Pipeline | 1 function + opts |
+       | **Hidden Complexity** | Maximum | Moderate (configurable) | High (opinionated defaults) |
+       | **Rival Critique (Vulnerabilities)** | Rigid for edge cases | Steep cognitive load | Leaks if defaults fail |
+       | **Rebuttal / Hybrid Fit** | Wrap with convenience helper | Layer on minimalist core | Foundation for Variant A |
+     - Synthesize an opinionated recommendation (often a hybrid model, e.g. Variant C convenience entrypoint layered over Variant A deep engine).
+     - Only after compiling the debate matrix, present the synthesized architectural decision to the operator via `ask_question`.
 
 ### Trigger F: Throwaway Spikes & Runnable Proof $\to$ Auto-Dispatch `prototype-builder`
 - **Detection**: A question about complex state transitions, algorithm feasibility, or UI layouts requires runnable proof before specification.

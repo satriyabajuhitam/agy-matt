@@ -117,15 +117,46 @@ Fewer entry points require fewer test suites. Simpler parameters require less sy
 
 ---
 
+## Section 3: Design It Twice & The Adversarial Interrogation Protocol
+
+When designing a new module boundary or deepening an existing one, execute the **Design It Twice** pattern. Based on John Ousterhout's principle (*your first design idea is rarely your best*), the architecture is stress-tested through a mandatory **two-pass cross-examination procedure** powered by competing `design-explorer` subagents:
+
+### Pass 1: Concurrent Generation of Independent Variants
+Dispatch 2 to 3 parallel `design-explorer` subagents (`Workspace: "inherit"`, `Model: "pro"`) with contrasting archetypal briefs:
+- **Variant A (Minimalist)**: 1-3 entry points maximum, maximum leverage per entry point, hiding all internal state machines and complexity behind the seam.
+- **Variant B (Extensible / Fluent)**: Composable pipelines, custom middleware hooks, or fluent builders allowing consumers to adapt to uncommon edge cases without modifying internals.
+- **Variant C (Common-Path Zero-Config)**: Optimized for the 90% common case with a single-function call and sensible defaults.
+
+### Pass 2: Adversarial Cross-Critique via `send_message`
+Upon receiving the Pass 1 proposals, do **NOT** immediately present them to the user. Settle blind spots through adversarial cross-examination: dispatch each proposal to rival subagent(s) via `send_message` with instructions to articulate **2 to 3 concrete technical criticisms** along three vulnerability axes:
+1. **Edge-Case Vulnerabilities & Unhandled Failure Modes**: Where does the interface break under unexpected inputs, concurrent mutations, or network failures?
+2. **Hidden Cognitive Load & Friction at Call Sites**: Does the abstraction force callers to manage synthetic ceremony, excessive options, or unintuitive parameter shapes?
+3. **Leaky Abstractions & Seam Fragility**: Does the design leak implementation details across the seam, violating the Deletion Test or Two-Adapter Law?
+
+### Cross-Examination Debate Matrix & Operator Decision Gate
+The orchestrator collates the independent proposals and adversarial critiques into a structured **Debate Matrix**:
+
+| Dimension | Minimalist (Variant A) | Extensible (Variant B) | Common-Path (Variant C) |
+| :--- | :--- | :--- | :--- |
+| **Interface Surface** | 1-2 functions | Fluent builder / Pipeline | 1 function + opts |
+| **Hidden Complexity** | Maximum | Configurable / Delegated | High (opinionated defaults) |
+| **Adversarial Critique** | Rigid when edge cases emerge | Steep cognitive load for basic callers | Leaks when defaults are insufficient |
+| **Counter-Defense / Synthesis** | Wrap with convenience helper | Layer on minimalist core | Sits on top of Variant A engine |
+
+Only after compiling the debate matrix and formulating an opinionated recommendation (often a hybrid model combining the strengths of multiple variants), invoke `ask_question` to present the stress-tested options to the operator.
+
+---
+
 ## High-Level Execution Workflow
 
 ```mermaid
 flowchart TD
     INVOKE["Module Design / Deepening Triggered"] --> AUDIT["Evaluate Depth & Seam Placement<br/>(Apply Deletion Test & Check Two-Adapter Law)"]
     AUDIT --> DEP["Classify Dependency Categories<br/>(In-process | Local-substitutable | Remote-owned | True external)"]
-    DEP --> TWICE["Design It Twice Exploration<br/>(Spawn parallel subagents with contrasting design briefs)"]
-    TWICE --> COMPARE["Contrast Candidates on Depth & Locality<br/>(Evaluate trade-offs & formulate opinionated recommendation)"]
-    COMPARE --> GATE["Interactive Decision Gate via ask_question<br/>(Maintainer approves winning or hybrid interface)"]
+    DEP --> PASS1["Design It Twice: Pass 1<br/>(Concurrent generation of contrasting variants)"]
+    PASS1 --> PASS2["Adversarial Interrogation: Pass 2<br/>(Cross-critique via send_message: edge cases, load, leaks)"]
+    PASS2 --> MATRIX["Synthesize Debate Matrix & Hybrid Recommendation"]
+    MATRIX --> GATE["Interactive Decision Gate via ask_question<br/>(Operator approves winning or hybrid interface)"]
     GATE --> SEAM["Verify Seam Testability<br/>(Ensure interface is the test surface for /tdd and /implement)"]
 ```
 

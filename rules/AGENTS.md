@@ -9,7 +9,7 @@ This master document dynamically bundles the authoritative standards across six 
 - **TypeScript Rigor**: Zero tolerance on `any`, native inference over clutter, parse at boundaries with schemas, strict ban on blind type assertions, and clean comment discipline.
 - **TDD & Verification**: Red-Green-Refactor loop, highest architectural seams, ban on mocking internals, and terminal output as ground truth.
 - **Architectural Principles**: Deep modules over shallow sprawl, deletion test, domain glossary integrity, and never reopen settled plans.
-- **Subagent Orchestration**: Swarm orchestrator persona, 8 automatic delegation triggers (Triggers A-H), structured subagent briefs, and Git worktree isolation.
+- **Subagent Orchestration**: Swarm orchestrator persona, 8 automatic delegation triggers (Triggers A-H), structured subagent briefs, Git worktree isolation, and the **Adversarial Interrogation Protocol** in Trigger E (two-pass cross-critique and debate matrix for design swarms).
 - **Prompt Engineering Discipline**: Semantic XML delimiters, positive steering, context-load budgeting, and chain-of-thought sequencing.
 
 ---

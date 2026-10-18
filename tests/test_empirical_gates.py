@@ -283,6 +283,65 @@ class TestAttackThePremiseCircuitBreaker(unittest.TestCase):
         )
 
 
+class TestSubtractBeforeAddSlicing(unittest.TestCase):
+    """Test suite for Ticket 04: Subtract-Before-Add Step in Task Graph Slicing."""
+
+    def test_to_tickets_core_invariants_subtract_before_add(self):
+        """Verifies skills/to-tickets/SKILL.md defines Subtract-Before-Add invariant."""
+        to_tickets_path = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        self.assertTrue(to_tickets_path.is_file(), "skills/to-tickets/SKILL.md must exist")
+        content = to_tickets_path.read_text(encoding="utf-8")
+
+        # Must mention Subtract-Before-Add in Core Invariants
+        self.assertIn("Subtract-Before-Add", content)
+        self.assertTrue(
+            "[PRUNE]" in content or "[SUBTRACT]" in content,
+            "skills/to-tickets/SKILL.md must specify [PRUNE] or [SUBTRACT] prefix",
+        )
+        self.assertTrue(
+            "dead code" in content.lower() or "unreferenced exports" in content.lower(),
+            "Must specify pruning dead code or unreferenced exports",
+        )
+        self.assertTrue(
+            "reduced baseline" in content.lower() or "cleaner, reduced baseline" in content.lower() or "cleaner base" in content.lower(),
+            "Must specify verifying cleaner, reduced baseline",
+        )
+
+    def test_to_tickets_dag_and_examples_include_prune(self):
+        """Verifies skills/to-tickets/SKILL.md includes PRUNE in runbook steps or DAG examples."""
+        to_tickets_path = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        self.assertTrue(to_tickets_path.is_file(), "skills/to-tickets/SKILL.md must exist")
+        content = to_tickets_path.read_text(encoding="utf-8")
+
+        # Step 1 or Step 2 or DAG diagram must include PRUNE
+        self.assertTrue(
+            "[PRUNE]" in content or "PRUNE" in content,
+            "skills/to-tickets/SKILL.md must reference PRUNE in runbook steps or DAG examples",
+        )
+
+    def test_implement_skill_prune_ticket_execution_and_reduced_baseline(self):
+        """Verifies skills/implement/SKILL.md Step 1 handles [PRUNE] tickets and enforces dead-code verification."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(implement_path.is_file(), "skills/implement/SKILL.md must exist")
+        content = implement_path.read_text(encoding="utf-8")
+
+        # Step 1 must have explicit handling for [PRUNE] / [SUBTRACT] tickets
+        self.assertTrue(
+            "[PRUNE]" in content or "[SUBTRACT]" in content or "PRUNE" in content,
+            "skills/implement/SKILL.md Step 1 must explicitly document [PRUNE] ticket verification",
+        )
+        self.assertTrue(
+            "dead code" in content.lower() or "unreferenced" in content.lower(),
+            "skills/implement/SKILL.md must practice dead code verification",
+        )
+
+        # Common Rationalizations or Red Flags must reference dead code / PRUNE
+        self.assertTrue(
+            "prune" in content.lower() or "dead code" in content.lower() or "subtract" in content.lower(),
+            "skills/implement/SKILL.md rationalizations or red flags must cover dead code pruning",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 
