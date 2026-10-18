@@ -1,13 +1,22 @@
 """
 Tests for Track 10: Empirical Decision Gates, Anti-Slop Discipline & Adversarial Interrogation.
-Validates Ticket 01: Empirical Question Classification Invariant across rules and skills.
+Validates all Track 10 tickets (01 through 06).
 """
 
+import os
 import re
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.internal.verify_integrity import (
+    ManifestValidator,
+    ValidationError,
+)
 
 
 class TestEmpiricalQuestionGate(unittest.TestCase):
@@ -340,6 +349,222 @@ class TestSubtractBeforeAddSlicing(unittest.TestCase):
             "prune" in content.lower() or "dead code" in content.lower() or "subtract" in content.lower(),
             "skills/implement/SKILL.md rationalizations or red flags must cover dead code pruning",
         )
+
+
+class TestAdversarialInterrogationProtocol(unittest.TestCase):
+    """Test suite for Ticket 05: Adversarial Interrogation Protocol in Design Swarms."""
+
+    def test_subagent_orchestration_trigger_e_adversarial_protocol(self):
+        """Verifies rules/subagent-orchestration.md Trigger E defines Adversarial Interrogation Protocol."""
+        orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        content = orch_path.read_text(encoding="utf-8")
+
+        # Must contain Trigger E section with Adversarial Interrogation Protocol
+        self.assertIn("Trigger E:", content)
+        self.assertIn("Two-Pass Adversarial Interrogation Protocol", content)
+        self.assertIn("Pass 1 (Concurrent Generation)", content)
+        self.assertIn("Pass 2 (Adversarial Cross-Critique)", content)
+
+        # Must mandate compiling a debate matrix before ask_question
+        self.assertIn("Debate Matrix", content)
+        self.assertIn("ask_question", content)
+
+    def test_agents_master_composer_summarizes_adversarial_protocol(self):
+        """Verifies rules/AGENTS.md summarizes Adversarial Interrogation Protocol."""
+        agents_rule = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(agents_rule.is_file(), "rules/AGENTS.md must exist")
+        content = agents_rule.read_text(encoding="utf-8")
+
+        self.assertIn("Adversarial Interrogation Protocol", content)
+
+    def test_design_explorer_subagent_system_prompt_adversarial_lifecycle(self):
+        """Verifies agents/design-explorer.md documents Pass 1 and Pass 2 lifecycle."""
+        agent_path = REPO_ROOT / "agents" / "design-explorer.md"
+        self.assertTrue(agent_path.is_file(), "agents/design-explorer.md must exist")
+        content = agent_path.read_text(encoding="utf-8")
+
+        self.assertIn("Pass 1: Author Independent Interface Proposal", content)
+        self.assertIn("Pass 2: Adversarial Cross-Critique", content)
+        self.assertIn("Edge-Case Vulnerabilities", content)
+        self.assertIn("Hidden Cognitive Load", content)
+        self.assertIn("Leaky Abstractions", content)
+        self.assertIn("PASS_2_CRITIQUE", content)
+
+    def test_codebase_design_skill_and_reference_adversarial_workflow(self):
+        """Verifies skills/codebase-design/SKILL.md and reference document cross-examination workflow."""
+        skill_path = REPO_ROOT / "skills" / "codebase-design" / "SKILL.md"
+        self.assertTrue(skill_path.is_file(), "skills/codebase-design/SKILL.md must exist")
+        content = skill_path.read_text(encoding="utf-8")
+
+        self.assertIn("Adversarial Interrogation Protocol", content)
+        self.assertIn("Pass 2", content)
+        self.assertIn("Debate Matrix", content)
+
+        ref_path = REPO_ROOT / "skills" / "codebase-design" / "references" / "DESIGN-IT-TWICE.md"
+        self.assertTrue(ref_path.is_file(), "DESIGN-IT-TWICE.md reference must exist")
+        ref_content = ref_path.read_text(encoding="utf-8")
+
+        self.assertIn("Adversarial Interrogation Protocol", ref_content)
+        self.assertIn("Debate Matrix", ref_content)
+
+    def test_adversarial_critique_structured_brief_tags(self):
+        """Verifies Trigger E prompt structure enforces Structured Subagent Brief tags."""
+        orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        content = orch_path.read_text(encoding="utf-8")
+
+        trigger_e_match = re.search(r"###\s+Trigger E:.*?(?=###\s+Trigger F:)", content, re.DOTALL)
+        self.assertIsNotNone(trigger_e_match, "Must have Trigger E section")
+        trigger_e_text = trigger_e_match.group(0)
+
+        self.assertIn("<role_and_objective>", trigger_e_text)
+        self.assertIn("<context_pointers>", trigger_e_text)
+        self.assertIn("<verification_gate>", trigger_e_text)
+        self.assertIn("<completion_protocol>", trigger_e_text)
+
+
+class TestTrack10IntegrityValidator(unittest.TestCase):
+    """Test suite for Ticket 06: Track 10 Verification Suite & Mechanical Integrity Hardening."""
+
+    def test_validate_track_10_invariants_real_repo(self):
+        """Verifies validate_track_10_invariants passes with 0 errors on real repo."""
+        validator = ManifestValidator()
+        count, errors = validator.validate_track_10_invariants(REPO_ROOT)
+        self.assertEqual(count, 5, "Must validate 5 Track 10 invariants")
+        self.assertEqual(errors, [], f"Expected 0 errors on real repo, got: {errors}")
+
+    def test_validate_track_10_empirical_gate_missing(self):
+        """Verifies failure when rules/gemini-behavior-guardrails.md is missing Section 7."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            rules_dir = tmp_root / "rules"
+            rules_dir.mkdir()
+            (rules_dir / "gemini-behavior-guardrails.md").write_text("# Guardrails\nNo section 7\n", encoding="utf-8")
+            count, errors = validator.validate_track_10_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "TRACK10_EMPIRICAL_GATE_VIOLATION" for e in errors),
+                "Must report TRACK10_EMPIRICAL_GATE_VIOLATION when Section 7 is missing",
+            )
+
+    def test_validate_track_10_circuit_breaker_missing(self):
+        """Verifies failure when skills/diagnosing-bugs/SKILL.md is missing Attack the Premise."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            rules_dir = tmp_root / "rules"
+            rules_dir.mkdir()
+            (rules_dir / "gemini-behavior-guardrails.md").write_text(
+                "## 7. Empirical Question Classification Invariant\nask_question\nObservable Empirical Fact vs Subjective\n/prototype\n",
+                encoding="utf-8",
+            )
+            count, errors = validator.validate_track_10_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "TRACK10_CIRCUIT_BREAKER_VIOLATION" for e in errors),
+                "Must report TRACK10_CIRCUIT_BREAKER_VIOLATION when diagnosing-bugs skill is missing",
+            )
+
+    def test_validate_track_10_clean_comment_missing(self):
+        """Verifies failure when rules/typescript-standards.md is missing Section 6."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            rules_dir = tmp_root / "rules"
+            rules_dir.mkdir()
+            (rules_dir / "gemini-behavior-guardrails.md").write_text(
+                "## 7. Empirical Question Classification Invariant\nask_question\nObservable Empirical Fact vs Subjective\n/prototype\n",
+                encoding="utf-8",
+            )
+            skills_dir = tmp_root / "skills"
+            bugs_dir = skills_dir / "diagnosing-bugs"
+            bugs_dir.mkdir(parents=True)
+            (bugs_dir / "SKILL.md").write_text(
+                "Attack the Premise\n2 consecutive\n<shared_premise>\n<falsification_test>\nthird patch\n",
+                encoding="utf-8",
+            )
+            count, errors = validator.validate_track_10_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "TRACK10_CLEAN_COMMENT_VIOLATION" for e in errors),
+                "Must report TRACK10_CLEAN_COMMENT_VIOLATION when typescript-standards.md is missing",
+            )
+
+    def test_validate_track_10_subtract_before_add_missing(self):
+        """Verifies failure when skills/to-tickets/SKILL.md is missing Subtract-Before-Add."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            rules_dir = tmp_root / "rules"
+            rules_dir.mkdir()
+            (rules_dir / "gemini-behavior-guardrails.md").write_text(
+                "## 7. Empirical Question Classification Invariant\nask_question\nObservable Empirical Fact vs Subjective\n/prototype\n",
+                encoding="utf-8",
+            )
+            (rules_dir / "typescript-standards.md").write_text(
+                "## 6. Clean Comment Discipline\nWhat-comment vs Why-comment\nsyntax repetition\n// ❌\n// ✅\n",
+                encoding="utf-8",
+            )
+            skills_dir = tmp_root / "skills"
+            bugs_dir = skills_dir / "diagnosing-bugs"
+            bugs_dir.mkdir(parents=True)
+            (bugs_dir / "SKILL.md").write_text(
+                "Attack the Premise\n2 consecutive\n<shared_premise>\n<falsification_test>\nthird patch\n",
+                encoding="utf-8",
+            )
+            fowler_dir = skills_dir / "code-review" / "resources"
+            fowler_dir.mkdir(parents=True)
+            (fowler_dir / "fowler-smells.md").write_text(
+                "### 13. Obvious Comments\nwhat vs why\nRemedy\n```typescript\n",
+                encoding="utf-8",
+            )
+            count, errors = validator.validate_track_10_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION" for e in errors),
+                "Must report TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION when to-tickets skill is missing",
+            )
+
+    def test_validate_track_10_adversarial_interrogation_missing(self):
+        """Verifies failure when rules/subagent-orchestration.md is missing Adversarial Interrogation Protocol."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            rules_dir = tmp_root / "rules"
+            rules_dir.mkdir()
+            (rules_dir / "gemini-behavior-guardrails.md").write_text(
+                "## 7. Empirical Question Classification Invariant\nask_question\nObservable Empirical Fact vs Subjective\n/prototype\n",
+                encoding="utf-8",
+            )
+            (rules_dir / "typescript-standards.md").write_text(
+                "## 6. Clean Comment Discipline\nWhat-comment vs Why-comment\nsyntax repetition\n// ❌\n// ✅\n",
+                encoding="utf-8",
+            )
+            (rules_dir / "subagent-orchestration.md").write_text(
+                "### Trigger C\nAttack the Premise\n### Trigger E\nSingle design\n",
+                encoding="utf-8",
+            )
+            skills_dir = tmp_root / "skills"
+            bugs_dir = skills_dir / "diagnosing-bugs"
+            bugs_dir.mkdir(parents=True)
+            (bugs_dir / "SKILL.md").write_text(
+                "Attack the Premise\n2 consecutive\n<shared_premise>\n<falsification_test>\nthird patch\n",
+                encoding="utf-8",
+            )
+            fowler_dir = skills_dir / "code-review" / "resources"
+            fowler_dir.mkdir(parents=True)
+            (fowler_dir / "fowler-smells.md").write_text(
+                "### 13. Obvious Comments\nwhat vs why\nRemedy\n```typescript\n",
+                encoding="utf-8",
+            )
+            to_tickets_dir = skills_dir / "to-tickets"
+            to_tickets_dir.mkdir(parents=True)
+            (to_tickets_dir / "SKILL.md").write_text(
+                "Subtract-Before-Add\n[PRUNE]\ndead code\nreduced baseline\n",
+                encoding="utf-8",
+            )
+            count, errors = validator.validate_track_10_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "TRACK10_ADVERSARIAL_INTERROGATION_VIOLATION" for e in errors),
+                "Must report TRACK10_ADVERSARIAL_INTERROGATION_VIOLATION when Trigger E lacks Adversarial Interrogation Protocol",
+            )
 
 
 if __name__ == "__main__":

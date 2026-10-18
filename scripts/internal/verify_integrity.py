@@ -1283,6 +1283,211 @@ class ManifestValidator:
 
         return scanned, errors
 
+    def validate_track_10_invariants(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 10 behavioral decision gates, anti-slop discipline, and adversarial interrogation invariants:
+        1. Empirical Question Classification Invariant (rules/gemini-behavior-guardrails.md, rules/AGENTS.md, skills/grilling, skills/implement)
+        2. Attack the Premise Circuit Breaker (skills/diagnosing-bugs, agents/bug-diagnoser.md, rules/subagent-orchestration.md Trigger C)
+        3. Clean Comment Discipline & Fowler Smell #13 (rules/typescript-standards.md, skills/code-review/resources/fowler-smells.md, agents/code-reviewer.md)
+        4. Subtract-Before-Add Step in Task Graph Slicing (skills/to-tickets, skills/implement, skills/implement-spec)
+        5. Adversarial Interrogation Protocol in Design Swarms (rules/subagent-orchestration.md Trigger E, rules/AGENTS.md, skills/codebase-design, agents/design-explorer.md)
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 5
+
+        # --- Invariant 1: Empirical Question Classification Invariant ---
+        guardrails_path = root_dir / "rules" / "gemini-behavior-guardrails.md"
+        if not guardrails_path.is_file():
+            errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "Missing required rule 'rules/gemini-behavior-guardrails.md'"))
+        else:
+            try:
+                g_content = guardrails_path.read_text(encoding="utf-8")
+                if not re.search(r"(?m)^##\s+7\.\s+Empirical Question Classification Invariant", g_content):
+                    errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/gemini-behavior-guardrails.md missing Section 7 'Empirical Question Classification Invariant'"))
+                if "ask_question" not in g_content:
+                    errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/gemini-behavior-guardrails.md must reference 'ask_question'"))
+                if "empirical fact" not in g_content.lower() or "subjective" not in g_content.lower():
+                    errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/gemini-behavior-guardrails.md must classify Observable Empirical Facts vs Subjective Preferences"))
+                if "/prototype" not in g_content and "prototype-builder" not in g_content:
+                    errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/gemini-behavior-guardrails.md must reference autonomous prototype escalation"))
+            except Exception as exc:
+                errors.append(ValidationError(guardrails_path, "FILE_READ_ERROR", f"Could not read {guardrails_path.name}: {exc}"))
+
+        agents_rule = root_dir / "rules" / "AGENTS.md"
+        if agents_rule.is_file():
+            try:
+                a_content = agents_rule.read_text(encoding="utf-8")
+                if "Empirical Question Classification Invariant" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/AGENTS.md must summarize Empirical Question Classification Invariant"))
+            except Exception as exc:
+                errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
+
+        grilling_skill = root_dir / "skills" / "grilling" / "SKILL.md"
+        if grilling_skill.is_file():
+            try:
+                gr_content = grilling_skill.read_text(encoding="utf-8")
+                if "ask_question" not in gr_content or ("empirical" not in gr_content.lower() and "classification" not in gr_content.lower()):
+                    errors.append(ValidationError(grilling_skill, "TRACK10_EMPIRICAL_GATE_VIOLATION", "skills/grilling/SKILL.md missing empirical classification gate"))
+            except Exception as exc:
+                errors.append(ValidationError(grilling_skill, "FILE_READ_ERROR", f"Could not read {grilling_skill.name}: {exc}"))
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if implement_skill.is_file():
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "runnable proof" not in imp_content.lower() and "empirical" not in imp_content.lower():
+                    errors.append(ValidationError(implement_skill, "TRACK10_EMPIRICAL_GATE_VIOLATION", "skills/implement/SKILL.md missing pre-flight check for empirical verification / runnable proof"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        # --- Invariant 2: Attack the Premise Circuit Breaker ---
+        bugs_skill = root_dir / "skills" / "diagnosing-bugs" / "SKILL.md"
+        if not bugs_skill.is_file():
+            errors.append(ValidationError(bugs_skill, "TRACK10_CIRCUIT_BREAKER_VIOLATION", "Missing required skill 'skills/diagnosing-bugs/SKILL.md'"))
+        else:
+            try:
+                b_content = bugs_skill.read_text(encoding="utf-8")
+                if "Attack the Premise" not in b_content:
+                    errors.append(ValidationError(bugs_skill, "TRACK10_CIRCUIT_BREAKER_VIOLATION", "skills/diagnosing-bugs/SKILL.md missing 'Attack the Premise'"))
+                if not ("2 consecutive" in b_content or "two consecutive" in b_content):
+                    errors.append(ValidationError(bugs_skill, "TRACK10_CIRCUIT_BREAKER_VIOLATION", "skills/diagnosing-bugs/SKILL.md missing 2-consecutive failure circuit breaker"))
+                if "<shared_premise>" not in b_content or "<falsification_test>" not in b_content:
+                    errors.append(ValidationError(bugs_skill, "TRACK10_CIRCUIT_BREAKER_VIOLATION", "skills/diagnosing-bugs/SKILL.md missing XML tags <shared_premise> or <falsification_test>"))
+                if not ("third patch" in b_content.lower() or "3rd patch" in b_content.lower() or "third attempt" in b_content.lower()):
+                    errors.append(ValidationError(bugs_skill, "TRACK10_CIRCUIT_BREAKER_VIOLATION", "skills/diagnosing-bugs/SKILL.md must prohibit third patch attempt before falsification"))
+            except Exception as exc:
+                errors.append(ValidationError(bugs_skill, "FILE_READ_ERROR", f"Could not read {bugs_skill.name}: {exc}"))
+
+        bug_agent = root_dir / "agents" / "bug-diagnoser.md"
+        if bug_agent.is_file():
+            try:
+                ba_content = bug_agent.read_text(encoding="utf-8")
+                if "Attack the Premise" not in ba_content or "<shared_premise>" not in ba_content:
+                    errors.append(ValidationError(bug_agent, "TRACK10_CIRCUIT_BREAKER_VIOLATION", "agents/bug-diagnoser.md missing Attack the Premise circuit breaker or <shared_premise> schema"))
+            except Exception as exc:
+                errors.append(ValidationError(bug_agent, "FILE_READ_ERROR", f"Could not read {bug_agent.name}: {exc}"))
+
+        orch_rule = root_dir / "rules" / "subagent-orchestration.md"
+        if orch_rule.is_file():
+            try:
+                orch_content = orch_rule.read_text(encoding="utf-8")
+                if "Attack the Premise" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "TRACK10_CIRCUIT_BREAKER_VIOLATION", "rules/subagent-orchestration.md Trigger C must reference Attack the Premise"))
+            except Exception as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        # --- Invariant 3: Clean Comment Discipline & Fowler Smell #13 ---
+        ts_standards = root_dir / "rules" / "typescript-standards.md"
+        if not ts_standards.is_file():
+            errors.append(ValidationError(ts_standards, "TRACK10_CLEAN_COMMENT_VIOLATION", "Missing required rule 'rules/typescript-standards.md'"))
+        else:
+            try:
+                ts_content = ts_standards.read_text(encoding="utf-8")
+                if not re.search(r"##\s*6\.\s*Clean Comment Discipline", ts_content):
+                    errors.append(ValidationError(ts_standards, "TRACK10_CLEAN_COMMENT_VIOLATION", "rules/typescript-standards.md missing Section 6 'Clean Comment Discipline'"))
+                if "What-comment" not in ts_content or "Why-comment" not in ts_content:
+                    errors.append(ValidationError(ts_standards, "TRACK10_CLEAN_COMMENT_VIOLATION", "rules/typescript-standards.md must contrast What-comments and Why-comments"))
+                if not any(token in ts_content.lower() for token in ["syntax repetition", "repeat syntax", "syntax-repeating", "repeats syntax"]):
+                    errors.append(ValidationError(ts_standards, "TRACK10_CLEAN_COMMENT_VIOLATION", "rules/typescript-standards.md must ban syntax-repeating comments"))
+                if "// ❌" not in ts_content or "// ✅" not in ts_content:
+                    errors.append(ValidationError(ts_standards, "TRACK10_CLEAN_COMMENT_VIOLATION", "rules/typescript-standards.md must provide bad vs good code examples with // ❌ and // ✅"))
+            except Exception as exc:
+                errors.append(ValidationError(ts_standards, "FILE_READ_ERROR", f"Could not read {ts_standards.name}: {exc}"))
+
+        fowler_smells = root_dir / "skills" / "code-review" / "resources" / "fowler-smells.md"
+        if not fowler_smells.is_file():
+            errors.append(ValidationError(fowler_smells, "TRACK10_CLEAN_COMMENT_VIOLATION", "Missing required resource 'skills/code-review/resources/fowler-smells.md'"))
+        else:
+            try:
+                fow_content = fowler_smells.read_text(encoding="utf-8")
+                if not re.search(r"###\s*13\.\s*(Redundant\s*/\s*)?Obvious Comments", fow_content):
+                    errors.append(ValidationError(fowler_smells, "TRACK10_CLEAN_COMMENT_VIOLATION", "fowler-smells.md must include Smell #13 'Obvious Comments'"))
+            except Exception as exc:
+                errors.append(ValidationError(fowler_smells, "FILE_READ_ERROR", f"Could not read {fowler_smells.name}: {exc}"))
+
+        reviewer_agent = root_dir / "agents" / "code-reviewer.md"
+        if reviewer_agent.is_file():
+            try:
+                rev_content = reviewer_agent.read_text(encoding="utf-8")
+                if "Obvious Comments" not in rev_content and "Smell #13" not in rev_content:
+                    errors.append(ValidationError(reviewer_agent, "TRACK10_CLEAN_COMMENT_VIOLATION", "agents/code-reviewer.md Axis A rubric must inspect diffs for Smell #13 (Obvious Comments)"))
+            except Exception as exc:
+                errors.append(ValidationError(reviewer_agent, "FILE_READ_ERROR", f"Could not read {reviewer_agent.name}: {exc}"))
+
+        # --- Invariant 4: Subtract-Before-Add Step in Task Graph Slicing ---
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            try:
+                tt_content = to_tickets_skill.read_text(encoding="utf-8")
+                if "Subtract-Before-Add" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION", "skills/to-tickets/SKILL.md missing 'Subtract-Before-Add' invariant"))
+                if "[PRUNE]" not in tt_content and "[SUBTRACT]" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION", "skills/to-tickets/SKILL.md must specify [PRUNE] or [SUBTRACT] prefix"))
+                if "dead code" not in tt_content.lower() and "unreferenced" not in tt_content.lower():
+                    errors.append(ValidationError(to_tickets_skill, "TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION", "skills/to-tickets/SKILL.md must mandate pruning dead code or unreferenced exports"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        if implement_skill.is_file():
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "[PRUNE]" not in imp_content and "[SUBTRACT]" not in imp_content and "PRUNE" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION", "skills/implement/SKILL.md Step 1 must explicitly document [PRUNE] ticket verification"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        impl_spec_skill = root_dir / "skills" / "implement-spec" / "SKILL.md"
+        if impl_spec_skill.is_file():
+            try:
+                is_content = impl_spec_skill.read_text(encoding="utf-8")
+                if "[PRUNE]" not in is_content and "Subtract-Before-Add" not in is_content and "PRUNE" not in is_content:
+                    errors.append(ValidationError(impl_spec_skill, "TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION", "skills/implement-spec/SKILL.md Unified Slicing Protocol must reference [PRUNE] or Subtract-Before-Add"))
+            except Exception as exc:
+                errors.append(ValidationError(impl_spec_skill, "FILE_READ_ERROR", f"Could not read {impl_spec_skill.name}: {exc}"))
+
+        # --- Invariant 5: Adversarial Interrogation Protocol in Design Swarms ---
+        if orch_rule.is_file():
+            try:
+                orch_content = orch_rule.read_text(encoding="utf-8")
+                if not ("Pass 1" in orch_content and "Pass 2" in orch_content):
+                    errors.append(ValidationError(orch_rule, "TRACK10_ADVERSARIAL_INTERROGATION_VIOLATION", "rules/subagent-orchestration.md Trigger E must define Pass 1 and Pass 2"))
+                if "<role_and_objective>" not in orch_content or "<context_pointers>" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "TRACK10_ADVERSARIAL_INTERROGATION_VIOLATION", "rules/subagent-orchestration.md Trigger E missing structured brief XML schema tags"))
+                if "debate matrix" not in orch_content.lower():
+                    errors.append(ValidationError(orch_rule, "TRACK10_ADVERSARIAL_INTERROGATION_VIOLATION", "rules/subagent-orchestration.md Trigger E must mandate compiling debate matrix before operator presentation"))
+            except Exception as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        if agents_rule.is_file():
+            try:
+                a_content = agents_rule.read_text(encoding="utf-8")
+                if "Adversarial Interrogation Protocol" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK10_ADVERSARIAL_INTERROGATION_VIOLATION", "rules/AGENTS.md must summarize Adversarial Interrogation Protocol in Trigger E"))
+            except Exception as exc:
+                errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
+
+        cb_design_skill = root_dir / "skills" / "codebase-design" / "SKILL.md"
+        if cb_design_skill.is_file():
+            try:
+                cbd_content = cb_design_skill.read_text(encoding="utf-8")
+                if "Adversarial Interrogation" not in cbd_content and "debate matrix" not in cbd_content.lower():
+                    errors.append(ValidationError(cb_design_skill, "TRACK10_ADVERSARIAL_INTERROGATION_VIOLATION", "skills/codebase-design/SKILL.md must document Adversarial Interrogation Protocol"))
+            except Exception as exc:
+                errors.append(ValidationError(cb_design_skill, "FILE_READ_ERROR", f"Could not read {cb_design_skill.name}: {exc}"))
+
+        design_agent = root_dir / "agents" / "design-explorer.md"
+        if design_agent.is_file():
+            try:
+                da_content = design_agent.read_text(encoding="utf-8")
+                if "Adversarial Interrogation" not in da_content and "adversarial cross-critique" not in da_content.lower():
+                    errors.append(ValidationError(design_agent, "TRACK10_ADVERSARIAL_INTERROGATION_VIOLATION", "agents/design-explorer.md must document Pass 2 adversarial cross-critique"))
+            except Exception as exc:
+                errors.append(ValidationError(design_agent, "FILE_READ_ERROR", f"Could not read {design_agent.name}: {exc}"))
+
+        return invariants_scanned, errors
+
 
 
 SKIPPED_SCHEMES: tuple[str, ...] = (
@@ -1567,6 +1772,7 @@ class DiagnosticReporter:
         doc_count: int = 0,
         link_count: int = 0,
         rules_count: int = 0,
+        track10_count: int = 0,
     ):
         extra = []
         if manifest_count:
@@ -1575,6 +1781,8 @@ class DiagnosticReporter:
             extra.append(f"{hooks_count} hooks")
         if rules_count:
             extra.append(f"{rules_count} rules")
+        if track10_count:
+            extra.append(f"{track10_count} track 10 invariants")
         if doc_count:
             extra.append(f"{doc_count} docs ({link_count} links)")
         extra_str = f", {', '.join(extra)}" if extra else ""
@@ -1655,6 +1863,12 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
     if verbose or not rules_errors:
         reporter.report_success("rules architecture & master composer inclusion", rules_scanned)
 
+    # 3d. Track 10 behavioral decision gates & adversarial invariants validation
+    track10_scanned, track10_errors = manifest_validator.validate_track_10_invariants(root_dir)
+    all_errors.extend(track10_errors)
+    if verbose or not track10_errors:
+        reporter.report_success("Track 10 behavioral decision gates & adversarial invariants", track10_scanned)
+
     # 4. Scripts permissions & syntax integrity validation
     scripts_dir = root_dir / "scripts"
     hooks_dir = root_dir / "hooks"
@@ -1682,6 +1896,7 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         doc_count=doc_count,
         link_count=link_count,
         rules_count=rules_scanned,
+        track10_count=track10_scanned,
     )
     return 0 if not all_errors else 1
 
