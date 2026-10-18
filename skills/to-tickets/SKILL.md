@@ -4,6 +4,7 @@ description: >-
   Deconstruct a technical specification or plan into a Directed Acyclic Graph (DAG)
   of independent, tracer-bullet vertical slice tickets with explicit blocking edges.
   Prepares tickets for single-session execution or parallel subagent swarms.
+  Use when deconstructing a technical specification into a Directed Acyclic Graph (DAG) of tracer-bullet tickets.
 ---
 
 # To-Tickets: Tracer-Bullet DAG Decomposer (Antigravity Edition)

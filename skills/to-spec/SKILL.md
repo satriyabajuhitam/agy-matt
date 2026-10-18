@@ -4,6 +4,7 @@ description: >-
   Synthesize the current conversation and architectural decisions into an exhaustive,
   publishable technical specification. Validates testing seams, generates extensive user
   stories, and publishes to the configured issue tracker with the ready-for-agent label.
+  Use when synthesizing conversation requirements into an exhaustive, publishable technical specification.
 ---
 
 # To-Spec: Technical Specification Synthesizer (Antigravity Edition)

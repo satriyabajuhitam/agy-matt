@@ -4,6 +4,7 @@ description: >-
   Reference and meta-engineering discipline for writing documents agents consume
   (skills, AGENTS.md, runbooks, and context pointers). Covers the two loads,
   progressive disclosure, completion criteria, leading words, and no-op pruning.
+  Use when authoring agent-consumed markdown documents, skills, rules, or system prompts.
 ---
 
 # Writing for Agents (Antigravity Edition)

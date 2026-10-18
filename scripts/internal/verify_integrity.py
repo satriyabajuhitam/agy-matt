@@ -155,6 +155,12 @@ def parse_frontmatter(content: str) -> dict[str, Any]:
 class FrontmatterValidator:
     """Validates frontmatter and strict naming invariants for skills and agents."""
 
+    TRIGGER_PATTERN: re.Pattern[str] = re.compile(
+        r"\buse (this )?when\b|\buse (before|after|during)\b", re.IGNORECASE
+    )
+    CORE_OPERATIONAL_SKILLS: set[str] = {"tdd", "implement", "code-review", "diagnosing-bugs"}
+    REQUIRED_CORE_SECTIONS: list[str] = ["## Common Rationalizations", "## Red Flags"]
+
     def validate_skill(self, skill_path: Path) -> list[ValidationError]:
         errors: list[ValidationError] = []
         try:
@@ -185,6 +191,29 @@ class FrontmatterValidator:
         description = data.get("description")
         if not description or not isinstance(description, str) or not description.strip():
             errors.append(ValidationError(skill_path, "MISSING_FIELD", "Missing or empty required field 'description'"))
+        elif not self.TRIGGER_PATTERN.search(description):
+            errors.append(
+                ValidationError(
+                    skill_path,
+                    "TRIGGER_PHRASE_MISSING",
+                    f"Skill description lacks explicit trigger phrasing matching '\\buse (this )?when\\b|\\buse (before|after|during)\\b': '{description}'",
+                )
+            )
+
+        # Validate required anatomy sections for core operational skills
+        skill_name = name if isinstance(name, str) and name else expected_name
+        if skill_name in self.CORE_OPERATIONAL_SKILLS:
+            for section in self.REQUIRED_CORE_SECTIONS:
+                section_title = section.lstrip("#").strip()
+                pattern = rf"^##\s+{re.escape(section_title)}\b"
+                if not re.search(pattern, content, re.MULTILINE):
+                    errors.append(
+                        ValidationError(
+                            skill_path,
+                            "MISSING_SECTION",
+                            f"Core operational skill '{skill_name}' is missing required section '{section}'",
+                        )
+                    )
 
         return errors
 
@@ -272,6 +301,8 @@ class ManifestValidator:
         "report-template.html",
         "report-tokens.css",
         "prototype-switcher.html",
+        "CONSTRAINTS.md",
+        "definition-of-done.md",
     )
 
     def validate_manifest(self, manifest_path: Path, skills_dir: Path) -> list[ValidationError]:
@@ -807,9 +838,123 @@ class ManifestValidator:
 
         return errors
 
+    def validate_constraints_template(self, constraints_path: Path) -> list[ValidationError]:
+        """Validates templates/CONSTRAINTS.md syntax, floor rules, numerical thresholds, and expiring exceptions."""
+        errors: list[ValidationError] = []
+        try:
+            content = constraints_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [ValidationError(constraints_path, "FILE_READ_ERROR", f"Could not read {constraints_path.name}: {exc}")]
+
+        if not content.strip():
+            return [ValidationError(constraints_path, "TEMPLATE_EMPTY", f"Template '{constraints_path.name}' is empty")]
+
+        # Floor Rules section and required invariants
+        if "## Floor Rules" not in content:
+            errors.append(
+                ValidationError(
+                    constraints_path,
+                    "CONSTRAINTS_MISSING_FLOOR_RULES",
+                    "Missing '## Floor Rules' section in CONSTRAINTS.md",
+                )
+            )
+        else:
+            floor_content = content.split("## Floor Rules", 1)[1]
+            if "## " in floor_content:
+                floor_content = floor_content.split("## ", 1)[0]
+            required_floor_tokens = ["@ts-ignore", "eslint-disable", "stub", "deleted"]
+            for token in required_floor_tokens:
+                if token.lower() not in floor_content.lower():
+                    errors.append(
+                        ValidationError(
+                            constraints_path,
+                            "CONSTRAINTS_FLOOR_RULE_MISSING",
+                            f"Floor rules in CONSTRAINTS.md missing mandatory invariant regarding '{token}'",
+                        )
+                    )
+
+        # Numerical Thresholds table
+        if "## Numerical Thresholds" not in content:
+            errors.append(
+                ValidationError(
+                    constraints_path,
+                    "CONSTRAINTS_MISSING_THRESHOLDS",
+                    "Missing '## Numerical Thresholds' section in CONSTRAINTS.md",
+                )
+            )
+        else:
+            thresh_content = content.split("## Numerical Thresholds", 1)[1]
+            if "## " in thresh_content:
+                thresh_content = thresh_content.split("## ", 1)[0]
+            if not re.search(r"\|\s*Dimension\s*\|\s*Target\s*(?:Value)?\s*\|\s*Verification Command\s*\|", thresh_content, re.IGNORECASE):
+                errors.append(
+                    ValidationError(
+                        constraints_path,
+                        "CONSTRAINTS_MALFORMED_THRESHOLDS_TABLE",
+                        "Numerical Thresholds table missing required columns (Dimension, Target Value, Verification Command)",
+                    )
+                )
+
+        # Expiring Exceptions table
+        if "## Expiring Exceptions" not in content:
+            errors.append(
+                ValidationError(
+                    constraints_path,
+                    "CONSTRAINTS_MISSING_EXCEPTIONS",
+                    "Missing '## Expiring Exceptions' section in CONSTRAINTS.md",
+                )
+            )
+        else:
+            exc_content = content.split("## Expiring Exceptions", 1)[1]
+            if "## " in exc_content:
+                exc_content = exc_content.split("## ", 1)[0]
+            if not re.search(r"\|\s*ID\s*\|\s*Dimension\s*\|\s*Rationale\s*\|\s*Expiration Date\s*\|", exc_content, re.IGNORECASE):
+                errors.append(
+                    ValidationError(
+                        constraints_path,
+                        "CONSTRAINTS_MALFORMED_EXCEPTIONS_TABLE",
+                        "Expiring Exceptions table missing required columns (ID, Dimension, Rationale, Expiration Date)",
+                    )
+                )
+
+        return errors
+
+    def validate_definition_of_done_template(self, dod_path: Path) -> list[ValidationError]:
+        """Validates templates/definition-of-done.md defining release criteria across all SDLC phases."""
+        errors: list[ValidationError] = []
+        try:
+            content = dod_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [ValidationError(dod_path, "FILE_READ_ERROR", f"Could not read {dod_path.name}: {exc}")]
+
+        if not content.strip():
+            return [ValidationError(dod_path, "TEMPLATE_EMPTY", f"Template '{dod_path.name}' is empty")]
+
+        sdlc_phases = ["Correctness", "Quality", "Integration", "Documentation", "Ship-readiness"]
+        for phase in sdlc_phases:
+            if phase.lower() not in content.lower():
+                errors.append(
+                    ValidationError(
+                        dod_path,
+                        "DOD_MISSING_SDLC_PHASE",
+                        f"Missing required SDLC phase '{phase}' in definition-of-done.md",
+                    )
+                )
+
+        if "- [ ]" not in content:
+            errors.append(
+                ValidationError(
+                    dod_path,
+                    "DOD_MISSING_CHECKLIST",
+                    "definition-of-done.md is missing standing checklist items ('- [ ]')",
+                )
+            )
+
+        return errors
+
     def validate_templates(self, templates_dir: Path, check_core_assets: bool = False) -> tuple[int, list[ValidationError]]:
         """
-        Validates all JSON, HTML, and CSS template files in templates/ (including templates/hooks/*.json).
+        Validates all JSON, HTML, CSS, TS, and Markdown template files in templates/ (including templates/hooks/*.json).
         Ensures valid JSON syntax, readable non-empty assets, and executes specific schema validators where applicable.
         """
         errors: list[ValidationError] = []
@@ -822,6 +967,7 @@ class ManifestValidator:
         json_files = sorted(templates_dir.rglob("*.json"))
         html_files = sorted(templates_dir.rglob("*.html"))
         css_files = sorted(templates_dir.rglob("*.css"))
+        md_files = sorted(templates_dir.glob("*.md"))
 
         for t_file in json_files:
             try:
@@ -860,6 +1006,25 @@ class ManifestValidator:
                     )
             except Exception as exc:
                 errors.append(ValidationError(asset_file, "FILE_READ_ERROR", f"Could not read {asset_file.name}: {exc}"))
+
+        for md_file in md_files:
+            if md_file.name == "CONSTRAINTS.md":
+                errors.extend(self.validate_constraints_template(md_file))
+            elif md_file.name == "definition-of-done.md":
+                errors.extend(self.validate_definition_of_done_template(md_file))
+            else:
+                try:
+                    content = md_file.read_text(encoding="utf-8")
+                    if not content.strip():
+                        errors.append(
+                            ValidationError(
+                                md_file,
+                                "TEMPLATE_EMPTY",
+                                f"Template file '{md_file.name}' is empty",
+                            )
+                        )
+                except Exception as exc:
+                    errors.append(ValidationError(md_file, "FILE_READ_ERROR", f"Could not read {md_file.name}: {exc}"))
 
         ts_files = sorted(templates_dir.rglob("*.ts"))
         for ts_file in ts_files:
@@ -906,7 +1071,7 @@ class ManifestValidator:
             except Exception as exc:
                 errors.append(ValidationError(ts_file, "FILE_READ_ERROR", f"Could not read {ts_file.name}: {exc}"))
 
-        total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files)
+        total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files) + len(md_files)
         return total_scanned, errors
 
     def validate_scripts(self, scripts_dir: Path) -> tuple[int, list[ValidationError]]:

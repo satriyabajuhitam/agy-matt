@@ -4,6 +4,7 @@ description: >-
   Configure a repository for Matt Pocock's engineering skills: set up its issue tracker,
   triage label vocabulary, and domain doc layout. Run once before first use of the other
   skill categories (such as main-flow, shaping, or engineering).
+  Use before first use of engineering skills to configure issue trackers, triage labels, and domain docs.
 ---
 
 # Setup Matt Pocock's Skills (Antigravity Edition)

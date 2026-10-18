@@ -3,6 +3,7 @@ name: implement-spec
 description: >-
   Orchestrate the multi-ticket implementation of a technical specification across a parallel Git worktree swarm.
   Drives concurrent TDD subagents, integration branch rebasing, DAG frontier management, and two-axis code review.
+  Use when orchestrating multi-ticket implementation of a technical specification across a parallel Git worktree swarm.
 ---
 
 # Implement Spec: The Multi-Ticket Swarm Engine (Antigravity Edition)

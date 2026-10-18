@@ -4,6 +4,7 @@ description: >-
   Conduct a retrospective on a coding session to audit and improve the agent's environment.
   Analyzes session friction across 7 categories, turns mechanical mistakes into automated
   checks or lifecycle hooks, and reserves coding standards for the reviewer agent.
+  Use after completing a coding session to audit environment friction and synthesize automated checks or hooks.
 ---
 
 # Retro: Agent Environment Auditor (Antigravity Edition)

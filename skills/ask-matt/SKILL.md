@@ -4,6 +4,7 @@ description: >-
   Determine which engineering skill or flow fits your current situation.
   Acts as the master router over Matt Pocock's complete 25-skill engineering ecosystem,
   mapping your starting point across the 6 official categories and phase boundary decision gates.
+  Use when determining which engineering skill or flow fits your current situation.
 ---
 
 # Ask Matt: Master Flow Router (Antigravity Edition)

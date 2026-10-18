@@ -4,6 +4,7 @@ description: >-
   Investigate a question against high-trust primary sources in the background and capture the
   findings as a cited Markdown note. Uses bounded read-only subagents to prevent recursive
   spawning and keep the main context window unpolluted.
+  Use when investigating technical questions against high-trust primary sources in the background.
 ---
 
 # Research: Delegated Background Fact-Finding (Antigravity Edition)

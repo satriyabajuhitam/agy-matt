@@ -3,6 +3,7 @@ name: pr
 description: >-
   Author evidence-driven pull request bodies with visual architecture summaries (diagrams, trees, diffs),
   empirical before/after evidence, and merge danger assessments.
+  Use when authoring evidence-driven pull request descriptions with visual architecture summaries and merge danger assessments.
 ---
 
 # PR (Antigravity Edition)

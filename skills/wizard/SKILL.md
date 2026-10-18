@@ -3,6 +3,7 @@ name: wizard
 description: >-
   Generate an interactive bash wizard that walks a human through manual procedures only they can perform
   (infrastructure provisioning, credentials/secrets, cloud dashboards, cutovers).
+  Use when generating interactive bash wizards for manual human procedures like cloud setup or secrets.
 ---
 
 # Wizard (Antigravity Edition)

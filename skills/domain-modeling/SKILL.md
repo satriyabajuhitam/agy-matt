@@ -4,6 +4,7 @@ description: >-
   Actively build, challenge, and sharpen a project's domain model.
   Enforces canonical terminology in GLOSSARY.md and records high-impact,
   hard-to-reverse architectural decisions as ADRs in docs/adr/.
+  Use when actively building domain models, updating GLOSSARY.md, or recording high-impact ADRs.
 ---
 
 # Domain Modeling (Antigravity Edition)

@@ -4,6 +4,7 @@ description: >-
   Scan a codebase for deepening opportunities, present candidates as a visual HTML report,
   and grill through selected refactors. Turns shallow modules into deep modules for testability
   and AI-navigability.
+  Use when scanning a codebase for deepening opportunities, refactoring shallow modules, or generating visual architecture reports.
 ---
 
 # Improve Codebase Architecture (Antigravity Edition)

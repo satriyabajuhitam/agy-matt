@@ -3,6 +3,7 @@ name: codemod
 description: >-
   Execute targeted TypeScript Abstract Syntax Tree (AST) transformations across the codebase in <2 seconds,
   protected by a deterministic 3-step auto-rollback gate (clean git status check, AST transform, and automatic git rollback on compiler errors).
+  Use when executing targeted TypeScript AST migrations or transformations with auto-rollback safety.
 ---
 
 # Codemod: Deterministic AST Transformations (Antigravity Edition)

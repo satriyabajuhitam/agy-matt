@@ -4,7 +4,8 @@ description: >-
   Perform a rigorous two-axis review of code changes (HEAD vs fixed point) along
   Standards (coding standards & Fowler smell baseline) and Spec (originating issue/spec).
   Dispatches parallel isolated subagents to prevent context contamination and reports
-  findings side-by-side without blending verdicts.
+  findings side-by-side without blending verdicts. Use when reviewing code changes along
+  Standards and Spec, inspecting staged diffs, or auditing PRs.
 ---
 
 # Code-Review: Two-Axis Review Engine (Antigravity Edition)
@@ -106,3 +107,30 @@ Enforce the **Zero-Click Push Invariant** upon concluding the review:
      Instructions: Synthesize evidence-driven PR description with visual architecture summary and merge danger assessment.
      ```
      ````
+
+---
+
+## Common Rationalizations
+
+Reviewing models often rationalize blending findings or skipping verification. Enforce strict two-axis discipline against these rationalizations:
+
+| Rationalization | Rebuttal / Hard Invariant |
+| :--- | :--- |
+| *"The code works and meets the spec, so we can overlook minor standard violations."* | **Never blend axes.** Standards and Spec are completely orthogonal. A change can be functionally correct while degrading architectural maintainability. Report violations on both axes independently. |
+| *"I can visually inspect the files without running `git diff` or verifying the ref."* | **Visual inspection is hallucination-prone.** You must verify the git reference (`git rev-parse`) and inspect the exact empirical diff hunks (`git diff <ref>...HEAD`). Assumptions do not substitute for diff evidence. |
+| *"There is only one minor smell, so I'll emit a single overall PASS verdict."* | **No blended verdicts.** Each axis must render an isolated verdict based on its own source of truth. The review concludes with the worst issue per axis. |
+| *"This is just a prototype/draft, so Fowler code smells don't apply."* | **Smells compound rapidly.** Flagging smells (Primitive Obsession, Shotgun Surgery, etc.) early prevents architecture rot before code reaches production branches. |
+| *"The developer explained their intent in the PR description, so I don't need to check the spec."* | **The spec is the single source of truth.** PR descriptions can misrepresent or omit requirements. Verify line-by-line conformance against the originating issue or specification document. |
+
+---
+
+## Red Flags
+
+Reject review artifacts and re-dispatch subagents if any of these conditions occur:
+
+- Blending Standards and Spec findings into a unified score or single combined verdict.
+- Concluding a review without quoting exact line numbers and code hunks from `git diff`.
+- Overriding documented repository standards in `rules/AGENTS.md` with subjective reviewer preference.
+- Silently passing diffs that introduce `any`, `@ts-ignore`, or blind type assertions without flagging them as hard standard violations.
+- Reviewing diffs in the primary orchestrator session instead of delegating to isolated subagents (`agents/code-reviewer.md`), creating context contamination.
+

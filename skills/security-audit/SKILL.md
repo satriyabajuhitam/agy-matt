@@ -4,6 +4,7 @@ description: >-
   Conduct semantic defense-in-depth security audits on staged diffs and server attack
   surfaces against 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions,
   schema validation, mass assignment, and client secret exposure).
+  Use when conducting semantic security audits on staged diffs and server attack surfaces.
 ---
 
 # Security-Audit: Semantic Defense-in-Depth Audit Engine (Antigravity Edition)
