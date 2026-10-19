@@ -1141,6 +1141,38 @@ class ManifestValidator:
                     )
         return errors
 
+    BANNED_SHELL_COMMENT_PATTERNS = [
+        (re.compile(r"^\s*#\s*Parse (?:options|args|arguments|flags)\b", re.IGNORECASE), "Parse options/args"),
+        (re.compile(r"^\s*#\s*Check for required (?:HTTP download client|tar|curl|wget)\b", re.IGNORECASE), "Check for required HTTP client/tar"),
+        (re.compile(r"^\s*#\s*Check for (?:tar|curl|wget)\b", re.IGNORECASE), "Check for tool existence"),
+        (re.compile(r"^\s*#\s*(?:Compute|Print) summary metrics\b", re.IGNORECASE), "Compute/Print summary metrics"),
+        (re.compile(r"^\s*#\s*Package runtime assets into (?:gzip )?tarball\b", re.IGNORECASE), "Package runtime assets"),
+        (re.compile(r"^\s*#\s*Compute SHA256 checksum\b", re.IGNORECASE), "Compute SHA256 checksum"),
+    ]
+
+    def validate_shell_clean_comments(self, script_path: Path, content: str) -> list[ValidationError]:
+        """
+        Enforces Clean Comment Discipline (Fowler Smell #13: Obvious Comments) on shell scripts.
+        Flags redundant comments that merely echo syntax rather than providing non-obvious 'Why' rationale.
+        """
+        errors: list[ValidationError] = []
+        for line_idx, line in enumerate(content.splitlines(), start=1):
+            line_trimmed = line.strip()
+            if not line_trimmed.startswith("#"):
+                continue
+            for pattern, pattern_name in self.BANNED_SHELL_COMMENT_PATTERNS:
+                if pattern.search(line_trimmed):
+                    errors.append(
+                        ValidationError(
+                            script_path,
+                            "SCRIPT_OBVIOUS_COMMENT",
+                            f"Shell script {script_path.name} line {line_idx} contains obvious syntax-repeating comment matching '{pattern_name}'. Adhere to Clean Comment Discipline (Fowler Smell #13).",
+                            line=line_idx,
+                        )
+                    )
+                    break
+        return errors
+
     def validate_hook_scripts(self, hooks_dir: Path) -> tuple[int, list[ValidationError]]:
         """
         Validates permissions, shebang, and bash syntax for hook scripts in hooks/.
@@ -1195,6 +1227,8 @@ class ManifestValidator:
                     )
                 # Validate network timeouts
                 errors.extend(self.validate_shell_network_safety(hook_sh, content))
+                # Validate clean comment discipline (Smell #13)
+                errors.extend(self.validate_shell_clean_comments(hook_sh, content))
             except Exception as exc:
                 errors.append(ValidationError(hook_sh, "FILE_READ_ERROR", f"Could not read {hook_sh.name}: {exc}"))
 
@@ -1280,6 +1314,8 @@ class ManifestValidator:
                 # Validate network timeouts
                 content = sh_path.read_text(encoding="utf-8")
                 errors.extend(self.validate_shell_network_safety(sh_path, content))
+                # Validate clean comment discipline (Smell #13)
+                errors.extend(self.validate_shell_clean_comments(sh_path, content))
             except Exception as exc:
                 errors.append(ValidationError(sh_path, "FILE_READ_ERROR", f"Could not read {sh_path.name}: {exc}"))
 
