@@ -55,7 +55,6 @@ Examples:
 EOF
 }
 
-# Parse options and arguments
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -t|--target)

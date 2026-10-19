@@ -213,20 +213,24 @@ Accompany the blast radius with 1–2 sentences outlining potential ramification
 
 ## Publishing with GitHub CLI (`gh pr create`)
 
-1. **Pre-flight Hygiene**:
+1. **Upstream Synchronization & Base Verification**:
+   - Synchronize base branch from remote: `git fetch origin <base-branch>`.
+   - Verify that local branch does not duplicate commits already merged into `<base-branch>` (`git log origin/<base-branch>..HEAD`).
+   - If previous commits were squash-merged upstream, rebase local branch (`git rebase --onto origin/<base-branch> <merge-base> HEAD`) before drafting PR evidence.
+2. **Pre-flight Hygiene**:
    - Ensure working tree is clean: `git status --porcelain` returns empty.
-   - Verify branch is pushed to origin: `git push -u origin HEAD`.
+   - Verify branch is pushed to origin: `git push -u origin HEAD` (or `--force-with-lease` if cleanly rebased).
    - Confirm target branch (e.g. `main` or `feature/xyz`).
-2. **Interactive Gate**:
+3. **Interactive Gate**:
    - Surface the synthesized PR title, summary diagram, and merge danger classification to the developer via `ask_question`.
-3. **Command Execution**:
+4. **Command Execution**:
    ```bash
    gh pr create \
      --title "<type>(<scope>): <concise-imperative-summary>" \
      --body-file .scratch/pr-body.md \
      --base main
    ```
-4. **Post-publish Cleanup**:
+5. **Post-publish Cleanup**:
    - Archive or remove `.scratch/pr-body.md`.
    - Output the published PR URL for the developer.
 
