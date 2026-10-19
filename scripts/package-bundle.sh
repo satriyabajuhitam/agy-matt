@@ -43,7 +43,6 @@ Excluded Development Assets:
 EOF
 }
 
-# Parse options
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -o|--output-dir)
@@ -113,10 +112,9 @@ SHA_NAME="agy-matt.tar.gz.sha256"
 TAR_FILE="${OUTPUT_DIR}/${TAR_NAME}"
 SHA_FILE="${OUTPUT_DIR}/${SHA_NAME}"
 
-# Package runtime assets into gzip tarball
 tar -czf "${TAR_FILE}" -C "${STAGING_DIR}" "${RUNTIME_ASSETS[@]}"
 
-# Compute SHA256 checksum
+# GNU sha256sum -> macOS shasum -> Python fallback ensures cross-platform integrity verification
 if command -v sha256sum >/dev/null 2>&1; then
   (cd "${OUTPUT_DIR}" && sha256sum "${TAR_NAME}" > "${SHA_NAME}")
 elif command -v shasum >/dev/null 2>&1; then
@@ -131,7 +129,6 @@ print(f"{digest}  {os.path.basename(target)}")
 ' "${TAR_FILE}" > "${SHA_FILE}"
 fi
 
-# Compute summary metrics
 ARCHIVE_SIZE=$(du -h "${TAR_FILE}" | awk '{print $1}')
 FILE_COUNT=$(tar -tzf "${TAR_FILE}" | grep -v '/$' | wc -l)
 CHECKSUM=$(awk '{print $1}' "${SHA_FILE}")

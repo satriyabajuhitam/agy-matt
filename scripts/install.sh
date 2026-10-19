@@ -149,7 +149,6 @@ echo "Target Project:    ${RESOLVED_TARGET}"
 echo "Plugin Target:     ${PLUGIN_TARGET}"
 echo "============================================================"
 
-# Check for required HTTP download client
 DOWNLOADER=""
 if command -v curl >/dev/null 2>&1; then
   DOWNLOADER="curl"
@@ -160,7 +159,6 @@ else
   exit 1
 fi
 
-# Check for tar
 if ! command -v tar >/dev/null 2>&1; then
   echo "Error: tar is required to extract the plugin archive." >&2
   exit 1
@@ -327,7 +325,6 @@ fi
 
 cp -R "${STAGING_DIR}" "${PLUGIN_TARGET}"
 
-# Summary metrics
 SKILLS_COUNT=$(find "${PLUGIN_TARGET}/skills" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
 AGENTS_COUNT=$(find "${PLUGIN_TARGET}/agents" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l)
 RULES_COUNT=$(find "${PLUGIN_TARGET}/rules" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l)
