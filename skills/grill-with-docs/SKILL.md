@@ -13,6 +13,10 @@ Sharpen a feature plan or technical design through a relentless, structured inte
 
 > **Stateful Requirement**: This skill MUST be run inside a repository workspace. Unlike `/grill-me` (which leaves decisions solely in conversational memory), `/grill-with-docs` produces durable repository documentation inline during the interview.
 
+> **Operational Invariant: The Inception Airgap & Recommend-and-Stop**
+> This skill operates strictly in the Inception & Shaping phase. The agent's file modification authority is strictly whitelisted to `GLOSSARY.md` and `docs/adr/NNNN-*.md`.
+> Under NO circumstances may the agent edit, create, or delete application source files, execution scripts, test suites, or configuration files (`scripts/*`, `tests/*`, `.gitignore`, `PROJECT_STATE.md`).
+
 ---
 
 ## The Orchestration Loop
@@ -36,7 +40,7 @@ sequenceDiagram
     end
     Agent->>User: Round 2 Frontier Questions (unblocked downstream)
     User->>Agent: Confirms Shared Understanding
-    Agent->>User: Done. Hands off to /to-spec or /implement
+    Agent->>User: Done. Recommends downstream skill (/to-spec or /to-tickets) and STOPS
 ```
 
 ---
@@ -56,6 +60,9 @@ Follow the principles in [Grilling Skill](../grilling/SKILL.md):
 - Identify the active **Frontier** (unblocked decisions).
 - Present questions in numbered rounds with context and recommended answers (`❓ **Q1**`, `➡️ **Recommended**`).
 - Phrase questions so that answering `"yes"` accepts the recommended choice.
+- **Frontier Question Invariant**:
+  - Frontier questions must strictly evaluate requirements, domain models, and architectural trade-offs.
+  - Frontier questions must NEVER ask for permission to implement, modify, or update code in the current turn.
 - **Facts vs Decisions**:
   - Never ask the user for codebase details you can discover yourself.
   - Dispatch a background `research` subagent to inspect the workspace asynchronously while continuing unblocked discussion.
@@ -70,8 +77,10 @@ Continuously apply the rules in [Domain Modeling Skill](../domain-modeling/SKILL
   3. *Real trade-off*
   If all 3 pass, write the ADR under `docs/adr/NNNN-slug.md` immediately.
 
-### Step 4: Completion & Handoff
-1. The interview concludes when the frontier is empty and the user explicitly confirms that a shared understanding is reached.
-2. Direct the next phase:
-   - For multi-session builds $\rightarrow$ Recommend running **`/to-spec`** followed by **`/to-tickets`**.
-   - For single-session builds $\rightarrow$ Recommend proceeding straight to **`/implement`** (driven by **`/tdd`**).
+### Step 4: Completion & Handoff (Recommend and Stop)
+1. The interview concludes when the frontier is empty AND the user explicitly affirms consensus.
+2. Present a concise architectural summary of settled decisions.
+3. Direct the next phase by presenting the exact downstream invocation:
+   - For multi-ticket initiatives $\rightarrow$ Recommend running **`/to-spec`** followed by **`/to-tickets`**.
+   - For single-ticket/focused tasks $\rightarrow$ Recommend creating an issue ticket or invoking **`/implement <ticket-ref>`** (driven by **`/tdd`**).
+4. **MANDATORY STOP**: You MUST output the recommended command and **IMMEDIATELY CONCLUDE YOUR TURN**. Do NOT invoke tool calls, do NOT modify code, and do NOT launch implementation. Await explicit operator invocation.

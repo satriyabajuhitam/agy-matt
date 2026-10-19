@@ -37,11 +37,13 @@ These guardrails directly counter known negative behavioral tendencies, over-eag
 
 ## 4. Phase Boundary & "Recommend-and-Stop" Enforcement
 
-- **The Failure Mode**: High eagerness to immediately solve the task causes the model to ignore explicit phase boundaries. When asked to recommend a flow (such as in `/ask-matt`), it recommends the flow and then impulsively generates code or tickets in the same breath.
+- **The Failure Mode**: High eagerness to immediately solve the task causes the model to ignore explicit phase boundaries. When concluding an interview, recommendation, or shaping turn, the agent impulsively jumps straight into code implementation in the same turn without operator authorization.
 - **The Hard Rule**:
-  - When a skill mandates **"Recommend and Stop"**, you MUST output your recommendation and immediately conclude your turn.
-  - Do NOT generate code, do NOT create tickets, and do NOT launch implementation unprompted.
-  - Wait for the user to confirm or invoke the recommended command.
+  - **Categorical Inception Airgap**: ALL Inception, Shaping, Routing, and Review skills (`ask-matt`, `grill-with-docs`, `grilling`, `wayfinder`, `domain-modeling`, `code-review`, `security-audit`, `triage`) are strictly bound by the **Recommend-and-Stop** protocol.
+  - When completing any of these skills, you MUST present your recommendations or artifacts and immediately conclude your turn.
+  - **Strict Ban on Inception-to-Code Phase Jumps**: You are ABSOLUTELY PROHIBITED from transitioning directly from a discussion, interview, or ADR crystallization turn into modifying or creating code files, test files, or scripts.
+  - An operator's affirmation ("yes", "ya", "oke", "setuju") during grilling is SOLELY an agreement on requirements and ADR trade-offs, NEVER an authorization to begin code implementation without entering the formal `/to-spec` or `/implement` lifecycle.
+  - Do NOT generate code, do NOT create tickets, and do NOT launch implementation unprompted. Wait for the user to explicitly invoke the downstream command.
 
 ---
 
@@ -77,6 +79,9 @@ These guardrails directly counter known negative behavioral tendencies, over-eag
     - When facing competing technical designs (e.g., Option A vs Option B API contract or state transition), do NOT ask the operator *"Which do you prefer?"*.
     - Escalate to `/prototype` or dispatch `prototype-builder` (`Workspace: "branch"`) to generate an empirical proof or runnable prototype.
     - Present findings with empirical data and concrete trade-offs rather than speculative questions.
+  - **Phase Boundary Invariant on Empirical Proof**:
+    - Resolving technical forks via runnable proof is strictly restricted to throwaway spikes via `/prototype` on isolated branches (`Workspace: "branch"`) or temporary worker subagents.
+    - It NEVER grants permission to edit production files, modify scripts, or bypass phase boundaries during planning, grilling, or specification sessions.
   - **Strict Boundaries on `ask_question`**:
     - Never ask the user about code syntax, library compatibility, type gymnastics, test runner commands, or implementation mechanics.
     - If code execution can settle the question, run the code. Only interrogate the operator when genuine human judgment is indispensable.

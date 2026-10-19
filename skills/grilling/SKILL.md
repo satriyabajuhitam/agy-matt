@@ -92,10 +92,16 @@ Before drafting questions or prompting the operator, evaluate every frontier ite
 
 ---
 
-## Completion Criteria
+## Completion Criteria & Recommend-and-Stop Invariant
 
 The grilling session is complete when and only when:
 1. **The frontier is empty**: Every branch of the design tree has been explored with zero unverified assumptions.
 2. **Explicit confirmation**: The user confirms that a shared, unambiguous understanding has been reached.
 
-Do not proceed to implementation or specification drafting until this shared understanding is affirmed.
+**MANDATORY STOP PROTOCOL**:
+Once confirmed, the interview is **SEALED**. You must:
+1. Output a concise summary of settled decisions.
+2. Present the recommended downstream skill invocation (e.g., `/to-spec` or `/to-tickets`).
+3. **IMMEDIATELY CONCLUDE YOUR TURN**.
+
+You are **STRICTLY PROHIBITED** from generating code, writing test suites, creating scripts, or executing implementation tools in this phase. Await explicit operator invocation of the downstream skill.

@@ -44,3 +44,14 @@ These rules enforce deep modularity, domain terminology consistency, and archite
   - Do NOT re-interview the user regarding alternative architectures.
   - Do NOT unilaterally rewrite the schema, switch libraries, or propose alternative frameworks during ticket execution.
   - Transform the agreed specification into clean, tested, committed code. If a genuine blocker arises, stop execution and present a concise blocker notice.
+
+---
+
+## 5. Operational Invariant: Never Implement During Design
+
+- **The Forward Invariant**: Just as `/implement` must never reopen settled plans backwards, Shaping, Grilling, and Specification skills (`/grill-with-docs`, `/grilling`, `/wayfinder`, `/to-spec`) must NEVER jump forward into code modifications.
+- **Strict Inception Airgap**:
+  - The implementation phase is sealed shut during design and interview sessions.
+  - Do NOT create or edit production source files, scripts, or test suites.
+  - Only the explicit invocation of `/implement` or `/implement-spec` by the user unseals the implementation phase under strict TDD discipline.
+
