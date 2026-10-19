@@ -15,3 +15,6 @@ __pycache__/
 *.log
 .DS_Store
 Thumbs.db
+
+# Distribution packages (ADR 0012)
+dist/

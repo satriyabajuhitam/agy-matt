@@ -73,6 +73,12 @@ if [[ "$RUN_TESTS" == "true" ]]; then
         echo "5. Project Activator Behavioral Test Suite:"
         "${REPO_ROOT}/tests/test_enable_in_project.sh"
     fi
+
+    if [[ -x "${REPO_ROOT}/tests/test_package_bundle.sh" ]]; then
+        echo ""
+        echo "6. Package Bundle Behavioral Test Suite:"
+        "${REPO_ROOT}/tests/test_package_bundle.sh"
+    fi
     echo ""
     echo "Status: ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED."
 fi
