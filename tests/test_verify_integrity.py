@@ -982,6 +982,26 @@ class TestScriptValidator(unittest.TestCase):
             network_errors = [e for e in errors if e.category == "SCRIPT_UNBOUNDED_NETWORK_CALL"]
             self.assertEqual(len(network_errors), 0)
 
+    def test_validate_shell_network_safety_false_positive_guard(self):
+        test_script = """#!/usr/bin/env bash
+# Comment mentioning curl and wget without timeouts
+echo "Error: Neither curl nor wget is installed." >&2
+printf "Failed to download bundle via curl or wget\\n" >&2
+if ! command -v curl >/dev/null 2>&1; then
+    echo "curl command missing"
+fi
+if ! command -v wget >/dev/null 2>&1; then
+    echo "wget command missing"
+fi
+warn "Unable to invoke curl command line client"
+# Actual bounded curl and wget calls
+curl -fsSL --connect-timeout 10 --max-time 120 "$RELEASE_URL" -o "$DEST"
+wget -q --timeout 120 "$FALLBACK_URL" -O "$DEST"
+"""
+        errors = self.validator.validate_shell_network_safety(Path("installer.sh"), test_script)
+        network_errors = [e for e in errors if e.category == "SCRIPT_UNBOUNDED_NETWORK_CALL"]
+        self.assertEqual(len(network_errors), 0, f"Expected 0 network errors, got: {network_errors}")
+
 
 
 class TestCLIExecution(unittest.TestCase):
