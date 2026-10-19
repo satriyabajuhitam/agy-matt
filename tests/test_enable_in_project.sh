@@ -62,39 +62,30 @@ else
   pass "Cleanly rejected non-existent target directory"
 fi
 
-# Test 4: Default Local Symlink Mode
-echo "Test 4: Default Local Symlink Mode"
+# Test 4: Default Clean Standalone Copy Mode (ADR 0012)
+echo "Test 4: Default Clean Standalone Copy Mode (ADR 0012)"
 TARGET_PROJ="${TEST_TMP_DIR}/target_project"
 mkdir -p "$TARGET_PROJ"
 
 "$ENABLE_SCRIPT" "$TARGET_PROJ" --path "$PLUGIN_ROOT" >/dev/null
 
-if [[ -L "${TARGET_PROJ}/.agents/plugins/agy-matt" ]]; then
-  RESOLVED_LINK="$(readlink "${TARGET_PROJ}/.agents/plugins/agy-matt")"
-  if [[ "$RESOLVED_LINK" == "$PLUGIN_ROOT" ]]; then
-    pass "Created canonical symlink .agents/plugins/agy-matt -> PLUGIN_ROOT"
+PLUGIN_TARGET="${TARGET_PROJ}/.agents/plugins/agy-matt"
+if [[ -d "$PLUGIN_TARGET" && ! -L "$PLUGIN_TARGET" ]]; then
+  if [[ -f "${PLUGIN_TARGET}/plugin.json" ]]; then
+    pass "Default mode installed physical standalone directory with plugin.json"
   else
-    fail "Symlink target mismatch: $RESOLVED_LINK != $PLUGIN_ROOT"
+    fail "plugin.json missing in installed plugin directory"
   fi
 else
-  fail ".agents/plugins/agy-matt is not a symlink"
+  fail ".agents/plugins/agy-matt is not a physical directory (or is still a symlink)"
 fi
 
-# Test 5: Auto-exclude in .gitignore
-echo "Test 5: Auto-exclude in .gitignore"
+# Test 5: Zero pollution in .gitignore for default clean copy (ADR 0012)
+echo "Test 5: Zero pollution in .gitignore for default clean copy (ADR 0012)"
 if [[ -f "${TARGET_PROJ}/.gitignore" ]] && grep -Fxq ".agents/plugins/agy-matt" "${TARGET_PROJ}/.gitignore"; then
-  pass ".agents/plugins/agy-matt was automatically added to .gitignore"
+  fail ".agents/plugins/agy-matt was unexpectedly added to .gitignore in default copy mode"
 else
-  fail ".gitignore missing or entry not present"
-fi
-
-# Run again to verify idempotency (no duplicate .gitignore lines)
-"$ENABLE_SCRIPT" "$TARGET_PROJ" --path "$PLUGIN_ROOT" >/dev/null
-COUNT=$(grep -Fc ".agents/plugins/agy-matt" "${TARGET_PROJ}/.gitignore" || true)
-if [[ "$COUNT" -eq 1 ]]; then
-  pass ".gitignore update is idempotent (exactly 1 occurrence)"
-else
-  fail "Duplicate entries in .gitignore: count was $COUNT"
+  pass "Default mode does NOT add entries to .gitignore (zero pollution invariant)"
 fi
 
 # Test 6: Legacy cleanup of .agents/skills/
@@ -242,7 +233,7 @@ git -C "$TRANS_PROJ" add README.md
 git -C "$TRANS_PROJ" commit -m "init" -q
 
 # Step A: Enable in symlink mode -> adds to .gitignore
-"$ENABLE_SCRIPT" "$TRANS_PROJ" --path "$PLUGIN_ROOT" >/dev/null
+"$ENABLE_SCRIPT" "$TRANS_PROJ" --dev --path "$PLUGIN_ROOT" >/dev/null
 if grep -Fxq ".agents/plugins/agy-matt" "${TRANS_PROJ}/.gitignore"; then
   pass "Initial symlink mode added .agents/plugins/agy-matt to .gitignore"
 else
@@ -272,7 +263,7 @@ fi
 
 # Test 13: Bi-Directional Transition: Submodule to Symlink
 echo "Test 13: Bi-Directional Transition: Submodule to Symlink"
-"$ENABLE_SCRIPT" "$TRANS_PROJ" --path "$PLUGIN_ROOT" >/dev/null
+"$ENABLE_SCRIPT" "$TRANS_PROJ" --dev --path "$PLUGIN_ROOT" >/dev/null
 
 if [[ -L "${TRANS_PROJ}/.agents/plugins/agy-matt" ]]; then
   pass "Successfully converted submodule back to symlink"
@@ -284,6 +275,89 @@ if grep -Fxq ".agents/plugins/agy-matt" "${TRANS_PROJ}/.gitignore"; then
   pass "Re-added .agents/plugins/agy-matt to .gitignore after converting back to symlink"
 else
   fail ".gitignore missing entry after converting back to symlink"
+fi
+
+# Test 14: Explicit Developer Symlink Mode (--dev / --symlink) (ADR 0012)
+echo "Test 14: Explicit Developer Symlink Mode (--dev / --symlink) (ADR 0012)"
+DEV_PROJ="${TEST_TMP_DIR}/dev_symlink_project"
+mkdir -p "$DEV_PROJ"
+
+# Case A: --dev flag
+if "$ENABLE_SCRIPT" "$DEV_PROJ" --dev --path "$PLUGIN_ROOT" >/dev/null 2>&1; then
+  if [[ -L "${DEV_PROJ}/.agents/plugins/agy-matt" ]]; then
+    RESOLVED_DEV_LINK="$(readlink "${DEV_PROJ}/.agents/plugins/agy-matt")"
+    if [[ "$RESOLVED_DEV_LINK" == "$PLUGIN_ROOT" ]]; then
+      pass "Explicit --dev created canonical symlink .agents/plugins/agy-matt -> PLUGIN_ROOT"
+    else
+      fail "Symlink target mismatch in --dev mode: $RESOLVED_DEV_LINK != $PLUGIN_ROOT"
+    fi
+  else
+    fail ".agents/plugins/agy-matt is not a symlink in --dev mode"
+  fi
+
+  if [[ -f "${DEV_PROJ}/.gitignore" ]] && grep -Fxq ".agents/plugins/agy-matt" "${DEV_PROJ}/.gitignore"; then
+    pass "--dev mode recorded ignore entry in .gitignore"
+  else
+    fail "--dev mode failed to add .agents/plugins/agy-matt to .gitignore"
+  fi
+else
+  fail "--dev mode failed to execute successfully"
+fi
+
+# Case B: --symlink alias
+DEV_PROJ_ALIAS="${TEST_TMP_DIR}/dev_symlink_alias_project"
+mkdir -p "$DEV_PROJ_ALIAS"
+
+if "$ENABLE_SCRIPT" "$DEV_PROJ_ALIAS" --symlink --path "$PLUGIN_ROOT" >/dev/null 2>&1; then
+  if [[ -L "${DEV_PROJ_ALIAS}/.agents/plugins/agy-matt" ]]; then
+    pass "Explicit --symlink created canonical symlink .agents/plugins/agy-matt"
+  else
+    fail ".agents/plugins/agy-matt is not a symlink in --symlink mode"
+  fi
+
+  if [[ -f "${DEV_PROJ_ALIAS}/.gitignore" ]] && grep -Fxq ".agents/plugins/agy-matt" "${DEV_PROJ_ALIAS}/.gitignore"; then
+    pass "--symlink mode recorded ignore entry in .gitignore"
+  else
+    fail "--symlink mode failed to add .agents/plugins/agy-matt to .gitignore"
+  fi
+else
+  fail "--symlink mode failed to execute successfully"
+fi
+
+# Test 15: Copy Mode Idempotency & Legacy Symlink Cleanup (ADR 0012)
+echo "Test 15: Copy Mode Idempotency & Legacy Symlink Cleanup (ADR 0012)"
+COPY_PROJ="${TEST_TMP_DIR}/copy_cleanup_project"
+mkdir -p "${COPY_PROJ}/.agents/plugins"
+# Simulate pre-existing legacy symlink
+ln -s "$PLUGIN_ROOT" "${COPY_PROJ}/.agents/plugins/agy-matt"
+echo ".agents/plugins/agy-matt" > "${COPY_PROJ}/.gitignore"
+
+if "$ENABLE_SCRIPT" "$COPY_PROJ" --copy --path "$PLUGIN_ROOT" >/dev/null 2>&1; then
+  COPY_TARGET="${COPY_PROJ}/.agents/plugins/agy-matt"
+  if [[ -d "$COPY_TARGET" && ! -L "$COPY_TARGET" ]]; then
+    pass "--copy mode removed legacy symlink and replaced with physical directory"
+  else
+    fail "Legacy symlink was not replaced with physical directory"
+  fi
+
+  if [[ -f "${COPY_TARGET}/plugin.json" ]]; then
+    pass "--copy mode verified plugin.json in physical directory"
+  else
+    fail "plugin.json missing after --copy mode installation"
+  fi
+
+  # Idempotency check: run --copy again
+  if "$ENABLE_SCRIPT" "$COPY_PROJ" --copy --path "$PLUGIN_ROOT" >/dev/null 2>&1; then
+    if [[ -d "$COPY_TARGET" && ! -L "$COPY_TARGET" && -f "${COPY_TARGET}/plugin.json" ]]; then
+      pass "--copy mode is idempotent on repeated execution"
+    else
+      fail "--copy mode failed idempotency assertion"
+    fi
+  else
+    fail "--copy mode failed on second (idempotent) execution"
+  fi
+else
+  fail "--copy mode failed to execute successfully"
 fi
 
 echo "============================================================"

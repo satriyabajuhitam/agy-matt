@@ -39,7 +39,7 @@ flowchart TD
 ```
 
 ### 1. Can you continue in this session?
-- **Condition**: The next phase requires previous discussion as a **primary source** (e.g., Grilling $\to$ Implementation where exact requirements and reasoning matter), AND token usage is safely within the model's **smart zone** (~150k tokens).
+- **Condition**: The next phase requires previous discussion as a **primary source** (e.g., Spec Synthesis $\to$ Ticket Deconstruction: `/to-spec` $\to$ `/to-tickets`), AND token usage is safely within the model's **smart zone** (~150k tokens).
 - **Outcome**: **Continue**. It costs zero time and loses zero fidelity.
 
 ### 2. Is the context irrelevant to what comes next?
@@ -79,6 +79,7 @@ When engineering workflows require wide mechanical refactoring or complex domain
 
 | Trigger / Context Need | Recommended Skill | Operational Boundary Behavior |
 | :--- | :--- | :--- |
+| **Architecture or feature planning interview settled with domain decisions** | **[`/grill-with-docs`](../../grill-with-docs/SKILL.md)** / **[`/grilling`](../../grilling/SKILL.md)** | **Recommend and Stop**. Present settled domain models and ADRs, then recommend `/to-spec` or `/to-tickets`. Strictly prohibited from generating code or scripts in the same turn. |
 | **Wide AST symbol refactoring or caller migration across dozens of files** | **[`/codemod`](../../codemod/SKILL.md)** | **Recommend and Stop**. Present the recommended AST transformer approach and stop. Do not manually edit dozens of files in the current conversation thread. |
 | **Type-safe relational test fixtures, seed data, or mock state models** | **[`/scenario`](../../scenario/SKILL.md)** | **Recommend and Stop**. Present the recommended factory / scenario setup (`--memory` or `--db`) and stop. Do not hand-craft repetitive, brittle object literals inline. |
 | **Public attack surface or auth/server actions modified before PR** | **[`/security-audit`](../../security-audit/SKILL.md)** | **Recommend and Stop** (or Trigger H dispatch). Execute semantic security audit before opening PR. Block on Critical/High findings with remediation diffs; advise on Medium/Low. |

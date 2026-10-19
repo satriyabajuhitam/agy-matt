@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# tests/test_package_bundle.sh
+# Behavioral test suite for scripts/package-bundle.sh (ADR 0012, Track 11)
+# Verifies packaging boundaries, SHA256 checksums, execution speed, and sandbox unpacking
+# ==============================================================================
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PACKAGE_SCRIPT="${PLUGIN_ROOT}/scripts/package-bundle.sh"
+
+PASSED_COUNT=0
+FAILED_COUNT=0
+
+pass() {
+  local msg="$1"
+  echo "  ✓ PASS: ${msg}"
+  PASSED_COUNT=$((PASSED_COUNT + 1))
+}
+
+fail() {
+  local msg="$1"
+  echo "  ✗ FAIL: ${msg}" >&2
+  FAILED_COUNT=$((FAILED_COUNT + 1))
+}
+
+TEST_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/package-bundle-test-XXXXXX")
+cleanup() {
+  rm -rf "${TEST_TMP_DIR}"
+}
+trap cleanup EXIT
+
+echo "============================================================"
+echo "Running Behavioral Tests: scripts/package-bundle.sh"
+echo "Sandbox Directory: ${TEST_TMP_DIR}"
+echo "============================================================"
+
+# Test 1: Script existence, executable 0755 permissions, and shebang
+echo "Test 1: Script existence, executable permissions, and shebang"
+if [[ -f "$PACKAGE_SCRIPT" && -x "$PACKAGE_SCRIPT" ]]; then
+  FIRST_LINE=$(head -n 1 "$PACKAGE_SCRIPT")
+  if [[ "$FIRST_LINE" == "#!/usr/bin/env bash" ]]; then
+    pass "scripts/package-bundle.sh exists, is executable, and has valid bash shebang"
+  else
+    fail "scripts/package-bundle.sh does not have '#!/usr/bin/env bash' shebang (got: $FIRST_LINE)"
+  fi
+else
+  fail "scripts/package-bundle.sh missing or not executable"
+fi
+
+# Test 2: --help and -h flags
+echo "Test 2: --help and -h flags"
+if "$PACKAGE_SCRIPT" --help 2>&1 | grep -iq "package-bundle"; then
+  pass "--help displays usage and package description"
+else
+  fail "--help did not output expected description"
+fi
+
+if "$PACKAGE_SCRIPT" -h 2>&1 | grep -iq "Usage"; then
+  pass "-h displays usage"
+else
+  fail "-h did not output expected usage"
+fi
+
+# Test 3: Standard execution builds dist/agy-matt.tar.gz and checksum
+echo "Test 3: Standard execution builds dist/agy-matt.tar.gz and checksum"
+CUSTOM_DIST="${TEST_TMP_DIR}/custom_dist"
+mkdir -p "$CUSTOM_DIST"
+
+START_TIME=$(date +%s%N 2>/dev/null || python3 -c 'import time; print(int(time.time()*1e9))')
+OUTPUT=$("$PACKAGE_SCRIPT" --output-dir "$CUSTOM_DIST")
+END_TIME=$(date +%s%N 2>/dev/null || python3 -c 'import time; print(int(time.time()*1e9))')
+DURATION_MS=$(( (END_TIME - START_TIME) / 1000000 ))
+
+TAR_FILE="${CUSTOM_DIST}/agy-matt.tar.gz"
+SHA_FILE="${CUSTOM_DIST}/agy-matt.tar.gz.sha256"
+
+if [[ -f "$TAR_FILE" && -s "$TAR_FILE" ]]; then
+  pass "Archive ${TAR_FILE} successfully generated and is non-empty"
+else
+  fail "Archive ${TAR_FILE} missing or empty"
+fi
+
+if [[ -f "$SHA_FILE" && -s "$SHA_FILE" ]]; then
+  pass "Checksum file ${SHA_FILE} generated"
+else
+  fail "Checksum file ${SHA_FILE} missing or empty"
+fi
+
+# Test 4: Execution speed under 2 seconds
+echo "Test 4: Execution speed under 2 seconds"
+if [[ "$DURATION_MS" -lt 2000 ]]; then
+  pass "Execution completed in ${DURATION_MS}ms (<2000ms bound)"
+else
+  fail "Execution took ${DURATION_MS}ms, exceeding 2000ms SLA"
+fi
+
+# Test 5: Summary output contains size, checksum, and file count
+echo "Test 5: Summary output contains size, checksum, and file count"
+if echo "$OUTPUT" | grep -iq "Archive" && \
+   echo "$OUTPUT" | grep -iq "Checksum" && \
+   echo "$OUTPUT" | grep -iq "Files"; then
+  pass "Output summary contains Archive, Checksum, and Files metrics"
+else
+  fail "Output missing required summary fields. Output was:\n$OUTPUT"
+fi
+
+# Test 6: SHA256 checksum verification
+echo "Test 6: SHA256 checksum verification"
+EXPECTED_SHA=$(sha256sum "$TAR_FILE" | awk '{print $1}')
+RECORDED_SHA=$(awk '{print $1}' "$SHA_FILE")
+
+if [[ "$EXPECTED_SHA" == "$RECORDED_SHA" && -n "$RECORDED_SHA" ]]; then
+  pass "SHA256 checksum matches actual archive hash: ${RECORDED_SHA}"
+else
+  fail "Checksum mismatch: recorded '${RECORDED_SHA}' vs actual '${EXPECTED_SHA}'"
+fi
+
+# Verify sha256sum -c works from the dist directory
+if (cd "$CUSTOM_DIST" && sha256sum -c "agy-matt.tar.gz.sha256" >/dev/null 2>&1); then
+  pass "sha256sum -c succeeds in distribution directory"
+else
+  fail "sha256sum -c failed to verify checksum file"
+fi
+
+# Test 7: Strict archive contents inspection (Allowlist vs Blacklist)
+echo "Test 7: Strict archive contents inspection"
+TAR_LIST=$(tar -tzf "$TAR_FILE")
+
+# Check required runtime assets are present
+RUNTIME_REQUIRED=("plugin.json" "hooks.json" "README.md" "skills/" "agents/" "rules/" "scripts/" "hooks/" "templates/")
+MISSING_ASSETS=()
+for asset in "${RUNTIME_REQUIRED[@]}"; do
+  if ! echo "$TAR_LIST" | grep -q "^${asset}"; then
+    MISSING_ASSETS+=("$asset")
+  fi
+done
+
+if [[ ${#MISSING_ASSETS[@]} -eq 0 ]]; then
+  pass "All runtime asset root entries present in tarball"
+else
+  fail "Missing required runtime assets: ${MISSING_ASSETS[*]}"
+fi
+
+# Check blacklisted authoring / development files are strictly excluded
+BLACKLIST_PATTERNS=(
+  "^\.git"
+  "^evals"
+  "^tests"
+  "^docs"
+  "PROJECT_STATE\.md"
+  "ARCHITECTURE\.md"
+  "^\.agents"
+  "^\.scratch"
+  "__pycache__"
+  "\.DS_Store"
+  "\.pyc"
+  "dist"
+)
+
+LEAKED_ENTRIES=()
+for pattern in "${BLACKLIST_PATTERNS[@]}"; do
+  LEAKS=$(echo "$TAR_LIST" | grep -E "${pattern}" || true)
+  if [[ -n "$LEAKS" ]]; then
+    LEAKED_ENTRIES+=("$pattern: $(echo "$LEAKS" | head -n 3)")
+  fi
+done
+
+if [[ ${#LEAKED_ENTRIES[@]} -eq 0 ]]; then
+  pass "Zero blacklisted files or developer artifacts leaked into tarball"
+else
+  fail "Blacklisted entries found in tarball:\n$(printf '%s\n' "${LEAKED_ENTRIES[@]}")"
+fi
+
+# Test 8: Unpacking into clean sandbox produces valid, runnable plugin tree
+echo "Test 8: Unpacking into clean sandbox"
+UNPACK_DIR="${TEST_TMP_DIR}/unpacked"
+mkdir -p "$UNPACK_DIR"
+tar -xzf "$TAR_FILE" -C "$UNPACK_DIR"
+
+if [[ -f "${UNPACK_DIR}/plugin.json" && -f "${UNPACK_DIR}/hooks.json" && -f "${UNPACK_DIR}/README.md" ]]; then
+  pass "Unpacked core manifest and metadata files exist"
+else
+  fail "Unpacked core files missing"
+fi
+
+# Validate plugin.json and hooks.json are valid JSON
+if python3 -m json.tool "${UNPACK_DIR}/plugin.json" >/dev/null 2>&1 && \
+   python3 -m json.tool "${UNPACK_DIR}/hooks.json" >/dev/null 2>&1; then
+  pass "Unpacked plugin.json and hooks.json are valid JSON"
+else
+  fail "Unpacked JSON files are corrupted"
+fi
+
+# Check skill count (should be 25 skills)
+SKILL_COUNT=$(find "${UNPACK_DIR}/skills" -mindepth 1 -maxdepth 1 -type d | wc -l)
+if [[ "$SKILL_COUNT" -eq 25 ]]; then
+  pass "All 25 skills present in unpacked tree"
+else
+  fail "Expected 25 skills, found ${SKILL_COUNT}"
+fi
+
+# Check subagent count (8 subagents)
+AGENT_COUNT=$(find "${UNPACK_DIR}/agents" -name "*.md" | wc -l)
+if [[ "$AGENT_COUNT" -eq 8 ]]; then
+  pass "All 8 subagent definitions present in unpacked tree"
+else
+  fail "Expected 8 subagents, found ${AGENT_COUNT}"
+fi
+
+# Check executable permissions on unpacked scripts and hooks
+SCRIPTS_NON_EXEC=$(find "${UNPACK_DIR}/scripts" -name "*.sh" ! -executable)
+HOOKS_NON_EXEC=$(find "${UNPACK_DIR}/hooks" -name "*.sh" ! -executable)
+
+if [[ -z "$SCRIPTS_NON_EXEC" && -z "$HOOKS_NON_EXEC" ]]; then
+  pass "All unpacked scripts and hooks have executable permissions"
+else
+  fail "Some unpacked scripts or hooks are not executable: ${SCRIPTS_NON_EXEC} ${HOOKS_NON_EXEC}"
+fi
+
+# Test 9: Gitignore verification for dist/
+echo "Test 9: Gitignore verification for dist/"
+if git -C "$PLUGIN_ROOT" check-ignore -q "dist/agy-matt.tar.gz" 2>/dev/null || \
+   grep -Eq '^[[:space:]]*dist/[[:space:]]*$' "${PLUGIN_ROOT}/.gitignore"; then
+  pass "dist/ directory is properly ignored by .gitignore"
+else
+  fail "dist/ is not ignored in .gitignore"
+fi
+
+# Test 10: Default run without --output-dir builds to repo dist/
+echo "Test 10: Default run builds to repo dist/"
+REPO_DIST="${PLUGIN_ROOT}/dist"
+rm -rf "$REPO_DIST"
+
+DEFAULT_RUN_OUT=$("$PACKAGE_SCRIPT")
+if [[ -f "${REPO_DIST}/agy-matt.tar.gz" && -f "${REPO_DIST}/agy-matt.tar.gz.sha256" ]]; then
+  pass "Default invocation successfully created ${REPO_DIST}/agy-matt.tar.gz"
+else
+  fail "Default invocation failed to create ${REPO_DIST}/agy-matt.tar.gz"
+fi
+
+echo "============================================================"
+echo "Behavioral Test Summary: ${PASSED_COUNT} passed, ${FAILED_COUNT} failed"
+echo "============================================================"
+
+if [[ "$FAILED_COUNT" -gt 0 ]]; then
+  exit 1
+fi
+exit 0

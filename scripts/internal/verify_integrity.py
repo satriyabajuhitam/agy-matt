@@ -1080,14 +1080,40 @@ class ManifestValidator:
         Validates that any network invocations (curl, wget) in shell scripts declare explicit timeouts.
         - 'curl' must specify '--connect-timeout <seconds>' and ('--max-time <seconds>' or '-m <seconds>').
         - 'wget' must specify ('--timeout <seconds>' or '-T <seconds>').
+        Avoids false positives on comments, echo/printf output statements, command lookups (command -v, which, type),
+        and string literals inside logging/error messages.
         """
         errors: list[ValidationError] = []
         cleaned_content = re.sub(r"\\\s*\n", " ", content)
+        in_heredoc = False
+        heredoc_delimiter = ""
+
         for line_idx, line in enumerate(cleaned_content.splitlines(), start=1):
             line_trimmed = line.strip()
+            if in_heredoc:
+                if line_trimmed == heredoc_delimiter:
+                    in_heredoc = False
+                    heredoc_delimiter = ""
+                continue
+
             if line_trimmed.startswith("#"):
                 continue
-            if re.search(r"\bcurl\b", line):
+
+            # Check if this line initiates a heredoc
+            heredoc_match = re.search(r"<<-?\s*['\"]?([A-Za-z0-9_]+)['\"]?", line)
+            if heredoc_match:
+                in_heredoc = True
+                heredoc_delimiter = heredoc_match.group(1)
+                continue
+
+            if re.match(r"^\s*(echo|printf)\b", line_trimmed):
+                continue
+
+            # Strip command checks: command -v <cmd>, which <cmd>, type <cmd>
+            curl_stripped = re.sub(r"\b(command\s+-v|which|type)\s+curl\b", "", line)
+            # Strip string literals so error/log messages mentioning curl don't trigger false positives
+            curl_effective = re.sub(r'("[^"]*"|\'[^\']*\')', '""', curl_stripped)
+            if re.search(r"\bcurl\b", curl_effective):
                 has_connect_timeout = bool(re.search(r"--connect-timeout\s+\d+", line))
                 has_max_time = bool(re.search(r"(--max-time|-m)\s+\d+", line))
                 if not (has_connect_timeout and has_max_time):
@@ -1099,7 +1125,10 @@ class ManifestValidator:
                             line=line_idx,
                         )
                     )
-            if re.search(r"\bwget\b", line):
+
+            wget_stripped = re.sub(r"\b(command\s+-v|which|type)\s+wget\b", "", line)
+            wget_effective = re.sub(r'("[^"]*"|\'[^\']*\')', '""', wget_stripped)
+            if re.search(r"\bwget\b", wget_effective):
                 has_timeout = bool(re.search(r"(--timeout|-T)\s+\d+", line))
                 if not has_timeout:
                     errors.append(

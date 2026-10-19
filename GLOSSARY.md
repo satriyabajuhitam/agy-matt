@@ -192,9 +192,14 @@ _Avoid_: Manual gitignore editing, dirty submodule state
 The declarative environment variable (`AGY_MATT_SKIP_GATE=1`) or configuration override allowing developers to temporarily bypass the Adaptive Quality Gate during rapid spikes without modifying plugin sources.
 _Avoid_: Disabling plugin, hacking hook scripts
 
-**Submodule Verification Diagnostic**:
-The automated integrity check (`scripts/enable-in-project.sh --verify`) detecting uninitialized or empty submodule directories (`.agents/plugins/agy-matt`) on fresh repository clones and providing one-click remediation.
-_Avoid_: Silent hook failure, broken clone triage
+**Clean Standalone Distribution**:
+The canonical deployment standard where an Antigravity plugin is installed as an uncoupled, physical directory within a target project's `.agents/plugins/<plugin-name>/` containing strictly runtime assets, guaranteeing complete isolation from authoring workspaces, zero fragile machine-specific symbolic links, and clean git version control compatibility.
+_Avoid_: Machine-local symlink distribution, dirty gitignore injection, git submodule coupling
+
+**Runtime Plugin Bundle**:
+The self-contained deployable unit of `agy-matt` (`plugin.json`, `hooks.json`, `skills/`, `agents/`, `rules/`, `scripts/`, `hooks/`, `templates/`, `README.md`) packaged for downstream consumer projects, strictly excluding developer metadata, authoring tests, routing evals, internal ADR documentation, and development state files.
+_Avoid_: Full repository clone, monorepo copy-paste, internal test suite leaking
+
 
 
 
