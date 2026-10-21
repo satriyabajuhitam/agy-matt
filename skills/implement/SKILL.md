@@ -22,7 +22,7 @@ Instead of running implementation and code review sequentially within a degradin
 
 | Work State | Action |
 | :--- | :--- |
-| **A ticket on the issue tracker** | **Run `/implement <ticket_ref>`** |
+| **A ticket on the issue tracker** | **Run `/implement <NN>` (e.g. `/implement 01`) or `/implement <ticket_ref>`** |
 | A spec whose build spans multiple sessions | Run `/to-tickets` first, then `/implement` per ticket (or `/implement-spec`) |
 | A spec or plan that fits in a single session | Run `/implement` directly against the spec |
 | Unsettled idea or fuzzy requirements | Run `/grill-with-docs` first |
@@ -64,10 +64,22 @@ flowchart TD
 
 ## Step-by-Step Execution Guide
 
-### Step 1: Ingest Ticket, Confirm Seam & Route Execution
+### Step 1: Intelligent Ticket Ingestion, Shorthand Resolution & Pre-Flight
 
-1. **Ingest Ticket**: Read the assigned ticket from the issue tracker (`.scratch/<feature-slug>/issues/<NN>.md`, `docs/tickets/`, or tracker configured in [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md)).
-2. **State Acceptance Criteria**: State the ticket title, acceptance criteria, and target architectural seam explicitly before modifying or creating any files.
+1. **Intelligent Ticket Ingestion & Shorthand Resolution ([ING-01])**:
+   - `/implement` supports minimal one-line invocations:
+     - **Shorthand Syntax**: `/implement <NN>` (e.g. `/implement 01` or `/implement 2`). When invoked with a 1- or 2-digit number, `/implement` autonomously locates and reads `.scratch/<feature-slug>/issues/<NN>-*.md` (or the matching ticket file in the active feature directory) without prompting the user for the full file path.
+     - **Explicit Path Syntax**: `/implement <ticket-path>` (e.g. `/implement .scratch/<feature-slug>/issues/01-prune.md` or `docs/tickets/`).
+   - The engine proceeds autonomously without asking or prompting the operator for file paths or confirmation.
+2. **Autonomous Execution Metadata Extraction ([ING-02])**:
+   - Read the assigned ticket directly from the issue tracker (`.scratch/<feature-slug>/issues/<NN>-*.md` or configured tracker in [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md)).
+   - Autonomously extract first-class execution contracts directly from the ticket Markdown key-values:
+     - `**Context:**`: Relative path to spec with line range (e.g. `.scratch/<feature-slug>/spec.md#Lxx-Lyy` or `docs/specs/<domain>/spec.md#Lxx-Lyy`).
+     - `**Seam:**`: Architectural boundary or public module entrypoint being modified or tested.
+     - `**Verification:**`: Deterministic terminal command proving correctness (e.g. `./scripts/verify-plugin-integrity.sh` or `./scripts/verify-build.sh`).
+     - `**Guardrails:**`: Engineering constraints (strict TDD, zero `any`, anti-lazy-truncation, host execution protocol).
+   - Inspect the referenced spec section lines via `view_file` (or `read_file`) without asking the operator to provide or paste context strings.
+   - State the ticket title, acceptance criteria, and target architectural seam explicitly before modifying or creating any files.
 3. **Verify Branch Alignment**: Verify that you are working on the intended branch (`git branch --show-current`).
 4. **Empirical Gate Pre-Flight**: Confirm that all technical, behavioral, and structural forks in the ticket are settled by runnable proof or verified specifications. Under the **Empirical Question Classification Invariant**, never interrupt the operator via `ask_question` for observable technical choices; resolve empirical ambiguities autonomously through spike tests, `/prototype`, or direct code inspection.
 5. **Dead-Code & Prune Verification (`[PRUNE]` / `[SUBTRACT]` Tickets)**: When executing a ticket designated with `[PRUNE]` or `[SUBTRACT]`:
@@ -86,8 +98,8 @@ flowchart TD
    ```markdown
    > 🚀 **Stage 1 (Builder)**: Dispatching `spec-implementer` in background (TDD Red-Green-Refactor, `Workspace: "inherit"`)...
    ```
-2. **Dispatch Builder Subagent**:
-   Dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using `invoke_subagent` configured for fast local execution:
+2. **Autonomous Brief Construction & Dispatch ([ING-02])**:
+   Autonomously construct the canonical 6-field **Structured Subagent Brief** internally from the extracted ticket metadata (`Context`, `Seam`, `Verification`, `Guardrails`) without prompting the operator for context strings, and dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using `invoke_subagent` configured for fast local execution:
    - **`TypeName`**: `"self"` (or `"spec-implementer"`)
    - **`Role`**: `"Single-Ticket Implementer (<ticket-id>)"`
    - **`Workspace`**: `"inherit"` (Fast Workspace Mode: executes directly against the active repository workspace without the disk and setup overhead of `.worktrees/`, branch cloning, or dependency symlinking)

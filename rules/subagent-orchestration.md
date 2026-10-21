@@ -67,6 +67,18 @@ The primary agent must evaluate user requests against these triggers and autonom
 
 #### Sub-Trigger A2: Single-Ticket Two-Stage Micro-Swarm (`/implement <ticket-ref>`)
 - **Scope & Context**: Single implementation ticket execution under `/implement` (or single-ticket tasks).
+- **Intelligent Ingestion & Shorthand Resolution Protocol ([ING-01])**:
+  - The engine supports minimal one-line invocations:
+    - Shorthand syntax: `/implement <NN>` (e.g. `/implement 01` or `/implement 2`). When invoked with a 1- or 2-digit number, the engine autonomously locates and reads `.scratch/<feature-slug>/issues/<NN>-*.md` without prompting the user for the full file path.
+    - Explicit path syntax: `/implement <ticket-path>`.
+- **Ticket Ingestion & Metadata Extraction Protocol ([ING-02])**:
+  - The orchestrator autonomously extracts first-class execution contracts directly from ticket Markdown key-values:
+    - `Context`: Relative path to spec with line anchors (`spec.md#Lxx-Lyy`).
+    - `Seam`: Tested architectural boundary or public module entrypoint.
+    - `Verification`: Deterministic test command and compiler check.
+    - `Guardrails`: Core engineering constraints (strict TDD, zero `any`, no lazy truncation, host sandbox protocol).
+  - Inspects referenced spec lines directly without prompting the operator to provide or paste context strings.
+  - Autonomously constructs the canonical 6-field Structured Subagent Brief for `spec-implementer` without operator interrogation.
 - **Fast Workspace Mode**: `Workspace: "inherit"` (executes directly against the active repository workspace without the disk and setup overhead of `.worktrees/`, branch cloning, or dependency symlinking).
 - **Two-Stage Pipeline (Boost-Imitation Pipeline)**:
   1. **Stage 1: Builder Phase (`spec-implementer` with Skeptical Reporting Protocol)**:

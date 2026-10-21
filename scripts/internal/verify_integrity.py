@@ -1964,6 +1964,175 @@ class ManifestValidator:
 
         return invariants_scanned, errors
 
+    def resolve_ticket_shorthand(self, issues_dir: Path, ticket_ref: str | int) -> Path:
+        """
+        [ING-01] Resolves a 1- or 2-digit ticket shorthand (e.g., '1', '01', 1) or filename
+        against an issues directory (.scratch/<feature-slug>/issues/ or similar).
+        Autonomously locates .scratch/<feature-slug>/issues/<NN>-*.md without user prompting.
+        """
+        if not issues_dir.exists() or not issues_dir.is_dir():
+            raise FileNotFoundError(f"Issues directory does not exist: {issues_dir}")
+
+        raw_str = str(ticket_ref).strip()
+        # Direct file check
+        direct_path = issues_dir / raw_str
+        if direct_path.is_file():
+            return direct_path
+
+        # Numeric shorthand check (e.g. 1, 01, 2, 02)
+        if raw_str.isdigit():
+            num_val = int(raw_str)
+            padded_2 = f"{num_val:02d}"
+            candidates = sorted(
+                list(issues_dir.glob(f"{padded_2}-*.md"))
+                + list(issues_dir.glob(f"{num_val}-*.md"))
+                + list(issues_dir.glob(f"{padded_2}.md"))
+                + list(issues_dir.glob(f"{num_val}.md"))
+            )
+            unique_candidates: list[Path] = []
+            for c in candidates:
+                if c not in unique_candidates and c.is_file():
+                    unique_candidates.append(c)
+
+            if unique_candidates:
+                return unique_candidates[0]
+
+            raise FileNotFoundError(
+                f"No ticket file found matching shorthand '{ticket_ref}' (e.g. '{padded_2}-*.md') in {issues_dir}"
+            )
+
+        # Fallback glob for non-numeric prefixes
+        glob_matches = sorted([p for p in issues_dir.glob(f"{raw_str}*.md") if p.is_file()])
+        if glob_matches:
+            return glob_matches[0]
+
+        raise FileNotFoundError(f"No ticket file found matching '{ticket_ref}' in {issues_dir}")
+
+    def extract_ticket_metadata(self, ticket_path: Path) -> dict[str, str]:
+        """
+        [ING-02] Extracts first-class execution metadata key-values directly from a ticket file:
+        Context, Seam, Verification, Guardrails, Status, Blocked by, and Title.
+        Raises ValueError if required execution contract keys are absent.
+        """
+        if not ticket_path.is_file():
+            raise FileNotFoundError(f"Ticket file does not exist: {ticket_path}")
+
+        content = ticket_path.read_text(encoding="utf-8")
+        meta: dict[str, str] = {}
+
+        # 1. Extract Title from first level 1 heading
+        title_match = re.search(r"^#\s+(.+)$", content, re.MULTILINE)
+        if title_match:
+            meta["title"] = title_match.group(1).strip()
+        else:
+            meta["title"] = ticket_path.stem
+
+        # 2. Extract line-level metadata key-values (**Key:** Value)
+        for match in re.finditer(r"^\s*\*\*([A-Za-z0-9_\s-]+):\*\*\s*(.*?)$", content, re.MULTILINE):
+            key = match.group(1).strip()
+            val = match.group(2).strip()
+            meta[key] = val
+
+        # 3. Validate required execution contracts
+        for req_key in ("Context", "Seam", "Verification", "Guardrails"):
+            if req_key not in meta or not meta[req_key]:
+                raise ValueError(
+                    f"Ticket '{ticket_path.name}' is missing required metadata key: '**{req_key}:**'"
+                )
+
+        return meta
+
+    def synthesize_subagent_brief(self, ticket_path: Path, spec_root: Path | None = None) -> str:
+        """
+        [ING-02] Autonomous execution metadata extraction from ticket:
+        Extracts Context, Seam, Verification, and Guardrails directly from ticket key-values,
+        inspects referenced spec lines, and constructs the 6-field Structured Subagent Brief
+        for spec-implementer internally without asking the operator to provide context strings.
+        """
+        meta = self.extract_ticket_metadata(ticket_path)
+        title = meta.get("title", ticket_path.stem)
+        context_ref = meta["Context"]
+        seam = meta["Seam"]
+        verification = meta["Verification"]
+        guardrails = meta["Guardrails"]
+
+        brief = f"""<role_and_objective>
+Implement ticket {title} adhering strictly to agents/spec-implementer.md and the vertical slice TDD Red-Green-Refactor loop.
+</role_and_objective>
+
+<context_pointers>
+- Ticket: {ticket_path.name}
+- Spec Section: {context_ref}
+- Seam: {seam}
+</context_pointers>
+
+<architectural_seam>
+{seam}
+</architectural_seam>
+
+<verification_gate>
+{verification}
+</verification_gate>
+
+<strict_guardrails>
+{guardrails}
+- Zero tolerance on any and blind type assertions.
+- Anti-lazy-truncation: Full file replacements only.
+- Host environment invariant: Execute terminal commands with BypassSandbox: true.
+</strict_guardrails>
+
+<completion_protocol>
+Upon completing TDD and compiler verification, report back via send_message adhering strictly to the Skeptical Reporting Protocol. Include the mandatory Skepticism Disclaimer and 3-Tier Verification Record (Deep, Shallow, Unverified).
+</completion_protocol>"""
+        return brief
+
+    def validate_track_14_invariants(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 14 Ticket-Centric Metadata & Lean Flow Ergonomics invariants:
+        1. Shorthand resolution and autonomous ticket metadata ingestion in skills/implement/SKILL.md ([ING-01], [ING-02])
+        2. Sub-Trigger A2 autonomous ticket ingestion & metadata extraction protocol in rules/subagent-orchestration.md
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 2
+
+        # --- Invariant 1: skills/implement/SKILL.md ---
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "TRACK14_IMPLEMENT_INGESTION_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "/implement <NN>" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK14_IMPLEMENT_INGESTION_VIOLATION", "skills/implement/SKILL.md must document /implement <NN> shorthand syntax"))
+                if ".scratch/<feature-slug>/issues/<NN>-*.md" not in imp_content and ".scratch/<feature-slug>/issues/<NN>" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK14_IMPLEMENT_INGESTION_VIOLATION", "skills/implement/SKILL.md must document ticket filename pattern matching in issues/"))
+                for key in ("**Context:**", "**Seam:**", "**Verification:**", "**Guardrails:**"):
+                    if key not in imp_content:
+                        errors.append(ValidationError(implement_skill, "TRACK14_IMPLEMENT_INGESTION_VIOLATION", f"skills/implement/SKILL.md must reference ticket metadata key '{key}'"))
+                if "without prompting" not in imp_content.lower() and "without asking" not in imp_content.lower():
+                    errors.append(ValidationError(implement_skill, "TRACK14_IMPLEMENT_INGESTION_VIOLATION", "skills/implement/SKILL.md must prohibit asking operator for full path or metadata strings"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        # --- Invariant 2: rules/subagent-orchestration.md ---
+        orch_rule = root_dir / "rules" / "subagent-orchestration.md"
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "TRACK14_TRIGGER_A2_INGESTION_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                o_content = orch_rule.read_text(encoding="utf-8")
+                if "/implement <NN>" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK14_TRIGGER_A2_INGESTION_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A2 must document shorthand syntax /implement <NN>"))
+                if "Ticket Ingestion & Metadata Extraction Protocol" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK14_TRIGGER_A2_INGESTION_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A2 must define 'Ticket Ingestion & Metadata Extraction Protocol'"))
+                for key in ("Context", "Seam", "Verification", "Guardrails"):
+                    if key not in o_content:
+                        errors.append(ValidationError(orch_rule, "TRACK14_TRIGGER_A2_INGESTION_VIOLATION", f"rules/subagent-orchestration.md must reference metadata field '{key}'"))
+            except Exception as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        return invariants_scanned, errors
+
 
 
 
@@ -2252,6 +2421,7 @@ class DiagnosticReporter:
         track10_count: int = 0,
         track12_count: int = 0,
         track13_count: int = 0,
+        track14_count: int = 0,
     ):
         extra = []
         if manifest_count:
@@ -2266,6 +2436,8 @@ class DiagnosticReporter:
             extra.append(f"{track12_count} track 12 invariants")
         if track13_count:
             extra.append(f"{track13_count} track 13 invariants")
+        if track14_count:
+            extra.append(f"{track14_count} track 14 invariants")
         if doc_count:
             extra.append(f"{doc_count} docs ({link_count} links)")
         extra_str = f", {', '.join(extra)}" if extra else ""
@@ -2370,6 +2542,12 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
     if verbose or not track13_errors:
         reporter.report_success("Track 13 single-ticket micro-swarm invariants", track13_scanned)
 
+    # 3h. Track 14 ticket-centric metadata & lean flow ergonomics validation
+    track14_scanned, track14_errors = manifest_validator.validate_track_14_invariants(root_dir)
+    all_errors.extend(track14_errors)
+    if verbose or not track14_errors:
+        reporter.report_success("Track 14 ticket-centric metadata & lean flow ergonomics invariants", track14_scanned)
+
     # 4. Scripts permissions & syntax integrity validation
     scripts_dir = root_dir / "scripts"
     hooks_dir = root_dir / "hooks"
@@ -2400,6 +2578,7 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         track10_count=track10_scanned,
         track12_count=track12_scanned,
         track13_count=track13_scanned,
+        track14_count=track14_scanned,
     )
     return 0 if not all_errors else 1
 

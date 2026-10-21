@@ -683,6 +683,231 @@ Report via send_message: status (COMPLETED), worktree branch ref, commit SHA, an
         self.assertEqual(all_errors, [], f"Expected 0 broken links in Track 8 files, got: {all_errors}")
 
 
+class TestIntelligentTicketIngestion(unittest.TestCase):
+    """Test suite for Ticket 02: Engine Shorthand Resolution and Ticket Metadata Ingestion ([ING-01], [ING-02], ADR 0015)."""
+
+    def test_shorthand_resolution_numeric_padding(self):
+        """[ING-01] Shorthand ticket invocation resolves 1- and 2-digit numbers to ticket markdown files."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            issues_dir = Path(tmpdir)
+            t1 = issues_dir / "01-prune-legacy-prompts.md"
+            t1.write_text("# 01: Prune\n**Status:** ready-for-agent\n", encoding="utf-8")
+            t2 = issues_dir / "02-implement-shorthand.md"
+            t2.write_text("# 02: Shorthand\n**Status:** ready-for-agent\n", encoding="utf-8")
+
+            # Resolving 1 or 01 should find t1
+            self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "1"), t1)
+            self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "01"), t1)
+            # Resolving 2 or 02 should find t2
+            self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "2"), t2)
+            self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "02"), t2)
+
+    def test_shorthand_resolution_real_repo(self):
+        """[ING-01] Resolves ticket 02 in real repo under .scratch/lean-main-flow/issues/."""
+        validator = ManifestValidator()
+        issues_dir = REPO_ROOT / ".scratch" / "lean-main-flow" / "issues"
+        resolved = validator.resolve_ticket_shorthand(issues_dir, "02")
+        self.assertTrue(resolved.is_file(), f"Resolved path {resolved} must exist")
+        self.assertEqual(resolved.name, "02-implement-shorthand-and-ticket-metadata-ingestion.md")
+
+    def test_shorthand_resolution_unmatched_raises_error(self):
+        """[ING-01] Resolving non-existent ticket number raises FileNotFoundError."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            issues_dir = Path(tmpdir)
+            (issues_dir / "01-ticket.md").write_text("# 01", encoding="utf-8")
+            with self.assertRaises(FileNotFoundError):
+                validator.resolve_ticket_shorthand(issues_dir, "99")
+
+    def test_ticket_metadata_extraction_valid(self):
+        """[ING-02] Extracts Context, Seam, Verification, and Guardrails directly from ticket file."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ticket_file = Path(tmpdir) / "01-ticket.md"
+            ticket_file.write_text(
+                "# 01: Implement Feature\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** .scratch/feature/spec.md#L10-L25\n"
+                "**Seam:** skills/implement/SKILL.md\n"
+                "**Verification:** ./scripts/verify-plugin-integrity.sh\n"
+                "**Guardrails:** Strict TDD, no any.\n\n"
+                "## Acceptance Criteria\n- [ ] Done\n",
+                encoding="utf-8",
+            )
+            meta = validator.extract_ticket_metadata(ticket_file)
+            self.assertEqual(meta["title"], "01: Implement Feature")
+            self.assertEqual(meta["Status"], "ready-for-agent")
+            self.assertEqual(meta["Blocked by"], "None")
+            self.assertEqual(meta["Context"], ".scratch/feature/spec.md#L10-L25")
+            self.assertEqual(meta["Seam"], "skills/implement/SKILL.md")
+            self.assertEqual(meta["Verification"], "./scripts/verify-plugin-integrity.sh")
+            self.assertEqual(meta["Guardrails"], "Strict TDD, no any.")
+
+    def test_ticket_metadata_extraction_missing_required_key(self):
+        """[ING-02] Incomplete ticket metadata raises ValueError identifying missing key."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ticket_file = Path(tmpdir) / "01-ticket.md"
+            ticket_file.write_text(
+                "# 01: Incomplete Ticket\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Context:** spec.md#L1-L10\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                validator.extract_ticket_metadata(ticket_file)
+            self.assertIn("Seam", str(ctx.exception))
+
+    def test_autonomous_brief_construction(self):
+        """[ING-02] Constructs 6-field Structured Subagent Brief autonomously from ticket metadata."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            spec_file = tmp_path / "spec.md"
+            spec_file.write_text(
+                "# Spec\n"
+                "Line 2\n"
+                "Line 3\n"
+                "Line 4: Feature Scenario\n"
+                "Line 5: Another requirement\n",
+                encoding="utf-8",
+            )
+            ticket_file = tmp_path / "02-ticket.md"
+            ticket_file.write_text(
+                "# 02: Build Seam\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** 01\n"
+                f"**Context:** {spec_file.name}#L3-L5\n"
+                "**Seam:** my_module.py\n"
+                "**Verification:** pytest my_test.py\n"
+                "**Guardrails:** Zero any, no mocking internals\n\n"
+                "## Acceptance Criteria\n- [ ] Seam verified\n",
+                encoding="utf-8",
+            )
+            brief = validator.synthesize_subagent_brief(ticket_file, spec_root=tmp_path)
+            self.assertIn("<role_and_objective>", brief)
+            self.assertIn("02: Build Seam", brief)
+            self.assertIn("<context_pointers>", brief)
+            self.assertIn("02-ticket.md", brief)
+            self.assertIn("spec.md#L3-L5", brief)
+            self.assertIn("<architectural_seam>", brief)
+            self.assertIn("my_module.py", brief)
+            self.assertIn("<verification_gate>", brief)
+            self.assertIn("pytest my_test.py", brief)
+            self.assertIn("<strict_guardrails>", brief)
+            self.assertIn("Zero any, no mocking internals", brief)
+            self.assertIn("<completion_protocol>", brief)
+            self.assertIn("Skeptical Reporting Protocol", brief)
+
+    def test_implement_skill_shorthand_and_metadata_ingestion_contract(self):
+        """[ING-01, ING-02] skills/implement/SKILL.md defines intelligent shorthand ingestion and autonomous brief synthesis."""
+        implement_file = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(implement_file.is_file(), "skills/implement/SKILL.md must exist")
+        content = implement_file.read_text(encoding="utf-8")
+
+        # Shorthand resolution /implement <NN>
+        self.assertIn("/implement <NN>", content, "skills/implement/SKILL.md must document /implement <NN> shorthand syntax")
+        self.assertIn(".scratch/<feature-slug>/issues/<NN>-*.md", content, "skills/implement/SKILL.md must document ticket filename pattern matching")
+
+        # Autonomous ticket metadata ingestion
+        self.assertIn("**Context:**", content)
+        self.assertIn("**Seam:**", content)
+        self.assertIn("**Verification:**", content)
+        self.assertIn("**Guardrails:**", content)
+
+        # Prohibition of prompting user for path or metadata
+        self.assertTrue(
+            "without prompting" in content.lower() or "without asking" in content.lower(),
+            "skills/implement/SKILL.md must prohibit asking operator for full path or metadata strings",
+        )
+
+    def test_subagent_orchestration_subtrigger_a2_ingestion(self):
+        """[ING-01, ING-02] rules/subagent-orchestration.md Sub-Trigger A2 documents autonomous ticket metadata extraction."""
+        orch_file = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(orch_file.is_file(), "rules/subagent-orchestration.md must exist")
+        content = orch_file.read_text(encoding="utf-8")
+
+        # Sub-Trigger A2 ticket ingestion protocol
+        self.assertIn("/implement <NN>", content, "rules/subagent-orchestration.md must document shorthand syntax")
+        self.assertIn("Ticket Ingestion & Metadata Extraction Protocol", content, "rules/subagent-orchestration.md must define ticket ingestion protocol in Sub-Trigger A2")
+        self.assertIn("Context", content)
+        self.assertIn("Seam", content)
+        self.assertIn("Verification", content)
+        self.assertIn("Guardrails", content)
+
+    def test_validate_track_14_invariants_real_repo(self):
+        """ManifestValidator.validate_track_14_invariants passes with 0 errors on real repository."""
+        validator = ManifestValidator()
+        count, errors = validator.validate_track_14_invariants(REPO_ROOT)
+        self.assertGreaterEqual(count, 2, "Must scan at least 2 Track 14 invariants")
+        self.assertEqual(errors, [], f"Expected 0 errors on real repo, got: {errors}")
+
+    def test_validate_track_14_invariants_missing_files(self):
+        """ManifestValidator reports violation when implement skill or orchestration rule is missing."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            count, errors = validator.validate_track_14_invariants(tmp_root)
+            self.assertEqual(count, 2)
+            self.assertTrue(any(e.category == "TRACK14_IMPLEMENT_INGESTION_VIOLATION" for e in errors))
+            self.assertTrue(any(e.category == "TRACK14_TRIGGER_A2_INGESTION_VIOLATION" for e in errors))
+
+    def test_validate_track_14_invariants_missing_shorthand_in_skill(self):
+        """ManifestValidator reports violation when implement skill lacks /implement <NN> shorthand."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            skills_dir = tmp_root / "skills" / "implement"
+            skills_dir.mkdir(parents=True)
+            (skills_dir / "SKILL.md").write_text("# Implement\nNo shorthand here\n", encoding="utf-8")
+
+            rules_dir = tmp_root / "rules"
+            rules_dir.mkdir(parents=True)
+            (rules_dir / "subagent-orchestration.md").write_text(
+                "Sub-Trigger A2: Single-Ticket Two-Stage Micro-Swarm\n"
+                "/implement <NN>\n"
+                "Ticket Ingestion & Metadata Extraction Protocol\n"
+                "Context, Seam, Verification, Guardrails\n",
+                encoding="utf-8",
+            )
+            count, errors = validator.validate_track_14_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "TRACK14_IMPLEMENT_INGESTION_VIOLATION" and "/implement <NN>" in e.message for e in errors)
+            )
+
+    def test_validate_track_14_invariants_missing_protocol_in_rules(self):
+        """ManifestValidator reports violation when subagent orchestration lacks ticket ingestion protocol."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            skills_dir = tmp_root / "skills" / "implement"
+            skills_dir.mkdir(parents=True)
+            (skills_dir / "SKILL.md").write_text(
+                "/implement <NN>\n"
+                ".scratch/<feature-slug>/issues/<NN>-*.md\n"
+                "**Context:**\n"
+                "**Seam:**\n"
+                "**Verification:**\n"
+                "**Guardrails:**\n"
+                "without prompting the user\n",
+                encoding="utf-8",
+            )
+
+            rules_dir = tmp_root / "rules"
+            rules_dir.mkdir(parents=True)
+            (rules_dir / "subagent-orchestration.md").write_text(
+                "Sub-Trigger A2: Single-Ticket Two-Stage Micro-Swarm\nNo protocol here\n",
+                encoding="utf-8",
+            )
+            count, errors = validator.validate_track_14_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "TRACK14_TRIGGER_A2_INGESTION_VIOLATION" and "Ticket Ingestion & Metadata Extraction Protocol" in e.message for e in errors)
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
