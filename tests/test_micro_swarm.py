@@ -329,6 +329,11 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
     def setUp(self):
         self.validator = ManifestValidator()
 
+    def _setup_mock_rules_and_skills(self, tmp_root: Path) -> None:
+        """Scaffolds mock rules and skills trees into temporary test directory."""
+        shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+        shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
     def test_track13_validator_real_repo_clean(self):
         """Real workspace repository passes all Track 13 invariants with 0 errors and count == 5."""
         scanned, errors = self.validator.validate_track_13_invariants(REPO_ROOT)
@@ -343,8 +348,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails with TRACK13_TRIGGER_A2_VIOLATION when rules/subagent-orchestration.md is missing."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             orch_file = tmp_root / "rules" / "subagent-orchestration.md"
             orch_file.unlink()
@@ -360,8 +364,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails with Invariant 2, 3, and 4 violations when skills/implement/SKILL.md is missing."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
             imp_file.unlink()
@@ -377,8 +380,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails with TRACK13_MASTER_COMPOSER_VIOLATION when rules/AGENTS.md is missing."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             agents_file = tmp_root / "rules" / "AGENTS.md"
             agents_file.unlink()
@@ -394,8 +396,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when rules/subagent-orchestration.md lacks Sub-Trigger A2."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             orch_file = tmp_root / "rules" / "subagent-orchestration.md"
             orch_content = orch_file.read_text(encoding="utf-8")
@@ -413,8 +414,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when rules/subagent-orchestration.md lacks Pipeline Coordinator."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             orch_file = tmp_root / "rules" / "subagent-orchestration.md"
             orch_content = orch_file.read_text(encoding="utf-8")
@@ -432,8 +432,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when rules/subagent-orchestration.md lacks Skepticism Disclaimer."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             orch_file = tmp_root / "rules" / "subagent-orchestration.md"
             orch_content = orch_file.read_text(encoding="utf-8")
@@ -451,8 +450,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when skills/implement/SKILL.md lacks Active Improvement Worker mandate."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
             imp_content = imp_file.read_text(encoding="utf-8")
@@ -470,8 +468,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when skills/implement/SKILL.md lacks Double-Verification Gate."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
             imp_content = imp_file.read_text(encoding="utf-8")
@@ -489,8 +486,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when skills/implement/SKILL.md lacks 3-tier categories (Deep, Shallow, Unverified)."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
             imp_content = imp_file.read_text(encoding="utf-8")
@@ -508,8 +504,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when rules/AGENTS.md lacks summary of micro-swarm invariants."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             agents_file = tmp_root / "rules" / "AGENTS.md"
             agents_content = agents_file.read_text(encoding="utf-8")
@@ -529,8 +524,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when skills/implement/SKILL.md lacks --direct escape hatch."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
             imp_content = imp_file.read_text(encoding="utf-8")
@@ -548,8 +542,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when skills/implement/SKILL.md lacks 2-consecutive failure circuit breaker."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
             imp_content = imp_file.read_text(encoding="utf-8")
@@ -568,8 +561,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when skills/implement/SKILL.md lacks Attack the Premise circuit breaker reference."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
             imp_content = imp_file.read_text(encoding="utf-8")
@@ -587,8 +579,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when skills/implement/SKILL.md lacks Milestone 1, 2, or 3 notifications."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
             imp_content = imp_file.read_text(encoding="utf-8")
@@ -606,8 +597,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when skills/implement/SKILL.md lacks ./scripts/verify-build.sh reference."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
             imp_content = imp_file.read_text(encoding="utf-8")
@@ -625,8 +615,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when skills/implement/SKILL.md lacks Common Rationalizations section."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
             imp_content = imp_file.read_text(encoding="utf-8")
@@ -644,8 +633,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when skills/implement/SKILL.md lacks Red Flags section."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
             imp_content = imp_file.read_text(encoding="utf-8")
@@ -663,8 +651,7 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Fails when skills/implement/SKILL.md lacks <prior_attempt> prompt schema tag."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
-            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
-            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+            self._setup_mock_rules_and_skills(tmp_root)
 
             imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
             imp_content = imp_file.read_text(encoding="utf-8")
