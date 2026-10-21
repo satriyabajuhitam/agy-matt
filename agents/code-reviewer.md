@@ -36,12 +36,15 @@ You analyze code diffs (`git diff`) in an isolated context without preconception
 8. Report findings with file paths, line ranges, quoted code hunks, and recommended refactoring.
 
 ## Axis B: Spec Conformance Reviewer
-1. Review the provided diff against the provided specification document (`spec.md`) or ticket criteria.
-2. Verify that every stated requirement is faithfully implemented.
-3. Flag missing or partially implemented user stories.
+1. Review the provided diff against the provided specification document (`spec.md`), Delta Specification, or ticket criteria.
+2. Execute the Tripartite Living & Delta Spec Audit Checklist:
+   - **ADDED Requirements Audit**: Were all `ADDED` requirements and their Given/When/Then scenarios covered by passing behavior tests at public seams?
+   - **MODIFIED Behaviors Audit**: Were all `MODIFIED` behaviors verified without breaking or altering preserved baseline scenarios?
+   - **REMOVED Requirements Audit**: Were all `REMOVED` requirements completely excised with zero lingering call sites, obsolete exports, dead constants, or dangling tests?
+3. Flag missing, unverified, or partially implemented requirements and scenarios.
 4. Flag unrequested behavior (scope creep).
 5. Flag requirements that appear implemented but are logically flawed or incomplete.
-6. Quote the exact spec requirement for each finding.
+6. Quote the exact spec requirement name or scenario tag ID (e.g. `[AUTH-01]`) for each finding.
 
 ---
 

@@ -29,9 +29,10 @@ If a change has a wide blast radius that touches dozens or hundreds of call site
    - **Codemod Automation**: For wide mechanical call site migrations across dozens or hundreds of files, authorize using [`/codemod`](../codemod/SKILL.md) to author and execute targeted TypeScript AST migrations in $<2$ seconds under automated rollback safety, eliminating tedious, error-prone manual editing tickets.
 3. **Final Ticket (Contract)**: Remove the deprecated old form once all callers have migrated. Blocked by all Migrate tickets.
 
-### 3. Existing Module Refactors: The Subtract-Before-Add Step
+### 3. Existing Module Refactors & Delta Specs: The Subtract-Before-Add Step
 When decomposing a specification or plan that modifies, refactors, or replaces existing codebase modules or interfaces:
 - **Mandatory Ticket 01 `[PRUNE]` or `[SUBTRACT]`**: Ticket 01 must be designated with a `[PRUNE]` (or `[SUBTRACT]`) prefix and strictly scoped to eliminating dead code, unreferenced exports, obsolete wrapper functions, unused dependencies, and redundant abstractions *before* new abstractions, adapters, or feature slices are layered on top.
+- **Delta Slicing Rule (Delta Specifications)**: When deconstructing a Delta Specification (`.scratch/<feature-slug>/spec.md`), all entries declared under `## REMOVED Requirements` MUST automatically form **Ticket 01 `[PRUNE]`** (or `[SUBTRACT]`), reinforcing the Subtract-Before-Add invariant. Deprecated features, dead endpoints, unreferenced utilities, and obsolete tests must be excised and verified green before implementing any `ADDED` or `MODIFIED` requirement slices.
 - **Accretion Anti-Pattern Rebuttal**: Agents and models naturally pile new layers and wrappers on top of obsolete legacy structures without first deleting dead code, compounding cognitive load, bloating bundle sizes, and obscuring bugs. Pruning first creates a clean, reduced baseline.
 - **Verification Gate**: Ticket 01 has a strict verification gate: `tsc --noEmit` and the existing test suite must pass with 0 errors on the cleaner, reduced baseline without any new feature logic introduced yet.
 
@@ -49,13 +50,14 @@ Tickets produced by `/to-tickets` are already fully specified and tagged with `r
 ### Step 1: Gather Context & Inspect Prefactoring
 1. Read the source specification from `spec.md`, issue reference, or current conversation.
 2. Check for prefactoring, foundational, and dead-code pruning opportunities: *"Make the change easy, then make the easy change."*
+   - **Delta Specifications (Delta Slicing Rule)**: When decomposing a Delta Specification (`.scratch/<feature-slug>/spec.md`), all deprecations under `## REMOVED Requirements` must automatically form **Ticket 01 `[PRUNE]`** (or `[SUBTRACT]`), reinforcing the Subtract-Before-Add invariant.
    - **Existing Module Refactors & Migrations**: Apply the **Subtract-Before-Add Step** by scheduling Ticket `01` with `[PRUNE]` or `[SUBTRACT]` to eliminate dead code, obsolete wrapper functions, and unreferenced exports before layering new abstractions.
    - **Standalone Libraries & Utilities**: Ticket `01` should ideally establish clean seams, types, or prefactor modules before feature logic is added.
    - **Full-Stack Relational Applications**: Apply **Foundation-First Slicing** by assigning Ticket `01` to core schemas, database migrations, base layouts, and auth boundaries to unblock parallel worktree swarms without schema churn.
 
 ### Step 2: Establish the DAG & Blocking Edges
 1. Formulate tracer-bullet tickets numbered sequentially (`01`, `02`, ...).
-   - If refactoring or replacing existing modules, ensure Ticket `01` is designated `[PRUNE]` or `[SUBTRACT]`.
+   - If refactoring or replacing existing modules, or if the source Delta Specification defines `## REMOVED Requirements`, ensure Ticket `01` is designated `[PRUNE]` or `[SUBTRACT]`.
 2. Explicitly declare **`Blocked by`** dependencies for each ticket (downstream feature tickets are blocked by `[PRUNE]`).
 3. Identify **The Frontier**: Tickets with no blockers (or whose blockers are already resolved). These are immediately executable.
 
