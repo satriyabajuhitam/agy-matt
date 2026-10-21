@@ -3,63 +3,61 @@
 [![Antigravity Plugin](https://img.shields.io/badge/Antigravity-Plugin-4285F4?logo=google&logoColor=white)](./plugin.json)
 [![Skills Suite](https://img.shields.io/badge/Skills-25%2F25%20(100%25)-success)](#the-25-engineering-skills)
 [![TypeScript Rigor](https://img.shields.io/badge/TypeScript-Strict%20%2F%20Zero%20Any-blue?logo=typescript)](./rules/typescript-standards.md)
-[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(Python%203%20%2B%20Bash)-brightgreen)](#-zero-dependency-mechanical-integrity)
-[![Integrity Tests](https://img.shields.io/badge/Tests-463%20Passing%20%2F%20100%25-success)](#-zero-dependency-mechanical-integrity)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(Python%203%20%2B%20Bash)-brightgreen)](#-zero-dependencies--reliability)
+[![Integrity Tests](https://img.shields.io/badge/Tests-463%20Passing%20%2F%20100%25-success)](#-zero-dependencies--reliability)
 
 Production-grade engineering operating system from Matt Pocock (Total TypeScript & AI Hero) ported, hardened, and optimized as a standalone **Google Antigravity Workspace Plugin (`plugin.json`)**.
 
 Empowers developers and autonomous AI agents with a comprehensive development workflow featuring:
-- **Living Specifications & Brownfield Delta Engine** (`docs/specs/<domain>/spec.md` with zero-dependency Additive Scenario Merging and OpenSpec grammar)
+- **Living Specifications** (`docs/specs/<domain>/spec.md` with automated scenario preservation and Given/When/Then contracts)
 - **8 Dedicated Subagents** (`spec-implementer`, `code-reviewer`, `bug-diagnoser`, `primary-researcher`, `design-explorer`, `prototype-builder`, `issue-triager`, `security-auditor`)
-- **Parallel Git Worktree Swarms** (`Workspace: "share"`) with automated test environment provisioning and hygiene pruning
-- **Two-Axis Code Review & Pre-PR Security Auditing** (13 Fowler smells baseline, spec compliance, and 5-vector defense-in-depth)
-- **Deterministic Lifecycle Hooks** (`hooks.json`) enforcing TDD and adaptive TypeScript compiler quality gates
-- **Dual-Session Prompt Discipline & Structured Subagent Briefs** (Zero-Click Push Invariant)
-- **Clean Standalone Distribution** (Zero `.gitignore` pollution, standalone physical bundle, or 1-line curl installer)
-- **Zero-Dependency Mechanical Verification** (`./scripts/verify-plugin-integrity.sh`) scanning links, schemas, evals, and frontmatter
+- **Parallel Git Worktree Swarms** (`Workspace: "share"`) with automated test environment provisioning and cleanup
+- **Two-Axis Code Review & Security Auditing** (13 Fowler code smells, specification conformance, and defense-in-depth security checks)
+- **Deterministic Quality Gates** (`hooks.json`) enforcing test-driven development and TypeScript compiler verification
+- **Prompt Discipline & Structured Briefs** preventing agent drift and ensuring predictable execution
+- **Clean Standalone Distribution** (zero configuration, no `.gitignore` pollution, single-command installer)
+- **Zero External Dependencies** running entirely on POSIX Bash and Python 3 standard library
 
 ---
 
-## 📐 End-to-End SDLC Architecture
+## 📐 End-to-End Workflow
 
 ```mermaid
 flowchart LR
-    subgraph Shaping ["1. Shaping & Inception"]
-        W["/wayfinder<br/>(Fog DAG)"] --> P["/prototype<br/>(HTML Spike)"]
-        P --> G["/grill-with-docs<br/>(ADR & Glossary)"]
+    subgraph Shaping ["1. Shaping & Exploration"]
+        W["/wayfinder<br/>(Fog Navigation)"] --> P["/prototype<br/>(Fast Spikes)"]
+        P --> G["/grill-with-docs<br/>(Interview & Architecture)"]
     end
 
     subgraph Specification ["2. Specification"]
-        G --> TS["/to-spec<br/>(Living Spec or Delta Spec)"]
-        TS --> TT["/to-tickets<br/>(Tracer-Bullet DAG)"]
+        G --> TS["/to-spec<br/>(Living Specs & Deltas)"]
+        TS --> TT["/to-tickets<br/>(Task Graph DAG)"]
     end
 
     subgraph Implementation ["3. Autonomous Implementation"]
-        TT --> IS["/implement-spec<br/>(Worktree Swarm)"]
+        TT --> IS["/implement-spec<br/>(Worktree Swarms)"]
         TT --> I["/implement<br/>(Single TDD Slice)"]
     end
 
     subgraph Verification ["4. Review & Release"]
         IS & I --> CR["/code-review<br/>(Standards vs Spec)"]
-        CR --> SA["/security-audit<br/>(5 Threat Vectors)"]
-        SA --> PR["/pr<br/>(Spec Reconcile & Evidence)"]
-        PR --> R["/retro<br/>(Environment Audit)"]
+        CR --> SA["/security-audit<br/>(Security Review)"]
+        SA --> PR["/pr<br/>(Spec Reconcile & PR)"]
+        PR --> R["/retro<br/>(Workflow Retrospective)"]
     end
 ```
 
 ---
 
-## ⚡ Quickstart & Installation Guide
+## ⚡ Quickstart & Installation
 
-Conforming to official [Google Antigravity Plugin Specifications](https://antigravity.google/docs/plugins/) and [ADR 0010](./docs/adr/0010-workspace-scoped-plugin-distribution.md), `agy-matt` is designed as a **Workspace-Scoped Plugin by Default**:
-- **Why Workspace-Scoped?**: `agy-matt` packages 25 skills, 8 subagents, and 7 strict behavioral/TypeScript rules. Restricting the plugin strictly to target project roots (`.agents/plugins/agy-matt/`) prevents token context bloat, hook execution overhead, and rule intrusion on non-TypeScript projects (e.g., Python, Go, DevOps, or Markdown wikis). Global machine-level installation is officially classified as an anti-pattern.
-- **Canonical Discovery Standard**: Placed directly inside `.agents/plugins/agy-matt/`, the plugin is automatically discovered across the Antigravity App, CLI (`agy`), and standalone IDE without requiring secondary configuration files (`plugins.json`).
+`agy-matt` is designed as a **Workspace Plugin** that lives directly inside your project root (`.agents/plugins/agy-matt/`). This keeps every project completely self-contained, preserves token context, and prevents rules from spilling into unrelated repositories.
 
 ---
 
-### Method 1: Instant One-Liner Remote Installer (Recommended)
+### Method 1: Instant One-Liner (Recommended)
 
-Run this command in any target project root to download and unpack the latest clean runtime bundle directly into `.agents/plugins/agy-matt`:
+Run this single command from your project root to download and set up the plugin:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash
@@ -67,30 +65,27 @@ curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scri
 
 ---
 
-### Method 2: Local Activator (`scripts/enable-in-project.sh`)
+### Method 2: Local Setup Script (`scripts/enable-in-project.sh`)
 
-For multi-repository workstations or local dogfooding, use the bundled activator script:
+If you have cloned this repository locally, you can enable it in any project using the helper script:
 
-#### Option A: Clean Standalone Copy (Default Standard — [ADR 0012](./docs/adr/0012-clean-standalone-plugin-distribution.md))
-Installs a self-contained runtime directory into `.agents/plugins/agy-matt/` with zero symlinks and zero `.gitignore` modifications. Fully safe to commit to version control for team portability:
+#### Standalone Copy (Default)
+Copies the self-contained plugin into your target project. Safe to commit into version control so everyone on your team has access immediately:
 
 ```bash
-# From within agy-matt pointing to target project:
+# From within the agy-matt directory:
 ./scripts/enable-in-project.sh /path/to/my-project
-
-# Or run with explicit copy flag:
-./scripts/enable-in-project.sh /path/to/my-project --copy
 ```
 
-#### Option B: Local Development / Booster Mode (`--dev` / `--symlink`)
-Best for active development across local sibling repositories (e.g., within `/srv/agy-workspaces/booster/`). Creates a machine-local symlink that updates in real-time, automatically adding an exclusion entry to `.gitignore`:
+#### Symlink Mode (`--dev`)
+Creates a local symbolic link that updates in real-time as the source changes (ideal for local multi-repo workflows):
 
 ```bash
 ./scripts/enable-in-project.sh /path/to/my-project --dev
 ```
 
-#### Option C: Collaborative Team Repositories (`--submodule`)
-Adds `agy-matt` as a version-controlled Git submodule:
+#### Git Submodule (`--submodule`)
+Adds the plugin as a standard Git submodule:
 
 ```bash
 ./scripts/enable-in-project.sh /path/to/my-project --submodule
@@ -98,9 +93,9 @@ Adds `agy-matt` as a version-controlled Git submodule:
 
 ---
 
-### Diagnostic Verification
+### Verify Installation
 
-Verify the plugin installation and health status in any target project:
+Check that the plugin is properly installed and recognized:
 
 ```bash
 ./scripts/enable-in-project.sh /path/to/my-project --verify
@@ -108,22 +103,16 @@ Verify the plugin installation and health status in any target project:
 
 ---
 
-### Step 2: Launch & Workflow Navigation
+### How to Use
 
-1. **Open or Reload Session**: Open a session in your target project workspace.
-2. **Run Master Router**: Type `/ask-matt` into the chat prompt to launch the Master Flow Router and explore available workflows.
-
----
-
-### 🔄 Self-Hosting / Dogfooding
-
-When developing inside the `agy-matt` repository itself, the plugin activates its own skills via a relative self-hosting symlink (`.agents/plugins/agy-matt -> ../..`). Running `./scripts/enable-in-project.sh .` automatically configures this link.
+1. **Start a Session**: Open your project in Google Antigravity.
+2. **Launch the Router**: Type `/ask-matt` in the chat to see available workflows, get step-by-step guidance, and choose the right skill for your task!
 
 ---
 
-### 🧹 Uninstallation
+### Uninstallation
 
-To disable or remove `agy-matt` from a project:
+To remove `agy-matt` from your project:
 
 ```bash
 # For Standalone Copy or Symlink Mode:
@@ -138,109 +127,99 @@ git rm -f .agents/plugins/agy-matt
 
 ## The 25 Engineering Skills
 
-The suite is organized into 6 cohesive categories:
+The suite provides 25 focused engineering skills across 6 categories:
 
 ### 🚀 1. Getting Started (2 Skills)
-The essential scaffolding and flow navigation foundation:
-- **[`setup-matt-pocock-skills`](./skills/setup-matt-pocock-skills/)**: Repository scaffolding for issue trackers (`gh`, `glab`, `.scratch/`), triage labels, and domain documentation layouts.
-- **[`ask-matt`](./skills/ask-matt/)**: Master Flow Router ("Recommend and Stop") mapping situations to the exact engineering flow with visual Mermaid diagrams, living spec guidance, and phase boundary rules.
+- **[`setup-matt-pocock-skills`](./skills/setup-matt-pocock-skills/)**: Configure issue trackers (`gh`, `glab`, or local markdown), triage labels, and project documentation layout.
+- **[`ask-matt`](./skills/ask-matt/)**: Master Flow Router providing contextual recommendations, phase guidance, and starter prompts.
 
 ### 🔄 2. Main Flow (6 Skills)
-The canonical path from concept to verified, reviewed, and retrospected software:
-- **[`grill-with-docs`](./skills/grill-with-docs/)**: Stateful interview orchestrator running design grilling while maintaining `GLOSSARY.md` (Tier 1) and ADR records (`docs/adr/`, Tier 2).
-- **[`to-spec`](./skills/to-spec/)**: Dual-mode specification synthesizer authoring Greenfield Living Specs (`docs/specs/<domain>/spec.md`) or Brownfield Delta Specs (`--delta`) with Given/When/Then scenarios.
-- **[`to-tickets`](./skills/to-tickets/)**: Tracer-bullet DAG deconstructor mapping dependencies, expand-contract refactors, Ticket 01 `[PRUNE]` deletions, and Mermaid DAG task graphs.
-- **[`implement`](./skills/implement/)**: Single-ticket execution engine enforcing "never reopen plan", TDD vertical slices, continuous `tsc` checks, and two-axis review.
-- **[`code-review`](./skills/code-review/)**: Strict two-axis review engine auditing Standards (13 Fowler smells baseline) and Spec Conformance (Tripartite Spec Audit) via isolated subagents.
-- **[`retro`](./skills/retro/)**: Agent environment auditor investigating friction across 7 categories and synthesizing deterministic Antigravity hooks (`hooks.json`).
+The core path from idea to reviewed, tested, and released code:
+- **[`grill-with-docs`](./skills/grill-with-docs/)**: Structured interview to stress-test designs while maintaining the project glossary (`GLOSSARY.md`) and architectural decisions (`docs/adr/`).
+- **[`to-spec`](./skills/to-spec/)**: Author comprehensive specifications, supporting both greenfield living specifications and brownfield change deltas (`--delta`) with Given/When/Then scenarios.
+- **[`to-tickets`](./skills/to-tickets/)**: Deconstruct specifications into an executable task graph (DAG) of tracer-bullet tickets with dependency mapping.
+- **[`implement`](./skills/implement/)**: Single-ticket execution engine enforcing test-driven development (TDD), compiler verification, and code review.
+- **[`code-review`](./skills/code-review/)**: Two-axis review engine evaluating coding standards (13 Fowler smells baseline) and specification conformance via isolated subagents.
+- **[`retro`](./skills/retro/)**: Session retrospective tool identifying development friction and creating automated quality checks or hooks (`hooks.json`).
 
 ### 🧭 3. Shaping (3 Skills)
-Navigating uncertainty, establishing boundaries, and finding primary truths:
-- **[`wayfinder`](./skills/wayfinder/)**: Decision-mapping engine for massive greenfield / foggy efforts with interactive Mermaid fog DAGs and prototype branches.
-- **[`prototype`](./skills/prototype/)**: Throwaway spike engine settling design questions via Logic Prototypes (single-file HTML demos) or UI Prototypes (3 structural variants with switcher).
-- **[`research`](./skills/research/)**: Delegated background fact-finding engine tracing primary sources into cited Markdown notes with bounded subagents.
+Explore foggy problems and validate concepts before building:
+- **[`wayfinder`](./skills/wayfinder/)**: Navigate complex initiatives with visual decision maps and exploratory tickets.
+- **[`prototype`](./skills/prototype/)**: Build quick throwaway spikes (interactive HTML demos or UI variant switchers) to settle technical questions empirically.
+- **[`research`](./skills/research/)**: Background fact-finding agent investigating primary documentation and capturing cited technical notes.
 
 ### ⚙️ 4. Engineering (8 Skills)
-High-leverage engineering utilities, macro-refactoring, and task graph orchestration:
-- **[`improve-codebase-architecture`](./skills/improve-codebase-architecture/)**: Architectural survey engine proposing module deepening opportunities via standalone Before/After visual HTML reports.
-- **[`diagnosing-bugs`](./skills/diagnosing-bugs/)**: Tight feedback loop for hard bugs, flakiness, and regressions with red-capable pass/fail commands and tagged probe instrumentation.
-- **[`triage`](./skills/triage/)**: Inbound issue and external PR triage engine with 5-state machine, claim verification, and `.out-of-scope/` knowledge base.
-- **[`wizard`](./skills/wizard/)**: Interactive bash wizard generator for human-only steps (secrets, cloud infra, OAuth, cutovers) with idempotent `.env` management.
-- **[`implement-spec`](./skills/implement-spec/)**: Multi-ticket task graph orchestrator driving parallel worker subagents on Git worktrees (`Workspace: "share"`).
-- **[`codemod`](./skills/codemod/)**: Targeted TypeScript Abstract Syntax Tree (AST) transformer (<2s execution) protected by a deterministic 3-step auto-rollback gate.
-- **[`scenario`](./skills/scenario/)**: Dual-mode, type-safe fixture and state generator synthesizing TypeScript factory functions from ORM domain models (in-memory mocks and relational DB seeders).
-- **[`security-audit`](./skills/security-audit/)**: Semantic defense-in-depth security auditor evaluating diffs and attack surfaces against 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, boundary input validation, mass assignment, client secret leaks).
+Specialized engineering utilities and automation:
+- **[`improve-codebase-architecture`](./skills/improve-codebase-architecture/)**: Scan the codebase to identify opportunities for deeper module design and generate Before/After visual reports.
+- **[`diagnosing-bugs`](./skills/diagnosing-bugs/)**: Systematic debugging workflow with deterministic reproduction commands and targeted diagnostic probes.
+- **[`triage`](./skills/triage/)**: Triage inbound issues and pull requests, verify claims, check for duplicates, and generate actionable briefs.
+- **[`wizard`](./skills/wizard/)**: Interactive script generator for manual tasks (cloud setup, credential configuration, environment variables).
+- **[`implement-spec`](./skills/implement-spec/)**: Multi-ticket orchestrator running parallel worker agents in isolated Git worktrees (`Workspace: "share"`).
+- **[`codemod`](./skills/codemod/)**: Fast TypeScript AST transformer with automated safety rollback on compiler errors.
+- **[`scenario`](./skills/scenario/)**: Generate type-safe test fixtures and state seeders directly from domain models.
+- **[`security-audit`](./skills/security-audit/)**: Pre-release security auditor checking code diffs against 5 full-stack threat vectors (IDOR, authorization, input validation, mass assignment, secret leaks).
 
 ### 📚 5. Reference Skills (5 Skills)
-Foundational vocabularies, architectural idioms, and engineering invariants:
-- **[`pr`](./skills/pr/)**: Evidence-driven pull request generator with pre-PR living spec reconciliation (`verify-spec.sh --reconcile`), visual architecture summaries, and merge danger assessments.
-- **[`codebase-design`](./skills/codebase-design/)**: Canonical vocabulary for deep modules, the deletion test, 4 dependency categories, and the "Design It Twice" pattern.
-- **[`domain-modeling`](./skills/domain-modeling/)**: Active domain vocabulary modeling, glossary upkeep, and 3-gate ADR evaluations.
-- **[`grilling`](./skills/grilling/)**: Structured interview engine with Design Trees, active Frontiers, and unblocked numbered rounds.
-- **[`tdd`](./skills/tdd/)**: Test-driven development engine driving the red-green-refactor loop with vertical slicing and public seam contracts.
+Engineering principles and foundational patterns:
+- **[`pr`](./skills/pr/)**: Pull request generator with living specification reconciliation, visual architecture summaries, and risk assessments.
+- **[`codebase-design`](./skills/codebase-design/)**: Design principles for deep modules, interface simplicity, and the "Design It Twice" pattern.
+- **[`domain-modeling`](./skills/domain-modeling/)**: Model domain vocabulary and evaluate architectural trade-offs.
+- **[`grilling`](./skills/grilling/)**: Relentless design interview technique to uncover edge cases and unblock decisions.
+- **[`tdd`](./skills/tdd/)**: Test-driven development methodology driving the red-green-refactor loop at public module interfaces.
 
 ### ⚡ 6. Productivity Skills (1 Skill)
-Meta-engineering and communication optimization for human-agent collaboration:
-- **[`writing-for-agents`](./skills/writing-for-agents/)**: Reference discipline for authoring agent-consumed markdown (skills, `AGENTS.md`, context pointers). Governs the two loads, progressive disclosure, completion criteria, and no-op pruning.
+- **[`writing-for-agents`](./skills/writing-for-agents/)**: Guidelines for authoring clean, effective markdown documentation that AI agents can parse and execute reliably.
 
 ---
 
-## Dedicated Subagents (`agents/` — 8 Subagents)
+## Dedicated Subagents (`agents/`)
 
-- **[`spec-implementer`](./agents/spec-implementer.md)**: Autonomous ticket builder operating in isolated Git worktrees (`Workspace: "share"`), enforcing vertical slice TDD and zero-error compilation.
-- **[`code-reviewer`](./agents/code-reviewer.md)**: Independent 2-axis reviewer auditing Standards violations (13 Fowler smells) and Spec conformance side-by-side.
-- **[`bug-diagnoser`](./agents/bug-diagnoser.md)**: Isolated bug reproduction and minimal feedback loop explorer.
-- **[`primary-researcher`](./agents/primary-researcher.md)**: Bounded fact-finding researcher tracing technical claims to high-trust Tier 1/2 primary sources and synthesizing cited markdown notes.
-- **[`design-explorer`](./agents/design-explorer.md)**: Architectural interface designer exploring deep module abstractions and contrasting trade-offs for the Design It Twice pattern.
-- **[`prototype-builder`](./agents/prototype-builder.md)**: Rapid throwaway spike builder constructing Logic Prototypes (single-file HTML demos) or UI Prototypes (3 structural variants with switcher) on isolated spike branches.
-- **[`issue-triager`](./agents/issue-triager.md)**: Inbound issue and external PR triage auditor evaluating claims empirically, querying `.out-of-scope/` prior art, and producing actionable agent briefs.
-- **[`security-auditor`](./agents/security-auditor.md)**: Dedicated semantic security auditor evaluating staged diffs and server attack surfaces against 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, schema validation, mass assignment, client secret exposure).
+`agy-matt` includes 8 specialized subagents ready to handle delegated tasks without context contamination:
 
----
-
-## Rules Architecture & Master Composer (`rules/`)
-
-The plugin enforces Total TypeScript rigor, living specification contracts, and Gemini behavior guardrails via the **Master Composer with Native Include Pattern** (`@[label](path)`):
-- **[`rules/AGENTS.md`](./rules/AGENTS.md)**: Canonical entrypoint dynamically composing modular rules.
-- **[`rules/prompt-engineering-discipline.md`](./rules/prompt-engineering-discipline.md)**: Dual-session architecture, session hygiene, anti-drift invariants, and context budget management.
-- **[`rules/subagent-orchestration.md`](./rules/subagent-orchestration.md)**: 8 automatic delegation triggers (Triggers A-H), Adversarial Interrogation Protocol, and the canonical 6-field Structured Subagent Brief contract.
-- **[`rules/gemini-behavior-guardrails.md`](./rules/gemini-behavior-guardrails.md)**: Anti-truncation, read-before-write inspection, anti-sycophancy, Empirical Question Classification Gate, and Anti-Scenario-Loss Invariant (Additive Scenario Discipline).
-- **[`rules/typescript-standards.md`](./rules/typescript-standards.md)**: Zero tolerance on `any`, native inference over clutter, parse at boundaries with Zod, and strict cast bans.
-- **[`rules/tdd-and-verification.md`](./rules/tdd-and-verification.md)**: Red-Green-Refactor loop at verified public seams, zero internal mocking, and terminal output as truth.
-- **[`rules/architectural-principles.md`](./rules/architectural-principles.md)**: Deep modules over shallow sprawl, deletion test, 3-Tier Knowledge Hierarchy (`GLOSSARY.md`, `docs/adr/`, `docs/specs/`), and never reopen settled plans.
+- **[`spec-implementer`](./agents/spec-implementer.md)**: Builds single tickets in isolated Git worktrees with strict TDD.
+- **[`code-reviewer`](./agents/code-reviewer.md)**: Independent reviewer evaluating standards and specification conformance side-by-side.
+- **[`bug-diagnoser`](./agents/bug-diagnoser.md)**: Isolates and reproduces bugs with minimal reproduction commands.
+- **[`primary-researcher`](./agents/primary-researcher.md)**: Investigates primary sources (official docs, RFCs, GitHub) and writes cited notes.
+- **[`design-explorer`](./agents/design-explorer.md)**: Explores interface designs and compares trade-offs (Design It Twice pattern).
+- **[`prototype-builder`](./agents/prototype-builder.md)**: Builds rapid HTML prototypes or UI variants on temporary branches.
+- **[`issue-triager`](./agents/issue-triager.md)**: Evaluates inbound issues, verifies claims, and produces structured briefs.
+- **[`security-auditor`](./agents/security-auditor.md)**: Audits staged code changes for security vulnerabilities before release.
 
 ---
 
-## 🧪 Zero-Dependency Mechanical Integrity
+## Engineering Rules & Quality Standards (`rules/`)
 
-The entire plugin platform relies exclusively on standard **POSIX Bash** and the **Python 3.10+ standard library** (zero `npm`, zero external `pip` packages). Mechanical correctness is verified deterministically across multiple layers:
+The plugin automatically configures proven engineering standards for AI agents operating in your project:
+- **[`rules/AGENTS.md`](./rules/AGENTS.md)**: Central rules entrypoint composing all standards.
+- **[`rules/typescript-standards.md`](./rules/typescript-standards.md)**: Strict TypeScript rigor: zero `any`, runtime boundary parsing with schemas, and no syntax-repeating comments.
+- **[`rules/gemini-behavior-guardrails.md`](./rules/gemini-behavior-guardrails.md)**: Behavioral safeguards: no placeholder code truncation, mandatory read-before-write inspection, and automated test scenario preservation.
+- **[`rules/subagent-orchestration.md`](./rules/subagent-orchestration.md)**: Automated delegation triggers and structured subagent brief format.
+- **[`rules/tdd-and-verification.md`](./rules/tdd-and-verification.md)**: Red-Green-Refactor testing at public seams with zero mocking of internal details.
+- **[`rules/architectural-principles.md`](./rules/architectural-principles.md)**: Deep module design, deletion test, and structured project knowledge (`GLOSSARY.md`, architectural decisions, and living specifications).
+- **[`rules/prompt-engineering-discipline.md`](./rules/prompt-engineering-discipline.md)**: Session hygiene and context budget management.
+
+---
+
+## 🧪 Zero Dependencies & Reliability
+
+`agy-matt` requires **zero external packages** (no `npm install`, no external `pip` packages). It runs entirely on the standard Python 3.10+ library and POSIX Bash.
+
+To verify the plugin installation and run the internal validation suite:
 
 ```bash
-# Run full plugin integrity validation (skills, agents, rules, schemas, and markdown links):
+# Verify plugin integrity (skills, agents, schemas, and links):
 ./scripts/verify-plugin-integrity.sh
 
-# Run specification grammar and reconciliation engine tests:
+# Run specification engine tests:
 python3 -m unittest tests/test_spec_engine.py
 bash tests/test_spec_reconciliation.sh
-
-# Run workspace plugin distribution test suite:
-bash tests/test_enable_in_project.sh
-bash tests/test_install.sh
-bash tests/test_package_bundle.sh
 ```
-
-- **Integrity Baseline**: 463 automated tests passing (334 Python unit tests, 129 behavioral tests across 8 suites, 100% routing evals, 0 skill description collisions).
 
 ---
 
-## Authoritative Documentation & Architecture Records
+## Authoritative Documentation
 
 - **System Architecture**: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
-- **Live Progress & Roadmap**: [`PROJECT_STATE.md`](./PROJECT_STATE.md)
-- **Canonical Domain Vocabulary**: [`GLOSSARY.md`](./GLOSSARY.md)
+- **Roadmap & Progress**: [`PROJECT_STATE.md`](./PROJECT_STATE.md)
+- **Domain Vocabulary**: [`GLOSSARY.md`](./GLOSSARY.md)
 - **Plugin Manifest**: [`plugin.json`](./plugin.json)
-- **Architectural Decision Records (`docs/adr/`)**:
-  - [ADR 0010: Workspace-Scoped Plugin Distribution](./docs/adr/0010-workspace-scoped-plugin-distribution.md)
-  - [ADR 0011: Workspace Plugin Hardening & Context Isolation](./docs/adr/0011-workspace-plugin-hardening-and-context-isolation.md)
-  - [ADR 0012: Clean Standalone Plugin Distribution as Canonical Default](./docs/adr/0012-clean-standalone-plugin-distribution.md)
-  - [ADR 0013: Living Specifications and Brownfield Delta Engine](./docs/adr/0013-living-specifications-and-brownfield-delta-engine.md)
