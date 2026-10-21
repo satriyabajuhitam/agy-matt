@@ -4,12 +4,17 @@
     "positive": [
       "Synthesize technical specification with testing seams and exhaustive user stories",
       "Draft exhaustive publishable technical spec ready-for-agent",
-      "Synthesize conversation and decisions into complete technical specification"
+      "Synthesize conversation and decisions into complete technical specification",
+      "Synthesize brownfield delta specification with added and modified requirements"
     ],
     "negative": [
       {
         "prompt": "Deconstruct technical specification into DAG of independent tickets",
         "owner": "to-tickets"
+      },
+      {
+        "prompt": "Determine which engineering flow fits between greenfield or brownfield delta specifications",
+        "owner": "ask-matt"
       }
     ]
   }

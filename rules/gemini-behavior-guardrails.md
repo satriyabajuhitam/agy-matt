@@ -86,3 +86,18 @@ These guardrails directly counter known negative behavioral tendencies, over-eag
     - Never ask the user about code syntax, library compatibility, type gymnastics, test runner commands, or implementation mechanics.
     - If code execution can settle the question, run the code. Only interrogate the operator when genuine human judgment is indispensable.
 
+---
+
+## 8. Anti-Scenario-Loss Invariant (Additive Scenario Discipline)
+
+- **The Failure Mode (Scenario Omission Trap)**: When foundation models update existing module requirements or author `## MODIFIED Requirements` in Delta Specifications, they frequently focus exclusively on the single scenario being modified, omitting or truncating preexisting baseline scenarios (e.g., rewriting a requirement that originally defined 4 scenarios into a replacement block with only 1 scenario). In naive block-replacement systems, this silently deletes valid regression test scenarios, destroys test coverage, and obscures behavioral regressions.
+- **The Hard Rule**:
+  - **Additive Scenario Discipline**: When drafting, editing, or reconciling specifications:
+    - **Prohibition of Baseline Truncation**: Never omit, truncate, or overwrite unmentioned baseline scenarios when authoring `## MODIFIED Requirements`.
+    - **Additive Merging**: Every modification must be additive. Preexisting Given/When/Then scenarios not explicitly updated must be strictly preserved.
+    - **Scenario Tag Integrity**: Scenario updates must match by tag ID (e.g., `[AUTH-01]`) or exact scenario name. New scenarios added to modified requirements must be appended without disturbing existing tags.
+    - **Prohibition of Implicit Deletions**: Deletion of behaviors or test scenarios must NEVER occur implicitly through omission in `## MODIFIED Requirements`. All behavioral deprecations and removals must be explicitly declared under `## REMOVED Requirements`.
+  - **Mechanical Tool Enforcement**:
+    - Always use `scripts/verify-spec.sh --reconcile` (which implements Additive Scenario Merging via `SpecReconciler`) to merge delta specifications into living specifications (`docs/specs/<domain>/spec.md`).
+    - Models and agents are strictly prohibited from performing manual, lossy block replacements of living specifications in lieu of the reconciler.
+

@@ -1281,8 +1281,8 @@ class ManifestValidator:
                     )
                 )
 
-            # Specific rules for serve-report.sh, setup-worktree-env.sh, and codemod.sh
-            if sh_path.name in ("serve-report.sh", "setup-worktree-env.sh", "codemod.sh"):
+            # Specific rules for serve-report.sh, setup-worktree-env.sh, codemod.sh, and verify-spec.sh
+            if sh_path.name in ("serve-report.sh", "setup-worktree-env.sh", "codemod.sh", "verify-spec.sh"):
                 mode = sh_path.stat().st_mode & 0o777
                 if mode != 0o755:
                     errors.append(
@@ -1550,6 +1550,257 @@ class ManifestValidator:
                     errors.append(ValidationError(design_agent, "TRACK10_ADVERSARIAL_INTERROGATION_VIOLATION", "agents/design-explorer.md must document Pass 2 adversarial cross-critique"))
             except Exception as exc:
                 errors.append(ValidationError(design_agent, "FILE_READ_ERROR", f"Could not read {design_agent.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_spec_engine_and_schemas(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates the living specification engine, workflow schemas, and specification templates:
+        1. schemas/workflow-schema.json schema structure, required fields, and phase requirements.
+        2. skills/to-spec/resources/ and templates/ (templates/specs/) living and delta spec templates.
+        3. scripts/verify-spec.sh executable permissions (0755), bash shebang, and strict mode.
+        4. scripts/internal/verify_spec.py syntax integrity.
+        """
+        errors: list[ValidationError] = []
+        components_scanned = 0
+
+        # --- 1. Workflow Schema Validation ---
+        schema_path = root_dir / "schemas" / "workflow-schema.json"
+        components_scanned += 1
+        if not schema_path.is_file():
+            errors.append(ValidationError(schema_path, "SPEC_SCHEMA_VIOLATION", "Missing required workflow schema 'schemas/workflow-schema.json'"))
+        else:
+            try:
+                s_content = schema_path.read_text(encoding="utf-8")
+                schema_data = json.loads(s_content)
+                if not isinstance(schema_data, dict):
+                    errors.append(ValidationError(schema_path, "SPEC_SCHEMA_VIOLATION", "schemas/workflow-schema.json must be a JSON object"))
+                else:
+                    for req_key in ("$schema", "title", "phases"):
+                        if req_key not in schema_data:
+                            errors.append(ValidationError(schema_path, "SPEC_SCHEMA_VIOLATION", f"schemas/workflow-schema.json missing required top-level key '{req_key}'"))
+                    phases = schema_data.get("phases")
+                    if not isinstance(phases, dict):
+                        errors.append(ValidationError(schema_path, "SPEC_SCHEMA_VIOLATION", "schemas/workflow-schema.json 'phases' must be a JSON object"))
+                    else:
+                        required_phases = ("inception", "shaping", "spec", "tickets", "implementation", "review", "pr")
+                        for p in required_phases:
+                            if p not in phases:
+                                errors.append(ValidationError(schema_path, "SPEC_SCHEMA_VIOLATION", f"schemas/workflow-schema.json missing required phase '{p}'"))
+                            else:
+                                p_data = phases[p]
+                                if not isinstance(p_data, dict):
+                                    errors.append(ValidationError(schema_path, "SPEC_SCHEMA_VIOLATION", f"Phase '{p}' must be a JSON object"))
+                                else:
+                                    if "description" not in p_data:
+                                        errors.append(ValidationError(schema_path, "SPEC_SCHEMA_VIOLATION", f"Phase '{p}' missing 'description'"))
+                                    if "prerequisites" not in p_data or not isinstance(p_data["prerequisites"], list):
+                                        errors.append(ValidationError(schema_path, "SPEC_SCHEMA_VIOLATION", f"Phase '{p}' missing 'prerequisites' list"))
+                                    if "required_artifacts" not in p_data or not isinstance(p_data["required_artifacts"], list):
+                                        errors.append(ValidationError(schema_path, "SPEC_SCHEMA_VIOLATION", f"Phase '{p}' missing 'required_artifacts' list"))
+                        spec_phase = phases.get("spec")
+                        if isinstance(spec_phase, dict):
+                            val_cmd = spec_phase.get("validation_command", "")
+                            if "verify-spec.sh" not in val_cmd:
+                                errors.append(ValidationError(schema_path, "SPEC_SCHEMA_VIOLATION", "Phase 'spec' must include 'validation_command' referencing 'verify-spec.sh'"))
+            except Exception as exc:
+                errors.append(ValidationError(schema_path, "SPEC_SCHEMA_VIOLATION", f"Invalid JSON in schemas/workflow-schema.json: {exc}"))
+
+        # --- 2. Specification Templates Validation ---
+        living_template = root_dir / "skills" / "to-spec" / "resources" / "living-spec-template.md"
+        delta_template = root_dir / "skills" / "to-spec" / "resources" / "delta-spec-template.md"
+        spec_template = root_dir / "skills" / "to-spec" / "resources" / "spec-template.md"
+
+        for tmpl_path, tmpl_type in [
+            (living_template, "living"),
+            (delta_template, "delta"),
+            (spec_template, "legacy"),
+        ]:
+            components_scanned += 1
+            if not tmpl_path.is_file():
+                errors.append(ValidationError(tmpl_path, "SPEC_TEMPLATE_VIOLATION", f"Missing specification template '{tmpl_path.name}'"))
+            else:
+                try:
+                    t_content = tmpl_path.read_text(encoding="utf-8")
+                    if not t_content.strip():
+                        errors.append(ValidationError(tmpl_path, "SPEC_TEMPLATE_VIOLATION", f"Specification template '{tmpl_path.name}' is empty"))
+                    elif tmpl_type == "living":
+                        if "Domain:" not in t_content or "## Requirements" not in t_content or "Scenario:" not in t_content:
+                            errors.append(ValidationError(tmpl_path, "SPEC_TEMPLATE_VIOLATION", f"'{tmpl_path.name}' missing living spec headers or scenario definitions"))
+                    elif tmpl_type == "delta":
+                        if "Target Domain:" not in t_content or "## ADDED Requirements" not in t_content or "## MODIFIED Requirements" not in t_content or "## REMOVED Requirements" not in t_content:
+                            errors.append(ValidationError(tmpl_path, "SPEC_TEMPLATE_VIOLATION", f"'{tmpl_path.name}' missing delta spec headers (ADDED, MODIFIED, REMOVED)"))
+                except Exception as exc:
+                    errors.append(ValidationError(tmpl_path, "FILE_READ_ERROR", f"Could not read {tmpl_path.name}: {exc}"))
+
+        # Also validate templates/specs/ if present
+        templates_specs_dir = root_dir / "templates" / "specs"
+        if templates_specs_dir.is_dir():
+            for t_file in sorted(templates_specs_dir.glob("*.md")):
+                components_scanned += 1
+                try:
+                    content = t_file.read_text(encoding="utf-8")
+                    if not content.strip():
+                        errors.append(ValidationError(t_file, "SPEC_TEMPLATE_VIOLATION", f"Template '{t_file.name}' in templates/specs/ is empty"))
+                except Exception as exc:
+                    errors.append(ValidationError(t_file, "FILE_READ_ERROR", f"Could not read {t_file.name}: {exc}"))
+
+        # --- 3. Executable Script Validation: scripts/verify-spec.sh ---
+        verify_script = root_dir / "scripts" / "verify-spec.sh"
+        components_scanned += 1
+        if not verify_script.is_file():
+            errors.append(ValidationError(verify_script, "SPEC_SCRIPT_VIOLATION", "Missing runtime script 'scripts/verify-spec.sh'"))
+        else:
+            st_mode = verify_script.stat().st_mode
+            if not (st_mode & 0o111):
+                errors.append(ValidationError(verify_script, "SPEC_SCRIPT_VIOLATION", "scripts/verify-spec.sh is not marked executable (0755 expected)"))
+            try:
+                s_lines = verify_script.read_text(encoding="utf-8").splitlines()
+                if not s_lines or not s_lines[0].startswith(("#!/usr/bin/env bash", "#!/bin/bash")):
+                    errors.append(ValidationError(verify_script, "SPEC_SCRIPT_VIOLATION", "scripts/verify-spec.sh missing '#!/usr/bin/env bash' or '#!/bin/bash' shebang"))
+                full_script = "\n".join(s_lines)
+                if not re.search(r"set\s+-[^\n]*e", full_script):
+                    errors.append(ValidationError(verify_script, "SPEC_SCRIPT_VIOLATION", "scripts/verify-spec.sh missing strict error handling (set -euo pipefail)"))
+                if "verify_spec.py" not in full_script:
+                    errors.append(ValidationError(verify_script, "SPEC_SCRIPT_VIOLATION", "scripts/verify-spec.sh must invoke 'verify_spec.py'"))
+            except Exception as exc:
+                errors.append(ValidationError(verify_script, "FILE_READ_ERROR", f"Could not read verify-spec.sh: {exc}"))
+
+        # --- 4. Python Engine Validation: scripts/internal/verify_spec.py ---
+        engine_script = root_dir / "scripts" / "internal" / "verify_spec.py"
+        components_scanned += 1
+        if not engine_script.is_file():
+            errors.append(ValidationError(engine_script, "SPEC_SCRIPT_VIOLATION", "Missing engine script 'scripts/internal/verify_spec.py'"))
+        else:
+            try:
+                e_content = engine_script.read_text(encoding="utf-8")
+                compile(e_content, str(engine_script), "exec")
+            except Exception as exc:
+                errors.append(ValidationError(engine_script, "SPEC_SCRIPT_VIOLATION", f"Syntax error in scripts/internal/verify_spec.py: {exc}"))
+
+        return components_scanned, errors
+
+    def validate_track_12_invariants(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 12 Living Specifications & Anti-Scenario-Loss invariants:
+        1. Section 8 Anti-Scenario-Loss Invariant in rules/gemini-behavior-guardrails.md
+        2. Tier 3 Living System Specifications in rules/architectural-principles.md
+        3. Master Composer integration in rules/AGENTS.md & docs/agents/domain.md
+        4. Upstream /to-spec Dual-Mode & /to-tickets Delta Slicing Rule
+        5. Downstream /implement Scenario Binding, /code-review Tripartite Spec Audit & /pr Pre-PR Reconciliation
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 5
+
+        # --- Invariant 1: Anti-Scenario-Loss Invariant in rules/gemini-behavior-guardrails.md ---
+        guardrails_path = root_dir / "rules" / "gemini-behavior-guardrails.md"
+        if not guardrails_path.is_file():
+            errors.append(ValidationError(guardrails_path, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "Missing required rule 'rules/gemini-behavior-guardrails.md'"))
+        else:
+            try:
+                g_content = guardrails_path.read_text(encoding="utf-8")
+                if not re.search(r"(?m)^##\s+8\.\s+Anti-Scenario-Loss Invariant", g_content):
+                    errors.append(ValidationError(guardrails_path, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "rules/gemini-behavior-guardrails.md missing Section 8 'Anti-Scenario-Loss Invariant'"))
+                if "Scenario Omission Trap" not in g_content:
+                    errors.append(ValidationError(guardrails_path, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "rules/gemini-behavior-guardrails.md must document 'Scenario Omission Trap'"))
+                if "Additive Scenario Discipline" not in g_content and "additive merging" not in g_content.lower():
+                    errors.append(ValidationError(guardrails_path, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "rules/gemini-behavior-guardrails.md must enforce Additive Scenario Discipline"))
+                if "## MODIFIED Requirements" not in g_content:
+                    errors.append(ValidationError(guardrails_path, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "rules/gemini-behavior-guardrails.md must reference '## MODIFIED Requirements'"))
+                if "## REMOVED Requirements" not in g_content:
+                    errors.append(ValidationError(guardrails_path, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "rules/gemini-behavior-guardrails.md must reference '## REMOVED Requirements'"))
+                if "verify-spec.sh --reconcile" not in g_content and "SpecReconciler" not in g_content:
+                    errors.append(ValidationError(guardrails_path, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "rules/gemini-behavior-guardrails.md must reference reconciliation command"))
+            except Exception as exc:
+                errors.append(ValidationError(guardrails_path, "FILE_READ_ERROR", f"Could not read {guardrails_path.name}: {exc}"))
+
+        # --- Invariant 2: Tier 3 Living Specs in rules/architectural-principles.md ---
+        principles_path = root_dir / "rules" / "architectural-principles.md"
+        if not principles_path.is_file():
+            errors.append(ValidationError(principles_path, "TRACK12_TIER3_RULES_VIOLATION", "Missing required rule 'rules/architectural-principles.md'"))
+        else:
+            try:
+                p_content = principles_path.read_text(encoding="utf-8")
+                if not re.search(r"Tier 3:\s*Living (System )?Specifications", p_content):
+                    errors.append(ValidationError(principles_path, "TRACK12_TIER3_RULES_VIOLATION", "rules/architectural-principles.md missing Section 3 'Tier 3: Living System Specifications'"))
+                if "docs/specs/<domain>/spec.md" not in p_content and "docs/specs/" not in p_content:
+                    errors.append(ValidationError(principles_path, "TRACK12_TIER3_RULES_VIOLATION", "rules/architectural-principles.md must reference 'docs/specs/<domain>/spec.md'"))
+                if "permanent behavioral contracts" not in p_content.lower():
+                    errors.append(ValidationError(principles_path, "TRACK12_TIER3_RULES_VIOLATION", "rules/architectural-principles.md must define living specs as permanent behavioral contracts"))
+                if "Delta Specification" not in p_content and "# Spec Delta:" not in p_content:
+                    errors.append(ValidationError(principles_path, "TRACK12_TIER3_RULES_VIOLATION", "rules/architectural-principles.md must mandate Delta Specifications"))
+            except Exception as exc:
+                errors.append(ValidationError(principles_path, "FILE_READ_ERROR", f"Could not read {principles_path.name}: {exc}"))
+
+        # --- Invariant 3: Master Composer & Domain Docs Integration ---
+        agents_rule = root_dir / "rules" / "AGENTS.md"
+        if agents_rule.is_file():
+            try:
+                a_content = agents_rule.read_text(encoding="utf-8")
+                if "Anti-Scenario-Loss" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "rules/AGENTS.md must summarize Anti-Scenario-Loss Invariant"))
+                if "3-tier knowledge hierarchy" not in a_content.lower() and "Living Specs" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK12_TIER3_RULES_VIOLATION", "rules/AGENTS.md must summarize 3-tier knowledge hierarchy"))
+            except Exception as exc:
+                errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
+
+        domain_doc = root_dir / "docs" / "agents" / "domain.md"
+        if domain_doc.is_file():
+            try:
+                d_content = domain_doc.read_text(encoding="utf-8")
+                if "Tier 3" not in d_content or "docs/specs/" not in d_content:
+                    errors.append(ValidationError(domain_doc, "TRACK12_TIER3_RULES_VIOLATION", "docs/agents/domain.md must document Tier 3 Living Specs"))
+            except Exception as exc:
+                errors.append(ValidationError(domain_doc, "FILE_READ_ERROR", f"Could not read {domain_doc.name}: {exc}"))
+
+        # --- Invariant 4: Upstream /to-spec & /to-tickets Slicing ---
+        to_spec_skill = root_dir / "skills" / "to-spec" / "SKILL.md"
+        if to_spec_skill.is_file():
+            try:
+                ts_content = to_spec_skill.read_text(encoding="utf-8")
+                if "Greenfield" not in ts_content or "Brownfield Delta" not in ts_content:
+                    errors.append(ValidationError(to_spec_skill, "TRACK12_TIER3_RULES_VIOLATION", "skills/to-spec/SKILL.md missing Dual-Mode detection"))
+                if "verify-spec.sh" not in ts_content:
+                    errors.append(ValidationError(to_spec_skill, "TRACK12_TIER3_RULES_VIOLATION", "skills/to-spec/SKILL.md missing verify-spec.sh command reference"))
+            except Exception as exc:
+                errors.append(ValidationError(to_spec_skill, "FILE_READ_ERROR", f"Could not read {to_spec_skill.name}: {exc}"))
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if to_tickets_skill.is_file():
+            try:
+                tt_content = to_tickets_skill.read_text(encoding="utf-8")
+                if "Delta Slicing Rule" not in tt_content and "Ticket 01 `[PRUNE]`" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK12_TIER3_RULES_VIOLATION", "skills/to-tickets/SKILL.md missing Delta Slicing Rule or Ticket 01 [PRUNE]"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        # --- Invariant 5: Downstream /implement, /code-review & /pr ---
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if implement_skill.is_file():
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "Given/When/Then Scenario Binding" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "skills/implement/SKILL.md missing Given/When/Then Scenario Binding"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        reviewer_agent = root_dir / "agents" / "code-reviewer.md"
+        if reviewer_agent.is_file():
+            try:
+                ra_content = reviewer_agent.read_text(encoding="utf-8")
+                if "Tripartite" not in ra_content and "MODIFIED Behaviors Audit" not in ra_content:
+                    errors.append(ValidationError(reviewer_agent, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "agents/code-reviewer.md missing Tripartite Spec Conformance audit"))
+            except Exception as exc:
+                errors.append(ValidationError(reviewer_agent, "FILE_READ_ERROR", f"Could not read {reviewer_agent.name}: {exc}"))
+
+        pr_skill = root_dir / "skills" / "pr" / "SKILL.md"
+        if pr_skill.is_file():
+            try:
+                pr_content = pr_skill.read_text(encoding="utf-8")
+                if "verify-spec.sh --reconcile" not in pr_content:
+                    errors.append(ValidationError(pr_skill, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "skills/pr/SKILL.md missing verify-spec.sh --reconcile command"))
+            except Exception as exc:
+                errors.append(ValidationError(pr_skill, "FILE_READ_ERROR", f"Could not read {pr_skill.name}: {exc}"))
 
         return invariants_scanned, errors
 
@@ -1838,6 +2089,7 @@ class DiagnosticReporter:
         link_count: int = 0,
         rules_count: int = 0,
         track10_count: int = 0,
+        track12_count: int = 0,
     ):
         extra = []
         if manifest_count:
@@ -1848,6 +2100,8 @@ class DiagnosticReporter:
             extra.append(f"{rules_count} rules")
         if track10_count:
             extra.append(f"{track10_count} track 10 invariants")
+        if track12_count:
+            extra.append(f"{track12_count} track 12 invariants")
         if doc_count:
             extra.append(f"{doc_count} docs ({link_count} links)")
         extra_str = f", {', '.join(extra)}" if extra else ""
@@ -1934,6 +2188,18 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
     if verbose or not track10_errors:
         reporter.report_success("Track 10 behavioral decision gates & adversarial invariants", track10_scanned)
 
+    # 3e. Living specification engine, workflow schemas & spec templates validation (Track 12)
+    spec_scanned, spec_errors = manifest_validator.validate_spec_engine_and_schemas(root_dir)
+    all_errors.extend(spec_errors)
+    if verbose or not spec_errors:
+        reporter.report_success("spec engine, workflow schemas & specification templates", spec_scanned)
+
+    # 3f. Track 12 living specifications & anti-scenario-loss invariants validation
+    track12_scanned, track12_errors = manifest_validator.validate_track_12_invariants(root_dir)
+    all_errors.extend(track12_errors)
+    if verbose or not track12_errors:
+        reporter.report_success("Track 12 living specifications & anti-scenario-loss invariants", track12_scanned)
+
     # 4. Scripts permissions & syntax integrity validation
     scripts_dir = root_dir / "scripts"
     hooks_dir = root_dir / "hooks"
@@ -1962,6 +2228,7 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         link_count=link_count,
         rules_count=rules_scanned,
         track10_count=track10_scanned,
+        track12_count=track12_scanned,
     )
     return 0 if not all_errors else 1
 

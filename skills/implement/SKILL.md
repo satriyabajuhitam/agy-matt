@@ -52,9 +52,15 @@ flowchart TD
 
 ### Step 2: Drive TDD at the Seam
 1. Apply the [TDD Skill](../tdd/SKILL.md) at the pre-agreed architectural seam.
-2. Write a minimal, failing behavior-level test first (**Red**).
-3. Write the minimal implementation to pass (**Green**).
-4. Refactor for ergonomics, strict typing, and deep modularity (**Refactor**).
+2. **Given/When/Then Scenario Binding (Red Phase)**: When implementing requirements backed by Living or Delta Specifications containing BDD scenarios (`#### Scenario: [TAG-ID] <Scenario Name>`):
+   - Bind Given/When/Then scenarios directly to public seam test assertions during the TDD Red phase.
+   - **GIVEN**: Translates into test preconditions, fixtures, or state setup at the public seam.
+   - **WHEN**: Translates into the public seam operation, function invocation, or endpoint request.
+   - **THEN** (and **AND**): Translates directly into observable public seam assertions (returned values, state changes, emitted events, or raised errors).
+   - **Anti-Invention Invariant**: Worker subagents are strictly prohibited from inventing arbitrary or unaligned test cases when Given/When/Then scenarios are provided in the ticket or specification. Every scenario tagged in the ticket MUST map 1:1 to an automated behavior test.
+3. Write a minimal, failing behavior-level test first (**Red**) bound to the scenario.
+4. Write the minimal implementation to pass (**Green**).
+5. Refactor for ergonomics, strict typing, and deep modularity (**Refactor**).
 
 ### Step 3: Regular Typechecking & Fast Feedback
 - Run `tsc --noEmit` regularly throughout implementation.
@@ -99,6 +105,7 @@ When executing assigned tickets, models and agents frequently rationalize shortc
 | *"I don't need to run the full test suite since my new test passes."* | **Cross-module regression risk.** Local green does not guarantee global green. Always verify the full test suite before committing changes to the branch. |
 | *"I should ask the operator which API return shape or component style they prefer before writing code."* | **Empirical Question Gate.** Strictly prohibited from using `ask_question` for observable technical forks. Resolve empirical ambiguity through rapid prototyping (`/prototype`), test spikes, or benchmarks. Reserve user questioning solely for genuine business/product preferences. |
 | *"I can just leave obsolete wrappers and dead code in place while adding new module layers to save time."* | **Subtract-Before-Add Invariant.** Never pile new abstractions over dead code. When executing a `[PRUNE]` or refactoring ticket, eliminating unreferenced exports and obsolete wrappers first prevents cognitive bloat, eliminates downstream confusion, and ensures a clean, verifiable baseline. |
+| *"I can invent my own unit test cases rather than binding directly to the Given/When/Then scenarios in the spec."* | **Direct Scenario Binding.** Specification scenarios represent negotiated behavioral contracts. Inventing disconnected unit tests leaves public seam guarantees unverified and causes spec drift. Bind each scenario 1:1 to a failing behavior test first. |
 
 ---
 
@@ -108,6 +115,7 @@ Halt implementation immediately if any of these red flags are detected:
 
 - Introducing `any`, double-casting (`as unknown as T`), or blind assertions to silence the TypeScript compiler.
 - Unilaterally altering settled schemas, domain terms, or architectural patterns defined in `spec.md` or `GLOSSARY.md`.
+- Failing to bind Given/When/Then specification scenarios into TDD Red-phase tests at the public seam, or inventing arbitrary disconnected test cases.
 - Staging code without executing both the focused test command and the full project verification suite.
 - Committing code while `tsc --noEmit` reports diagnostic warnings or compiler errors.
 - Attempting to stage files inside `.scratch/` (ephemeral local state must remain git-ignored).

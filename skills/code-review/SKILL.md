@@ -19,7 +19,7 @@ Conduct a strict, two-axis review of changes between `HEAD` and a specified fixe
 | Axis | Core Question | Source of Truth |
 | :--- | :--- | :--- |
 | **1. Standards** | Does the code conform to documented repository standards and clean architecture? | `rules/AGENTS.md`, `CODING_STANDARDS.md`, plus [Fowler Smell Baseline](./resources/fowler-smells.md) |
-| **2. Spec** | Does the code faithfully and completely implement the requirements without scope creep? | Originating ticket, `spec.md`, or issue referenced in commits |
+| **2. Spec** | Does the code faithfully and completely implement the requirements without scope creep? Evaluated via the Tripartite Spec Audit (ADDED scenarios covered, MODIFIED behaviors preserving baseline, REMOVED requirements fully excised). | Originating ticket, `spec.md`, Delta Spec, or issue referenced in commits |
 
 > **Operational Invariant: Never Blend or Rerank Across Axes**
 > A change can pass Standards and fail Spec (perfect code that builds the wrong thing), or pass Spec and fail Standards (working feature that introduces spaghetti). Reporting them separately prevents a passing axis from obscuring a failing one. The review concludes with the worst issue *per axis*, never a blended single winner.
@@ -65,7 +65,7 @@ Spawn both reviews in parallel using Antigravity's native `invoke_subagent` with
       "TypeName": "code-reviewer",
       "Role": "Spec Conformance Reviewer",
       "Model": "flash",
-      "Prompt": "Review git diff <fixed-point>...HEAD against the spec (<spec_path_or_content>). Report missing requirements, partial implementations, and unrequested scope creep. Quote spec lines. Limit to 400 words."
+      "Prompt": "Review git diff <fixed-point>...HEAD against the spec (<spec_path_or_content>). Execute the Tripartite Spec Audit: 1. Were all ADDED scenarios covered by passing behavior tests at public seams? 2. Were all MODIFIED behaviors verified without breaking preserved baseline scenarios? 3. Were all REMOVED requirements completely excised with zero lingering call sites? Quote spec lines and scenario tags. Limit to 400 words."
     }
   ]
 }
@@ -76,7 +76,11 @@ Spawn both reviews in parallel using Antigravity's native `invoke_subagent` with
 ### Step 5: Aggregate into Antigravity Review Artifact
 Synthesize the subagent reports side-by-side using the [Review Artifact Template](./resources/review-artifact-template.md):
 - Present `## Standards Review` and `## Spec Review` under distinct headers.
-- Quote affected code hunks and specific requirements.
+- For Axis B (Spec Review), report the tripartite audit findings explicitly:
+  1. **ADDED Requirements**: Confirmed that new Given/When/Then scenarios have 100% passing test coverage at public seams.
+  2. **MODIFIED Requirements**: Confirmed that updated behaviors pass without breaking or altering preserved baseline scenarios.
+  3. **REMOVED Requirements**: Confirmed that deprecated requirements are completely excised with zero lingering call sites or dead code.
+- Quote affected code hunks and specific requirements/scenario tags.
 - Conclude with the worst issue *within each axis*.
 - **Storage & Git Invariant**: Render the authoritative review artifact in the session artifact directory (`<conversation-artifacts>/code-review-<id>.md`). Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
 
@@ -121,6 +125,7 @@ Reviewing models often rationalize blending findings or skipping verification. E
 | *"There is only one minor smell, so I'll emit a single overall PASS verdict."* | **No blended verdicts.** Each axis must render an isolated verdict based on its own source of truth. The review concludes with the worst issue per axis. |
 | *"This is just a prototype/draft, so Fowler code smells don't apply."* | **Smells compound rapidly.** Flagging smells (Primitive Obsession, Shotgun Surgery, etc.) early prevents architecture rot before code reaches production branches. |
 | *"The developer explained their intent in the PR description, so I don't need to check the spec."* | **The spec is the single source of truth.** PR descriptions can misrepresent or omit requirements. Verify line-by-line conformance against the originating issue or specification document. |
+| *"We modified an existing requirement, but didn't verify baseline scenarios because the ticket only touched one edge case."* | **Anti-Scenario-Loss Discipline.** Modifying a requirement must never silently break or omit baseline scenarios. Reviewer subagents must verify that all preserved scenarios remain green under the Tripartite Spec Audit. |
 
 ---
 
@@ -130,6 +135,7 @@ Reject review artifacts and re-dispatch subagents if any of these conditions occ
 
 - Blending Standards and Spec findings into a unified score or single combined verdict.
 - Concluding a review without quoting exact line numbers and code hunks from `git diff`.
+- Passing diffs on the Spec axis without executing the Tripartite Audit (failing to verify ADDED coverage, baseline preservation for MODIFIED, or full excision for REMOVED).
 - Overriding documented repository standards in `rules/AGENTS.md` with subjective reviewer preference.
 - Silently passing diffs that introduce `any`, `@ts-ignore`, or blind type assertions without flagging them as hard standard violations.
 - Reviewing diffs in the primary orchestrator session instead of delegating to isolated subagents (`agents/code-reviewer.md`), creating context contamination.

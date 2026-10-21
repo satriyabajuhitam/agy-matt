@@ -35,8 +35,10 @@ flowchart TD
     end
 
     subgraph S_MAIN["3. The Main Flow (Idea -> Ship)"]
-        MF1["/grill-with-docs<br/>(Sharpen idea + Glossary/ADR)"] --> MF2["/to-spec<br/>(Testing seams & stories)"]
-        MF2 --> MF3["/to-tickets<br/>(Tracer-bullet DAG task graph)"]
+        MF1["/grill-with-docs<br/>(Sharpen idea + Glossary/ADR)"] -->|New domain| MF2_A["/to-spec<br/>(Greenfield living spec)"]
+        MF1 -->|Existing domain| MF2_B["/to-spec --delta &lt;domain&gt;<br/>(Brownfield delta spec)"]
+        MF2_A --> MF3["/to-tickets<br/>(Tracer-bullet DAG task graph)"]
+        MF2_B --> MF3
         MF3 -->|Single ticket| E_SINGLE["/implement<br/>(Driven by /tdd)"]
         MF3 -->|Multi-ticket graph| E_SWARM["/implement-spec<br/>(Git worktree swarm)"]
         E_SINGLE --> MF4["/code-review<br/>(Standards & Spec subagents)"]
@@ -108,21 +110,25 @@ When requirements are foggy, unproven, or depend on external APIs:
 The canonical highway for delivering verified features into production:
 1. **`/grill-with-docs`**:
    - Structured, stateful interview that sharpens product ideas while actively updating `GLOSSARY.md` and logging ADRs (`docs/adr/`).
-2. **`/to-spec`**:
-   - Synthesizes the settled discussion into a formal specification: validates the highest architectural seams, defines user stories, and tags `ready-for-agent`.
+2. **Specification Phase (`/to-spec`)**:
+   - **Greenfield Mode $\to$ `/to-spec`**:
+     - Brand-new capabilities or unchartered domains. Synthesizes settled discussion into a baseline Living System Specification (`docs/specs/<domain>/spec.md`) with comprehensive Given/When/Then scenarios defining permanent public seam contracts.
+   - **Brownfield Delta Mode $\to$ `/to-spec --delta <domain>`**:
+     - Modifying, extending, or deprecating existing capabilities. Synthesizes changes into a Delta Specification (`.scratch/<slug>/spec.md`) with explicit `## ADDED Requirements`, `## MODIFIED Requirements` (protected by Additive Scenario Merging; unmentioned baseline scenarios are preserved), and `## REMOVED Requirements`.
 3. **`/to-tickets`**:
-   - Deconstructs the specification into a Directed Acyclic Graph (DAG) of tracer-bullet tickets with explicit blocking edges.
+   - Deconstructs the specification into a Directed Acyclic Graph (DAG) of tracer-bullet tickets with explicit blocking edges. Automatically schedules Ticket 01 `[PRUNE]` if `## REMOVED Requirements` are present in a delta specification.
 4. **Implementation Phase**:
    - **Single Ticket / Linear Flow $\to$ `/implement`**:
-     - Executes a single ticket, strictly honoring "never reopen the plan", driving TDD at verified seams, and verifying with `tsc --noEmit`.
+     - Executes a single ticket, strictly honoring "never reopen the plan", binding Given/When/Then specification scenarios to public seam assertions in TDD Red phase, and verifying with `tsc --noEmit`.
    - **Multi-Ticket Graph $\to$ `/implement-spec`**:
      - Operates as a swarm orchestrator: computes the unblocked **Frontier**, spawns parallel worker subagents on Git Worktrees (`Workspace: "share"`), and continuously integrates completed slices into `feat/spec-*`.
 5. **`/code-review`**:
    - Audits the staged branch along two independent axes via parallel subagents (`agents/code-reviewer.md`):
      - *Standards Axis*: Enforces TypeScript rigor, anti-`any`, and checks against the 12 Fowler code smells.
-     - *Spec Axis*: Verifies 100% conformance against user stories and requirements.
+     - *Spec Axis*: Verifies 100% conformance against user stories, testing seams, and tripartite delta specification requirements (`ADDED`, `MODIFIED`, `REMOVED`).
 6. **`/pr`**:
-   - Synthesizes an evidence-driven PR body: includes visual summaries (pseudocode, call trees, diffs), empirical test verification, and merge danger assessments (Door & Blast Radius).
+   - Pre-PR Living Spec Reconciliation: runs `./scripts/verify-spec.sh --reconcile .scratch/<slug>/spec.md` to merge delta specifications into living specifications (`docs/specs/<domain>/spec.md`) and stages them alongside code.
+   - Synthesizes an evidence-driven PR body: injects the `## Specification Delta` audit section directly into the pull request description alongside visual summaries (pseudocode, call trees, diffs), empirical test verification, and merge danger assessments (Door & Blast Radius).
 7. **`/retro`**:
    - Closes the development loop by auditing session friction and synthesizing deterministic Antigravity hooks (`hooks.json`).
 
@@ -170,6 +176,45 @@ When transitioning between major development phases, evaluate this ordered decis
 
 ---
 
+## 7. Ready-to-Run Starter Prompt Templates (Zero-Click Routing)
+
+When `/ask-matt` identifies the target skill, it equips the user with a **Ready-to-Run Starter Prompt** containing precise context pointers and execution guardrails under the **Zero-Click Push Invariant**.
+
+### A. Brownfield Delta Specification (`/to-spec --delta`)
+When modifying, extending, or deprecating existing capabilities within an established domain, provide this fenced prompt with explicit line anchors to the target Living System Specification:
+
+````markdown
+```markdown
+/to-spec --delta <domain>
+Context: docs/specs/<domain>/spec.md#L1-L120
+Target Domain: <domain>
+Output: .scratch/<feature-slug>/spec.md
+Instructions:
+1. Inspect existing living specification at docs/specs/<domain>/spec.md.
+2. Synthesize delta requirements into ## ADDED Requirements, ## MODIFIED Requirements, and ## REMOVED Requirements.
+3. Enforce Additive Scenario Merging: preserve all unmentioned baseline Given/When/Then scenarios.
+4. Verify highest architectural seams and define explicit [TAG-ID] scenario tags.
+5. Publish to issue tracker with ready-for-agent label.
+```
+````
+
+### B. Greenfield Specification (`/to-spec`)
+When establishing a brand-new domain or system capability without existing living specifications:
+
+````markdown
+```markdown
+/to-spec <domain>
+Context: Settled conversation decisions, GLOSSARY.md, docs/adr/
+Output: docs/specs/<domain>/spec.md
+Instructions:
+1. Verify highest architectural seams for the new domain.
+2. Author comprehensive Given/When/Then scenarios for all baseline requirements.
+3. Establish Tier 3 Living System Specification and publish with ready-for-agent label.
+```
+````
+
+---
+
 ## Routing Quick-Reference Matrix (25 Skills)
 
 | Situation / User Goal | Recommended Category | Primary Command / Action |
@@ -178,6 +223,8 @@ When transitioning between major development phases, evaluate this ordered decis
 | Unsure which engineering flow fits current work | `getting-started` | Run `/ask-matt` |
 | Have a fresh feature idea, need to flesh it out | `main-flow` | Run `/grill-with-docs` |
 | Discussion is complete, need formal spec | `main-flow` | Run `/to-spec` |
+| Modifying or extending existing capabilities | `main-flow` | Run `/to-spec --delta <domain>` |
+| Inspecting current system guarantees | `main-flow` | Consult `docs/specs/<domain>/spec.md` (Tier 3) |
 | Spec is ready, need task breakdown & DAG | `main-flow` | Run `/to-tickets` |
 | Assigned a single ticket to build test-first | `main-flow` | Run `/implement <ticket>` |
 | Ready to build multi-ticket spec across worktrees | `engineering` | Run `/implement-spec` |

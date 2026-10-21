@@ -4,12 +4,17 @@
     "positive": [
       "Which engineering skill or flow fits my current situation?",
       "Help me choose the right flow across the 25 skills and phase boundaries",
-      "Determine which engineering flow fits my current task or decision gate"
+      "Determine which engineering flow fits my current task or decision gate",
+      "Determine which engineering flow fits when modifying existing system specifications"
     ],
     "negative": [
       {
         "prompt": "Setup GitHub issue tracker and labels in repository",
         "owner": "setup-matt-pocock-skills"
+      },
+      {
+        "prompt": "Synthesize brownfield delta specification with added and modified requirements",
+        "owner": "to-spec"
       }
     ]
   }

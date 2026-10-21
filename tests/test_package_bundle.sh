@@ -130,7 +130,7 @@ echo "Test 7: Strict archive contents inspection"
 TAR_LIST=$(tar -tzf "$TAR_FILE")
 
 # Check required runtime assets are present
-RUNTIME_REQUIRED=("plugin.json" "hooks.json" "README.md" "skills/" "agents/" "rules/" "scripts/" "hooks/" "templates/")
+RUNTIME_REQUIRED=("plugin.json" "hooks.json" "README.md" "skills/" "agents/" "rules/" "scripts/" "hooks/" "templates/" "schemas/")
 MISSING_ASSETS=()
 for asset in "${RUNTIME_REQUIRED[@]}"; do
   if ! echo "$TAR_LIST" | grep -q "^${asset}"; then
