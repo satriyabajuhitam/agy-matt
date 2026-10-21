@@ -200,6 +200,31 @@ _Avoid_: Machine-local symlink distribution, dirty gitignore injection, git subm
 The self-contained deployable unit of `agy-matt` (`plugin.json`, `hooks.json`, `skills/`, `agents/`, `rules/`, `scripts/`, `hooks/`, `templates/`, `README.md`) packaged for downstream consumer projects, strictly excluding developer metadata, authoring tests, routing evals, internal ADR documentation, and development state files.
 _Avoid_: Full repository clone, monorepo copy-paste, internal test suite leaking
 
+**Living System Specification**:
+The evergreen, canonical behavioral contract located at `docs/specs/<domain>/spec.md` documenting observable capabilities and seam contracts currently guaranteed by a bounded domain, serving as the permanent source of behavioral truth across agent sessions.
+_Avoid_: Architecture doc, technical requirements document, wiki page
+
+**Delta Specification**:
+A targeted, change-scoped specification format residing in `.scratch/<feature-slug>/spec.md` that explicitly categorizes proposed modifications against existing living specifications using `ADDED`, `MODIFIED`, and `REMOVED` requirements accompanied by BDD-style Given/When/Then scenarios.
+_Avoid_: Full spec rewrite, patch note, feature brief
+
+**Additive Scenario Merging**:
+The reconciliation algorithm employed by the specification engine that updates matching scenarios and appends new ones while strictly preserving preexisting baseline scenarios during requirement modifications, preventing catastrophic scenario loss caused by LLM token truncation.
+_Avoid_: Block replacement, blind overwrite, spec stomping
+
+**Scenario Omission Trap**:
+The failure mode in upstream Spec-Driven Development tools where an AI coding assistant, updating only a single scenario under a modified requirement, accidentally triggers the deletion of all unmentioned preexisting scenarios due to naive whole-block replacement.
+_Avoid_: Silent spec deletion, LLM truncation bug
+
+**Idempotent Spec Reconciliation**:
+The mechanical process (`verify_spec.py --reconcile`) of applying a delta specification's intent onto a target living specification such that repeated executions produce identical AST states, enabling seamless re-application following Git branch rebases without line-offset merge conflicts.
+_Avoid_: Git merge patching, manual spec sync
+
+**Declarative Artifact DAG Schema**:
+A machine-readable JSON specification (`schemas/workflow-schema.json`) defining the directed acyclic graph of project artifacts and their prerequisite phases, enabling mechanical enforcement of phase boundaries and preventing premature implementation jumps.
+_Avoid_: Prose guidelines, informal workflow steps
+
+
 
 
 

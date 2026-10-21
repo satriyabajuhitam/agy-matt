@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+"""
+tests/test_spec_engine.py
+Comprehensive unit test suite for the Living Specifications & Brownfield Delta Engine.
+Verifies AST parsing, validation error reporting, Additive Scenario Merging,
+idempotent reconciliation, coverage checking, and declarative workflow DAG verification.
+"""
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+# Add project root to sys.path so scripts.internal modules can be imported directly
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.internal.verify_spec import (
+    SpecASTParser,
+    SpecValidator,
+    SpecReconciler,
+    SpecCoverageChecker,
+    WorkflowDAGChecker,
+    Requirement,
+    Scenario,
+    SpecAST,
+)
+
+
+SAMPLE_DELTA_SPEC = """# Spec Delta: OAuth2 Refresh Token Rotation
+
+Target Domain: auth
+Target Spec: docs/specs/auth/spec.md
+Status: ready-for-agent
+
+## Context & Motivation
+Rotate refresh tokens on every refresh request to prevent replay attacks.
+
+## ADDED Requirements
+### Requirement: Token Revocation
+The auth module MUST revoke all tokens in a family upon detecting replay.
+#### Scenario: [AUTH-03] Replay Attack Detected
+- GIVEN a previously used refresh token is presented
+- WHEN the token refresh endpoint is invoked
+- THEN all tokens in the token family are revoked
+- AND an alert is emitted to the audit log
+
+## MODIFIED Requirements
+### Requirement: Token Refresh
+The auth module SHALL issue a new refresh token with each refresh request.
+#### Scenario: [AUTH-01] Successful Token Refresh
+- GIVEN a valid active refresh token
+- WHEN the client requests a token refresh
+- THEN a new access token is returned
+- AND a new refresh token is issued
+
+## REMOVED Requirements
+### Requirement: Legacy Session Auth
+Deprecated legacy cookie session endpoint replaced by OAuth2 bearer tokens.
+"""
+
+SAMPLE_LIVING_SPEC = """# Spec: Authentication System
+
+Domain: auth
+Status: ready-for-agent
+
+## Context & Motivation
+Baseline authentication and authorization contracts.
+
+## Requirements
+### Requirement: Token Refresh
+The auth module guarantees token refresh functionality.
+#### Scenario: [AUTH-01] Successful Token Refresh
+- GIVEN a valid refresh token
+- WHEN the refresh endpoint is invoked
+- THEN a new access token is issued
+
+#### Scenario: [AUTH-02] Expired Token Rejected
+- GIVEN an expired refresh token
+- WHEN the refresh endpoint is invoked
+- THEN an HTTP 401 Unauthorized error is returned
+
+#### Scenario: [AUTH-04] Rate Limiting On Refresh
+- GIVEN a client exceeding 10 refresh attempts per minute
+- WHEN the refresh endpoint is invoked
+- THEN an HTTP 429 Too Many Requests error is returned
+
+### Requirement: Legacy Session Auth
+The auth module supports legacy cookies for backward compatibility.
+#### Scenario: [AUTH-LEGACY-01] Cookie Session Login
+- GIVEN valid credentials
+- WHEN login endpoint is invoked
+- THEN a session cookie is set
+"""
+
+
+class TestSpecASTParser(unittest.TestCase):
+    """Verifies AST parsing of Delta and Living Specifications."""
+
+    def setUp(self):
+        self.parser = SpecASTParser()
+
+    def test_parse_delta_spec(self):
+        ast = self.parser.parse_string(SAMPLE_DELTA_SPEC)
+        self.assertEqual(ast.spec_type, "delta")
+        self.assertEqual(ast.title, "OAuth2 Refresh Token Rotation")
+        self.assertEqual(ast.headers.get("Target Domain"), "auth")
+        self.assertEqual(ast.headers.get("Target Spec"), "docs/specs/auth/spec.md")
+        self.assertEqual(ast.headers.get("Status"), "ready-for-agent")
+        self.assertIn("Rotate refresh tokens", ast.context)
+
+        # ADDED Requirements
+        self.assertEqual(len(ast.added_requirements), 1)
+        added_req = ast.added_requirements[0]
+        self.assertEqual(added_req.name, "Token Revocation")
+        self.assertIn("The auth module MUST revoke", added_req.description)
+        self.assertEqual(len(added_req.scenarios), 1)
+        scenario = added_req.scenarios[0]
+        self.assertEqual(scenario.tag, "AUTH-03")
+        self.assertEqual(scenario.name, "Replay Attack Detected")
+        self.assertEqual(len(scenario.steps), 4)
+        self.assertTrue(scenario.steps[0].startswith("GIVEN"))
+        self.assertTrue(scenario.steps[1].startswith("WHEN"))
+        self.assertTrue(scenario.steps[2].startswith("THEN"))
+        self.assertTrue(scenario.steps[3].startswith("AND"))
+
+        # MODIFIED Requirements
+        self.assertEqual(len(ast.modified_requirements), 1)
+        mod_req = ast.modified_requirements[0]
+        self.assertEqual(mod_req.name, "Token Refresh")
+        self.assertEqual(len(mod_req.scenarios), 1)
+        self.assertEqual(mod_req.scenarios[0].tag, "AUTH-01")
+
+        # REMOVED Requirements
+        self.assertEqual(len(ast.removed_requirements), 1)
+        rem_req = ast.removed_requirements[0]
+        self.assertEqual(rem_req.name, "Legacy Session Auth")
+        self.assertIn("Deprecated legacy cookie", rem_req.description)
+
+    def test_parse_living_spec(self):
+        ast = self.parser.parse_string(SAMPLE_LIVING_SPEC)
+        self.assertEqual(ast.spec_type, "living")
+        self.assertEqual(ast.title, "Authentication System")
+        self.assertEqual(ast.headers.get("Domain"), "auth")
+        self.assertEqual(len(ast.requirements), 2)
+
+        req1 = ast.requirements[0]
+        self.assertEqual(req1.name, "Token Refresh")
+        self.assertEqual(len(req1.scenarios), 3)
+        self.assertEqual(req1.scenarios[0].tag, "AUTH-01")
+        self.assertEqual(req1.scenarios[1].tag, "AUTH-02")
+        self.assertEqual(req1.scenarios[2].tag, "AUTH-04")
+
+        req2 = ast.requirements[1]
+        self.assertEqual(req2.name, "Legacy Session Auth")
+        self.assertEqual(len(req2.scenarios), 1)
+
+    def test_parse_scenario_without_tag(self):
+        content = """# Spec: User Profile
+Domain: users
+
+## Requirements
+### Requirement: Profile View
+#### Scenario: Viewing Own Profile
+- GIVEN an authenticated user
+- WHEN navigating to /profile
+- THEN the user profile is displayed
+"""
+        ast = self.parser.parse_string(content)
+        self.assertEqual(len(ast.requirements), 1)
+        sc = ast.requirements[0].scenarios[0]
+        self.assertIsNone(sc.tag)
+        self.assertEqual(sc.name, "Viewing Own Profile")
+        self.assertEqual(len(sc.steps), 3)
+
+
+class TestSpecValidator(unittest.TestCase):
+    """Verifies grammar, header normalization, and scenario completeness checks."""
+
+    def setUp(self):
+        self.validator = SpecValidator()
+
+    def test_validate_valid_delta_spec(self):
+        result = self.validator.validate_string(SAMPLE_DELTA_SPEC)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["stats"]["domain"], "auth")
+        self.assertEqual(result["stats"]["added_requirements"], 1)
+        self.assertEqual(result["stats"]["modified_requirements"], 1)
+        self.assertEqual(result["stats"]["removed_requirements"], 1)
+        self.assertEqual(result["stats"]["total_scenarios"], 2)
+
+    def test_validate_valid_living_spec(self):
+        result = self.validator.validate_string(SAMPLE_LIVING_SPEC)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["stats"]["domain"], "auth")
+        self.assertEqual(result["stats"]["requirements"], 2)
+        self.assertEqual(result["stats"]["total_scenarios"], 4)
+
+    def test_validate_missing_title(self):
+        bad_spec = """Target Domain: auth\n\n## ADDED Requirements\n### Requirement: Foo\n#### Scenario: Bar\n- GIVEN x\n- WHEN y\n- THEN z\n"""
+        result = self.validator.validate_string(bad_spec)
+        self.assertFalse(result["valid"])
+        self.assertTrue(any("title" in err.lower() for err in result["errors"]))
+
+    def test_validate_missing_domain(self):
+        bad_spec = """# Spec Delta: Auth\n\n## ADDED Requirements\n### Requirement: Foo\n#### Scenario: Bar\n- GIVEN x\n- WHEN y\n- THEN z\n"""
+        result = self.validator.validate_string(bad_spec)
+        self.assertFalse(result["valid"])
+        self.assertTrue(any("domain" in err.lower() for err in result["errors"]))
+
+    def test_validate_incomplete_scenario_missing_then(self):
+        bad_spec = """# Spec: Auth\nDomain: auth\n\n## Requirements\n### Requirement: Foo\n#### Scenario: Bar\n- GIVEN x\n- WHEN y\n"""
+        result = self.validator.validate_string(bad_spec)
+        self.assertFalse(result["valid"])
+        self.assertTrue(any("THEN" in err for err in result["errors"]))
+
+    def test_validate_strict_mode_untagged_scenario(self):
+        spec = """# Spec: Auth\nDomain: auth\n\n## Requirements\n### Requirement: Foo\nThe module MUST work.\n#### Scenario: Untagged Scenario\n- GIVEN x\n- WHEN y\n- THEN z\n"""
+        result_lenient = self.validator.validate_string(spec, strict=False)
+        self.assertTrue(result_lenient["valid"])
+
+        result_strict = self.validator.validate_string(spec, strict=True)
+        self.assertFalse(result_strict["valid"])
+        self.assertTrue(any("tag" in err.lower() for err in result_strict["errors"]))
+
+    def test_validate_strict_mode_step_ordering(self):
+        spec = """# Spec: Auth\nDomain: auth\n\n## Requirements\n### Requirement: Foo\nThe module MUST work.\n#### Scenario: [AUTH-01] Out of Order\n- WHEN y\n- GIVEN x\n- THEN z\n"""
+        result_strict = self.validator.validate_string(spec, strict=True)
+        self.assertFalse(result_strict["valid"])
+        self.assertTrue(any("ordering" in err.lower() or "order" in err.lower() for err in result_strict["errors"]))
+
+
+class TestAdditiveScenarioMergingAndReconciler(unittest.TestCase):
+    """Verifies Additive Scenario Merging and idempotent reconciliation."""
+
+    def setUp(self):
+        self.reconciler = SpecReconciler()
+
+    def test_scenario_omission_trap_prevention(self):
+        """
+        When modifying a requirement with only 1 scenario, all other preexisting
+        scenarios in the living baseline MUST be preserved without loss.
+        """
+        reconciled_md = self.reconciler.reconcile_strings(SAMPLE_DELTA_SPEC, SAMPLE_LIVING_SPEC)
+
+        parser = SpecASTParser()
+        ast = parser.parse_string(reconciled_md)
+
+        # Requirement 'Token Refresh' was modified with [AUTH-01].
+        # Preexisting scenarios [AUTH-02] and [AUTH-04] MUST still exist!
+        token_refresh_req = next(r for r in ast.requirements if r.name == "Token Refresh")
+        scenario_tags = [s.tag for s in token_refresh_req.scenarios]
+
+        self.assertIn("AUTH-01", scenario_tags)
+        self.assertIn("AUTH-02", scenario_tags)
+        self.assertIn("AUTH-04", scenario_tags)
+        self.assertEqual(len(token_refresh_req.scenarios), 3)
+
+        # AUTH-01 steps must be updated to the delta version
+        auth_01 = next(s for s in token_refresh_req.scenarios if s.tag == "AUTH-01")
+        self.assertTrue(any("new refresh token is issued" in step for step in auth_01.steps))
+
+    def test_added_requirement_is_appended(self):
+        reconciled_md = self.reconciler.reconcile_strings(SAMPLE_DELTA_SPEC, SAMPLE_LIVING_SPEC)
+        parser = SpecASTParser()
+        ast = parser.parse_string(reconciled_md)
+
+        req_names = [r.name for r in ast.requirements]
+        self.assertIn("Token Revocation", req_names)
+        revocation_req = next(r for r in ast.requirements if r.name == "Token Revocation")
+        self.assertEqual(revocation_req.scenarios[0].tag, "AUTH-03")
+
+    def test_removed_requirement_is_excised(self):
+        reconciled_md = self.reconciler.reconcile_strings(SAMPLE_DELTA_SPEC, SAMPLE_LIVING_SPEC)
+        parser = SpecASTParser()
+        ast = parser.parse_string(reconciled_md)
+
+        req_names = [r.name for r in ast.requirements]
+        # Legacy Session Auth was in REMOVED Requirements, so it must NOT be in living spec!
+        self.assertNotIn("Legacy Session Auth", req_names)
+
+    def test_idempotency_byte_identical(self):
+        """
+        Re-reconciling the delta onto an already reconciled living spec must yield
+        a byte-identical output with zero duplicated sections or orphaned headers.
+        """
+        pass1_md = self.reconciler.reconcile_strings(SAMPLE_DELTA_SPEC, SAMPLE_LIVING_SPEC)
+        pass2_md = self.reconciler.reconcile_strings(SAMPLE_DELTA_SPEC, pass1_md)
+
+        self.assertEqual(pass1_md, pass2_md)
+        self.assertEqual(pass1_md.count("## Requirements"), 1)
+        self.assertEqual(pass1_md.count("### Requirement: Token Refresh"), 1)
+        self.assertEqual(pass1_md.count("### Requirement: Token Revocation"), 1)
+
+    def test_greenfield_target_creation(self):
+        """
+        When target living spec does not exist, reconciler creates it from ADDED requirements.
+        """
+        reconciled_md = self.reconciler.reconcile_strings(SAMPLE_DELTA_SPEC, "")
+        parser = SpecASTParser()
+        ast = parser.parse_string(reconciled_md)
+
+        self.assertEqual(ast.spec_type, "living")
+        self.assertEqual(ast.headers.get("Domain"), "auth")
+        self.assertTrue(any(r.name == "Token Revocation" for r in ast.requirements))
+
+
+class TestSpecCoverageChecker(unittest.TestCase):
+    """Verifies mapping between Delta Specification and implementation issue files."""
+
+    def setUp(self):
+        self.checker = SpecCoverageChecker()
+
+    def test_coverage_fully_mapped(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            issues_dir = Path(tmpdir)
+            issue1 = issues_dir / "01-token-revocation.md"
+            issue1.write_text("""# 01: Token Revocation
+Covers Requirement: Token Revocation
+Implements Scenario: [AUTH-03] Replay Attack Detected
+""", encoding="utf-8")
+
+            issue2 = issues_dir / "02-token-rotation.md"
+            issue2.write_text("""# 02: Token Rotation
+Updates Requirement: Token Refresh
+Scenario: [AUTH-01] Successful Token Refresh
+Pruning Requirement: Legacy Session Auth
+""", encoding="utf-8")
+
+            report = self.checker.check_coverage_string(SAMPLE_DELTA_SPEC, issues_dir)
+            self.assertTrue(report["covered"])
+            self.assertEqual(report["coverage_percent"], 100.0)
+            self.assertEqual(report["uncovered_requirements"], [])
+            self.assertEqual(report["uncovered_scenarios"], [])
+
+    def test_coverage_unmapped_detected(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            issues_dir = Path(tmpdir)
+            issue1 = issues_dir / "01-only-one-ticket.md"
+            issue1.write_text("""# 01: Only One
+Covers Requirement: Token Revocation
+Scenario: [AUTH-03] Replay Attack Detected
+""", encoding="utf-8")
+
+            report = self.checker.check_coverage_string(SAMPLE_DELTA_SPEC, issues_dir)
+            self.assertFalse(report["covered"])
+            self.assertLess(report["coverage_percent"], 100.0)
+            self.assertIn("Token Refresh", report["uncovered_requirements"])
+            self.assertIn("AUTH-01", report["uncovered_scenarios"])
+
+
+class TestWorkflowDAGChecker(unittest.TestCase):
+    """Verifies declarative workflow schema DAG validation and prerequisite phase gates."""
+
+    def setUp(self):
+        self.checker = WorkflowDAGChecker()
+        self.schema_path = REPO_ROOT / "schemas" / "workflow-schema.json"
+
+    def test_schema_file_exists_and_is_valid_json(self):
+        self.assertTrue(self.schema_path.exists(), f"Missing {self.schema_path}")
+        data = json.loads(self.schema_path.read_text(encoding="utf-8"))
+        self.assertIn("phases", data)
+        self.assertIn("spec", data["phases"])
+        self.assertIn("tickets", data["phases"])
+        self.assertIn("implementation", data["phases"])
+
+    def test_check_dag_valid_prerequisites(self):
+        result = self.checker.check_dag(self.schema_path, "tickets", workspace_root=REPO_ROOT)
+        self.assertTrue(result["valid"])
+        self.assertIn("spec", result["prerequisites"])
+
+    def test_check_dag_unknown_phase(self):
+        result = self.checker.check_dag(self.schema_path, "non-existent-phase", workspace_root=REPO_ROOT)
+        self.assertFalse(result["valid"])
+        self.assertTrue(any("unknown" in err.lower() for err in result["errors"]))
+
+    def test_check_dag_cycle_detection(self):
+        cyclic_schema = {
+            "phases": {
+                "a": {"prerequisites": ["b"], "required_artifacts": []},
+                "b": {"prerequisites": ["a"], "required_artifacts": []},
+            }
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(cyclic_schema, f)
+            temp_path = Path(f.name)
+
+        try:
+            result = self.checker.check_dag(temp_path, "a", workspace_root=REPO_ROOT)
+            self.assertFalse(result["valid"])
+            self.assertTrue(any("cycle" in err.lower() for err in result["errors"]))
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
+
+
+class TestCLIRunner(unittest.TestCase):
+    """Verifies scripts/verify-spec.sh execution, permissions, shebang, and proxying."""
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "verify-spec.sh"
+
+    def test_script_permissions_and_shebang(self):
+        self.assertTrue(self.script_path.exists(), f"Missing {self.script_path}")
+        mode = self.script_path.stat().st_mode
+        self.assertTrue(mode & stat.S_IXUSR, "verify-spec.sh is not executable")
+        self.assertEqual(mode & 0o777, 0o755, f"verify-spec.sh must be 0755, got {oct(mode & 0o777)}")
+
+        content = self.script_path.read_text(encoding="utf-8")
+        first_line = content.splitlines()[0]
+        self.assertEqual(first_line, "#!/usr/bin/env bash")
+
+    def test_cli_validate_invocation(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(SAMPLE_DELTA_SPEC)
+            temp_path = Path(f.name)
+
+        try:
+            proc = subprocess.run(
+                [str(self.script_path), "--validate", str(temp_path), "--json"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["valid"])
+            self.assertEqual(payload["stats"]["domain"], "auth")
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
+
+    def test_cli_reconcile_dry_run(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as delta_f, \
+             tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as living_f:
+            delta_f.write(SAMPLE_DELTA_SPEC)
+            delta_f.flush()
+            living_f.write(SAMPLE_LIVING_SPEC)
+            living_f.flush()
+
+            proc = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--reconcile", str(delta_f.name),
+                    "--target", str(living_f.name),
+                    "--dry-run",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+            self.assertIn("Token Revocation", proc.stdout)
+            self.assertIn("AUTH-04", proc.stdout)  # Preserved preexisting scenario
+
+            # Ensure dry run did NOT modify living_f on disk
+            current_living = Path(living_f.name).read_text(encoding="utf-8")
+            self.assertEqual(current_living, SAMPLE_LIVING_SPEC)
+
+            Path(delta_f.name).unlink(missing_ok=True)
+            Path(living_f.name).unlink(missing_ok=True)
+
+    def test_cli_check_coverage_invocation(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as delta_f, \
+             tempfile.TemporaryDirectory() as issues_dir:
+            delta_f.write(SAMPLE_DELTA_SPEC)
+            delta_f.flush()
+
+            issue1 = Path(issues_dir) / "01-ticket.md"
+            issue1.write_text("""# Ticket 01
+Requirement: Token Revocation
+Scenario: [AUTH-03] Replay Attack Detected
+Requirement: Token Refresh
+Scenario: [AUTH-01] Successful Token Refresh
+Requirement: Legacy Session Auth
+""", encoding="utf-8")
+
+            proc = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--check-coverage", str(delta_f.name), issues_dir,
+                    "--json",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["covered"])
+            self.assertEqual(payload["coverage_percent"], 100.0)
+
+            Path(delta_f.name).unlink(missing_ok=True)
+
+    def test_cli_check_dag_invocation(self):
+        schema_path = REPO_ROOT / "schemas" / "workflow-schema.json"
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "--check-dag", str(schema_path), "implementation",
+                "--json",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["valid"])
+        self.assertTrue(payload["satisfied"])
+        self.assertIn("spec", payload["prerequisites"])
+        self.assertIn("tickets", payload["prerequisites"])
+
+
+if __name__ == "__main__":
+    unittest.main()
