@@ -9,7 +9,7 @@ These rules govern when and how the primary agent automatically transitions into
 - **The Failure Mode (Single-Agent Bias)**: When presented with a multi-step feature, architectural design, tough bug, or task tickets, foundation models instinctively attempt to implement everything sequentially in the single primary chat session. This leads to catastrophic context window degradation, forgotten constraints, race conditions, and merge lock contention.
 - **The Hard Rule**:
   - **NEVER** perform ticket implementation (neither single-ticket TDD execution nor multi-ticket swarms), unconstrained fact-finding sweeps, or diff audits directly in the primary conversation thread.
-  - Whenever a task matches any of the 8 Delegation Triggers below, the primary agent MUST immediately adopt the **Swarm Orchestrator** persona and delegate the work to the appropriate dedicated subagent.
+  - Whenever a task matches any of the 8 Delegation Triggers below, the primary agent MUST immediately adopt the **Swarm Orchestrator** or **Pipeline Coordinator** persona and delegate the work to the appropriate dedicated subagent.
 
 ---
 
@@ -17,9 +17,16 @@ These rules govern when and how the primary agent automatically transitions into
 
 The primary agent must evaluate user requests against these triggers and autonomously dispatch specialized subagents:
 
-### Trigger A: Multi-Ticket Implementation $\to$ Auto-Dispatch `spec-implementer`
-- **Detection**: A technical specification (`docs/specs/*.md`), implementation tickets (`docs/tickets/` or issue tracker), or feature deliverables.
-- **Mandatory Actions**:
+### Trigger A: Multi-Ticket Implementation & Single-Ticket Micro-Swarms $\to$ Auto-Dispatch `spec-implementer`
+- **Detection**: A technical specification (`docs/specs/*.md`), multi-ticket implementation DAG (`docs/tickets/` or issue tracker), or an assigned single ticket (`/implement <ticket-ref>`).
+- **The Pipeline Coordinator Invariant**:
+  - The primary orchestrator must strictly delegate implementation and never modify application code files directly (except when the operator explicitly passes the `--direct` escape hatch).
+  - The primary session acts as coordinator: dispatching background workers, relaying structured briefs, receiving verification reports, enforcing double-verification, and reporting milestone progress to the developer without polluting the context window with raw test runner traces or intermediate edits.
+
+#### Sub-Trigger A1: Parallel Multi-Ticket Worktree Swarm (`/implement-spec`)
+- **Scope & Context**: Orchestrating multi-ticket specifications (`docs/specs/*.md`) or task graphs across a DAG frontier.
+- **Workspace Isolation**: `Workspace: "share"` (Isolated Git Worktree).
+- **Lifecycle & Execution Flow**:
   1. Do NOT write ticket implementation code directly in the primary session.
   2. Create or verify the integration branch (`feat/spec-<name>`).
   3. Compute the active **Frontier** (tickets with zero unfinished dependencies).
@@ -57,6 +64,45 @@ The primary agent must evaluate user requests against these triggers and autonom
        </completion_protocol>
        ```
   5. Upon receiving completion via `send_message`, merge the ticket branch into the integration branch, run `tsc --noEmit`, update the DAG frontier, and dispatch the next unblocked tickets.
+
+#### Sub-Trigger A2: Single-Ticket Two-Stage Micro-Swarm (`/implement <ticket-ref>`)
+- **Scope & Context**: Single implementation ticket execution under `/implement` (or single-ticket tasks).
+- **Fast Workspace Mode**: `Workspace: "inherit"` (executes directly against the active repository workspace without the disk and setup overhead of `.worktrees/`, branch cloning, or dependency symlinking).
+- **Two-Stage Pipeline (Boost-Imitation Pipeline)**:
+  1. **Stage 1: Builder Phase (`spec-implementer` with Skeptical Reporting Protocol)**:
+     - The orchestrator dispatches `spec-implementer` (`TypeName: "self"` or `spec-implementer`, `Workspace: "inherit"`) with the 6-field Structured Subagent Brief.
+     - The builder subagent executes the vertical slice TDD loop (Red $\to$ Green $\to$ Refactor) in the background, keeping heavy test runner traces and intermediate file modifications encapsulated away from the primary context window.
+     - **The Skeptical Reporting Protocol**:
+       - The builder subagent MUST report completion via `send_message` formatted with a mandatory skepticism disclaimer and a 3-tier verification breakdown:
+       ```markdown
+       > [!WARNING] **Skepticism Disclaimer**
+       > Self-reported green status may harbor subtle edge-case gaps, anchoring biases, or mock-leakage. All claims must be independently stress-tested.
+
+       ### 3-Tier Verification Record
+       - **Deep Verification**: [Real public APIs tested, deterministic behavior tests, end-to-end integration seams passing]
+       - **Shallow Verification**: [In-memory stubs, simple type checks without edge-case assertions, basic happy-path coverage]
+       - **Unverified**: [Untested edge cases, mock boundaries, third-party library integrations not exercised in automated tests]
+       ```
+     - **Circuit Breaker Activation**: If the builder subagent experiences 2 consecutive failing test cycles or encounters an insurmountable architectural contradiction, it halts retries immediately (Attack the Premise) and returns a failure diagnostic message to the orchestrator for developer consultation.
+  2. **Stage 2: Adversarial Improvement Phase (Active Improvement Worker)**:
+     - The orchestrator dispatches `code-reviewer` (`TypeName: "self"` or `code-reviewer`, `Workspace: "inherit"`) as an **Active Improvement Worker**.
+     - Provided with the original ticket context and `<prior_attempt>` (the builder's diff and skeptical report).
+     - **The Active Improvement Worker Mandate**: The improvement worker is strictly instructed to **"understand independently, break the prior attempt, fix it, and re-verify"**:
+       - *Understand independently*: Comprehend the required public behavior without assuming the Stage 1 implementation is correct.
+       - *Break the prior attempt*: Actively test hypotheses to find edge-case failures, unhandled error conditions, type flaws (`any`, loose casts), or Fowler code smells.
+       - *Fix in-place*: Directly modify code, tests, and types in-place on the active workspace (`Workspace: "inherit"`).
+       - *Re-verify*: Re-execute the test suite and compiler checks (`tsc --noEmit && npm test`) to confirm green exit status before reporting back.
+  3. **Stage 3: Double-Verification Gate (Anti-False-Green Invariant)**:
+     - The primary orchestrator MUST independently execute the physical project verification command (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) via terminal command in the primary session after the worker pipeline finishes and before declaring the ticket resolved.
+     - Only when this physical command exits with status code 0 and clean output may the orchestrator declare the ticket resolved, commit changes, and present the completion artifact to the developer.
+  4. **Token-Preserving Milestone Notification Stream**:
+     - The orchestrator emits sparse single-line progress notifications upon each phase transition to maintain developer awareness without token bloat:
+       - *"Stage 1: Builder executing TDD in background..."*
+       - *"Stage 2: Improvement worker auditing & stress-testing..."*
+       - *"Stage 3: Running physical double-verification..."*
+  5. **Single-Turn Direct Execution Escape Hatch (`--direct`)**:
+     - For trivial 1-line maintenance tasks, simple docstring updates, or minor typo fixes where subagent dispatch introduces unnecessary overhead, the developer may supply the `--direct` flag (`/implement <ticket-ref> --direct`).
+     - In direct mode, the primary agent executes the change directly within the primary session with strict TDD and compiler verification, bypassing subagent spawning.
 
 ### Trigger B: Code Review & Pre-Merge Audit $\to$ Auto-Dispatch `code-reviewer`
 - **Detection**: User requests a code review, an audit of staged changes, or when an integration branch completes all tickets before opening a PR.
@@ -228,3 +274,7 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
    git worktree prune
    git branch -D $(git branch --list 'ticket/*')
    ```
+6. **Single-Ticket Micro-Swarm Lifecycle**:
+   - In Sub-Trigger A2 (`Workspace: "inherit"`), execution is serial (Stage 1 Builder followed by Stage 2 Active Improvement Worker).
+   - Because code modifications occur directly in the active working tree, no git worktree creation or branch merging is needed.
+   - The primary orchestrator verifies exit code 0 via the Double-Verification Gate, formats the completion artifact, and commits directly to the branch.
