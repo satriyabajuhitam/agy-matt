@@ -8,6 +8,7 @@ idempotent reconciliation, coverage checking, and declarative workflow DAG verif
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -516,6 +517,138 @@ Requirement: Legacy Session Auth
         self.assertTrue(payload["satisfied"])
         self.assertIn("spec", payload["prerequisites"])
         self.assertIn("tickets", payload["prerequisites"])
+
+    def test_tier_3_templates_exist_and_validate(self):
+        delta_template = REPO_ROOT / "skills" / "to-spec" / "resources" / "delta-spec-template.md"
+        living_template = REPO_ROOT / "skills" / "to-spec" / "resources" / "living-spec-template.md"
+        self.assertTrue(delta_template.is_file(), f"Missing {delta_template}")
+        self.assertTrue(living_template.is_file(), f"Missing {living_template}")
+
+        delta_content = delta_template.read_text(encoding="utf-8")
+        living_content = living_template.read_text(encoding="utf-8")
+
+        # Extract markdown blocks and test validity with SpecValidator
+        validator = SpecValidator()
+        delta_blocks = re.findall(r"```markdown\s*\n(.*?)\n```", delta_content, re.DOTALL)
+        self.assertTrue(len(delta_blocks) > 0, "No markdown block found in delta-spec-template.md")
+        # Replace sample placeholders with concrete values
+        concrete_delta = delta_blocks[0].replace("{Feature Title}", "Sample Feature")
+        concrete_delta = concrete_delta.replace("{domain-slug}", "sample_domain")
+        concrete_delta = concrete_delta.replace("{module}", "sample_module")
+        res = validator.validate_string(concrete_delta, strict=False)
+        self.assertTrue(res["valid"], f"Validation failed for delta-spec-template: {res.get('errors')}")
+
+        living_blocks = re.findall(r"```markdown\s*\n(.*?)\n```", living_content, re.DOTALL)
+        self.assertTrue(len(living_blocks) > 0, "No markdown block found in living-spec-template.md")
+        concrete_living = living_blocks[0].replace("{Domain or System Name}", "Sample Domain")
+        concrete_living = concrete_living.replace("{domain-slug}", "sample_domain")
+        concrete_living = concrete_living.replace("{module}", "sample_module")
+        res_living = validator.validate_string(concrete_living, strict=False)
+        self.assertTrue(res_living["valid"], f"Validation failed for living-spec-template: {res_living.get('errors')}")
+
+    def test_skills_to_spec_dual_mode_documentation(self):
+        skill_md = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        content = skill_md.read_text(encoding="utf-8")
+        self.assertIn("Greenfield", content)
+        self.assertIn("Brownfield Delta", content)
+        self.assertIn("delta-spec-template.md", content)
+        self.assertIn("living-spec-template.md", content)
+        self.assertIn("verify-spec.sh", content)
+
+    def test_architectural_principles_tier_3_rules(self):
+        rule_md = REPO_ROOT / "rules" / "architectural-principles.md"
+        content = rule_md.read_text(encoding="utf-8")
+        self.assertIn("The 3-Tier Knowledge Hierarchy (Glossary, ADR, Living Specs)", content)
+        self.assertIn("docs/specs/<domain>/spec.md", content)
+        self.assertIn("permanent behavioral contracts", content.lower())
+        self.assertIn("Delta Specification", content)
+
+    def test_domain_docs_3_tier_hierarchy(self):
+        domain_md = REPO_ROOT / "docs" / "agents" / "domain.md"
+        content = domain_md.read_text(encoding="utf-8")
+        self.assertIn("GLOSSARY.md", content)
+        self.assertIn("docs/adr/", content)
+        self.assertIn("docs/specs/", content)
+        self.assertIn("Tier 3", content)
+
+    # --- Track 12 Ticket 03: Downstream Flow Harmonization & Guardrails ---
+
+    def test_to_tickets_delta_slicing_rule(self):
+        """Verifies skills/to-tickets/SKILL.md defines the Delta Slicing Rule and Ticket 01 [PRUNE]."""
+        to_tickets_md = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        content = to_tickets_md.read_text(encoding="utf-8")
+        self.assertIn("Delta Slicing Rule", content)
+        self.assertIn("## REMOVED Requirements", content)
+        self.assertIn("Ticket 01 `[PRUNE]`", content)
+        self.assertTrue(
+            "subtract-before-add" in content.lower(),
+            "skills/to-tickets/SKILL.md must reinforce the Subtract-Before-Add invariant",
+        )
+
+    def test_implement_scenario_binding(self):
+        """Verifies skills/implement/SKILL.md instructs binding Given/When/Then scenarios to Red-phase tests."""
+        implement_md = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        content = implement_md.read_text(encoding="utf-8")
+        self.assertIn("Given/When/Then Scenario Binding", content)
+        self.assertIn("GIVEN", content)
+        self.assertIn("WHEN", content)
+        self.assertIn("THEN", content)
+        self.assertTrue(
+            "Anti-Invention Invariant" in content or "anti-invention" in content.lower(),
+            "skills/implement/SKILL.md must include Anti-Invention Invariant for scenario tests",
+        )
+
+    def test_code_reviewer_agent_tripartite_audit(self):
+        """Verifies agents/code-reviewer.md defines the tripartite Axis B Spec Conformance checklist."""
+        reviewer_md = REPO_ROOT / "agents" / "code-reviewer.md"
+        content = reviewer_md.read_text(encoding="utf-8")
+        self.assertIn("Tripartite", content)
+        self.assertIn("ADDED Requirements Audit", content)
+        self.assertIn("MODIFIED Behaviors Audit", content)
+        self.assertIn("REMOVED Requirements Audit", content)
+
+    def test_code_review_skill_tripartite_audit(self):
+        """Verifies skills/code-review/SKILL.md mandates the tripartite Spec Conformance audit."""
+        skill_md = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+        content = skill_md.read_text(encoding="utf-8")
+        self.assertIn("Tripartite Spec Audit", content)
+        self.assertTrue(
+            "ADDED" in content and "MODIFIED" in content and "REMOVED" in content,
+            "skills/code-review/SKILL.md must cover ADDED, MODIFIED, and REMOVED spec audit checks",
+        )
+
+    def test_pr_skill_pre_pr_reconciliation_and_delta(self):
+        """Verifies skills/pr/SKILL.md reconciles living specs, stages them in git, and injects delta summary."""
+        pr_md = REPO_ROOT / "skills" / "pr" / "SKILL.md"
+        content = pr_md.read_text(encoding="utf-8")
+        self.assertIn("verify-spec.sh --reconcile", content)
+        self.assertIn("docs/specs/<domain>/spec.md", content)
+        self.assertIn("## Specification Delta", content)
+        self.assertIn("Pre-PR Living Spec Reconciliation", content)
+
+    def test_guardrails_section_8_anti_scenario_loss(self):
+        """Verifies rules/gemini-behavior-guardrails.md has Section 8 Anti-Scenario-Loss Invariant."""
+        guardrails_md = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        content = guardrails_md.read_text(encoding="utf-8")
+        self.assertRegex(
+            content,
+            r"(?m)^##\s+8\.\s+Anti-Scenario-Loss Invariant",
+            "rules/gemini-behavior-guardrails.md must include Section 8 'Anti-Scenario-Loss Invariant'",
+        )
+        self.assertIn("Scenario Omission Trap", content)
+        self.assertIn("Additive Scenario Discipline", content)
+        self.assertIn("## MODIFIED Requirements", content)
+        self.assertIn("verify-spec.sh --reconcile", content)
+
+    def test_agents_rule_master_composer_summaries(self):
+        """Verifies rules/AGENTS.md summarizes 3-Tier Knowledge Hierarchy and Anti-Scenario-Loss Invariant."""
+        agents_md = REPO_ROOT / "rules" / "AGENTS.md"
+        content = agents_md.read_text(encoding="utf-8")
+        self.assertIn("Anti-Scenario-Loss Invariant", content)
+        self.assertTrue(
+            "3-tier knowledge hierarchy" in content.lower() or "3-Tier Knowledge Hierarchy" in content,
+            "rules/AGENTS.md must summarize 3-Tier Knowledge Hierarchy",
+        )
 
 
 if __name__ == "__main__":

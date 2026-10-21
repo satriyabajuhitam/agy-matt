@@ -25,15 +25,30 @@ These rules enforce deep modularity, domain terminology consistency, and archite
 
 ---
 
-## 3. Domain Vocabulary & Architectural Decisions (ADR)
+## 3. The 3-Tier Knowledge Hierarchy (Glossary, ADR, Living Specs)
 
+The repository organizes architectural and behavioral knowledge into three authoritative tiers:
+
+### Tier 1: Canonical Vocabulary (`GLOSSARY.md`)
 - **Ubiquitous Language**: Strictly observe terms recorded in `GLOSSARY.md`. Do not invent ad-hoc synonyms or alter settled domain concepts.
+
+### Tier 2: Architectural Decision Records (`docs/adr/`)
 - **ADR Respect**: Architectural decisions stored in `docs/adr/` represent historical consensus and engineering constraints.
   - Never contradict or subvert an accepted ADR without explicitly alerting the user.
   - Evaluate significant new architectural forks against the 3 mandatory ADR gates:
     1. *Reversibility Gate*: Is this a one-way door decision?
     2. *Blast Radius Gate*: How many modules does this decision impact?
     3. *Precedent Gate*: Does this set a conflicting precedent for other modules?
+
+### Tier 3: Living System Specifications (`docs/specs/<domain>/spec.md`)
+- **Permanent Behavioral Contracts**: Living specifications in `docs/specs/<domain>/spec.md` constitute the permanent, executable behavioral contracts of the system. Every requirement is bound to explicit Given/When/Then scenarios defining observable behavior at public seams.
+- **The Immutability Invariant**: Agents and developers MUST treat existing living specifications as binding behavioral contracts. You may NEVER silently alter, ignore, or delete existing requirements or scenarios without an explicit Delta Specification.
+- **Delta Specification Mandate**:
+  - Any modification, addition, or removal of domain behavior requires an explicit Delta Specification (`# Spec Delta:` in `.scratch/<feature-slug>/spec.md`).
+  - New behavior must be declared in `## ADDED Requirements`.
+  - Changed behavior must be declared in `## MODIFIED Requirements` (protected by Additive Scenario Merging; unmentioned baseline scenarios remain intact).
+  - Deprecated behavior must be declared in `## REMOVED Requirements` (triggering Ticket 01 `[PRUNE]`).
+- **No Transient Spec Loss**: Specifications must never remain stranded in ephemeral scratch directories (`.scratch/`); they must be reconciled into `docs/specs/<domain>/spec.md` via `./scripts/verify-spec.sh --reconcile` and committed to version control during `/pr`.
 
 ---
 
