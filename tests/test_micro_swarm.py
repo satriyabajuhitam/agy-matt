@@ -35,8 +35,13 @@ class TestSingleTicketMicroSwarmOrchestration(unittest.TestCase):
 
         self.assertRegex(
             orch_content,
-            r"####\s+Sub-Trigger A2:\s+Single-Ticket Two-Stage Micro-Swarm",
-            "rules/subagent-orchestration.md must define Sub-Trigger A2",
+            r"(?m)^#{2,4}\s+Sub-Trigger A2:\s+Single-Ticket Two-Stage Micro-Swarm",
+            "rules/subagent-orchestration.md must define Sub-Trigger A2 heading",
+        )
+        self.assertIn(
+            "Pipeline Coordinator",
+            orch_content,
+            "rules/subagent-orchestration.md must define Pipeline Coordinator persona",
         )
         self.assertIn(
             'Workspace: "inherit"',
@@ -64,6 +69,20 @@ class TestSingleTicketMicroSwarmOrchestration(unittest.TestCase):
             "skills/implement/SKILL.md must dispatch builder in Workspace: 'inherit'",
         )
 
+        agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(agents_path.is_file(), "rules/AGENTS.md must exist")
+        agents_content = agents_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "Pipeline Coordinator",
+            agents_content,
+            "rules/AGENTS.md must summarize Pipeline Coordinator persona",
+        )
+        self.assertIn(
+            "Sub-Trigger A2",
+            agents_content,
+            "rules/AGENTS.md must summarize Sub-Trigger A2",
+        )
+
     def test_orch_02_single_turn_direct_execution_escape_hatch(self):
         """[ORCH-02] Single-turn direct execution escape hatch via --direct flag."""
         orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
@@ -87,6 +106,14 @@ class TestSingleTicketMicroSwarmOrchestration(unittest.TestCase):
             imp_content,
             r"(?i)--direct.*?primary session",
             "skills/implement/SKILL.md must specify direct execution in primary session when --direct is used",
+        )
+
+        agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        agents_content = agents_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "--direct",
+            agents_content,
+            "rules/AGENTS.md must summarize --direct escape hatch",
         )
 
 
@@ -127,6 +154,9 @@ class TestSkepticalReportingProtocol(unittest.TestCase):
             "skills/implement/SKILL.md must specify Skepticism Disclaimer",
         )
         self.assertIn("3-Tier Verification Record", imp_content)
+        self.assertIn("Deep Verification", imp_content)
+        self.assertIn("Shallow Verification", imp_content)
+        self.assertIn("Unverified", imp_content)
 
     def test_skep_02_circuit_breaker_activation(self):
         """[SKEP-02] Circuit breaker trips on 2 consecutive failing test cycles."""
@@ -136,6 +166,11 @@ class TestSkepticalReportingProtocol(unittest.TestCase):
         self.assertTrue(
             "2 consecutive" in orch_content or "two consecutive" in orch_content,
             "rules/subagent-orchestration.md must define circuit breaker on 2 consecutive failing test cycles",
+        )
+        self.assertIn(
+            "Attack the Premise",
+            orch_content,
+            "rules/subagent-orchestration.md must reference Attack the Premise on circuit breaker trip",
         )
 
         implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
@@ -194,6 +229,14 @@ class TestActiveImprovementWorkerAdversarialReview(unittest.TestCase):
             "skills/implement/SKILL.md must instruct worker to patch issues in-place",
         )
 
+        agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        agents_content = agents_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "Active Improvement Worker",
+            agents_content,
+            "rules/AGENTS.md must summarize Active Improvement Worker mandate",
+        )
+
 
 class TestDoubleVerificationTerminalGate(unittest.TestCase):
     """Verifies Requirement 4: Double-Verification Terminal Gate ([GATE-01])."""
@@ -211,6 +254,11 @@ class TestDoubleVerificationTerminalGate(unittest.TestCase):
         self.assertTrue(
             "./scripts/verify-build.sh" in orch_content or "verify-build.sh" in orch_content,
             "rules/subagent-orchestration.md must reference verification script",
+        )
+        self.assertIn(
+            "Anti-False-Green Invariant",
+            orch_content,
+            "rules/subagent-orchestration.md must reference Anti-False-Green Invariant",
         )
 
         implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
@@ -230,6 +278,14 @@ class TestDoubleVerificationTerminalGate(unittest.TestCase):
             "Anti-False-Green Invariant",
             imp_content,
             "skills/implement/SKILL.md must enforce Anti-False-Green Invariant",
+        )
+
+        agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        agents_content = agents_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "Double-Verification Gate",
+            agents_content,
+            "rules/AGENTS.md must summarize Double-Verification Gate",
         )
 
 
@@ -283,6 +339,57 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
             f"Expected 0 integrity errors on real repo, found: {[e.format(REPO_ROOT) for e in errors]}",
         )
 
+    def test_track13_validator_missing_orchestration_file(self):
+        """Fails with TRACK13_TRIGGER_A2_VIOLATION when rules/subagent-orchestration.md is missing."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            orch_file = tmp_root / "rules" / "subagent-orchestration.md"
+            orch_file.unlink()
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any(e.category == "TRACK13_TRIGGER_A2_VIOLATION" for e in errors),
+                "Should report TRACK13_TRIGGER_A2_VIOLATION when orchestration rule file is missing",
+            )
+
+    def test_track13_validator_missing_implement_skill_file(self):
+        """Fails with Invariant 2, 3, and 4 violations when skills/implement/SKILL.md is missing."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
+            imp_file.unlink()
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            error_types = [e.category for e in errors]
+            self.assertIn("TRACK13_RUNBOOK_PIPELINE_VIOLATION", error_types)
+            self.assertIn("TRACK13_SKEPTICAL_REPORTING_VIOLATION", error_types)
+            self.assertIn("TRACK13_DOUBLE_VERIFICATION_VIOLATION", error_types)
+
+    def test_track13_validator_missing_agents_rule_file(self):
+        """Fails with TRACK13_MASTER_COMPOSER_VIOLATION when rules/AGENTS.md is missing."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            agents_file = tmp_root / "rules" / "AGENTS.md"
+            agents_file.unlink()
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any(e.category == "TRACK13_MASTER_COMPOSER_VIOLATION" for e in errors),
+                "Should report TRACK13_MASTER_COMPOSER_VIOLATION when rules/AGENTS.md is missing",
+            )
+
     def test_track13_validator_missing_trigger_a2(self):
         """Fails when rules/subagent-orchestration.md lacks Sub-Trigger A2."""
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -300,6 +407,25 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
             self.assertTrue(
                 any("Sub-Trigger A2" in e.message for e in errors),
                 "Should report missing Sub-Trigger A2 in subagent-orchestration.md",
+            )
+
+    def test_track13_validator_missing_pipeline_coordinator_in_orchestration(self):
+        """Fails when rules/subagent-orchestration.md lacks Pipeline Coordinator."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            orch_file = tmp_root / "rules" / "subagent-orchestration.md"
+            orch_content = orch_file.read_text(encoding="utf-8")
+            orch_content = orch_content.replace("Pipeline Coordinator", "Generic Orchestrator")
+            orch_file.write_text(orch_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("Pipeline Coordinator" in e.message for e in errors),
+                "Should report missing Pipeline Coordinator in subagent-orchestration.md",
             )
 
     def test_track13_validator_missing_skeptical_disclaimer(self):
@@ -359,6 +485,25 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
                 "Should report missing Double-Verification Gate",
             )
 
+    def test_track13_validator_missing_3tier_categories_in_implement(self):
+        """Fails when skills/implement/SKILL.md lacks 3-tier categories (Deep, Shallow, Unverified)."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
+            imp_content = imp_file.read_text(encoding="utf-8")
+            imp_content = imp_content.replace("Deep Verification", "Thorough Testing")
+            imp_file.write_text(imp_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("3-tier categories" in e.message for e in errors),
+                "Should report missing 3-tier categories",
+            )
+
     def test_track13_validator_missing_master_composer_summary(self):
         """Fails when rules/AGENTS.md lacks summary of micro-swarm invariants."""
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -376,6 +521,161 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
             self.assertTrue(
                 any("rules/AGENTS.md" in e.message for e in errors),
                 "Should report missing summary in rules/AGENTS.md",
+            )
+
+
+
+    def test_track13_validator_missing_direct_escape_hatch_in_implement(self):
+        """Fails when skills/implement/SKILL.md lacks --direct escape hatch."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
+            imp_content = imp_file.read_text(encoding="utf-8")
+            imp_content = imp_content.replace("--direct", "--inline")
+            imp_file.write_text(imp_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("--direct" in e.message for e in errors),
+                "Should report missing --direct in implement skill",
+            )
+
+    def test_track13_validator_missing_circuit_breaker_in_implement(self):
+        """Fails when skills/implement/SKILL.md lacks 2-consecutive failure circuit breaker."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
+            imp_content = imp_file.read_text(encoding="utf-8")
+            imp_content = imp_content.replace("2 consecutive", "multiple")
+            imp_content = imp_content.replace("two consecutive", "multiple")
+            imp_file.write_text(imp_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("2-consecutive failure" in e.message for e in errors),
+                "Should report missing circuit breaker in implement skill",
+            )
+
+    def test_track13_validator_missing_attack_the_premise_in_implement(self):
+        """Fails when skills/implement/SKILL.md lacks Attack the Premise circuit breaker reference."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
+            imp_content = imp_file.read_text(encoding="utf-8")
+            imp_content = imp_content.replace("Attack the Premise", "Review the Problem")
+            imp_file.write_text(imp_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("Attack the Premise" in e.message for e in errors),
+                "Should report missing Attack the Premise in implement skill",
+            )
+
+    def test_track13_validator_missing_milestone_notifications_in_implement(self):
+        """Fails when skills/implement/SKILL.md lacks Milestone 1, 2, or 3 notifications."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
+            imp_content = imp_file.read_text(encoding="utf-8")
+            imp_content = imp_content.replace("Milestone 1", "Phase A")
+            imp_file.write_text(imp_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("Milestone 1, 2, or 3" in e.message for e in errors),
+                "Should report missing Milestone notifications in implement skill",
+            )
+
+    def test_track13_validator_missing_verify_script_in_implement(self):
+        """Fails when skills/implement/SKILL.md lacks ./scripts/verify-build.sh reference."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
+            imp_content = imp_file.read_text(encoding="utf-8")
+            imp_content = imp_content.replace("./scripts/verify-build.sh", "npm run test")
+            imp_file.write_text(imp_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("./scripts/verify-build.sh" in e.message for e in errors),
+                "Should report missing ./scripts/verify-build.sh reference in implement skill",
+            )
+
+    def test_track13_validator_missing_rationalizations_in_implement(self):
+        """Fails when skills/implement/SKILL.md lacks Common Rationalizations section."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
+            imp_content = imp_file.read_text(encoding="utf-8")
+            imp_content = imp_content.replace("Common Rationalizations", "Known Excuses")
+            imp_file.write_text(imp_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("Common Rationalizations" in e.message for e in errors),
+                "Should report missing Common Rationalizations in implement skill",
+            )
+
+    def test_track13_validator_missing_red_flags_in_implement(self):
+        """Fails when skills/implement/SKILL.md lacks Red Flags section."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
+            imp_content = imp_file.read_text(encoding="utf-8")
+            imp_content = imp_content.replace("Red Flags", "Warning Signs")
+            imp_file.write_text(imp_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("Red Flags" in e.message for e in errors),
+                "Should report missing Red Flags in implement skill",
+            )
+
+    def test_track13_validator_missing_prior_attempt_in_implement(self):
+        """Fails when skills/implement/SKILL.md lacks <prior_attempt> prompt schema tag."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+            imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
+            imp_content = imp_file.read_text(encoding="utf-8")
+            imp_content = imp_content.replace("<prior_attempt>", "<previous_run>")
+            imp_file.write_text(imp_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("<prior_attempt>" in e.message for e in errors),
+                "Should report missing <prior_attempt> tag in implement skill",
             )
 
 

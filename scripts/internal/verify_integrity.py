@@ -1823,8 +1823,10 @@ class ManifestValidator:
         else:
             try:
                 o_content = orch_rule.read_text(encoding="utf-8")
-                if not re.search(r"####\s+Sub-Trigger A2:\s+Single-Ticket Two-Stage Micro-Swarm", o_content):
+                if not re.search(r"(?m)^#{2,4}\s+Sub-Trigger A2:\s+Single-Ticket Two-Stage Micro-Swarm", o_content):
                     errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing Sub-Trigger A2: Single-Ticket Two-Stage Micro-Swarm"))
+                if "Pipeline Coordinator" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing Pipeline Coordinator persona"))
                 if 'Workspace: "inherit"' not in o_content:
                     errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A2 must use Workspace: 'inherit'"))
                 if "spec-implementer" not in o_content:
@@ -1848,13 +1850,17 @@ class ManifestValidator:
             except Exception as exc:
                 errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
 
-        # --- Invariant 2: Two-Stage Micro-Swarm Runbook & Pipeline in skills/implement/SKILL.md ---
+        # --- Invariants 2, 3, 4: Two-Stage Micro-Swarm in skills/implement/SKILL.md ---
         implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
         if not implement_skill.is_file():
             errors.append(ValidationError(implement_skill, "TRACK13_RUNBOOK_PIPELINE_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+            errors.append(ValidationError(implement_skill, "TRACK13_SKEPTICAL_REPORTING_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+            errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
         else:
             try:
                 imp_content = implement_skill.read_text(encoding="utf-8")
+
+                # Invariant 2: Runbook & Pipeline
                 if "Pipeline Coordinator" not in imp_content:
                     errors.append(ValidationError(implement_skill, "TRACK13_RUNBOOK_PIPELINE_VIOLATION", "skills/implement/SKILL.md missing Pipeline Coordinator persona transition"))
                 if "Two-Stage Micro-Swarm" not in imp_content:
@@ -1869,28 +1875,20 @@ class ManifestValidator:
                     errors.append(ValidationError(implement_skill, "TRACK13_RUNBOOK_PIPELINE_VIOLATION", "skills/implement/SKILL.md prompt schema missing <prior_attempt> tag"))
                 if "--direct" not in imp_content:
                     errors.append(ValidationError(implement_skill, "TRACK13_RUNBOOK_PIPELINE_VIOLATION", "skills/implement/SKILL.md missing --direct escape hatch"))
-            except Exception as exc:
-                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
 
-        # --- Invariant 3: Skeptical Reporting Protocol & Circuit Breaker ---
-        if implement_skill.is_file():
-            try:
-                imp_content = implement_skill.read_text(encoding="utf-8")
+                # Invariant 3: Skeptical Reporting Protocol & Circuit Breaker
                 if "> [!WARNING] **Skepticism Disclaimer**" not in imp_content:
                     errors.append(ValidationError(implement_skill, "TRACK13_SKEPTICAL_REPORTING_VIOLATION", "skills/implement/SKILL.md missing Skepticism Disclaimer template"))
                 if "3-Tier Verification Record" not in imp_content:
                     errors.append(ValidationError(implement_skill, "TRACK13_SKEPTICAL_REPORTING_VIOLATION", "skills/implement/SKILL.md missing 3-Tier Verification Record in builder report"))
+                if "Deep Verification" not in imp_content or "Shallow Verification" not in imp_content or "Unverified" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_SKEPTICAL_REPORTING_VIOLATION", "skills/implement/SKILL.md missing 3-tier categories (Deep, Shallow, Unverified)"))
                 if "2 consecutive" not in imp_content and "two consecutive" not in imp_content:
                     errors.append(ValidationError(implement_skill, "TRACK13_SKEPTICAL_REPORTING_VIOLATION", "skills/implement/SKILL.md missing 2-consecutive failure circuit breaker"))
                 if "Attack the Premise" not in imp_content:
                     errors.append(ValidationError(implement_skill, "TRACK13_SKEPTICAL_REPORTING_VIOLATION", "skills/implement/SKILL.md missing Attack the Premise circuit breaker reference"))
-            except Exception as exc:
-                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
 
-        # --- Invariant 4: Double-Verification Gate, Milestone Stream & Red Flags ---
-        if implement_skill.is_file():
-            try:
-                imp_content = implement_skill.read_text(encoding="utf-8")
+                # Invariant 4: Double-Verification Gate, Milestone Stream & Red Flags
                 if "Double-Verification Gate" not in imp_content:
                     errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "skills/implement/SKILL.md missing Double-Verification Gate"))
                 if "./scripts/verify-build.sh" not in imp_content:
