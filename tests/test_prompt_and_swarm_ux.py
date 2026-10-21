@@ -446,6 +446,134 @@ class TestVerificationAndIntegrity(unittest.TestCase):
                 "Must report TEMPLATE_NOT_FOUND when template files do not exist",
             )
 
+    def test_validate_ticket_templates_unbolded_metadata_key(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            template_unbolded = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "Context: spec.md#L1-L10\n"
+                "**Seam:** seam.py\n"
+                "**Verification:** test.py\n"
+                "**Guardrails:** none\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(template_unbolded, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(template_unbolded, encoding="utf-8")
+            count, errors = validator.validate_ticket_templates(tmp_path)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_MISSING_METADATA" and "unbolded" in e.message for e in errors),
+                "Must report TEMPLATE_MISSING_METADATA with unbolded guidance when key lacks ** formatting",
+            )
+
+    def test_validate_ticket_templates_misplaced_colon_metadata_key(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            template_misplaced = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context**: spec.md#L1-L10\n"
+                "**Seam:** seam.py\n"
+                "**Verification:** test.py\n"
+                "**Guardrails:** none\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(template_misplaced, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(template_misplaced, encoding="utf-8")
+            count, errors = validator.validate_ticket_templates(tmp_path)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_MISSING_METADATA" and "misplaced colon" in e.message for e in errors),
+                "Must report TEMPLATE_MISSING_METADATA with misplaced colon guidance when key is formatted as **Key**:",
+            )
+
+    def test_validate_ticket_templates_metadata_in_prose_rejected(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            template_prose = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n\n"
+                "In this ticket, refer to **Context:**, **Seam:**, **Verification:**, and **Guardrails:**.\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(template_prose, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(template_prose, encoding="utf-8")
+            count, errors = validator.validate_ticket_templates(tmp_path)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_MISSING_METADATA" for e in errors),
+                "Must reject prose occurrences of metadata keys when not formatted as line-level key-values",
+            )
+
+    def test_validate_ticket_templates_indented_metadata_key(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            template_indented = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "  **Context:** spec.md#L1-L10\n"
+                "  **Seam:** seam.py\n"
+                "  **Verification:** test.py\n"
+                "  **Guardrails:** none\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(template_indented, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(template_indented, encoding="utf-8")
+            count, errors = validator.validate_ticket_templates(tmp_path)
+            self.assertEqual(errors, [], "Must accept valid indented metadata key-values")
+
+    def test_validate_ticket_templates_legacy_starter_prompt_heading_variants(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            variants = [
+                "### Ready-to-Run Starter Prompt\n",
+                "##  Ready-to-Run Starter Prompt\n",
+                "## ready-to-run starter prompt\n",
+            ]
+            for variant in variants:
+                t_content = (
+                    "# Ticket\n"
+                    "**Status:** ready-for-agent\n"
+                    "**Blocked by:** None\n"
+                    "**Context:** spec.md#L1-L10\n"
+                    "**Seam:** seam.py\n"
+                    "**Verification:** test.py\n"
+                    "**Guardrails:** none\n\n"
+                    + variant
+                )
+                (tmp_path / "ticket-template-local.md").write_text(t_content, encoding="utf-8")
+                (tmp_path / "ticket-template-github.md").write_text(t_content, encoding="utf-8")
+                count, errors = validator.validate_ticket_templates(tmp_path)
+                self.assertTrue(
+                    any(e.category == "TEMPLATE_LEGACY_STARTER_PROMPT" for e in errors),
+                    f"Must report TEMPLATE_LEGACY_STARTER_PROMPT for variant: {variant.strip()}",
+                )
+
+    def test_validate_ticket_templates_legacy_implement_code_block_variants(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            tilde_block = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** seam.py\n"
+                "**Verification:** test.py\n"
+                "**Guardrails:** none\n\n"
+                "~~~markdown\n/implement 01\n~~~\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(tilde_block, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(tilde_block, encoding="utf-8")
+            count, errors = validator.validate_ticket_templates(tmp_path)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_LEGACY_STARTER_PROMPT" for e in errors),
+                "Must report TEMPLATE_LEGACY_STARTER_PROMPT when tilde code block with /implement is present",
+            )
+
     def test_validate_rules_real_repo(self):
         validator = ManifestValidator()
         count, errors = validator.validate_rules(REPO_ROOT / "rules")

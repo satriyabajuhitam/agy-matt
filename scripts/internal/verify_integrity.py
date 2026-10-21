@@ -706,16 +706,37 @@ class ManifestValidator:
                     continue
 
                 for key in self.REQUIRED_TICKET_METADATA_KEYS:
-                    if key not in content:
-                        errors.append(
-                            ValidationError(
-                                target_file,
-                                "TEMPLATE_MISSING_METADATA",
-                                f"Ticket template '{template_name}' is missing required metadata key '{key}'",
+                    clean_key = key.replace("*", "").rstrip(":")
+                    key_pattern = re.compile(rf"^\s*\*\*{re.escape(clean_key)}:\*\*", re.MULTILINE)
+                    if not key_pattern.search(content):
+                        unbolded_pattern = re.compile(rf"^\s*{re.escape(clean_key)}:", re.MULTILINE)
+                        misplaced_colon_pattern = re.compile(rf"^\s*\*\*{re.escape(clean_key)}\*\*:", re.MULTILINE)
+                        if unbolded_pattern.search(content):
+                            errors.append(
+                                ValidationError(
+                                    target_file,
+                                    "TEMPLATE_MISSING_METADATA",
+                                    f"Ticket template '{template_name}' has unbolded metadata key '{clean_key}:' (must be formatted as '**{clean_key}:**')",
+                                )
                             )
-                        )
+                        elif misplaced_colon_pattern.search(content):
+                            errors.append(
+                                ValidationError(
+                                    target_file,
+                                    "TEMPLATE_MISSING_METADATA",
+                                    f"Ticket template '{template_name}' has misplaced colon in '**{clean_key}**:' (must be formatted as '**{clean_key}:**')",
+                                )
+                            )
+                        else:
+                            errors.append(
+                                ValidationError(
+                                    target_file,
+                                    "TEMPLATE_MISSING_METADATA",
+                                    f"Ticket template '{template_name}' is missing required metadata key '{key}'",
+                                )
+                            )
 
-                if "## Ready-to-Run Starter Prompt" in content:
+                if re.search(r"^#+\s*Ready-to-Run Starter Prompt", content, re.MULTILINE | re.IGNORECASE):
                     errors.append(
                         ValidationError(
                             target_file,
@@ -724,7 +745,7 @@ class ManifestValidator:
                         )
                     )
 
-                code_blocks = re.findall(r"```[a-zA-Z0-9_-]*\s*\n(.*?)\n```", content, re.DOTALL)
+                code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
                 if any("/implement" in block for block in code_blocks):
                     errors.append(
                         ValidationError(
