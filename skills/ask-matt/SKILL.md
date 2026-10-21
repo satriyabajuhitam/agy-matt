@@ -39,7 +39,7 @@ flowchart TD
         MF1 -->|Existing domain| MF2_B["/to-spec --delta &lt;domain&gt;<br/>(Brownfield delta spec)"]
         MF2_A --> MF3["/to-tickets<br/>(Tracer-bullet DAG task graph)"]
         MF2_B --> MF3
-        MF3 -->|Single ticket| E_SINGLE["/implement<br/>(Driven by /tdd)"]
+        MF3 -->|Single ticket| E_SINGLE["/implement<br/>(Two-Stage Micro-Swarm:<br/>Builder + Improvement Worker)"]
         MF3 -->|Multi-ticket graph| E_SWARM["/implement-spec<br/>(Git worktree swarm)"]
         E_SINGLE --> MF4["/code-review<br/>(Standards & Spec subagents)"]
         E_SWARM --> MF4
@@ -119,12 +119,12 @@ The canonical highway for delivering verified features into production:
    - Deconstructs the specification into a Directed Acyclic Graph (DAG) of tracer-bullet tickets with explicit blocking edges. Automatically schedules Ticket 01 `[PRUNE]` if `## REMOVED Requirements` are present in a delta specification.
 4. **Implementation Phase**:
    - **Single Ticket / Linear Flow $\to$ `/implement`**:
-     - Executes a single ticket, strictly honoring "never reopen the plan", binding Given/When/Then specification scenarios to public seam assertions in TDD Red phase, and verifying with `tsc --noEmit`.
+     - Operates as a lean **Pipeline Coordinator** driving the **Two-Stage Micro-Swarm** loop (`Workspace: "inherit"`): Milestone 1 dispatches Stage 1 background builder (`spec-implementer`) with the Skeptical Reporting Protocol (3-tier verification record: Deep, Shallow, Unverified), Milestone 2 dispatches Stage 2 adversarial improvement worker (`code-reviewer` in break-and-fix mode), Milestone 3 locks completion behind the physical **Double-Verification Gate** (`./scripts/verify-build.sh` or `tsc --noEmit && npm test` with exit code 0), and emits sparse milestone notifications. Includes the `--direct` escape hatch for trivial 1-line maintenance.
    - **Multi-Ticket Graph $\to$ `/implement-spec`**:
      - Operates as a swarm orchestrator: computes the unblocked **Frontier**, spawns parallel worker subagents on Git Worktrees (`Workspace: "share"`), and continuously integrates completed slices into `feat/spec-*`.
 5. **`/code-review`**:
    - Audits the staged branch along two independent axes via parallel subagents (`agents/code-reviewer.md`):
-     - *Standards Axis*: Enforces TypeScript rigor, anti-`any`, and checks against the 12 Fowler code smells.
+     - *Standards Axis*: Enforces TypeScript rigor, anti-`any`, and checks against the 13 Fowler code smells.
      - *Spec Axis*: Verifies 100% conformance against user stories, testing seams, and tripartite delta specification requirements (`ADDED`, `MODIFIED`, `REMOVED`).
 6. **`/pr`**:
    - Pre-PR Living Spec Reconciliation: runs `./scripts/verify-spec.sh --reconcile .scratch/<slug>/spec.md` to merge delta specifications into living specifications (`docs/specs/<domain>/spec.md`) and stages them alongside code.
@@ -213,6 +213,19 @@ Instructions:
 ```
 ````
 
+### C. Single-Ticket Micro-Swarm Execution (`/implement`)
+When executing an assigned ticket from the task graph, provide this fenced prompt with precise context pointers, seam contracts, and verification commands under the **Zero-Click Push Invariant**:
+
+````markdown
+```markdown
+/implement <ticket-path>
+Context: <spec-path>#Lxx-Lyy, docs/adr/<adr-num>-<slug>.md
+Seam: <target-seam-file> and <target-test-file>
+Verification: ./scripts/verify-build.sh (or tsc --noEmit && npm test)
+Guardrails: Transition to Pipeline Coordinator, dispatch spec-implementer (Stage 1) with Skeptical Reporting, dispatch code-reviewer (Stage 2) with break-and-fix mandate, enforce Double-Verification Gate exit code 0.
+```
+````
+
 ---
 
 ## Routing Quick-Reference Matrix (25 Skills)
@@ -226,7 +239,7 @@ Instructions:
 | Modifying or extending existing capabilities | `main-flow` | Run `/to-spec --delta <domain>` |
 | Inspecting current system guarantees | `main-flow` | Consult `docs/specs/<domain>/spec.md` (Tier 3) |
 | Spec is ready, need task breakdown & DAG | `main-flow` | Run `/to-tickets` |
-| Assigned a single ticket to build test-first | `main-flow` | Run `/implement <ticket>` |
+| Assigned a single ticket to build test-first | `main-flow` | Run `/implement <ticket>` (Two-Stage Micro-Swarm) |
 | Ready to build multi-ticket spec across worktrees | `engineering` | Run `/implement-spec` |
 | Code written, need strict 2-axis quality audit | `main-flow` | Run `/code-review` |
 | Feature ready to ship, need visual PR body | `reference-skills` | Run `/pr` |

@@ -240,6 +240,8 @@ class SpecValidator:
 
     def validate_file(self, file_path: Path | str, strict: bool = False) -> Dict[str, Any]:
         path = Path(file_path)
+        if path.is_dir() and (path / "spec.md").is_file():
+            path = path / "spec.md"
         if not path.exists():
             return {
                 "valid": False,
@@ -396,6 +398,8 @@ class SpecReconciler:
         dry_run: bool = False,
     ) -> str:
         d_path = Path(delta_path)
+        if d_path.is_dir() and (d_path / "spec.md").is_file():
+            d_path = d_path / "spec.md"
         if not d_path.exists():
             raise FileNotFoundError(f"Delta specification file not found: {d_path}")
 
@@ -406,6 +410,8 @@ class SpecReconciler:
         t_path: Optional[Path] = None
         if target_path:
             t_path = Path(target_path)
+            if t_path.is_dir() and (t_path / "spec.md").is_file():
+                t_path = t_path / "spec.md"
         else:
             spec_target_header = delta_ast.headers.get("Target Spec")
             if spec_target_header:
@@ -466,19 +472,22 @@ class SpecReconciler:
 
             out_lines.append("## Requirements")
 
-            for req in delta_ast.added_requirements:
-                out_lines.append(f"### Requirement: {req.name}")
-                if req.description:
-                    out_lines.append(req.description)
-                out_lines.append("")
-                for sc in req.scenarios:
-                    out_lines.append(f"#### Scenario: {sc.raw_title}")
-                    for step in sc.steps:
-                        out_lines.append(f"- {step}")
-                    out_lines.append("")
+            # Greenfield requirements collection: process requirements, added_requirements, and modified_requirements
+            greenfield_reqs: List[Requirement] = []
+            seen_req_names: Set[str] = set()
 
-            # Also include modified requirements if any exist during initial build
-            for req in delta_ast.modified_requirements:
+            for req in (delta_ast.requirements + delta_ast.added_requirements + delta_ast.modified_requirements):
+                norm = req.name.strip().lower()
+                if norm not in seen_req_names:
+                    seen_req_names.add(norm)
+                    greenfield_reqs.append(req)
+                else:
+                    existing = next(r for r in greenfield_reqs if r.name.strip().lower() == norm)
+                    if req.description.strip():
+                        existing.description = req.description.strip()
+                    existing.scenarios = self._merge_scenarios(existing.scenarios, req.scenarios)
+
+            for req in greenfield_reqs:
                 out_lines.append(f"### Requirement: {req.name}")
                 if req.description:
                     out_lines.append(req.description)
@@ -512,17 +521,19 @@ class SpecReconciler:
             else:
                 retained_reqs.append(mod_req)
 
-        # 3. Process ADDED requirements (idempotent: append if new, merge scenarios if already present)
-        for add_req in delta_ast.added_requirements:
-            add_norm = add_req.name.strip().lower()
-            existing_req = next((r for r in retained_reqs if r.name.strip().lower() == add_norm), None)
+        # 3. Process ADDED and baseline requirements (idempotent: append if new, merge scenarios if already present)
+        for incoming_req in (delta_ast.requirements + delta_ast.added_requirements):
+            inc_norm = incoming_req.name.strip().lower()
+            if inc_norm in removed_names:
+                continue
+            existing_req = next((r for r in retained_reqs if r.name.strip().lower() == inc_norm), None)
 
             if existing_req is None:
-                retained_reqs.append(add_req)
+                retained_reqs.append(incoming_req)
             else:
-                if add_req.description.strip():
-                    existing_req.description = add_req.description.strip()
-                existing_req.scenarios = self._merge_scenarios(existing_req.scenarios, add_req.scenarios)
+                if incoming_req.description.strip():
+                    existing_req.description = incoming_req.description.strip()
+                existing_req.scenarios = self._merge_scenarios(existing_req.scenarios, incoming_req.scenarios)
 
         # Serialize living spec to deterministic Markdown
         spec_title = living_ast.title or delta_ast.title
@@ -566,10 +577,15 @@ class SpecCoverageChecker:
 
     def check_coverage_file(self, delta_path: Path | str, issues_dir: Path | str) -> Dict[str, Any]:
         d_path = Path(delta_path)
+        if d_path.is_dir() and (d_path / "spec.md").is_file():
+            d_path = d_path / "spec.md"
         if not d_path.exists():
             raise FileNotFoundError(f"Delta spec file not found: {d_path}")
         content = d_path.read_text(encoding="utf-8")
-        return self.check_coverage_string(content, issues_dir)
+        i_path = Path(issues_dir)
+        if i_path.is_dir() and (i_path / "issues").is_dir():
+            i_path = i_path / "issues"
+        return self.check_coverage_string(content, i_path)
 
     def check_coverage_string(self, delta_content: str, issues_dir: Path | str) -> Dict[str, Any]:
         ast = self.parser.parse_string(delta_content)
@@ -594,12 +610,27 @@ class SpecCoverageChecker:
         for f in issue_files:
             issue_texts[f.name] = f.read_text(encoding="utf-8")
 
-        all_reqs: List[Requirement] = (
-            ast.added_requirements + ast.modified_requirements + ast.removed_requirements
+        all_reqs_raw: List[Requirement] = (
+            ast.requirements + ast.added_requirements + ast.modified_requirements + ast.removed_requirements
         )
+        seen_reqs: Set[str] = set()
+        all_reqs: List[Requirement] = []
+        for r in all_reqs_raw:
+            r_norm = r.name.strip().lower()
+            if r_norm not in seen_reqs:
+                seen_reqs.add(r_norm)
+                all_reqs.append(r)
+
+        all_scenarios_raw: List[Scenario] = []
+        for r in ast.requirements + ast.added_requirements + ast.modified_requirements:
+            all_scenarios_raw.extend(r.scenarios)
+        seen_scenarios: Set[str] = set()
         all_scenarios: List[Scenario] = []
-        for r in ast.added_requirements + ast.modified_requirements:
-            all_scenarios.extend(r.scenarios)
+        for sc in all_scenarios_raw:
+            sc_key = (sc.tag.lower() if sc.tag else "") + "::" + sc.name.strip().lower()
+            if sc_key not in seen_scenarios:
+                seen_scenarios.add(sc_key)
+                all_scenarios.append(sc)
 
         req_mapping: Dict[str, List[str]] = {}
         uncovered_reqs: List[str] = []
@@ -795,6 +826,66 @@ class WorkflowDAGChecker:
         }
 
 
+def auto_discover_spec_and_issues(
+    delta_file: Optional[Path | str] = None,
+    issues_dir: Optional[Path | str] = None,
+    workspace_root: Optional[Path | str] = None,
+) -> Tuple[Optional[Path], Optional[Path]]:
+    """
+    Auto-discovers specification file and issues directory if either or both are omitted.
+    Searches active .scratch/<feature-slug>/ candidates sorted by recency (mtime).
+    """
+    root = Path(workspace_root) if workspace_root else Path.cwd()
+
+    if delta_file:
+        d_path = Path(delta_file)
+        if not d_path.is_absolute():
+            d_path = root / d_path
+        if d_path.is_dir():
+            cand_spec = d_path / "spec.md"
+            cand_issues = Path(issues_dir) if issues_dir else (d_path / "issues")
+            if not cand_issues.is_absolute():
+                cand_issues = root / cand_issues
+            if cand_spec.is_file() and cand_issues.is_dir():
+                return cand_spec, cand_issues
+        if not d_path.is_file():
+            return None, None
+        if issues_dir:
+            i_path = Path(issues_dir)
+            if not i_path.is_absolute():
+                i_path = root / i_path
+            return (d_path, i_path) if i_path.is_dir() else (d_path, None)
+
+        candidate_issues = d_path.parent / "issues"
+        if candidate_issues.is_dir():
+            return d_path, candidate_issues
+        candidate_sibling = root / "issues"
+        if candidate_sibling.is_dir():
+            return d_path, candidate_sibling
+        return d_path, None
+
+    scratch_dir = root / ".scratch"
+    if scratch_dir.is_dir():
+        candidates: List[Tuple[float, Path, Path]] = []
+        for p in scratch_dir.iterdir():
+            if p.is_dir():
+                s_file = p / "spec.md"
+                i_dir = p / "issues"
+                if s_file.is_file() and i_dir.is_dir():
+                    mtime = max(s_file.stat().st_mtime, i_dir.stat().st_mtime)
+                    candidates.append((mtime, s_file, i_dir))
+        if candidates:
+            candidates.sort(key=lambda c: c[0], reverse=True)
+            return candidates[0][1], candidates[0][2]
+
+    root_spec = root / "spec.md"
+    root_issues = root / "issues"
+    if root_spec.is_file() and root_issues.is_dir():
+        return root_spec, root_issues
+
+    return None, None
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Core zero-dependency specification engine & reconciler for Antigravity Plugins.",
@@ -815,10 +906,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     rec_parser.add_argument("--target", help="Explicit target Living Specification (default: inferred from Target Spec header)")
     rec_parser.add_argument("--dry-run", action="store_true", help="Output reconciled spec to stdout without modifying disk")
 
-    # Mode 3: --check-coverage <delta_file> <issues_dir> [--json]
+    # Mode 3: --check-coverage [<delta_file>] [<issues_dir>] [--json]
     cov_parser = subparsers.add_parser("check-coverage", help="Verify delta spec requirements and scenarios map to issue files")
-    cov_parser.add_argument("delta_file", help="Path to Delta Specification file")
-    cov_parser.add_argument("issues_dir", help="Directory containing implementation issue markdown files")
+    cov_parser.add_argument("delta_file", nargs="?", default=None, help="Path to Delta Specification file")
+    cov_parser.add_argument("issues_dir", nargs="?", default=None, help="Directory containing implementation issue markdown files")
     cov_parser.add_argument("--json", action="store_true", help="Output structured JSON coverage report")
 
     # Mode 4: --check-dag <workflow_schema> <target_phase> [--context <dir>] [--json]
@@ -904,10 +995,42 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     elif command == "check-coverage":
         checker = SpecCoverageChecker()
-        report = checker.check_coverage_file(args["delta_file"], args["issues_dir"])
+        delta_arg = args.get("delta_file")
+        issues_arg = args.get("issues_dir")
+
+        delta_path, issues_path = auto_discover_spec_and_issues(delta_arg, issues_arg)
+        if not delta_path or not issues_path:
+            err_msg = (
+                f"Specification or issues directory not found. "
+                f"(delta_file: {delta_arg or 'auto-discover'}, issues_dir: {issues_arg or 'auto-discover'})"
+            )
+            if args.get("json"):
+                print(json.dumps({"covered": False, "coverage_percent": 0.0, "errors": [err_msg]}))
+            else:
+                print(f"✗ {err_msg}", file=sys.stderr)
+            return 1
+
+        try:
+            rel_delta = delta_path.relative_to(Path.cwd())
+        except ValueError:
+            rel_delta = delta_path
+        try:
+            rel_issues = issues_path.relative_to(Path.cwd())
+        except ValueError:
+            rel_issues = issues_path
+
+        report = checker.check_coverage_file(delta_path, issues_path)
+        if not delta_arg or not issues_arg:
+            report["auto_discovered"] = {
+                "delta_file": str(rel_delta),
+                "issues_dir": str(rel_issues),
+            }
+
         if args.get("json"):
             print(json.dumps(report, indent=2))
         else:
+            if not delta_arg or not issues_arg:
+                print(f"Auto-discovered: {rel_delta} (issues: {rel_issues})")
             if report["covered"]:
                 print(
                     f"✓ 100% Spec Coverage: All {report['total_requirements']} requirements and "
