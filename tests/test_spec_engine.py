@@ -30,6 +30,7 @@ from scripts.internal.verify_spec import (
     Scenario,
     SpecAST,
 )
+from scripts.internal.verify_integrity import ManifestValidator
 
 
 SAMPLE_DELTA_SPEC = """# Spec Delta: OAuth2 Refresh Token Rotation
@@ -649,6 +650,115 @@ Requirement: Legacy Session Auth
             "3-tier knowledge hierarchy" in content.lower() or "3-Tier Knowledge Hierarchy" in content,
             "rules/AGENTS.md must summarize 3-Tier Knowledge Hierarchy",
         )
+
+    # --- Track 12 Ticket 04: Mechanical Integrity Validator & Evals ---
+
+    def test_validate_spec_engine_and_schemas_real_repo(self):
+        """Verifies validate_spec_engine_and_schemas passes with 0 errors on real repository."""
+        validator = ManifestValidator()
+        count, errors = validator.validate_spec_engine_and_schemas(REPO_ROOT)
+        self.assertGreaterEqual(count, 5, "Must scan at least 5 spec engine components")
+        self.assertEqual(errors, [], f"Expected 0 errors on real repo, got: {errors}")
+
+    def test_validate_spec_engine_and_schemas_missing_workflow_schema(self):
+        """Verifies failure when schemas/workflow-schema.json is missing."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            count, errors = validator.validate_spec_engine_and_schemas(tmp_root)
+            self.assertTrue(
+                any(e.category == "SPEC_SCHEMA_VIOLATION" and "workflow-schema.json" in e.message for e in errors),
+                "Must report SPEC_SCHEMA_VIOLATION when workflow-schema.json is missing",
+            )
+
+    def test_validate_spec_engine_and_schemas_missing_required_phase(self):
+        """Verifies failure when workflow-schema.json is missing a required lifecycle phase."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            schemas_dir = tmp_root / "schemas"
+            schemas_dir.mkdir(parents=True)
+            schema_file = schemas_dir / "workflow-schema.json"
+            schema_file.write_text(json.dumps({
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "title": "Test Schema",
+                "phases": {
+                    "inception": {"description": "desc", "prerequisites": [], "required_artifacts": []}
+                }
+            }), encoding="utf-8")
+            count, errors = validator.validate_spec_engine_and_schemas(tmp_root)
+            self.assertTrue(
+                any(e.category == "SPEC_SCHEMA_VIOLATION" and "missing required phase" in e.message for e in errors),
+                "Must report SPEC_SCHEMA_VIOLATION when a required phase is missing",
+            )
+
+    def test_validate_spec_engine_and_schemas_script_permissions(self):
+        """Verifies failure when scripts/verify-spec.sh is not executable."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            scripts_dir = tmp_root / "scripts"
+            scripts_dir.mkdir(parents=True)
+            script_file = scripts_dir / "verify-spec.sh"
+            script_file.write_text("#!/usr/bin/env bash\nset -euo pipefail\npython3 verify_spec.py\n", encoding="utf-8")
+            script_file.chmod(0o644)
+            count, errors = validator.validate_spec_engine_and_schemas(tmp_root)
+            self.assertTrue(
+                any(e.category == "SPEC_SCRIPT_VIOLATION" and "not marked executable" in e.message for e in errors),
+                "Must report SPEC_SCRIPT_VIOLATION when scripts/verify-spec.sh is not executable",
+            )
+
+    def test_validate_spec_engine_and_schemas_template_validation(self):
+        """Verifies failure when a required specification template is missing or empty."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            tmpl_dir = tmp_root / "skills" / "to-spec" / "resources"
+            tmpl_dir.mkdir(parents=True)
+            empty_tmpl = tmpl_dir / "delta-spec-template.md"
+            empty_tmpl.write_text("   \n", encoding="utf-8")
+            count, errors = validator.validate_spec_engine_and_schemas(tmp_root)
+            self.assertTrue(
+                any(e.category == "SPEC_TEMPLATE_VIOLATION" for e in errors),
+                "Must report SPEC_TEMPLATE_VIOLATION when a template is empty",
+            )
+
+    def test_validate_track_12_invariants_real_repo(self):
+        """Verifies validate_track_12_invariants passes with 0 errors on real repository."""
+        validator = ManifestValidator()
+        count, errors = validator.validate_track_12_invariants(REPO_ROOT)
+        self.assertEqual(count, 5, "Must validate 5 Track 12 invariants")
+        self.assertEqual(errors, [], f"Expected 0 errors on real repo, got: {errors}")
+
+    def test_validate_track_12_invariants_missing_section_8(self):
+        """Verifies failure when rules/gemini-behavior-guardrails.md lacks Section 8."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            rules_dir = tmp_root / "rules"
+            rules_dir.mkdir(parents=True)
+            guardrails_file = rules_dir / "gemini-behavior-guardrails.md"
+            guardrails_file.write_text("# Guardrails\n## 1. Anti-Truncation\n", encoding="utf-8")
+            count, errors = validator.validate_track_12_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION" for e in errors),
+                "Must report TRACK12_ANTI_SCENARIO_LOSS_VIOLATION when Section 8 is missing",
+            )
+
+    def test_validate_track_12_invariants_missing_tier_3(self):
+        """Verifies failure when rules/architectural-principles.md lacks Tier 3 Living Specs."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            rules_dir = tmp_root / "rules"
+            rules_dir.mkdir(parents=True)
+            principles_file = rules_dir / "architectural-principles.md"
+            principles_file.write_text("# Principles\n## Deep Modules\n", encoding="utf-8")
+            count, errors = validator.validate_track_12_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "TRACK12_TIER3_RULES_VIOLATION" for e in errors),
+                "Must report TRACK12_TIER3_RULES_VIOLATION when Tier 3 Living Specs is missing",
+            )
 
 
 if __name__ == "__main__":

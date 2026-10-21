@@ -85,6 +85,12 @@ if [[ "$RUN_TESTS" == "true" ]]; then
         echo "7. Remote Installer Behavioral Test Suite:"
         "${REPO_ROOT}/tests/test_install.sh"
     fi
+
+    if [[ -x "${REPO_ROOT}/tests/test_spec_reconciliation.sh" ]]; then
+        echo ""
+        echo "8. Spec Reconciliation Behavioral Test Suite:"
+        "${REPO_ROOT}/tests/test_spec_reconciliation.sh"
+    fi
     echo ""
     echo "Status: ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED."
 fi

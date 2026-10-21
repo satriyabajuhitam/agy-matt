@@ -36,6 +36,7 @@ Included Runtime Assets:
   - scripts/ (Runtime executables: adaptive-gate.sh, enable-in-project.sh, etc.)
   - hooks/ (Runtime lifecycle hooks)
   - templates/ (Domain templates and starter constraints)
+  - schemas/ (Workflow DAG schema & specification validation schemas)
 
 Excluded Development Assets:
   - .git/, evals/, tests/, docs/, PROJECT_STATE.md, ARCHITECTURE.md,
@@ -82,6 +83,7 @@ RUNTIME_ASSETS=(
   "scripts"
   "hooks"
   "templates"
+  "schemas"
 )
 
 # Copy strictly runtime assets into staging directory
