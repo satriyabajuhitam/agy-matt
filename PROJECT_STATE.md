@@ -311,6 +311,16 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [ ] [**`03-clean-visual-task-dashboard-and-chat-stream.md`**](./.scratch/lean-main-flow/issues/03-clean-visual-task-dashboard-and-chat-stream.md): Restrict task graph artifact in `/to-tickets` to visual Mermaid DAG + progress table, and emit minimal 1-line execution commands in chat.
 - [ ] [**`04-zero-interrogation-downstream-context-resolution.md`**](./.scratch/lean-main-flow/issues/04-zero-interrogation-downstream-context-resolution.md): Equip downstream skills (`/code-review`, `/security-audit`, `/pr`, `/retro`) with autonomous context resolution from Git state and session memory.
 
+---
+
+### Track 15: Lean Rules Architecture & Truncation-Resilient Orchestration (Backlog / Planned)
+- **Status**: 📋 Backlog item logged from cross-project empirical findings (`agy-memory` session `32495955`).
+  - **Problem Statement**: Antigravity enforces a strict per-file cap of 24 KB (24,000 bytes) on rule files (`GEMINI.md`/`AGENTS.md`) after expanding `@[label](path)` includes. In `agy-matt`, `rules/AGENTS.md` expands to **51,259 bytes**, causing Antigravity to silently truncate 29,833 bytes on line boundaries. Crucial subagent orchestration guardrails (`rules/subagent-orchestration.md`, including Anti-Monolithic Invariant and Sub-Trigger A2) and prompt discipline rules are completely dropped from the system prompt (`<user_rules>`). When downstream sessions experience context compaction (as in `agy-memory`), agents lose the ephemeral skill instructions and lack active system-level guardrails, falling into inline code editing bias.
+  - **Planned Scope**:
+    1. **Rule File Weight Reduction**: Decompose and budget `rules/AGENTS.md` so that the combined post-expansion footprint strictly respects the 24 KB ceiling (`<= 20,000 bytes` recommended safe target). Move bulky swarm execution details into progressive skill runbooks (`skills/implement/SKILL.md`) while keeping high-impact guardrails (Anti-Monolithic Invariant, Pipeline Coordinator mandate, TDD discipline) concise and pinned at the top.
+    2. **Automated Mechanical Size Guard**: Add automated validation in `scripts/internal/verify_integrity.py` asserting that `rules/AGENTS.md` (and any composed master rule) never exceeds 24,000 bytes after include expansion, failing CI/verification if rules overflow.
+    3. **Downstream Plugin Manifest Sync**: Update plugin manifests and templates so consuming projects reference `"agy-matt"` rather than legacy `"agy-pocock"`.
+
 
 
 
