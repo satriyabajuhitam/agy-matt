@@ -1804,6 +1804,133 @@ class ManifestValidator:
 
         return invariants_scanned, errors
 
+    def validate_track_13_invariants(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 13 Single-Ticket Micro-Swarm invariants:
+        1. Sub-Trigger A2 & Orchestrator Rules in rules/subagent-orchestration.md
+        2. Two-Stage Micro-Swarm Runbook & Pipeline in skills/implement/SKILL.md
+        3. Skeptical Reporting Protocol & Circuit Breaker in skills/implement/SKILL.md
+        4. Double-Verification Gate, Milestone Stream & Red Flags in skills/implement/SKILL.md
+        5. Master Composer Integration in rules/AGENTS.md
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 5
+
+        # --- Invariant 1: Sub-Trigger A2 in rules/subagent-orchestration.md ---
+        orch_rule = root_dir / "rules" / "subagent-orchestration.md"
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                o_content = orch_rule.read_text(encoding="utf-8")
+                if not re.search(r"####\s+Sub-Trigger A2:\s+Single-Ticket Two-Stage Micro-Swarm", o_content):
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing Sub-Trigger A2: Single-Ticket Two-Stage Micro-Swarm"))
+                if 'Workspace: "inherit"' not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A2 must use Workspace: 'inherit'"))
+                if "spec-implementer" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A2 must dispatch spec-implementer"))
+                if "> [!WARNING] **Skepticism Disclaimer**" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing Skepticism Disclaimer callout"))
+                if "3-Tier Verification Record" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing 3-Tier Verification Record"))
+                if "2 consecutive" not in o_content and "two consecutive" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing circuit breaker on 2 consecutive failing test cycles"))
+                if "Active Improvement Worker" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing Active Improvement Worker in Stage 2"))
+                if "break the prior attempt" not in o_content.lower():
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing mandate to break the prior attempt"))
+                if "Double-Verification Gate" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing Double-Verification Gate"))
+                if "Milestone Notification Stream" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing Milestone Notification Stream"))
+                if "--direct" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing --direct escape hatch"))
+            except Exception as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        # --- Invariant 2: Two-Stage Micro-Swarm Runbook & Pipeline in skills/implement/SKILL.md ---
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "TRACK13_RUNBOOK_PIPELINE_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "Pipeline Coordinator" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_RUNBOOK_PIPELINE_VIOLATION", "skills/implement/SKILL.md missing Pipeline Coordinator persona transition"))
+                if "Two-Stage Micro-Swarm" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_RUNBOOK_PIPELINE_VIOLATION", "skills/implement/SKILL.md missing Two-Stage Micro-Swarm pipeline"))
+                if 'Workspace: "inherit"' not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_RUNBOOK_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify Workspace: 'inherit'"))
+                if "spec-implementer" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_RUNBOOK_PIPELINE_VIOLATION", "skills/implement/SKILL.md must dispatch spec-implementer builder"))
+                if "Active Improvement Worker" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_RUNBOOK_PIPELINE_VIOLATION", "skills/implement/SKILL.md missing Active Improvement Worker dispatch"))
+                if "<prior_attempt>" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_RUNBOOK_PIPELINE_VIOLATION", "skills/implement/SKILL.md prompt schema missing <prior_attempt> tag"))
+                if "--direct" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_RUNBOOK_PIPELINE_VIOLATION", "skills/implement/SKILL.md missing --direct escape hatch"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        # --- Invariant 3: Skeptical Reporting Protocol & Circuit Breaker ---
+        if implement_skill.is_file():
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "> [!WARNING] **Skepticism Disclaimer**" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_SKEPTICAL_REPORTING_VIOLATION", "skills/implement/SKILL.md missing Skepticism Disclaimer template"))
+                if "3-Tier Verification Record" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_SKEPTICAL_REPORTING_VIOLATION", "skills/implement/SKILL.md missing 3-Tier Verification Record in builder report"))
+                if "2 consecutive" not in imp_content and "two consecutive" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_SKEPTICAL_REPORTING_VIOLATION", "skills/implement/SKILL.md missing 2-consecutive failure circuit breaker"))
+                if "Attack the Premise" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_SKEPTICAL_REPORTING_VIOLATION", "skills/implement/SKILL.md missing Attack the Premise circuit breaker reference"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        # --- Invariant 4: Double-Verification Gate, Milestone Stream & Red Flags ---
+        if implement_skill.is_file():
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "Double-Verification Gate" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "skills/implement/SKILL.md missing Double-Verification Gate"))
+                if "./scripts/verify-build.sh" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "skills/implement/SKILL.md must reference physical command ./scripts/verify-build.sh"))
+                if "Anti-False-Green Invariant" not in imp_content and "Prohibition of Premature Victory" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "skills/implement/SKILL.md missing Anti-False-Green Invariant"))
+                if "Milestone 1" not in imp_content or "Milestone 2" not in imp_content or "Milestone 3" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "skills/implement/SKILL.md missing Milestone 1, 2, or 3 notifications"))
+                if "Common Rationalizations" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "skills/implement/SKILL.md missing Common Rationalizations section"))
+                if "Red Flags" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "skills/implement/SKILL.md missing Red Flags section"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        # --- Invariant 5: Master Composer Integration in rules/AGENTS.md ---
+        agents_rule = root_dir / "rules" / "AGENTS.md"
+        if not agents_rule.is_file():
+            errors.append(ValidationError(agents_rule, "TRACK13_MASTER_COMPOSER_VIOLATION", "Missing required rule 'rules/AGENTS.md'"))
+        else:
+            try:
+                a_content = agents_rule.read_text(encoding="utf-8")
+                if "Sub-Trigger A2" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK13_MASTER_COMPOSER_VIOLATION", "rules/AGENTS.md must summarize Sub-Trigger A2"))
+                if "Pipeline Coordinator" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK13_MASTER_COMPOSER_VIOLATION", "rules/AGENTS.md must summarize Pipeline Coordinator Invariant"))
+                if "Skeptical Reporting Protocol" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK13_MASTER_COMPOSER_VIOLATION", "rules/AGENTS.md must summarize Skeptical Reporting Protocol"))
+                if "Active Improvement Worker" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK13_MASTER_COMPOSER_VIOLATION", "rules/AGENTS.md must summarize Active Improvement Worker mandate"))
+                if "Double-Verification Gate" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK13_MASTER_COMPOSER_VIOLATION", "rules/AGENTS.md must summarize Double-Verification Gate"))
+                if "--direct" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK13_MASTER_COMPOSER_VIOLATION", "rules/AGENTS.md must summarize --direct escape hatch"))
+            except Exception as exc:
+                errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+
 
 
 SKIPPED_SCHEMES: tuple[str, ...] = (
@@ -2090,6 +2217,7 @@ class DiagnosticReporter:
         rules_count: int = 0,
         track10_count: int = 0,
         track12_count: int = 0,
+        track13_count: int = 0,
     ):
         extra = []
         if manifest_count:
@@ -2102,6 +2230,8 @@ class DiagnosticReporter:
             extra.append(f"{track10_count} track 10 invariants")
         if track12_count:
             extra.append(f"{track12_count} track 12 invariants")
+        if track13_count:
+            extra.append(f"{track13_count} track 13 invariants")
         if doc_count:
             extra.append(f"{doc_count} docs ({link_count} links)")
         extra_str = f", {', '.join(extra)}" if extra else ""
@@ -2200,6 +2330,12 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
     if verbose or not track12_errors:
         reporter.report_success("Track 12 living specifications & anti-scenario-loss invariants", track12_scanned)
 
+    # 3g. Track 13 single-ticket micro-swarm invariants validation
+    track13_scanned, track13_errors = manifest_validator.validate_track_13_invariants(root_dir)
+    all_errors.extend(track13_errors)
+    if verbose or not track13_errors:
+        reporter.report_success("Track 13 single-ticket micro-swarm invariants", track13_scanned)
+
     # 4. Scripts permissions & syntax integrity validation
     scripts_dir = root_dir / "scripts"
     hooks_dir = root_dir / "hooks"
@@ -2229,6 +2365,7 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         rules_count=rules_scanned,
         track10_count=track10_scanned,
         track12_count=track12_scanned,
+        track13_count=track13_scanned,
     )
     return 0 if not all_errors else 1
 
