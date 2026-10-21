@@ -907,6 +907,124 @@ class TestIntelligentTicketIngestion(unittest.TestCase):
             )
 
 
+    def test_shorthand_resolution_three_digit_zero_and_hash_prefix(self):
+        """[ING-01] Resolves 3-digit, zero-padded, '#NN', and 'ticket-NN' shorthands."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            issues_dir = Path(tmpdir)
+            t0 = issues_dir / "00-init.md"
+            t0.write_text("# 00: Init", encoding="utf-8")
+            t1 = issues_dir / "001-setup.md"
+            t1.write_text("# 001: Setup", encoding="utf-8")
+            t100 = issues_dir / "100-big.md"
+            t100.write_text("# 100: Big", encoding="utf-8")
+
+            self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "0"), t0)
+            self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "00"), t0)
+            self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "1"), t1)
+            self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "#1"), t1)
+            self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "#001"), t1)
+            self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "ticket-001"), t1)
+            self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "100"), t100)
+            self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "#100"), t100)
+
+    def test_shorthand_resolution_multiple_features_disambiguation(self):
+        """[ING-01] Disambiguates between multiple feature trackers via active branch or raises ValueError."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            scratch = tmp_path / ".scratch"
+            feat_a = scratch / "feature-alpha" / "issues"
+            feat_b = scratch / "feature-beta" / "issues"
+            feat_a.mkdir(parents=True)
+            feat_b.mkdir(parents=True)
+
+            t_a = feat_a / "01-alpha.md"
+            t_a.write_text("# 01: Alpha", encoding="utf-8")
+            t_b = feat_b / "01-beta.md"
+            t_b.write_text("# 01: Beta", encoding="utf-8")
+
+            with self.assertRaises(ValueError) as ctx:
+                validator.resolve_ticket_shorthand(scratch, "01")
+            self.assertIn("Ambiguous ticket shorthand '01'", str(ctx.exception))
+            self.assertIn("feature-alpha", str(ctx.exception))
+            self.assertIn("feature-beta", str(ctx.exception))
+
+            git_dir = tmp_path / ".git"
+            git_dir.mkdir()
+            (git_dir / "HEAD").write_text("ref: refs/heads/feat/feature-beta" + chr(10), encoding="utf-8")
+
+            resolved = validator.resolve_ticket_shorthand(tmp_path, "01")
+            self.assertEqual(resolved, t_b)
+
+    def test_ticket_metadata_extraction_edge_cases(self):
+        """[ING-02] Extracts metadata with colons in values, CRLF, HTML comments, misplaced colons, and multi-line guardrails."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ticket_file = Path(tmpdir) / "02-edge-cases.md"
+            crlf = chr(13) + chr(10)
+            lines = [
+                "# 02: Edge Cases",
+                "",
+                "**Status:** ready-for-agent <!-- automated tag -->",
+                "**Blocked by:** None",
+                "**Context**: .scratch/spec.md#L10-L20",
+                "**Seam:** my_pkg/boundary.py",
+                "**Verification:** ./scripts/test.sh --flag:val --exec:run",
+                "**Guardrails:**",
+                "- Zero tolerance on any",
+                "- Verify tsc --noEmit",
+                "",
+                "## Acceptance Criteria",
+                "- [ ] Criterion A",
+                "- [ ] Criterion B",
+            ]
+            ticket_file.write_bytes(crlf.join(lines).encode("utf-8"))
+
+            meta = validator.extract_ticket_metadata(ticket_file)
+            self.assertEqual(meta["title"], "02: Edge Cases")
+            self.assertEqual(meta["Status"], "ready-for-agent")
+            self.assertEqual(meta["Context"], ".scratch/spec.md#L10-L20")
+            self.assertEqual(meta["Seam"], "my_pkg/boundary.py")
+            self.assertEqual(meta["Verification"], "./scripts/test.sh --flag:val --exec:run")
+            self.assertIn("- Zero tolerance on any", meta["Guardrails"])
+            self.assertIn("- Verify tsc --noEmit", meta["Guardrails"])
+            self.assertIn("Criterion A", meta["Acceptance Criteria"])
+
+    def test_inspect_spec_context_success_and_fallback(self):
+        """[ING-02] inspect_spec_context extracts line ranges accurately and falls back gracefully when file is missing."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            spec_file = tmp_path / "spec.md"
+            spec_file.write_text(
+                "Line 1" + chr(10) + "Line 2: Target Start" + chr(10) + "Line 3: Target Middle" + chr(10) + "Line 4: Target End" + chr(10) + "Line 5" + chr(10),
+                encoding="utf-8",
+            )
+
+            path, excerpt = validator.inspect_spec_context("spec.md#L2-L4", spec_root=tmp_path)
+            self.assertIsNotNone(path)
+            self.assertEqual(path.resolve(), spec_file.resolve())
+            self.assertIn("Line 2: Target Start", excerpt)
+            self.assertIn("Line 3: Target Middle", excerpt)
+            self.assertIn("Line 4: Target End", excerpt)
+            self.assertNotIn("Line 1", excerpt)
+            self.assertNotIn("Line 5", excerpt)
+
+            path_missing, excerpt_missing = validator.inspect_spec_context("ghost-spec.md#L1-L10", spec_root=tmp_path)
+            self.assertIsNone(path_missing)
+            self.assertIsNone(excerpt_missing)
+
+            t_file = tmp_path / "01.md"
+            t_file.write_text(
+                "# 01: Test" + chr(10) + "**Context:** ghost-spec.md#L1-L10" + chr(10) + "**Seam:** seam.py" + chr(10) + "**Verification:** test.sh" + chr(10) + "**Guardrails:** none" + chr(10),
+                encoding="utf-8",
+            )
+            brief = validator.synthesize_subagent_brief(t_file, spec_root=tmp_path)
+            self.assertIn("<role_and_objective>", brief)
+            self.assertIn("ghost-spec.md#L1-L10", brief)
+
+
 if __name__ == "__main__":
     unittest.main()
 

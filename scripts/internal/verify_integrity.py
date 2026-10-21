@@ -1964,78 +1964,242 @@ class ManifestValidator:
 
         return invariants_scanned, errors
 
+    def inspect_spec_context(
+        self, context_ref: str, spec_root: Path | None = None, base_dir: Path | None = None
+    ) -> tuple[Path | None, str | None]:
+        """
+        [ING-02] Inspects referenced spec section lines via read_file semantics.
+        Resolves spec file location against spec_root, ticket directory, or repository root.
+        Extracts line ranges (e.g. #L10-L25 or #L42) if specified.
+        Falls back gracefully returning (None, None) if the spec file cannot be located.
+        """
+        if not context_ref or not isinstance(context_ref, str):
+            return None, None
+
+        spec_file_str, _, line_range = context_ref.partition("#")
+        spec_file_str = spec_file_str.strip()
+        if not spec_file_str:
+            return None, None
+
+        candidates: list[Path] = []
+        if spec_root:
+            candidates.append(spec_root / spec_file_str)
+        if base_dir:
+            candidates.append(base_dir / spec_file_str)
+            candidates.append(base_dir.parent / spec_file_str)
+            candidates.append(base_dir.parent.parent / spec_file_str)
+        candidates.append(Path(spec_file_str))
+
+        spec_path: Path | None = None
+        for candidate in candidates:
+            try:
+                if candidate.is_file():
+                    spec_path = candidate.resolve()
+                    break
+            except Exception:
+                continue
+
+        if not spec_path:
+            return None, None
+
+        try:
+            content_str = spec_path.read_text(encoding="utf-8")
+        except Exception:
+            return spec_path, None
+
+        if not line_range:
+            return spec_path, content_str
+
+        m = re.match(r"^L?(\d+)(?:-L?(\d+))?$", line_range.strip())
+        if not m:
+            return spec_path, None
+
+        start_line = int(m.group(1))
+        end_line = int(m.group(2)) if m.group(2) else start_line
+        lines = content_str.splitlines()
+        selected = lines[max(0, start_line - 1):end_line]
+        return spec_path, "\n".join(selected)
+
+    def _detect_active_branch(self, target_dir: Path) -> str:
+        """Inspects .git/HEAD to detect current branch name without subprocess overhead."""
+        try:
+            curr = target_dir if target_dir.is_dir() else target_dir.parent
+            for _ in range(5):
+                head_file = curr / ".git" / "HEAD"
+                if head_file.is_file():
+                    head_content = head_file.read_text(encoding="utf-8").strip()
+                    if head_content.startswith("ref: refs/heads/"):
+                        return head_content[16:].strip()
+                    return head_content
+                if curr.parent == curr:
+                    break
+                curr = curr.parent
+        except Exception:
+            pass
+        return ""
+
     def resolve_ticket_shorthand(self, issues_dir: Path, ticket_ref: str | int) -> Path:
         """
-        [ING-01] Resolves a 1- or 2-digit ticket shorthand (e.g., '1', '01', 1) or filename
-        against an issues directory (.scratch/<feature-slug>/issues/ or similar).
-        Autonomously locates .scratch/<feature-slug>/issues/<NN>-*.md without user prompting.
+        [ING-01] Resolves a ticket shorthand (1-, 2-, or 3-digit number, '#NN', 'ticket-NN', or slug)
+        against an issues directory, a feature directory, .scratch/, or project root.
+        Autonomously locates .scratch/<feature-slug>/issues/<NN>-*.md without operator prompting.
+        Disambiguates between multiple feature trackers via active git branch.
         """
-        if not issues_dir.exists() or not issues_dir.is_dir():
+        if not issues_dir.exists():
             raise FileNotFoundError(f"Issues directory does not exist: {issues_dir}")
 
+        if issues_dir.is_file():
+            return issues_dir
+
         raw_str = str(ticket_ref).strip()
-        # Direct file check
         direct_path = issues_dir / raw_str
         if direct_path.is_file():
             return direct_path
 
-        # Numeric shorthand check (e.g. 1, 01, 2, 02)
-        if raw_str.isdigit():
-            num_val = int(raw_str)
-            padded_2 = f"{num_val:02d}"
-            candidates = sorted(
-                list(issues_dir.glob(f"{padded_2}-*.md"))
-                + list(issues_dir.glob(f"{num_val}-*.md"))
-                + list(issues_dir.glob(f"{padded_2}.md"))
-                + list(issues_dir.glob(f"{num_val}.md"))
-            )
-            unique_candidates: list[Path] = []
-            for c in candidates:
-                if c not in unique_candidates and c.is_file():
-                    unique_candidates.append(c)
+        clean_ref = raw_str
+        if clean_ref.startswith("#"):
+            clean_ref = clean_ref[1:].strip()
+        elif clean_ref.lower().startswith("ticket-"):
+            clean_ref = clean_ref[7:].strip()
+        elif clean_ref.lower().startswith("issue-"):
+            clean_ref = clean_ref[6:].strip()
 
-            if unique_candidates:
-                return unique_candidates[0]
+        if (issues_dir / clean_ref).is_file():
+            return issues_dir / clean_ref
 
-            raise FileNotFoundError(
-                f"No ticket file found matching shorthand '{ticket_ref}' (e.g. '{padded_2}-*.md') in {issues_dir}"
-            )
+        search_dirs: list[Path] = []
+        if issues_dir.name == "issues":
+            search_dirs.append(issues_dir)
+        else:
+            if (issues_dir / "issues").is_dir():
+                search_dirs.append(issues_dir / "issues")
+            if (issues_dir / ".scratch").is_dir():
+                search_dirs.extend([p for p in sorted((issues_dir / ".scratch").glob("*/issues")) if p.is_dir()])
+            search_dirs.extend([p for p in sorted(issues_dir.glob("*/issues")) if p.is_dir()])
+            if not search_dirs:
+                search_dirs.append(issues_dir)
 
-        # Fallback glob for non-numeric prefixes
-        glob_matches = sorted([p for p in issues_dir.glob(f"{raw_str}*.md") if p.is_file()])
-        if glob_matches:
-            return glob_matches[0]
+        all_matches: list[Path] = []
+        seen_matches: set[Path] = set()
 
-        raise FileNotFoundError(f"No ticket file found matching '{ticket_ref}' in {issues_dir}")
+        for sdir in search_dirs:
+            if clean_ref.isdigit():
+                num_val = int(clean_ref)
+                pats = [
+                    f"{num_val:02d}-*.md",
+                    f"{num_val:03d}-*.md",
+                    f"{num_val}-*.md",
+                    f"{num_val:02d}.md",
+                    f"{num_val:03d}.md",
+                    f"{num_val}.md",
+                ]
+                for pat in pats:
+                    for match in sorted(sdir.glob(pat)):
+                        if match.is_file() and match not in seen_matches:
+                            seen_matches.add(match)
+                            all_matches.append(match)
+            else:
+                base = clean_ref[:-3] if clean_ref.endswith(".md") else clean_ref
+                pats = [f"{clean_ref}", f"{base}*.md"]
+                for pat in pats:
+                    for match in sorted(sdir.glob(pat)):
+                        if match.is_file() and match not in seen_matches:
+                            seen_matches.add(match)
+                            all_matches.append(match)
+
+        if not all_matches:
+            raise FileNotFoundError(f"No ticket file found matching shorthand '{ticket_ref}' in {issues_dir}")
+
+        first_parent = all_matches[0].parent
+        if all(m.parent == first_parent for m in all_matches):
+            return all_matches[0]
+
+        active_branch = self._detect_active_branch(issues_dir)
+        if active_branch:
+            branch_filtered = [m for m in all_matches if m.parent.parent.name in active_branch]
+            if len(branch_filtered) == 1:
+                return branch_filtered[0]
+            if branch_filtered and all(m.parent == branch_filtered[0].parent for m in branch_filtered):
+                return branch_filtered[0]
+
+        paths_str = [str(m) for m in all_matches]
+        raise ValueError(
+            f"Ambiguous ticket shorthand '{ticket_ref}': found matching tickets across multiple feature directories: {paths_str}. "
+            "Please specify the full path or feature slug."
+        )
 
     def extract_ticket_metadata(self, ticket_path: Path) -> dict[str, str]:
         """
         [ING-02] Extracts first-class execution metadata key-values directly from a ticket file:
         Context, Seam, Verification, Guardrails, Status, Blocked by, and Title.
-        Raises ValueError if required execution contract keys are absent.
+        Normalizes CRLF, strips HTML comments, supports continuation bullet lines,
+        and canonicalizes key casing. Raises ValueError if required execution keys are missing.
         """
         if not ticket_path.is_file():
             raise FileNotFoundError(f"Ticket file does not exist: {ticket_path}")
 
-        content = ticket_path.read_text(encoding="utf-8")
+        raw_content = ticket_path.read_text(encoding="utf-8")
+        content = raw_content.replace("\r\n", "\n")
         meta: dict[str, str] = {}
 
-        # 1. Extract Title from first level 1 heading
-        title_match = re.search(r"^#\s+(.+)$", content, re.MULTILINE)
+        title_match = re.search(r"^#+\s+(.+)$", content, re.MULTILINE)
         if title_match:
             meta["title"] = title_match.group(1).strip()
         else:
             meta["title"] = ticket_path.stem
 
-        # 2. Extract line-level metadata key-values (**Key:** Value)
-        for match in re.finditer(r"^\s*\*\*([A-Za-z0-9_\s-]+):\*\*\s*(.*?)$", content, re.MULTILINE):
-            key = match.group(1).strip()
-            val = match.group(2).strip()
-            meta[key] = val
+        canonical_map = {
+            "context": "Context",
+            "seam": "Seam",
+            "verification": "Verification",
+            "guardrails": "Guardrails",
+            "status": "Status",
+            "blocked by": "Blocked by",
+            "blocked_by": "Blocked by",
+        }
 
-        # 3. Validate required execution contracts
+        lines = content.splitlines()
+        idx = 0
+        while idx < len(lines):
+            line = lines[idx]
+            match = re.match(r"^[ \t]*\*\*([A-Za-z0-9_\s-]+?)\s*(?::\*\*|\*\*\s*:)[ \t]*(.*?)$", line)
+            if match:
+                raw_key = match.group(1).strip()
+                val = match.group(2).strip()
+                val = re.sub(r"<!--.*?-->", "", val).strip()
+
+                if not val:
+                    continuation: list[str] = []
+                    j = idx + 1
+                    while j < len(lines):
+                        next_line = lines[j]
+                        if re.match(r"^[ \t]*\*\*", next_line) or re.match(r"^[ \t]*#", next_line):
+                            break
+                        stripped = next_line.strip()
+                        if stripped.startswith("- ") or stripped.startswith("* ") or (continuation and stripped):
+                            continuation.append(stripped)
+                            j += 1
+                        elif not stripped and not continuation:
+                            j += 1
+                        else:
+                            break
+                    if continuation:
+                        val = "\n".join(continuation)
+                        idx = j - 1
+
+                canon_key = canonical_map.get(raw_key.lower(), raw_key)
+                meta[canon_key] = val
+                meta[raw_key] = val
+            idx += 1
+
+        ac_match = re.search(r"^##\s+Acceptance Criteria\s*\n(.*?)(?=\n##|\Z)", content, re.DOTALL | re.MULTILINE)
+        if ac_match:
+            ac_text = ac_match.group(1).strip()
+            if ac_text:
+                meta["Acceptance Criteria"] = ac_text
+
         for req_key in ("Context", "Seam", "Verification", "Guardrails"):
-            if req_key not in meta or not meta[req_key]:
+            if req_key not in meta or not meta[req_key].strip():
                 raise ValueError(
                     f"Ticket '{ticket_path.name}' is missing required metadata key: '**{req_key}:**'"
                 )
@@ -2046,8 +2210,9 @@ class ManifestValidator:
         """
         [ING-02] Autonomous execution metadata extraction from ticket:
         Extracts Context, Seam, Verification, and Guardrails directly from ticket key-values,
-        inspects referenced spec lines, and constructs the 6-field Structured Subagent Brief
-        for spec-implementer internally without asking the operator to provide context strings.
+        inspects referenced spec lines via read_file semantics, and constructs the 6-field
+        Structured Subagent Brief for spec-implementer internally without asking the operator
+        to provide context strings.
         """
         meta = self.extract_ticket_metadata(ticket_path)
         title = meta.get("title", ticket_path.stem)
@@ -2056,14 +2221,27 @@ class ManifestValidator:
         verification = meta["Verification"]
         guardrails = meta["Guardrails"]
 
+        spec_path, spec_excerpt = self.inspect_spec_context(
+            context_ref, spec_root=spec_root, base_dir=ticket_path.parent
+        )
+
+        spec_pointers = [f"- Ticket: {ticket_path.name}", f"- Spec Section: {context_ref}"]
+        if spec_path and spec_excerpt:
+            spec_pointers.append(f"- Spec Context ({spec_path.name}):\n" + "\n".join(f"  {l}" for l in spec_excerpt.splitlines()))
+        spec_pointers.append(f"- Seam: {seam}")
+
+        blocked_by = meta.get("Blocked by")
+        if blocked_by and blocked_by.lower() not in ("none", "none (frontier - can start immediately)"):
+            spec_pointers.append(f"- Blocked by: {blocked_by}")
+
+        pointers_block = "\n".join(spec_pointers)
+
         brief = f"""<role_and_objective>
 Implement ticket {title} adhering strictly to agents/spec-implementer.md and the vertical slice TDD Red-Green-Refactor loop.
 </role_and_objective>
 
 <context_pointers>
-- Ticket: {ticket_path.name}
-- Spec Section: {context_ref}
-- Seam: {seam}
+{pointers_block}
 </context_pointers>
 
 <architectural_seam>
