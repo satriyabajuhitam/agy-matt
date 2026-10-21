@@ -23,9 +23,10 @@ from scripts.internal.verify_integrity import (
 
 
 class TestStarterPromptTemplates(unittest.TestCase):
-    """Test suite for Ticket 01: Starter Prompt Templates & Runbook Handoffs."""
+    """Test suite for Ticket 01: Ticket-Centric Metadata & Excision of Legacy Starter Prompts (ADR 0015)."""
 
-    def test_ticket_template_local_starter_prompt(self):
+    def test_ticket_template_local_metadata_contracts(self):
+        """[TC-01] Local ticket template promotes execution contracts to first-class Markdown key-values."""
         template_file = (
             REPO_ROOT / "skills" / "to-tickets" / "resources" / "ticket-template-local.md"
         )
@@ -35,22 +36,34 @@ class TestStarterPromptTemplates(unittest.TestCase):
         )
         content = template_file.read_text(encoding="utf-8")
 
-        self.assertIn(
+        self.assertIn("**Status:**", content)
+        self.assertIn("**Blocked by:**", content)
+        self.assertIn("**Context:**", content)
+        self.assertIn("**Seam:**", content)
+        self.assertIn("**Verification:**", content)
+        self.assertIn("**Guardrails:**", content)
+        self.assertIn("#Lxx-Lyy", content)
+
+    def test_ticket_template_local_excision_of_starter_prompt(self):
+        """[TC-02] Local ticket template completely excises legacy starter prompt section and /implement code block."""
+        template_file = (
+            REPO_ROOT / "skills" / "to-tickets" / "resources" / "ticket-template-local.md"
+        )
+        content = template_file.read_text(encoding="utf-8")
+
+        self.assertNotIn(
             "## Ready-to-Run Starter Prompt",
             content,
-            "ticket-template-local.md must include '## Ready-to-Run Starter Prompt' heading",
+            "ticket-template-local.md must not include '## Ready-to-Run Starter Prompt' heading",
         )
-        self.assertIn(
+        self.assertNotIn(
             "/implement",
             content,
-            "ticket-template-local.md starter prompt must invoke /implement",
+            "ticket-template-local.md must not contain /implement invocation block",
         )
-        self.assertIn("Context:", content)
-        self.assertIn("Seam:", content)
-        self.assertIn("Verification:", content)
-        self.assertIn("Guardrails:", content)
 
-    def test_ticket_template_github_starter_prompt(self):
+    def test_ticket_template_github_metadata_contracts(self):
+        """[TC-01] GitHub ticket template promotes execution contracts to first-class Markdown key-values."""
         template_file = (
             REPO_ROOT / "skills" / "to-tickets" / "resources" / "ticket-template-github.md"
         )
@@ -60,20 +73,30 @@ class TestStarterPromptTemplates(unittest.TestCase):
         )
         content = template_file.read_text(encoding="utf-8")
 
-        self.assertIn(
+        self.assertIn("**Status:**", content)
+        self.assertIn("**Blocked by:**", content)
+        self.assertIn("**Context:**", content)
+        self.assertIn("**Seam:**", content)
+        self.assertIn("**Verification:**", content)
+        self.assertIn("**Guardrails:**", content)
+
+    def test_ticket_template_github_excision_of_starter_prompt(self):
+        """[TC-02] GitHub ticket template completely excises legacy starter prompt section and /implement code block."""
+        template_file = (
+            REPO_ROOT / "skills" / "to-tickets" / "resources" / "ticket-template-github.md"
+        )
+        content = template_file.read_text(encoding="utf-8")
+
+        self.assertNotIn(
             "## Ready-to-Run Starter Prompt",
             content,
-            "ticket-template-github.md must include '## Ready-to-Run Starter Prompt' heading",
+            "ticket-template-github.md must not include '## Ready-to-Run Starter Prompt' heading",
         )
-        self.assertIn(
+        self.assertNotIn(
             "/implement",
             content,
-            "ticket-template-github.md starter prompt must invoke /implement",
+            "ticket-template-github.md must not contain /implement invocation block",
         )
-        self.assertIn("Context:", content)
-        self.assertIn("Seam:", content)
-        self.assertIn("Verification:", content)
-        self.assertIn("Guardrails:", content)
 
     def test_to_tickets_skill_zero_click_push(self):
         skill_file = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
@@ -339,28 +362,78 @@ class TestVerificationAndIntegrity(unittest.TestCase):
         self.assertEqual(count, 2, "Must validate 2 ticket templates")
         self.assertEqual(errors, [], f"Expected 0 errors on real repo, got: {errors}")
 
-    def test_validate_ticket_templates_missing_starter_prompt(self):
+    def test_validate_ticket_templates_missing_metadata(self):
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_path = Path(tmpdir)
-            (tmp_path / "ticket-template-local.md").write_text("# Ticket\nNo prompt here\n", encoding="utf-8")
-            (tmp_path / "ticket-template-github.md").write_text("# Ticket\nNo prompt here\n", encoding="utf-8")
+            (tmp_path / "ticket-template-local.md").write_text(
+                "# Ticket\n**Status:** ready\n**Blocked by:** None\n",
+                encoding="utf-8",
+            )
+            (tmp_path / "ticket-template-github.md").write_text(
+                "## Parent\n**Context:** .scratch/spec.md\n",
+                encoding="utf-8",
+            )
             count, errors = validator.validate_ticket_templates(tmp_path)
             self.assertTrue(
-                any(e.category == "TEMPLATE_MISSING_STARTER_PROMPT" for e in errors),
-                "Must report TEMPLATE_MISSING_STARTER_PROMPT when section heading is absent",
+                any(e.category == "TEMPLATE_MISSING_METADATA" for e in errors),
+                "Must report TEMPLATE_MISSING_METADATA when execution contract keys are absent",
             )
 
-    def test_validate_ticket_templates_missing_code_block(self):
+    def test_validate_ticket_templates_legacy_starter_prompt_heading(self):
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_path = Path(tmpdir)
-            (tmp_path / "ticket-template-local.md").write_text("## Ready-to-Run Starter Prompt\nNo code block\n", encoding="utf-8")
-            (tmp_path / "ticket-template-github.md").write_text("## Ready-to-Run Starter Prompt\n```\njust plain code\n```\n", encoding="utf-8")
+            template_with_legacy = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** seam.py\n"
+                "**Verification:** test.py\n"
+                "**Guardrails:** none\n\n"
+                "## Ready-to-Run Starter Prompt\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(template_with_legacy, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(template_with_legacy, encoding="utf-8")
             count, errors = validator.validate_ticket_templates(tmp_path)
             self.assertTrue(
-                any(e.category == "TEMPLATE_MALFORMED_STARTER_PROMPT" for e in errors),
-                "Must report TEMPLATE_MALFORMED_STARTER_PROMPT when fenced code block with /implement is absent",
+                any(e.category == "TEMPLATE_LEGACY_STARTER_PROMPT" for e in errors),
+                "Must report TEMPLATE_LEGACY_STARTER_PROMPT when '## Ready-to-Run Starter Prompt' is present",
+            )
+
+    def test_validate_ticket_templates_legacy_implement_code_block(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            template_with_code_block = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** seam.py\n"
+                "**Verification:** test.py\n"
+                "**Guardrails:** none\n\n"
+                "```markdown\n/implement 01\n```\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(template_with_code_block, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(template_with_code_block, encoding="utf-8")
+            count, errors = validator.validate_ticket_templates(tmp_path)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_LEGACY_STARTER_PROMPT" for e in errors),
+                "Must report TEMPLATE_LEGACY_STARTER_PROMPT when code block containing /implement is present",
+            )
+
+    def test_validate_ticket_templates_empty_file(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "ticket-template-local.md").write_text("", encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text("   \n", encoding="utf-8")
+            count, errors = validator.validate_ticket_templates(tmp_path)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_EMPTY" for e in errors),
+                "Must report TEMPLATE_EMPTY when template file is empty",
             )
 
     def test_validate_ticket_templates_missing_file(self):

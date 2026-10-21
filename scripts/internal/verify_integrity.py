@@ -660,12 +660,20 @@ class ManifestValidator:
         "ticket-template-local.md",
         "ticket-template-github.md",
     )
+    REQUIRED_TICKET_METADATA_KEYS: tuple[str, ...] = (
+        "**Context:**",
+        "**Seam:**",
+        "**Verification:**",
+        "**Guardrails:**",
+    )
 
     def validate_ticket_templates(self, resources_dir: Path) -> tuple[int, list[ValidationError]]:
         """
         Validates ticket templates (ticket-template-local.md and ticket-template-github.md).
-        Ensures each file exists, is non-empty, contains '## Ready-to-Run Starter Prompt',
-        and contains a fenced markdown code block with '/implement'.
+        Ensures each file exists, is non-empty, contains first-class execution contract
+        metadata keys (**Context:**, **Seam:**, **Verification:**, **Guardrails:**),
+        and confirms legacy '## Ready-to-Run Starter Prompt' sections and embedded '/implement'
+        code blocks are strictly absent.
         """
         errors: list[ValidationError] = []
         if not resources_dir.exists():
@@ -697,25 +705,32 @@ class ManifestValidator:
                     )
                     continue
 
-                if "## Ready-to-Run Starter Prompt" not in content:
+                for key in self.REQUIRED_TICKET_METADATA_KEYS:
+                    if key not in content:
+                        errors.append(
+                            ValidationError(
+                                target_file,
+                                "TEMPLATE_MISSING_METADATA",
+                                f"Ticket template '{template_name}' is missing required metadata key '{key}'",
+                            )
+                        )
+
+                if "## Ready-to-Run Starter Prompt" in content:
                     errors.append(
                         ValidationError(
                             target_file,
-                            "TEMPLATE_MISSING_STARTER_PROMPT",
-                            f"Ticket template '{template_name}' is missing '## Ready-to-Run Starter Prompt' section heading",
+                            "TEMPLATE_LEGACY_STARTER_PROMPT",
+                            f"Ticket template '{template_name}' contains deprecated '## Ready-to-Run Starter Prompt' section",
                         )
                     )
-                    continue
 
-                prompt_section = content.split("## Ready-to-Run Starter Prompt", 1)[1]
-                code_blocks = re.findall(r"```(?:markdown)?\s*\n(.*?)\n```", prompt_section, re.DOTALL)
-                has_implement_block = any("/implement" in block for block in code_blocks)
-                if not has_implement_block:
+                code_blocks = re.findall(r"```[a-zA-Z0-9_-]*\s*\n(.*?)\n```", content, re.DOTALL)
+                if any("/implement" in block for block in code_blocks):
                     errors.append(
                         ValidationError(
                             target_file,
-                            "TEMPLATE_MALFORMED_STARTER_PROMPT",
-                            f"Ticket template '{template_name}' is missing a fenced code block containing '/implement' under '## Ready-to-Run Starter Prompt'",
+                            "TEMPLATE_LEGACY_STARTER_PROMPT",
+                            f"Ticket template '{template_name}' contains deprecated fenced code block with '/implement'",
                         )
                     )
             except Exception as exc:
@@ -2289,12 +2304,12 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         if verbose or not t_errors:
             reporter.report_success("templates declarative configurations, UI assets & presets", templates_scanned)
 
-    # 3b. Ticket templates ready-to-run starter prompt validation
+    # 3b. Ticket templates execution contract metadata validation
     ticket_templates_dir = skills_dir / "to-tickets" / "resources"
     tt_scanned, tt_errors = manifest_validator.validate_ticket_templates(ticket_templates_dir)
     all_errors.extend(tt_errors)
     if verbose or not tt_errors:
-        reporter.report_success("ticket templates ready-to-run starter prompts", tt_scanned)
+        reporter.report_success("ticket templates execution contract metadata", tt_scanned)
 
     project_gate_path = root_dir / ".agents" / "matt-gate.json"
     if project_gate_path.exists():
