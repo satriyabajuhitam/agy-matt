@@ -2,14 +2,16 @@
 name: implement
 description: >-
   Execute and deliver a piece of work based on an assigned ticket, specification, or settled plan.
-  Drives test-driven development (TDD) at verified seams, enforces regular compiler checks,
-  runs two-axis code review, and commits verifiable work to the branch. Use when executing an
-  assigned ticket, single-ticket task, or settled implementation slice with strict TDD.
+  Drives two-stage micro-swarm orchestration with background TDD builder, adversarial improvement worker,
+  double-verification gate, and verifiable branch commits. Use when executing an assigned ticket, single-ticket task,
+  or settled implementation slice with strict TDD.
 ---
 
 # Implement: The Execution Engine (Antigravity Edition)
 
-Execute and deliver the work described in a ticket, specification, or conversation.
+Execute and deliver the work described in a ticket, specification, or settled implementation slice.
+
+Instead of running implementation and code review sequentially within a degrading monolithic chat session, `/implement` transitions the primary session into a **Pipeline Coordinator** (Single-Ticket Micro-Swarm): dispatching an isolated background builder subagent ([`agents/spec-implementer.md`](../../agents/spec-implementer.md) with `Workspace: "inherit"`), routing the staged slice to an adversarial active improvement worker ([`agents/code-reviewer.md`](../../agents/code-reviewer.md)), executing a physical Double-Verification Gate in the primary terminal, and delivering a clean, committed slice.
 
 > **Operational Invariant: Never Reopen the Plan**
 > When `/implement` is invoked, the planning phase is sealed. Do not interview the user, reopen settled architecture decisions, or propose alternative designs. Turn the upstream requirements into clean, committed, verified code.
@@ -21,7 +23,7 @@ Execute and deliver the work described in a ticket, specification, or conversati
 | Work State | Action |
 | :--- | :--- |
 | **A ticket on the issue tracker** | **Run `/implement <ticket_ref>`** |
-| A spec whose build spans multiple sessions | Run `/to-tickets` first, then `/implement` per ticket |
+| A spec whose build spans multiple sessions | Run `/to-tickets` first, then `/implement` per ticket (or `/implement-spec`) |
 | A spec or plan that fits in a single session | Run `/implement` directly against the spec |
 | Unsettled idea or fuzzy requirements | Run `/grill-with-docs` first |
 | Need a test-first slice without a full spec | Run `/tdd` directly |
@@ -29,56 +31,198 @@ Execute and deliver the work described in a ticket, specification, or conversati
 
 ---
 
-## The 5-Step Execution Loop
+## The Two-Stage Micro-Swarm Execution Loop
 
 ```mermaid
 flowchart TD
-    S1["1. Read Ticket / Spec & Establish Seams"] --> S2["2. Drive /tdd (Red-Green-Refactor)"]
-    S2 --> S3["3. Continuous Compiler & Type Checks (tsc)"]
-    S3 --> S4["4. Full Test Suite Verification (Green)"]
-    S4 --> S5["5. Completion Artifact & Git Commit"]
+    subgraph PreFlight["1. Pre-Flight & Seam Establishment"]
+        S1["Read Ticket / Spec & Establish Seam"] --> S_CHECK{"Direct Flag (--direct)?"}
+    end
+
+    subgraph DirectPath["Direct Execution Path"]
+        S_CHECK -- Yes --> D1["Inline TDD Execution in Primary Session"]
+    end
+
+    subgraph MicroSwarm["Two-Stage Micro-Swarm Pipeline"]
+        S_CHECK -- No --> M1["Milestone 1: Dispatch Stage 1 Builder Subagent"]
+        M1 --> W1["spec-implementer (Workspace: inherit)"]
+        W1 -->|send_message with Skeptical Report| M2["Milestone 2: Dispatch Stage 2 Improvement Worker"]
+        M2 --> W2["code-reviewer (Workspace: inherit, Break-and-Fix)"]
+        W2 -->|send_message with Clean Audit| M3["Milestone 3: Enter Double-Verification Gate"]
+    end
+
+    subgraph VerifyGate["Double-Verification Gate"]
+        D1 --> V1["Run ./scripts/verify-build.sh (Primary Session)"]
+        M3 --> V1
+        V1 --> V2{"Exit Code 0?"}
+        V2 -- No --> V_ERR["Halt & Diagnose Failure"]
+        V2 -- Yes --> S5["5. Completion Artifact & Git Commit"]
+    end
 ```
 
-### Step 1: Ingest Ticket & Confirm Seam
-1. Read the ticket from the issue tracker (`docs/agents/issue-tracker.md`) or spec.
-2. State the ticket title and acceptance criteria explicitly before modifying any file.
-3. Verify that you are working on the intended branch (`git branch --show-current`).
+---
+
+## Step-by-Step Execution Guide
+
+### Step 1: Ingest Ticket, Confirm Seam & Route Execution
+
+1. **Ingest Ticket**: Read the assigned ticket from the issue tracker (`.scratch/<feature-slug>/issues/<NN>.md`, `docs/tickets/`, or tracker configured in [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md)).
+2. **State Acceptance Criteria**: State the ticket title, acceptance criteria, and target architectural seam explicitly before modifying or creating any files.
+3. **Verify Branch Alignment**: Verify that you are working on the intended branch (`git branch --show-current`).
 4. **Empirical Gate Pre-Flight**: Confirm that all technical, behavioral, and structural forks in the ticket are settled by runnable proof or verified specifications. Under the **Empirical Question Classification Invariant**, never interrupt the operator via `ask_question` for observable technical choices; resolve empirical ambiguities autonomously through spike tests, `/prototype`, or direct code inspection.
 5. **Dead-Code & Prune Verification (`[PRUNE]` / `[SUBTRACT]` Tickets)**: When executing a ticket designated with `[PRUNE]` or `[SUBTRACT]`:
    - Strictly scope changes to eliminating dead code, unreferenced exports, obsolete wrapper functions, and unused dependencies. Do NOT introduce new feature logic or speculative abstractions.
    - Verify dead code elimination: check that deleted exports, obsolete symbols, or pruned imports have zero active call sites across the codebase (`grep` or symbol references).
    - Prune obsolete or dead tests associated with deleted legacy wrappers, preserving test coverage for remaining active behavior.
    - Enforce the **Reduced Baseline Invariant**: verify that `tsc --noEmit` reports 0 errors and the existing test suite passes with 100% green exit code on the cleaner, reduced baseline before concluding the ticket.
+6. **Execution Path Routing (`--direct` Escape Hatch)**:
+   - **Trivial / 1-Line Edits (`--direct`)**: If the user explicitly provided the `--direct` flag (`/implement <ticket-ref> --direct`) for trivial 1-line maintenance, simple docstrings, or minor typos, execute the change directly within the primary session using strict TDD at the seam ([TDD Skill](../tdd/SKILL.md)), then jump to Step 4 (Double-Verification Gate).
+   - **Standard Micro-Swarm Pipeline (Default)**: In all other cases, transition immediately into the **Pipeline Coordinator** persona. Do NOT write implementation code directly in the primary session. Proceed to Step 2 to dispatch the Stage 1 Builder Subagent.
 
-### Step 2: Drive TDD at the Seam
-1. Apply the [TDD Skill](../tdd/SKILL.md) at the pre-agreed architectural seam.
-2. **Given/When/Then Scenario Binding (Red Phase)**: When implementing requirements backed by Living or Delta Specifications containing BDD scenarios (`#### Scenario: [TAG-ID] <Scenario Name>`):
-   - Bind Given/When/Then scenarios directly to public seam test assertions during the TDD Red phase.
+### Step 2: Milestone 1 Notification & Stage 1 Builder Subagent Dispatch
+
+1. **Emit Milestone 1 Notification**:
+   Output a single, concise milestone notification to the chat without dumping raw code dumps or verbose boilerplate:
+   ```markdown
+   > 🚀 **Stage 1 (Builder)**: Dispatching `spec-implementer` in background (TDD Red-Green-Refactor, `Workspace: "inherit"`)...
+   ```
+2. **Dispatch Builder Subagent**:
+   Dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using `invoke_subagent` configured for fast local execution:
+   - **`TypeName`**: `"self"` (or `"spec-implementer"`)
+   - **`Role`**: `"Single-Ticket Implementer (<ticket-id>)"`
+   - **`Workspace`**: `"inherit"` (Fast Workspace Mode: executes directly against the active repository workspace without the disk and setup overhead of `.worktrees/`, branch cloning, or dependency symlinking)
+   - **`Prompt`**: Formatted with the canonical 6-field **Structured Subagent Brief**:
+
+     ````markdown
+     <role_and_objective>
+     Implement ticket <ticket-id> adhering strictly to agents/spec-implementer.md and the vertical slice TDD Red-Green-Refactor loop.
+     </role_and_objective>
+
+     <context_pointers>
+     - Ticket: <ticket-path>
+     - Spec Section: docs/specs/<domain>/spec.md#Lxx-Lyy (or .scratch/<slug>/spec.md)
+     - ADRs: docs/adr/0014-single-ticket-micro-swarm-orchestration.md
+     - Seam: <tested-architectural-boundary>
+     </context_pointers>
+
+     <architectural_seam>
+     Target module public API or handler specified in ticket execution notes. Test strictly at the highest public boundary.
+     </architectural_seam>
+
+     <verification_gate>
+     Deterministic test command and compiler check: `./scripts/verify-build.sh` (or `tsc --noEmit && npm test`). Exit code 0 required.
+     </verification_gate>
+
+     <strict_guardrails>
+     - Zero tolerance on `any` and blind type assertions (`as TargetType`).
+     - No mocking internals; stub only external I/O boundaries.
+     - Given/When/Then Scenario Binding: Every scenario tagged in the ticket MUST map 1:1 to an automated behavior test.
+     - Anti-Lazy-Truncation: Full file replacements only.
+     - Host execution protocol: Run terminal commands with `BypassSandbox: true`.
+     </strict_guardrails>
+
+     <completion_protocol>
+     Upon completing TDD and compiler verification, report back via send_message adhering strictly to the Skeptical Reporting Protocol. Include the mandatory Skepticism Disclaimer and 3-Tier Verification Record (Deep, Shallow, Unverified).
+     </completion_protocol>
+     ````
+
+3. **Given/When/Then Scenario Binding (Red Phase)**:
+   The builder subagent strictly translates Given/When/Then scenarios into public seam assertions:
    - **GIVEN**: Translates into test preconditions, fixtures, or state setup at the public seam.
    - **WHEN**: Translates into the public seam operation, function invocation, or endpoint request.
    - **THEN** (and **AND**): Translates directly into observable public seam assertions (returned values, state changes, emitted events, or raised errors).
-   - **Anti-Invention Invariant**: Worker subagents are strictly prohibited from inventing arbitrary or unaligned test cases when Given/When/Then scenarios are provided in the ticket or specification. Every scenario tagged in the ticket MUST map 1:1 to an automated behavior test.
+   - **Anti-Invention Invariant**: Subagents are strictly prohibited from inventing arbitrary or unaligned test cases when Given/When/Then scenarios are provided in the ticket or specification. Every scenario tagged in the ticket MUST map 1:1 to an automated behavior test.
 
-### Step 3: Continuous Typechecking & Compiler Invariants
-- Ensure zero compiler errors and zero diagnostic warnings across modified files.
-- *Strict Rule*: Do not suppress compiler errors using `any` or blind `as` casts. Use narrowing or schema validation.
+4. **Skeptical Reporting Protocol & Circuit Breaker**:
+   - The builder subagent MUST report back via `send_message` formatted with the mandatory skepticism disclaimer and 3-tier verification record:
+     ```markdown
+     > [!WARNING] **Skepticism Disclaimer**
+     > Self-reported green status may harbor subtle edge-case gaps, anchoring biases, or mock-leakage. All claims must be independently stress-tested.
 
-### Step 4: Verification Gate
-Before declaring the implementation complete:
-1. Run the project's full test suite once (`npm test`, `vitest run`, etc.).
-2. You can execute `./scripts/verify-build.sh` if provided to verify typechecking and tests deterministically.
-3. Every test must pass and the compiler must report 0 errors.
+     ### 3-Tier Verification Record
+     - **Deep Verification**: [Real public APIs tested, deterministic behavior tests, end-to-end integration seams passing]
+     - **Shallow Verification**: [In-memory stubs, simple type checks without edge-case assertions, basic happy-path coverage]
+     - **Unverified**: [Untested edge cases, mock boundaries, third-party library integrations not exercised in automated tests]
+     ```
+   - **Circuit Breaker Activation**: If the builder subagent experiences 2 consecutive failing test cycles or an insurmountable architectural contradiction, it halts retries immediately (Attack the Premise) and returns a failure diagnostic (`<shared_premise>`, `<falsification_test>`) to the orchestrator for developer consultation.
+   - **Reactive Wakeup**: Do NOT poll in a loop. The primary session resumes execution automatically when `send_message` arrives.
 
-### Step 5: Completion Artifact & Commit
-1. Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user.
-2. Commit the changes to the current branch:
+### Step 3: Milestone 2 Notification & Stage 2 Active Improvement Worker Dispatch
+
+1. **Emit Milestone 2 Notification**:
+   Output a single, concise milestone notification to the chat:
+   ```markdown
+   > 🔍 **Stage 2 (Improvement)**: Dispatching `code-reviewer` as active improvement worker (break-and-fix audit)...
+   ```
+2. **Dispatch Active Improvement Worker**:
+   Rather than a passive, read-only review, dispatch [`agents/code-reviewer.md`](../../agents/code-reviewer.md) as an **Active Improvement Worker**:
+   - **`TypeName`**: `"self"` (or `"code-reviewer"`)
+   - **`Role`**: `"Active Improvement Worker (<ticket-id>)"`
+   - **`Workspace`**: `"inherit"` (Executes directly in the active workspace to patch issues in-place)
+   - **`Prompt`**: Formatted with the Structured Subagent Brief containing `<original_task>` and `<prior_attempt>`:
+
+     ````markdown
+     <role_and_objective>
+     Act as an Active Improvement Worker for ticket <ticket-id>. Understand independently, break the prior attempt, patch defects and code smells in-place on the active workspace, and re-verify the test suite.
+     </role_and_objective>
+
+     <original_task>
+     - Ticket: <ticket-path>
+     - Acceptance Criteria: <criteria-summary>
+     - Public Seam: <architectural-seam>
+     </original_task>
+
+     <prior_attempt>
+     - Builder Report & 3-Tier Verification Record: <builder-summary>
+     - Staged Changes: Inspect git diff in the workspace
+     </prior_attempt>
+
+     <adversarial_mandate>
+     1. Understand independently: Comprehend the required public seam behavior without assuming the Stage 1 implementation is correct.
+     2. Break the prior attempt: Actively test hypotheses to find edge-case failures, unhandled error conditions, type flaws (`any`, loose casts), or Fowler code smells (especially Smell #13 Obvious Comments).
+     3. Fix in-place: Directly modify code, tests, and types in-place on the active workspace (Workspace: "inherit").
+     4. Re-verify: Re-execute the test suite and compiler checks (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) to confirm green exit status before reporting back.
+     </adversarial_mandate>
+
+     <completion_protocol>
+     Report via send_message: clean review verdict, list of in-place fixes or enhancements made, and final verification status.
+     </completion_protocol>
+     ````
+
+3. **Receive Improvement Report**:
+   The improvement worker patches any minor defects, smell violations, or unverified edge cases in-place, verifies the build, and reports back via `send_message`. The primary session wakes up reactively.
+
+### Step 4: Milestone 3 Notification & Double-Verification Gate
+
+1. **Emit Milestone 3 Notification**:
+   Output a single, concise milestone notification to the chat:
+   ```markdown
+   > 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary session...
+   ```
+2. **Execute Physical Double-Verification Command**:
+   To enforce the **Anti-False-Green Invariant** and eliminate subagent hallucination risk, the primary orchestrator MUST independently execute the physical verification command in the primary terminal session:
+   ```bash
+   ./scripts/verify-build.sh
+   ```
+   *(or `tsc --noEmit && npm test` depending on project structure).*
+3. **Verify Terminal Output as Ground Truth**:
+   - The command must exit with status code 0 and zero diagnostic warnings.
+   - **Prohibition of Premature Victory**: Verbal declarations of success without recent, verifiable tool execution output in the primary session are treated as hallucinations.
+   - If the verification fails, do NOT declare completion. Diagnose the failure, dispatch a targeted fix, or escalate to the operator if an architectural contradiction is detected.
+
+### Step 5: Completion Artifact & Branch Commit
+
+1. **Render Completion Artifact**:
+   Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user, detailing the verified criteria, 3-tier verification record, and double-verification status.
+2. **Commit Verified Changes**:
+   Commit the verified changes to the current branch:
    ```bash
    git commit -m "feat(<scope>): <concise description of verified slice>"
    ```
    *Note*: `.scratch/` is intentionally git-ignored for local issue tracking and scratch work; do not attempt to stage `.scratch/` files. Only stage tracked repository code, tests, and configurations.
-3. Update the ticket status in the tracker to `resolved` / close issue.
-4. Output a clean completion summary (verified criteria, test command results, commit SHA).
-5. **Phase Boundary Transition (Report-Back Hygiene)**:
+3. **Update Issue Tracker**:
+   Update the ticket status in the tracker to `resolved` / close issue.
+4. **Phase Boundary Transition (Report-Back Hygiene)**:
    - **Report-Back Instruction**: Advise the developer to return to the **Command Center session** (the original `/to-tickets` conversation) to report completion and receive the next unblocked ticket prompt or next action:
      > *"✅ Ticket `<NN>` completed and verified. Return to your Command Center session (`/to-tickets`) and report: `Ticket <NN> completed` to proceed."*
    - **No Downstream Prompt Generation**: Do NOT attempt to generate downstream ticket prompts or `/code-review` prompts from within this session. This preserves context window hygiene and ensures all subsequent prompts are synthesized by the Command Center agent holding complete architectural inception context.
@@ -99,6 +243,10 @@ When executing assigned tickets, models and agents frequently rationalize shortc
 | *"I should ask the operator which API return shape or component style they prefer before writing code."* | **Empirical Question Gate.** Strictly prohibited from using `ask_question` for observable technical forks. Resolve empirical ambiguity through rapid prototyping (`/prototype`), test spikes, or benchmarks. Reserve user questioning solely for genuine business/product preferences. |
 | *"I can just leave obsolete wrappers and dead code in place while adding new module layers to save time."* | **Subtract-Before-Add Invariant.** Never pile new abstractions over dead code. When executing a `[PRUNE]` or refactoring ticket, eliminating unreferenced exports and obsolete wrappers first prevents cognitive bloat, eliminates downstream confusion, and ensures a clean, verifiable baseline. |
 | *"I can invent my own unit test cases rather than binding directly to the Given/When/Then scenarios in the spec."* | **Direct Scenario Binding.** Specification scenarios represent negotiated behavioral contracts. Inventing disconnected unit tests leaves public seam guarantees unverified and causes spec drift. Bind each scenario 1:1 to a failing behavior test first. |
+| *"Since the Stage 1 builder reported green, I can skip Stage 2 review and commit immediately."* | **Two-Stage Micro-Swarm is mandatory.** Self-reported green from a builder subagent harbors anchoring bias and untested edge cases. Stage 2 adversarial improvement worker catches blind spots, missing assertions, and Fowler smells before commit. |
+| *"I don't need to run the double-verification terminal command myself if the subagents reported passing tests."* | **Anti-False-Green Invariant & Double-Verification Gate.** Subagents may run in stubs or report false greens. The primary orchestrator must physically execute `./scripts/verify-build.sh` in the primary session and observe exit code 0. |
+| *"I'll just write the code directly in this primary session instead of dispatching a subagent because it feels faster."* | **Anti-Monolithic Invariant.** Implementing code directly in the primary session floods the context window with raw traces and file edits, triggering rolling window amnesia. Always delegate to `spec-implementer` unless the user explicitly passed `--direct`. |
+| *"The subagent failed twice; I'll let it retry in a loop until it passes."* | **Circuit Breaker Protocol.** 2 consecutive failing cycles means the fundamental premise or seam is flawed. Halt, attack the premise, and report the diagnostic to the developer. |
 
 ---
 
@@ -115,4 +263,8 @@ Halt implementation immediately if any of these red flags are detected:
 - Generating downstream ticket prompts or continuing to subsequent unassigned tickets prematurely.
 - Invoking `ask_question` for technical, behavioral, or performance decisions that could be resolved empirically through prototyping or test execution.
 - Introducing new abstractions, feature logic, or speculative wrappers during a `[PRUNE]` or `[SUBTRACT]` ticket before achieving a verified, green reduced baseline.
-
+- Declaring ticket completion without physically executing `./scripts/verify-build.sh` or `tsc --noEmit && npm test` with exit code 0 in the primary session (Double-Verification Gate).
+- Implementing code directly in the primary session without the explicit `--direct` flag (Anti-Monolithic Invariant).
+- Skipping the Stage 2 Active Improvement Worker or treating Stage 2 as passive read-only commentary instead of in-place remediation.
+- Allowing subagent retry loops after 2 consecutive failing test cycles instead of tripping the circuit breaker.
+- Polling in a loop instead of relying on reactive wakeup via `send_message`.
