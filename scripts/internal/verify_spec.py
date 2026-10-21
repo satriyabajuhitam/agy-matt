@@ -426,6 +426,24 @@ class SpecReconciler:
 
         return reconciled_md
 
+    @staticmethod
+    def _merge_scenarios(existing_scenarios: List[Scenario], incoming_scenarios: List[Scenario]) -> List[Scenario]:
+        merged = list(existing_scenarios)
+        for delta_sc in incoming_scenarios:
+            match_idx = -1
+            for idx, esc in enumerate(merged):
+                if (delta_sc.tag and esc.tag and delta_sc.tag.lower() == esc.tag.lower()) or (
+                    delta_sc.name.strip().lower() == esc.name.strip().lower()
+                ):
+                    match_idx = idx
+                    break
+
+            if match_idx >= 0:
+                merged[match_idx] = delta_sc
+            else:
+                merged.append(delta_sc)
+        return merged
+
     def reconcile_strings(self, delta_content: str, living_content: str = "") -> str:
         delta_ast = self.parser.parse_string(delta_content)
         domain = delta_ast.headers.get("Target Domain") or delta_ast.headers.get("Domain") or "general"
@@ -488,32 +506,10 @@ class SpecReconciler:
             existing_req = next((r for r in retained_reqs if r.name.strip().lower() == mod_norm), None)
 
             if existing_req is not None:
-                # Update description if delta provides an updated description
                 if mod_req.description.strip():
                     existing_req.description = mod_req.description.strip()
-
-                # Additive Scenario Merging
-                scenarios_list = list(existing_req.scenarios)
-                for delta_sc in mod_req.scenarios:
-                    # Match scenario by tag ID or title
-                    match_idx = -1
-                    for idx, esc in enumerate(scenarios_list):
-                        if (delta_sc.tag and esc.tag and delta_sc.tag.lower() == esc.tag.lower()) or (
-                            delta_sc.name.strip().lower() == esc.name.strip().lower()
-                        ):
-                            match_idx = idx
-                            break
-
-                    if match_idx >= 0:
-                        # Update scenario in place
-                        scenarios_list[match_idx] = delta_sc
-                    else:
-                        # Append new scenario
-                        scenarios_list.append(delta_sc)
-
-                existing_req.scenarios = scenarios_list
+                existing_req.scenarios = self._merge_scenarios(existing_req.scenarios, mod_req.scenarios)
             else:
-                # If modified req was not found in living spec, append it
                 retained_reqs.append(mod_req)
 
         # 3. Process ADDED requirements (idempotent: append if new, merge scenarios if already present)
@@ -524,23 +520,9 @@ class SpecReconciler:
             if existing_req is None:
                 retained_reqs.append(add_req)
             else:
-                # Already present (idempotent re-run), apply additive merge
                 if add_req.description.strip():
                     existing_req.description = add_req.description.strip()
-                scenarios_list = list(existing_req.scenarios)
-                for delta_sc in add_req.scenarios:
-                    match_idx = -1
-                    for idx, esc in enumerate(scenarios_list):
-                        if (delta_sc.tag and esc.tag and delta_sc.tag.lower() == esc.tag.lower()) or (
-                            delta_sc.name.strip().lower() == esc.name.strip().lower()
-                        ):
-                            match_idx = idx
-                            break
-                    if match_idx >= 0:
-                        scenarios_list[match_idx] = delta_sc
-                    else:
-                        scenarios_list.append(delta_sc)
-                existing_req.scenarios = scenarios_list
+                existing_req.scenarios = self._merge_scenarios(existing_req.scenarios, add_req.scenarios)
 
         # Serialize living spec to deterministic Markdown
         spec_title = living_ast.title or delta_ast.title
@@ -607,7 +589,6 @@ class SpecCoverageChecker:
                 "errors": [f"Issues directory not found: {issues_path}"],
             }
 
-        # Collect all Markdown issue files
         issue_files = list(issues_path.glob("*.md"))
         issue_texts: Dict[str, str] = {}
         for f in issue_files:
