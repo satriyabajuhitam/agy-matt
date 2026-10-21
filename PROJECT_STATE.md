@@ -28,10 +28,10 @@ The 25 engineering skills are organized into 6 distinct, cohesive architectural 
 | Skill | Path | Category | Core Responsibility |
 | :--- | :--- | :--- | :--- |
 | **`grill-with-docs`** | [`skills/grill-with-docs/`](./skills/grill-with-docs/) | `main-flow` | Stateful orchestrator uniting `grilling` and `domain-modeling` inside a repository workspace. |
-| **`to-spec`** | [`skills/to-spec/`](./skills/to-spec/) | `main-flow` | Technical specification synthesizer: verifies highest testing seams, drafts exhaustive user stories, and publishes to issue tracker with `ready-for-agent` label. |
-| **`to-tickets`** | [`skills/to-tickets/`](./skills/to-tickets/) | `main-flow` | Tracer-bullet DAG deconstructor: maps blocking edges, enforces expand-contract for wide refactors, renders Mermaid DAG artifacts, and tags tickets `ready-for-agent`. |
+| **`to-spec`** | [`skills/to-spec/`](./skills/to-spec/) | `main-flow` | Dual-mode specification synthesizer: Greenfield Living Specs (`docs/specs/<domain>/spec.md`) or Brownfield Delta Specs (`--delta`) with Given/When/Then scenarios and highest testing seams. |
+| **`to-tickets`** | [`skills/to-tickets/`](./skills/to-tickets/) | `main-flow` | Tracer-bullet DAG deconstructor: maps blocking edges, Ticket 01 `[PRUNE]` deletions, expand-contract refactors, and Mermaid DAG task graphs. |
 | **`implement`** | [`skills/implement/`](./skills/implement/) | `main-flow` | Single-ticket execution engine: enforces "never reopen plan", drives TDD at verified seams, continuous `tsc` checks, `verify-build.sh`, `/code-review`, and completion artifacts. |
-| **`code-review`** | [`skills/code-review/`](./skills/code-review/) | `main-flow` | Strict two-axis review engine: audits Standards (12 Fowler smells) and Spec conformance via parallel isolated subagents (`agents/code-reviewer.md`) and side-by-side artifacts. |
+| **`code-review`** | [`skills/code-review/`](./skills/code-review/) | `main-flow` | Strict two-axis review engine: audits Standards (13 Fowler smells baseline) and Spec conformance via parallel isolated subagents (`agents/code-reviewer.md`) and side-by-side artifacts. |
 | **`retro`** | [`skills/retro/`](./skills/retro/) | `main-flow` | Agent environment auditor: investigates session friction across 7 categories, synthesizes deterministic Antigravity Hooks (`hooks.json`), and reserves prose rules for the reviewer. |
 
 ### 🧭 Shaping (3 Skills)
@@ -56,7 +56,7 @@ The 25 engineering skills are organized into 6 distinct, cohesive architectural 
 ### 📚 Reference Skills (5 Skills)
 | Skill | Path | Category | Core Responsibility |
 | :--- | :--- | :--- | :--- |
-| **`pr`** | [`skills/pr/`](./skills/pr/) | `reference-skills` | Evidence-driven pull request generator. Synthesizes visual architecture summaries (pseudocode, call trees, component trees, file trees, Mermaid, semantic diffs), empirical before/after evidence, and merge danger assessments (Door & Blast Radius). |
+| **`pr`** | [`skills/pr/`](./skills/pr/) | `reference-skills` | Evidence-driven pull request generator. Synthesizes pre-PR living spec reconciliation (`verify-spec.sh --reconcile`), visual architecture summaries (pseudocode, call trees, component trees, file trees, Mermaid, semantic diffs), empirical before/after evidence, and merge danger assessments. |
 | **`codebase-design`** | [`skills/codebase-design/`](./skills/codebase-design/) | `reference-skills` | Canonical vocabulary for deep modules (module, interface, depth, seam, adapter, leverage, locality), deletion test, 4 dependency categories, and the "Design It Twice" parallel subagent swarm pattern. |
 | **`domain-modeling`** | [`skills/domain-modeling/`](./skills/domain-modeling/) | `reference-skills` | Active domain terminology modeling. Enforces inline updates to `GLOSSARY.md` and evaluates decisions against the 3 mandatory ADR gates (`docs/adr/`). |
 | **`grilling`** | [`skills/grilling/`](./skills/grilling/) | `reference-skills` | Structured interview engine: Design Tree, active Frontier, numbered rounds with recommended answers, and background fact-finding via subagents. |
