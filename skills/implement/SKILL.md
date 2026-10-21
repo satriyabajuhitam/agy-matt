@@ -20,7 +20,7 @@ Execute and deliver the work described in a ticket, specification, or conversati
 
 | Work State | Action |
 | :--- | :--- |
-| **A ticket on the issue tracker** | **Run `/implement <ticket_ref>` (one ticket per session, `/clear` between tickets)** |
+| **A ticket on the issue tracker** | **Run `/implement <ticket_ref>`** |
 | A spec whose build spans multiple sessions | Run `/to-tickets` first, then `/implement` per ticket |
 | A spec or plan that fits in a single session | Run `/implement` directly against the spec |
 | Unsettled idea or fuzzy requirements | Run `/grill-with-docs` first |
@@ -36,7 +36,7 @@ flowchart TD
     S1["1. Read Ticket / Spec & Establish Seams"] --> S2["2. Drive /tdd (Red-Green-Refactor)"]
     S2 --> S3["3. Continuous Compiler & Type Checks (tsc)"]
     S3 --> S4["4. Full Test Suite Verification (Green)"]
-    S4 --> S5["5. Two-Axis /code-review & Git Commit"]
+    S4 --> S5["5. Completion Artifact & Git Commit"]
 ```
 
 ### Step 1: Ingest Ticket & Confirm Seam
@@ -58,13 +58,9 @@ flowchart TD
    - **WHEN**: Translates into the public seam operation, function invocation, or endpoint request.
    - **THEN** (and **AND**): Translates directly into observable public seam assertions (returned values, state changes, emitted events, or raised errors).
    - **Anti-Invention Invariant**: Worker subagents are strictly prohibited from inventing arbitrary or unaligned test cases when Given/When/Then scenarios are provided in the ticket or specification. Every scenario tagged in the ticket MUST map 1:1 to an automated behavior test.
-3. Write a minimal, failing behavior-level test first (**Red**) bound to the scenario.
-4. Write the minimal implementation to pass (**Green**).
-5. Refactor for ergonomics, strict typing, and deep modularity (**Refactor**).
 
-### Step 3: Regular Typechecking & Fast Feedback
-- Run `tsc --noEmit` regularly throughout implementation.
-- Run the single focused test file continuously during edits.
+### Step 3: Continuous Typechecking & Compiler Invariants
+- Ensure zero compiler errors and zero diagnostic warnings across modified files.
 - *Strict Rule*: Do not suppress compiler errors using `any` or blind `as` casts. Use narrowing or schema validation.
 
 ### Step 4: Verification Gate
@@ -73,22 +69,19 @@ Before declaring the implementation complete:
 2. You can execute `./scripts/verify-build.sh` if provided to verify typechecking and tests deterministically.
 3. Every test must pass and the compiler must report 0 errors.
 
-### Step 5: Code Review & Commit
-1. Execute `/code-review` to inspect the staged diff along two axes:
-   - **Standards Axis**: Matt Pocock TypeScript standards, anti-`any`, clean seams.
-   - **Spec Axis**: 100% conformance with ticket acceptance criteria.
-2. Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user.
-3. Commit the changes to the current branch:
+### Step 5: Completion Artifact & Commit
+1. Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user.
+2. Commit the changes to the current branch:
    ```bash
    git commit -m "feat(<scope>): <concise description of verified slice>"
    ```
    *Note*: `.scratch/` is intentionally git-ignored for local issue tracking and scratch work; do not attempt to stage `.scratch/` files. Only stage tracked repository code, tests, and configurations.
-4. **Phase Boundary Transition (Report-Back Hygiene)**:
-   - Update the ticket status in the tracker to `resolved` / close issue.
-   - Output a clean completion summary (verified criteria, test command results, commit SHA).
-   - **Report-Back Instruction**: Advise the developer to return to the **Command Center session** (the original `/to-tickets` conversation) to report completion and receive the next unblocked ticket prompt or code-review handoff:
+3. Update the ticket status in the tracker to `resolved` / close issue.
+4. Output a clean completion summary (verified criteria, test command results, commit SHA).
+5. **Phase Boundary Transition (Report-Back Hygiene)**:
+   - **Report-Back Instruction**: Advise the developer to return to the **Command Center session** (the original `/to-tickets` conversation) to report completion and receive the next unblocked ticket prompt or next action:
      > *"✅ Ticket `<NN>` completed and verified. Return to your Command Center session (`/to-tickets`) and report: `Ticket <NN> completed` to proceed."*
-   - **No Downstream Prompt Generation**: Do NOT attempt to generate downstream ticket prompts or `/code-review` prompts from within this worker session. This preserves worker context window hygiene and ensures all subsequent prompts are synthesized by the Command Center agent holding complete architectural inception context.
+   - **No Downstream Prompt Generation**: Do NOT attempt to generate downstream ticket prompts or `/code-review` prompts from within this session. This preserves context window hygiene and ensures all subsequent prompts are synthesized by the Command Center agent holding complete architectural inception context.
 
 ---
 
@@ -119,7 +112,7 @@ Halt implementation immediately if any of these red flags are detected:
 - Staging code without executing both the focused test command and the full project verification suite.
 - Committing code while `tsc --noEmit` reports diagnostic warnings or compiler errors.
 - Attempting to stage files inside `.scratch/` (ephemeral local state must remain git-ignored).
-- Generating downstream ticket prompts or continuing to subsequent tickets from within an isolated worker session.
+- Generating downstream ticket prompts or continuing to subsequent unassigned tickets prematurely.
 - Invoking `ask_question` for technical, behavioral, or performance decisions that could be resolved empirically through prototyping or test execution.
 - Introducing new abstractions, feature logic, or speculative wrappers during a `[PRUNE]` or `[SUBTRACT]` ticket before achieving a verified, green reduced baseline.
 

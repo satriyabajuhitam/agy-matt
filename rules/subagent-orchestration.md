@@ -8,7 +8,7 @@ These rules govern when and how the primary agent automatically transitions into
 
 - **The Failure Mode (Single-Agent Bias)**: When presented with a multi-step feature, architectural design, tough bug, or task tickets, foundation models instinctively attempt to implement everything sequentially in the single primary chat session. This leads to catastrophic context window degradation, forgotten constraints, race conditions, and merge lock contention.
 - **The Hard Rule**:
-  - **NEVER** perform heavy multi-ticket implementation, unconstrained fact-finding sweeps, or diff audits directly in the primary conversation thread.
+  - **NEVER** perform ticket implementation (neither single-ticket TDD execution nor multi-ticket swarms), unconstrained fact-finding sweeps, or diff audits directly in the primary conversation thread.
   - Whenever a task matches any of the 8 Delegation Triggers below, the primary agent MUST immediately adopt the **Swarm Orchestrator** persona and delegate the work to the appropriate dedicated subagent.
 
 ---
@@ -18,7 +18,7 @@ These rules govern when and how the primary agent automatically transitions into
 The primary agent must evaluate user requests against these triggers and autonomously dispatch specialized subagents:
 
 ### Trigger A: Multi-Ticket Implementation $\to$ Auto-Dispatch `spec-implementer`
-- **Detection**: A technical specification (`docs/specs/*.md`), multiple tickets (`docs/tickets/` or issue tracker), or a wide architectural feature with 2+ deliverables.
+- **Detection**: A technical specification (`docs/specs/*.md`), implementation tickets (`docs/tickets/` or issue tracker), or feature deliverables.
 - **Mandatory Actions**:
   1. Do NOT write ticket implementation code directly in the primary session.
   2. Create or verify the integration branch (`feat/spec-<name>`).

@@ -224,6 +224,28 @@ _Avoid_: Git merge patching, manual spec sync
 A machine-readable JSON specification (`schemas/workflow-schema.json`) defining the directed acyclic graph of project artifacts and their prerequisite phases, enabling mechanical enforcement of phase boundaries and preventing premature implementation jumps.
 _Avoid_: Prose guidelines, informal workflow steps
 
+**Two-Stage Micro-Swarm**:
+The single-ticket execution pattern in `/implement` where the primary session acts as a validating orchestrator, delegating TDD implementation to a background `spec-implementer` subagent (`Workspace: "inherit"`) and post-implementation review to an independent `code-reviewer` subagent, eliminating primary context window degradation and preventing self-review bias.
+_Avoid_: Monolithic single-session coding, manual multi-agent choreography
+
+**Double-Verification Gate**:
+The non-negotiable verification protocol requiring the primary orchestrator to physically execute the build and test suites (`tsc --noEmit && npm test` or `verify-build.sh`) in the primary session after a worker subagent reports completion, establishing recent terminal output as the ground truth before declaring a ticket resolved.
+_Avoid_: Blind trust of subagent exit status, false-green simulation
+
+**Active Improvement Worker**:
+An adversarial verification subagent (Stage 2 in the Two-Stage Micro-Swarm) that independently inspects a prior worker's staged code changes, actively seeks to break hypotheses and discover unhandled edge cases, directly patches defects and Fowler smells in-place (`Workspace: "inherit"`), and re-verifies the test suite before submitting its report.
+_Avoid_: Passive diff reviewer, read-only auditor
+
+**Skeptical Reporting Protocol**:
+The standardized reporting contract requiring worker subagents to explicitly document a Skepticism Disclaimer and categorize verification depth into a 3-tier Verification Record (Deep Verification vs Shallow Verification vs Unverified Hunks), preventing false-green completions.
+_Avoid_: Generic completion message, unverified success declaration
+
+**Milestone Notification**:
+A sparse, single-line progress message emitted by the primary orchestrator upon subagent phase transitions, providing developer visibility while preserving context window hygiene.
+_Avoid_: Verbose log streaming, silent blocking without feedback
+
+
+
 
 
 
