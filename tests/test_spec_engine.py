@@ -237,6 +237,15 @@ class TestSpecValidator(unittest.TestCase):
         self.assertFalse(result_strict["valid"])
         self.assertTrue(any("ordering" in err.lower() or "order" in err.lower() for err in result_strict["errors"]))
 
+    def test_validate_file_with_directory(self):
+        """Verifies validate_file accepts a directory path containing spec.md."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / "feat"
+            feat_dir.mkdir()
+            (feat_dir / "spec.md").write_text(SAMPLE_DELTA_SPEC, encoding="utf-8")
+            res = self.validator.validate_file(feat_dir)
+            self.assertTrue(res["valid"])
+
 
 class TestAdditiveScenarioMergingAndReconciler(unittest.TestCase):
     """Verifies Additive Scenario Merging and idempotent reconciliation."""
@@ -312,12 +321,112 @@ class TestAdditiveScenarioMergingAndReconciler(unittest.TestCase):
         self.assertEqual(ast.headers.get("Domain"), "auth")
         self.assertTrue(any(r.name == "Token Revocation" for r in ast.requirements))
 
+    def test_greenfield_reconciliation_with_living_requirements(self):
+        """
+        When target living spec does not exist and input spec uses ## Requirements,
+        reconciler synthesizes living spec with all requirements and scenarios.
+        """
+        spec_content = """# Spec: Storage Service
+Domain: storage
+Status: ready-for-agent
+
+## Requirements
+### Requirement: Blob Storage
+Guarantees object upload and download.
+#### Scenario: [BLOB-01] Upload Object
+- GIVEN valid binary payload
+- WHEN upload endpoint invoked
+- THEN object stored with status 201
+"""
+        reconciled_md = self.reconciler.reconcile_strings(spec_content, "")
+        parser = SpecASTParser()
+        ast = parser.parse_string(reconciled_md)
+
+        self.assertEqual(ast.spec_type, "living")
+        self.assertEqual(ast.headers.get("Domain"), "storage")
+        self.assertEqual(len(ast.requirements), 1)
+        self.assertEqual(ast.requirements[0].name, "Blob Storage")
+        self.assertEqual(len(ast.requirements[0].scenarios), 1)
+        self.assertEqual(ast.requirements[0].scenarios[0].tag, "BLOB-01")
+
+    def test_reconcile_living_requirements_idempotency(self):
+        """
+        Reconciling a spec containing ## Requirements repeatedly onto living spec
+        must be 100% idempotent and produce byte-identical output with zero duplication.
+        """
+        spec_content = """# Spec: Storage Service
+Domain: storage
+Status: ready-for-agent
+
+## Requirements
+### Requirement: Blob Storage
+Guarantees object upload and download.
+#### Scenario: [BLOB-01] Upload Object
+- GIVEN valid binary payload
+- WHEN upload endpoint invoked
+- THEN object stored with status 201
+"""
+        pass1 = self.reconciler.reconcile_strings(spec_content, "")
+        pass2 = self.reconciler.reconcile_strings(spec_content, pass1)
+        pass3 = self.reconciler.reconcile_strings(pass1, pass2)
+
+        self.assertEqual(pass1, pass2)
+        self.assertEqual(pass2, pass3)
+        self.assertEqual(pass2.count("### Requirement: Blob Storage"), 1)
+        self.assertEqual(pass2.count("#### Scenario: [BLOB-01]"), 1)
+
+    def test_reconcile_files_with_directory(self):
+        """Verifies reconcile_files accepts directory paths containing spec.md."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_dir = Path(tmpdir) / "src_feat"
+            src_dir.mkdir()
+            (src_dir / "spec.md").write_text(SAMPLE_DELTA_SPEC, encoding="utf-8")
+            tgt_dir = Path(tmpdir) / "tgt_feat"
+            tgt_dir.mkdir()
+            (tgt_dir / "spec.md").write_text(SAMPLE_LIVING_SPEC, encoding="utf-8")
+
+            reconciled = self.reconciler.reconcile_files(src_dir, tgt_dir, dry_run=True)
+            self.assertIn("# Spec: Authentication System", reconciled)
+            self.assertIn("Token Revocation", reconciled)
+
 
 class TestSpecCoverageChecker(unittest.TestCase):
     """Verifies mapping between Delta Specification and implementation issue files."""
 
     def setUp(self):
         self.checker = SpecCoverageChecker()
+
+    def test_coverage_with_living_spec_requirements(self):
+        """
+        Verifies that check_coverage handles specifications defined under ## Requirements.
+        """
+        living_spec = """# Spec: Storage Service
+Domain: storage
+Status: ready-for-agent
+
+## Requirements
+### Requirement: Blob Storage
+Guarantees object upload and download.
+#### Scenario: [BLOB-01] Upload Object
+- GIVEN valid binary payload
+- WHEN upload endpoint invoked
+- THEN object stored with status 201
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            issues_dir = Path(tmpdir)
+            issue1 = issues_dir / "01-blob-storage.md"
+            issue1.write_text("""# 01: Blob Storage
+Requirement: Blob Storage
+Scenario: [BLOB-01] Upload Object
+""", encoding="utf-8")
+
+            report = self.checker.check_coverage_string(living_spec, issues_dir)
+            self.assertTrue(report["covered"])
+            self.assertEqual(report["coverage_percent"], 100.0)
+            self.assertEqual(report["total_requirements"], 1)
+            self.assertEqual(report["total_scenarios"], 1)
+            self.assertEqual(report["uncovered_requirements"], [])
+            self.assertEqual(report["uncovered_scenarios"], [])
 
     def test_coverage_fully_mapped(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -355,6 +464,23 @@ Scenario: [AUTH-03] Replay Attack Detected
             self.assertLess(report["coverage_percent"], 100.0)
             self.assertIn("Token Refresh", report["uncovered_requirements"])
             self.assertIn("AUTH-01", report["uncovered_scenarios"])
+
+    def test_check_coverage_file_with_directory_paths(self):
+        """
+        Verifies that check_coverage_file accepts directory paths and resolves spec.md and issues/.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / "my-feature"
+            feat_dir.mkdir()
+            (feat_dir / "spec.md").write_text(SAMPLE_DELTA_SPEC, encoding="utf-8")
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir()
+            (issues_dir / "01.md").write_text("# 01\nRequirement: Token Revocation\nScenario: [AUTH-03]\n", encoding="utf-8")
+            (issues_dir / "02.md").write_text("# 02\nRequirement: Token Refresh\nScenario: [AUTH-01]\nRequirement: Legacy Session Auth\n", encoding="utf-8")
+
+            report = self.checker.check_coverage_file(feat_dir, issues_dir)
+            self.assertTrue(report["covered"])
+            self.assertEqual(report["coverage_percent"], 100.0)
 
 
 class TestWorkflowDAGChecker(unittest.TestCase):
@@ -499,6 +625,52 @@ Requirement: Legacy Session Auth
             self.assertEqual(payload["coverage_percent"], 100.0)
 
             Path(delta_f.name).unlink(missing_ok=True)
+
+    def test_cli_check_coverage_auto_discovery(self):
+        """Verifies CLI --check-coverage auto-discovers spec and issues in .scratch directory."""
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "--check-coverage",
+                "--json",
+            ],
+            cwd=str(REPO_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["covered"])
+        self.assertIn("auto_discovered", payload)
+        self.assertTrue(payload["auto_discovered"]["delta_file"].endswith("spec.md"))
+
+    def test_cli_check_coverage_with_feature_directory_arg(self):
+        """Verifies CLI --check-coverage accepts a feature directory path containing spec.md and issues/."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / "my-feature"
+            feat_dir.mkdir()
+            (feat_dir / "spec.md").write_text(SAMPLE_DELTA_SPEC, encoding="utf-8")
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir()
+            (issues_dir / "01.md").write_text("# 01\nRequirement: Token Revocation\nScenario: [AUTH-03]\n", encoding="utf-8")
+            (issues_dir / "02.md").write_text("# 02\nRequirement: Token Refresh\nScenario: [AUTH-01]\nRequirement: Legacy Session Auth\n", encoding="utf-8")
+
+            proc = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--check-coverage",
+                    str(feat_dir),
+                    "--json",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["covered"])
+            self.assertEqual(payload["coverage_percent"], 100.0)
 
     def test_cli_check_dag_invocation(self):
         schema_path = REPO_ROOT / "schemas" / "workflow-schema.json"

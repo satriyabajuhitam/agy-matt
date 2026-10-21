@@ -4,7 +4,9 @@
     "positive": [
       "Execute and deliver work based on assigned ticket with TDD",
       "Implement single ticket from issue tracker with compiler checks and review",
-      "Deliver piece of work from settled plan committing verified slice"
+      "Deliver piece of work from settled plan committing verified slice",
+      "Execute single ticket via two-stage micro-swarm with pipeline coordinator and builder subagent",
+      "Implement single-ticket task with skeptical reporting protocol and double-verification gate"
     ],
     "negative": [
       {

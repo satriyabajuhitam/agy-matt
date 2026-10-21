@@ -244,6 +244,18 @@ _Avoid_: Generic completion message, unverified success declaration
 A sparse, single-line progress message emitted by the primary orchestrator upon subagent phase transitions, providing developer visibility while preserving context window hygiene.
 _Avoid_: Verbose log streaming, silent blocking without feedback
 
+**Ticket-Centric Metadata**:
+The architectural convention where technical execution contracts (`Context:`, `Seam:`, `Verification:`, `Guardrails:`) are stored exclusively as first-class Markdown key-values within the ticket file as the single source of truth, rather than duplicated across prompts or artifacts.
+_Avoid_: Prompt templates, embedded starter prompts, prompt duplication
+
+**Lean Starter Invocation**:
+A minimalist, one-line execution command (`/implement 01` or `/implement <ticket-path>`) that eliminates multi-line prompt copy-pasting by having the execution skill autonomously parse ticket metadata directly from the ticket file on disk.
+_Avoid_: Multi-line starter prompt, copy-paste prompt block
+
+**Visual Task Dashboard**:
+An Antigravity markdown artifact strictly dedicated to rendering interactive Mermaid dependency DAGs and ticket progress state tables, intentionally excluding raw prompt text blocks to maintain a clean visual side-panel dashboard.
+_Avoid_: Prompt catalog, prompt task graph
+
 
 
 
