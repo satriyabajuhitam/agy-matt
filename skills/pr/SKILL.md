@@ -256,7 +256,14 @@ Accompany the blast radius with 1–2 sentences outlining potential ramification
 1. **Upstream Synchronization & Base Verification**:
    - Synchronize base branch from remote: `git fetch origin <base-branch>`.
    - Verify that local branch does not duplicate commits already merged into `<base-branch>` (`git log origin/<base-branch>..HEAD`).
-   - If previous commits were squash-merged upstream, rebase local branch (`git rebase --onto origin/<base-branch> <merge-base> HEAD`) before drafting PR evidence.
+   - **Automated Mergeability Check**: Assert that the local branch is cleanly based directly on `origin/<base-branch>`:
+     ```bash
+     # Verify that origin/<base-branch> is an ancestor of HEAD with zero divergence
+     if [ "$(git merge-base origin/<base-branch> HEAD)" != "$(git rev-parse origin/<base-branch>)" ]; then
+       echo "Branch is not fast-forwardable from upstream. Rebase required: git rebase --onto origin/<base-branch> <merge-base> HEAD"
+     fi
+     ```
+   - If previous commits were squash-merged upstream, rebase local branch (`git rebase --onto origin/<base-branch> <merge-base> HEAD`) before drafting PR evidence to prevent `"Can't automatically merge"` conflicts.
 2. **Pre-PR Living Spec Reconciliation & Git Staging**:
    - If a Delta Specification is present in `.scratch/<feature-slug>/spec.md` (or path provided):
      - Execute pre-PR reconciliation: `./scripts/verify-spec.sh --reconcile .scratch/<feature-slug>/spec.md`.
@@ -268,13 +275,21 @@ Accompany the blast radius with 1–2 sentences outlining potential ramification
    - Confirm target branch (e.g. `main` or `feature/xyz`).
 4. **Interactive Gate**:
    - Surface the synthesized PR title, summary diagram, and merge danger classification to the developer via `ask_question`.
-5. **Command Execution**:
-   ```bash
-   gh pr create \
-     --title "<type>(<scope>): <concise-imperative-summary>" \
-     --body-file .scratch/pr-body.md \
-     --base main
-   ```
+5. **Command Execution & Fast Timeout Fallback**:
+   - Probe GitHub GraphQL API connectivity with a fast 2-second timeout before issuing `gh pr create`:
+     ```bash
+     # Fast probe for GitHub GraphQL API reachability
+     if ! timeout 2s gh auth status >/dev/null 2>&1; then
+       # API egress blocked by sandbox firewall; push via git and emit direct one-click PR URL
+       git push -u origin HEAD
+       # Emit direct URL: https://github.com/<owner>/<repo>/pull/new/<branch>
+     else
+       gh pr create \
+         --title "<type>(<scope>): <concise-imperative-summary>" \
+         --body-file .scratch/pr-body.md \
+         --base main
+     fi
+     ```
 6. **Post-publish Cleanup**:
    - Archive or remove `.scratch/pr-body.md`.
    - Output the published PR URL for the developer.
