@@ -268,6 +268,10 @@ _Avoid_: Rule link, skill forwarder, rule bookmark
 An automated, deterministic pre-commit and CI verification check (enforced in `scripts/internal/verify_integrity.py`) that expands all `@[label](path)` directives in `rules/AGENTS.md` and strictly asserts the total aggregated rule footprint does not exceed a hard ceiling (e.g., `<= 20,000 bytes`), preventing silent truncation by the Antigravity 24 KB per-file rule cap.
 _Avoid_: Rule size linter, byte checker
 
+**Path Confinement Invariant**:
+A boundary input validation invariant mandating that any helper, tool, or validator resolving user-supplied, ticket-supplied, or markdown include file paths MUST verify that the resolved canonical path (`path.resolve()`) resides strictly within authorized repository or workspace boundaries using `.is_relative_to(boundary)`. Rejects directory traversal sequences (`../`) and arbitrary absolute host paths, returning safe `None` or raising `FileNotFoundError`.
+_Avoid_: Unbounded path resolution, unchecked path join
+
 
 
 

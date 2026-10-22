@@ -2444,6 +2444,39 @@ class TestSemanticSecurityDefenseHardening(unittest.TestCase):
                 validator.resolve_ticket_shorthand(issues_dir, "../../../../../etc/hosts")
 
 
+class TestRetrospectiveEnvironmentImprovements(unittest.TestCase):
+    """
+    Test suite verifying Track 15 retrospective environment improvements.
+    Covers automated mergeability assertions, GraphQL probe timeouts, and path confinement documentation.
+    """
+
+    def test_pr_skill_contains_mergeability_check_and_timeout_fallback(self):
+        """skills/pr/SKILL.md defines automated mergeability check and fast GraphQL timeout probe."""
+        pr_skill_path = REPO_ROOT / "skills" / "pr" / "SKILL.md"
+        content = pr_skill_path.read_text(encoding="utf-8")
+
+        self.assertIn("Automated Mergeability Check", content)
+        self.assertIn("git merge-base origin/<base-branch> HEAD", content)
+        self.assertIn("timeout 2s gh auth status", content)
+        self.assertIn("Fast Timeout Fallback", content)
+
+    def test_glossary_defines_path_confinement_invariant(self):
+        """GLOSSARY.md defines the Path Confinement Invariant."""
+        glossary_path = REPO_ROOT / "GLOSSARY.md"
+        content = glossary_path.read_text(encoding="utf-8")
+
+        self.assertIn("Path Confinement Invariant", content)
+        self.assertIn("is_relative_to", content)
+
+    def test_behavioral_guardrails_defines_atomic_unsandboxed_execution(self):
+        """rules/gemini-behavior-guardrails.md documents atomic unsandboxed execution."""
+        rule_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        content = rule_path.read_text(encoding="utf-8")
+
+        self.assertIn("Atomic Unsandboxed Execution", content)
+        self.assertIn("git branch -f", content)
+
+
 if __name__ == "__main__":
     unittest.main()
 
