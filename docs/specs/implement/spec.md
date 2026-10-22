@@ -10,7 +10,7 @@ This specification introduces the **Single-Ticket Micro-Swarm Execution Engine**
 
 ## Requirements
 ### Requirement: Two-Stage Micro-Swarm Orchestration
-The `/implement` execution engine MUST transition the primary chat session into a Pipeline Coordinator, delegating TDD implementation to a background `spec-implementer` subagent and adversarial review to an independent `code-reviewer` subagent rather than writing implementation code directly in the primary session.
+The `/implement` execution engine SHALL operate as a Pipeline Coordinator, dynamically selecting between a fast Two-Stage Micro-Swarm for lightweight tickets and a Decomposed Red-Green Micro-Worker pipeline for complex tickets, while providing a direct execution escape hatch for trivial edits.
 
 #### Scenario: [ORCH-01] Automatic micro-swarm delegation on single ticket invocation
 - GIVEN a valid implementation ticket assigned to the agent
@@ -23,6 +23,13 @@ The `/implement` execution engine MUST transition the primary chat session into 
 - GIVEN a trivial ticket or 1-line maintenance task
 - WHEN the user invokes `/implement <ticket-ref> --direct`
 - THEN the primary agent executes the change directly within the primary session without spawning background subagents
+
+#### Scenario: [ORCH-03] Adaptive Red-Green decomposition on complex tickets
+- GIVEN an implementation ticket with 3 or more Given/When/Then scenarios, modifications touching more than 2 architectural modules, or the `--split` flag
+- WHEN the user invokes `/implement <ticket-ref>`
+- THEN the Pipeline Coordinator automatically decomposes Stage 1 into Stage 1A (Red Worker) and Stage 1B (Green Worker)
+- AND Stage 1A authors the failing behavior test at the architectural seam and terminates upon exit code confirmation
+- AND Stage 1B is dispatched with a fresh context window to implement minimal code until the test passes
 
 ### Requirement: Builder Subagent Skeptical Reporting Protocol
 The `spec-implementer` builder subagent MUST report execution results back to the primary orchestrator using the Skeptical Reporting Protocol, explicitly providing a Skepticism Disclaimer and a 3-tier Verification Record.
@@ -65,3 +72,42 @@ The primary orchestrator MUST emit sparse single-line progress notifications upo
 - WHEN each stage commences or finishes
 - THEN the orchestrator outputs exactly one concise milestone notification in chat
 - AND the output contains zero raw compiler dumps or test runner standard output
+
+### Requirement: Hierarchical Subagent Delegation and Depth Limit
+The `spec-implementer` subagent MUST have access to `invoke_subagent` in its manifest and is authorized to delegate bounded diagnostic tasks to `bug-diagnoser` or `primary-researcher`, strictly bounded to a maximum delegation depth of Level 2.
+
+#### Scenario: [HIER-01] Delegating test failure diagnosis to bug-diagnoser
+- GIVEN a builder subagent experiencing more than 1 consecutive failing test cycle or unexpected runtime flakiness
+- WHEN the subagent identifies a complex error trace requiring multi-file investigation
+- THEN it invokes `bug-diagnoser` with `Workspace: "inherit"` in a child context to isolate the root cause
+- AND the builder subagent ingests only the distilled root-cause diagnosis and recommended patch from `send_message`
+
+#### Scenario: [DEPTH-01] Strict Level-2 depth limit enforcement
+- GIVEN a running `spec-implementer` subagent executing at Level 1 of the orchestration tree
+- WHEN it evaluates subagent delegation targets
+- THEN it is strictly barred from invoking another `spec-implementer` subagent
+- AND any child specialist subagent spawned at Level 2 is strictly barred from invoking further subagents
+
+### Requirement: Terminal Output Hygiene Protocol
+Subagents executing build and test commands MUST enforce strict context budgeting by running targeted test scopes, bounding terminal error output, and using line-bounded file inspections.
+
+#### Scenario: [HYG-01] Targeted test runner execution
+- GIVEN a subagent executing tests during the Red or Green phase
+- WHEN running test commands in the terminal
+- THEN the subagent executes only the targeted scenario or file using flags such as `-t "<scenario-tag>"` and `--bail 1`
+- AND the subagent avoids running the full repository test suite until final pre-completion synchronization
+
+#### Scenario: [HYG-02] Bounded file inspection
+- GIVEN a subagent inspecting existing source code files
+- WHEN reading files exceeding 100 lines of code
+- THEN the subagent uses line-bounded reads (`read_file` with `StartLine` and `EndLine`)
+- AND the subagent avoids dumping entire unconstrained file buffers into its conversational trajectory
+
+### Requirement: Phase Boundary Specification Routing
+The `grill-with-docs` skill and router documentation MUST route post-grilling outcomes for brownfield domains with existing living specifications strictly to `/to-spec --delta <domain>` before ticketing or implementation.
+
+#### Scenario: [ROUT-01] Mandatory delta specification routing for living specs
+- GIVEN a completed grilling session in `grill-with-docs` affecting a domain with an existing living specification in `docs/specs/<domain>/spec.md`
+- WHEN presenting downstream recommendations
+- THEN the agent recommends running `/to-spec --delta <domain>`
+- AND the agent does NOT recommend jumping directly to `/implement` or `/to-tickets` without delta specification reconciliation
