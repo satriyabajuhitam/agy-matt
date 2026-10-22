@@ -256,6 +256,18 @@ _Avoid_: Multi-line starter prompt, copy-paste prompt block
 An Antigravity markdown artifact strictly dedicated to rendering interactive Mermaid dependency DAGs and ticket progress state tables, intentionally excluding raw prompt text blocks to maintain a clean visual side-panel dashboard.
 _Avoid_: Prompt catalog, prompt task graph
 
+**Dual-Anchor Activation Pattern**:
+The architectural pattern ensuring dormant skills are autonomously invoked by agents through two mutually reinforcing anchors: an action-oriented semantic trigger in YAML frontmatter (`description`) and a mandatory single-line referral invariant (*Binding Rule Pointer*) in always-on rules (`rules/operational-invariants.md`).
+_Avoid_: Skill auto-triggering, heuristic discovery
+
+**Binding Rule Pointer**:
+A concise, one-sentence operational invariant embedded within an always-on rule file that legally mandates the agent to read and follow an on-demand skill runbook (`skills/<name>/SKILL.md`) upon encountering a specific architectural, design, or prompt lifecycle seam, preserving the 24 KB rules ceiling.
+_Avoid_: Rule link, skill forwarder, rule bookmark
+
+**Mechanical Size Guard**:
+An automated, deterministic pre-commit and CI verification check (enforced in `scripts/internal/verify_integrity.py`) that expands all `@[label](path)` directives in `rules/AGENTS.md` and strictly asserts the total aggregated rule footprint does not exceed a hard ceiling (e.g., `<= 20,000 bytes`), preventing silent truncation by the Antigravity 24 KB per-file rule cap.
+_Avoid_: Rule size linter, byte checker
+
 
 
 
