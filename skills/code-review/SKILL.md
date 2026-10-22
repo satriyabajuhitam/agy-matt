@@ -1,11 +1,10 @@
 ---
 name: code-review
 description: >-
-  Perform a rigorous two-axis review of code changes (HEAD vs fixed point) along
-  Standards (coding standards & Fowler smell baseline) and Spec (originating issue/spec).
-  Dispatches parallel isolated subagents to prevent context contamination and reports
-  findings side-by-side without blending verdicts. Use when reviewing code changes along
-  Standards and Spec, inspecting staged diffs, or auditing PRs.
+  Perform a rigorous two-axis review of staged diffs and code changes along
+  Standards (Total TypeScript standards and 13 Fowler code smells) and Spec conformance.
+  Dispatches parallel isolated subagents to prevent context contamination.
+  Use when evaluating staged diffs, auditing pull requests, or reviewing Total TypeScript standards.
 ---
 
 # Code-Review: Two-Axis Review Engine (Antigravity Edition)

@@ -1,10 +1,10 @@
 ---
 name: domain-modeling
 description: >-
-  Actively build, challenge, and sharpen a project's domain model.
-  Enforces canonical terminology in GLOSSARY.md and records high-impact,
-  hard-to-reverse architectural decisions as ADRs in docs/adr/.
-  Use when actively building domain models, updating GLOSSARY.md, or recording high-impact ADRs.
+  Actively build, challenge, and sharpen a project's domain model and domain vocabulary.
+  Enforces canonical terminology synchronization in GLOSSARY.md and documents
+  high-impact architectural decisions via 3-gate ADR evaluation in docs/adr/.
+  Use when actively building domain models, updating GLOSSARY.md, or conducting 3-gate ADR evaluation.
 ---
 
 # Domain Modeling (Antigravity Edition)

@@ -5,8 +5,10 @@ Ticket 02 (Structured Subagent Brief), Ticket 03 (Prompt Engineering Discipline)
 and Ticket 04 (Verification & Integrity).
 """
 
+import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,10 +18,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.internal.verify_integrity import (
+    FrontmatterValidator,
     LinkIntegrityValidator,
     ManifestValidator,
     ValidationError,
+    parse_frontmatter,
 )
+
 
 def create_valid_track_14_fixtures(tmp_root: Path) -> None:
     """Populates a clean mock repository with valid implementations for all 7 Track 14 invariants."""
@@ -42,11 +47,15 @@ def create_valid_track_14_fixtures(tmp_root: Path) -> None:
         encoding="utf-8",
     )
     (skills_dir / "to-tickets" / "SKILL.md").write_text(
-        "[DASH-01]\n[DASH-02]\nMermaid\ngraph TD\nstatus progress table\nprohibit raw starter prompt code blocks\n/implement 01\n1-line command\n",
+        "[DASH-01]\n[DASH-02]\nMermaid\ngraph TD\nstatus progress table\nprohibit raw starter prompt code blocks\n/implement 01\n1-line command\nmulti-frontier\n",
         encoding="utf-8",
     )
     (rules_dir / "prompt-engineering-discipline.md").write_text(
         "## Section 5: Command Center Session\n[DASH-01]\n[DASH-02]\n/implement 01\n1-line recommendations\n",
+        encoding="utf-8",
+    )
+    (rules_dir / "operational-invariants.md").write_text(
+        "## 4. Ticket Ingestion & Command Center Ergonomics\n[DASH-01]\n[DASH-02]\n/implement 01\n1-line\nmulti-frontier\n",
         encoding="utf-8",
     )
     (skills_dir / "code-review" / "SKILL.md").write_text(
@@ -350,19 +359,30 @@ class TestPromptEngineeringDiscipline(unittest.TestCase):
         # Chain-of-thought elicitation
         self.assertIn("Chain-of-Thought", content)
 
-    def test_agents_master_composer_includes_prompt_engineering_rule(self):
+    def test_agents_master_composer_includes_tricameral_rules_and_prunes_legacy(self):
         composer_file = REPO_ROOT / "rules" / "AGENTS.md"
         self.assertTrue(composer_file.is_file(), "rules/AGENTS.md must exist")
         content = composer_file.read_text(encoding="utf-8")
 
-        # Dynamic Antigravity include directive @[...](...prompt-engineering-discipline.md)
-        self.assertTrue(
-            re.search(
-                r"@\[.*?\]\(\.?/?prompt-engineering-discipline\.md\)",
-                content,
-            ),
-            "rules/AGENTS.md must include rules/prompt-engineering-discipline.md via Antigravity include directive",
-        )
+        # Dynamic Antigravity include directives for tricameral rules
+        for rule in ("gemini-behavior-guardrails.md", "operational-invariants.md", "code-quality-invariants.md"):
+            self.assertTrue(
+                re.search(rf"@\[.*?\]\(\.?/?{re.escape(rule)}\)", content),
+                f"rules/AGENTS.md must include rules/{rule} via Antigravity include directive",
+            )
+
+        # Legacy monolithic rule files must NOT be included
+        for legacy in (
+            "subagent-orchestration.md",
+            "prompt-engineering-discipline.md",
+            "typescript-standards.md",
+            "architectural-principles.md",
+            "tdd-and-verification.md",
+        ):
+            self.assertFalse(
+                re.search(rf"@\[.*?\]\(\.?/?{re.escape(legacy)}\)", content),
+                f"rules/AGENTS.md must not include legacy rule {legacy}",
+            )
 
     def test_writing_for_agents_prompt_engineering_section(self):
         skill_file = REPO_ROOT / "skills" / "writing-for-agents" / "SKILL.md"
@@ -626,40 +646,200 @@ class TestVerificationAndIntegrity(unittest.TestCase):
         self.assertGreaterEqual(count, 5, "Must validate rules in rules/")
         self.assertEqual(errors, [], f"Expected 0 errors on real repo rules, got: {errors}")
 
-    def test_validate_rules_missing_prompt_engineering_discipline(self):
+    def test_validate_rules_missing_tricameral_rule(self):
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_path = Path(tmpdir)
-            (tmp_path / "AGENTS.md").write_text("@[prompt-engineering-discipline](prompt-engineering-discipline.md)\n", encoding="utf-8")
+            (tmp_path / "AGENTS.md").write_text(
+                "@[guardrails](gemini-behavior-guardrails.md)\n@[ops](operational-invariants.md)\n@[code](code-quality-invariants.md)\n",
+                encoding="utf-8",
+            )
+            (tmp_path / "gemini-behavior-guardrails.md").write_text("# Guardrails\n", encoding="utf-8")
+            (tmp_path / "operational-invariants.md").write_text("# Ops\n", encoding="utf-8")
+            # Missing code-quality-invariants.md
             count, errors = validator.validate_rules(tmp_path)
             self.assertTrue(
                 any(e.category == "RULE_NOT_FOUND" for e in errors),
-                "Must report RULE_NOT_FOUND when prompt-engineering-discipline.md is missing",
+                "Must report RULE_NOT_FOUND when tricameral rule is missing",
             )
 
     def test_validate_rules_unreferenced_in_master_composer(self):
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_path = Path(tmpdir)
-            (tmp_path / "AGENTS.md").write_text("# Master Composer\nNo includes here\n", encoding="utf-8")
-            (tmp_path / "prompt-engineering-discipline.md").write_text("# Prompt Engineering\nContent\n", encoding="utf-8")
+            (tmp_path / "AGENTS.md").write_text(
+                "@[guardrails](gemini-behavior-guardrails.md)\n@[ops](operational-invariants.md)\n",
+                encoding="utf-8",
+            )
+            (tmp_path / "gemini-behavior-guardrails.md").write_text("# Guardrails\n", encoding="utf-8")
+            (tmp_path / "operational-invariants.md").write_text("# Ops\n", encoding="utf-8")
+            (tmp_path / "code-quality-invariants.md").write_text("# Code Quality\n", encoding="utf-8")
             count, errors = validator.validate_rules(tmp_path)
             self.assertTrue(
                 any(e.category == "RULE_UNREFERENCED_IN_MASTER_COMPOSER" for e in errors),
-                "Must report RULE_UNREFERENCED_IN_MASTER_COMPOSER when not included in AGENTS.md",
+                "Must report RULE_UNREFERENCED_IN_MASTER_COMPOSER when tricameral rule not included in AGENTS.md",
+            )
+
+    def test_validate_rules_legacy_monolithic_included(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "AGENTS.md").write_text(
+                "@[guardrails](gemini-behavior-guardrails.md)\n@[ops](operational-invariants.md)\n@[code](code-quality-invariants.md)\n@[legacy](prompt-engineering-discipline.md)\n",
+                encoding="utf-8",
+            )
+            (tmp_path / "gemini-behavior-guardrails.md").write_text("# Guardrails\n", encoding="utf-8")
+            (tmp_path / "operational-invariants.md").write_text("# Ops\n", encoding="utf-8")
+            (tmp_path / "code-quality-invariants.md").write_text("# Code Quality\n", encoding="utf-8")
+            (tmp_path / "prompt-engineering-discipline.md").write_text("# Legacy\n", encoding="utf-8")
+            count, errors = validator.validate_rules(tmp_path)
+            self.assertTrue(
+                any(e.category == "RULE_LEGACY_INCLUDED" for e in errors),
+                "Must report RULE_LEGACY_INCLUDED when legacy monolithic rule is referenced in AGENTS.md",
             )
 
     def test_validate_rules_broken_include_target(self):
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_path = Path(tmpdir)
-            (tmp_path / "AGENTS.md").write_text("@[prompt-engineering-discipline](prompt-engineering-discipline.md)\n@[ghost](ghost-rule.md)\n", encoding="utf-8")
-            (tmp_path / "prompt-engineering-discipline.md").write_text("# Prompt Engineering\nContent\n", encoding="utf-8")
+            (tmp_path / "AGENTS.md").write_text(
+                "@[guardrails](gemini-behavior-guardrails.md)\n@[ops](operational-invariants.md)\n@[code](code-quality-invariants.md)\n@[ghost](ghost-rule.md)\n",
+                encoding="utf-8",
+            )
+            (tmp_path / "gemini-behavior-guardrails.md").write_text("# Guardrails\n", encoding="utf-8")
+            (tmp_path / "operational-invariants.md").write_text("# Ops\n", encoding="utf-8")
+            (tmp_path / "code-quality-invariants.md").write_text("# Code Quality\n", encoding="utf-8")
             count, errors = validator.validate_rules(tmp_path)
             self.assertTrue(
                 any(e.category == "RULE_INCLUDE_TARGET_NOT_FOUND" for e in errors),
                 "Must report RULE_INCLUDE_TARGET_NOT_FOUND when included rule file does not exist",
             )
+
+    def test_validate_rules_path_variations_and_whitespace(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "AGENTS.md").write_text(
+                "@[guardrails](./gemini-behavior-guardrails.md)\n@[ops](rules/operational-invariants.md)\n@[code](  code-quality-invariants.md  )\n",
+                encoding="utf-8",
+            )
+            (tmp_path / "gemini-behavior-guardrails.md").write_text("# Guardrails\n", encoding="utf-8")
+            (tmp_path / "operational-invariants.md").write_text("# Ops\n", encoding="utf-8")
+            (tmp_path / "code-quality-invariants.md").write_text("# Code Quality\n", encoding="utf-8")
+            count, errors = validator.validate_rules(tmp_path)
+            self.assertEqual(errors, [], f"Expected 0 errors with path variations, got: {errors}")
+
+    def test_validate_rules_commented_out_rule_is_not_active(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "AGENTS.md").write_text(
+                "<!-- @[guardrails](gemini-behavior-guardrails.md) -->\n@[ops](operational-invariants.md)\n@[code](code-quality-invariants.md)\n",
+                encoding="utf-8",
+            )
+            (tmp_path / "gemini-behavior-guardrails.md").write_text("# Guardrails\n", encoding="utf-8")
+            (tmp_path / "operational-invariants.md").write_text("# Ops\n", encoding="utf-8")
+            (tmp_path / "code-quality-invariants.md").write_text("# Code Quality\n", encoding="utf-8")
+            count, errors = validator.validate_rules(tmp_path)
+            self.assertTrue(
+                any(e.category == "RULE_UNREFERENCED_IN_MASTER_COMPOSER" and "gemini-behavior-guardrails.md" in e.message for e in errors),
+                "Commented-out tricameral rule must be flagged as RULE_UNREFERENCED_IN_MASTER_COMPOSER",
+            )
+
+    def test_validate_rules_legacy_monolithic_path_variations_all_caught(self):
+        validator = ManifestValidator()
+        for legacy_rule in ManifestValidator.LEGACY_MONOLITHIC_RULES:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp_path = Path(tmpdir)
+                (tmp_path / "AGENTS.md").write_text(
+                    f"@[guardrails](gemini-behavior-guardrails.md)\n@[ops](operational-invariants.md)\n@[code](code-quality-invariants.md)\n@[legacy](rules/{legacy_rule})\n",
+                    encoding="utf-8",
+                )
+                (tmp_path / "gemini-behavior-guardrails.md").write_text("# Guardrails\n", encoding="utf-8")
+                (tmp_path / "operational-invariants.md").write_text("# Ops\n", encoding="utf-8")
+                (tmp_path / "code-quality-invariants.md").write_text("# Code Quality\n", encoding="utf-8")
+                count, errors = validator.validate_rules(tmp_path)
+                self.assertTrue(
+                    any(e.category == "RULE_LEGACY_INCLUDED" and legacy_rule in e.message for e in errors),
+                    f"Legacy rule {legacy_rule} with path prefix must trigger RULE_LEGACY_INCLUDED",
+                )
+
+    def test_validate_rules_empty_composer(self):
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "AGENTS.md").write_text("   \n\n  ", encoding="utf-8")
+            count, errors = validator.validate_rules(tmp_path)
+            self.assertTrue(
+                any(e.category == "RULE_EMPTY" for e in errors),
+                "Empty AGENTS.md must report RULE_EMPTY",
+            )
+
+    def test_rule_01_total_expanded_footprint_below_ceiling(self):
+        """[RULE-01] Total expanded byte size of rules/AGENTS.md must be <= 12,000 bytes."""
+        composer = REPO_ROOT / "rules" / "AGENTS.md"
+        content = composer.read_text(encoding="utf-8")
+        expanded = content
+        for m in re.finditer(r"^@\[([^\]]*)\]\(([^)]+)\)", content, re.MULTILINE):
+            target_name = m.group(2).strip()
+            if target_name.startswith("./"):
+                target_name = target_name[2:]
+            target_path = REPO_ROOT / "rules" / target_name
+            self.assertTrue(target_path.is_file(), f"Target rule {target_name} must exist")
+            expanded = expanded.replace(m.group(0), target_path.read_text(encoding="utf-8"))
+        expanded_bytes = len(expanded.encode("utf-8"))
+        self.assertLessEqual(
+            expanded_bytes,
+            12000,
+            f"Expanded rules must be <= 12,000 bytes, got {expanded_bytes} bytes",
+        )
+
+    def test_rule_02_gemini_behavior_guardrails_size_and_invariants(self):
+        """[RULE-02] rules/gemini-behavior-guardrails.md must be < 4,000 bytes with Section 7 & 8."""
+        rule_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        size = len(rule_path.read_bytes())
+        self.assertLess(size, 4000, f"gemini-behavior-guardrails.md must be < 4,000 bytes, got {size}")
+        content = rule_path.read_text(encoding="utf-8")
+        self.assertIn("Anti-Ellipsis Invariant", content)
+        self.assertIn("Mandatory Read-Before-Write", content)
+        self.assertIn("Anti-Sycophancy", content)
+        self.assertIn("Recommend-and-Stop", content)
+        self.assertIn("False Green", content)
+        self.assertIn("Host Sandbox Incompatibility", content)
+        self.assertIn("Empirical Question Classification Invariant", content)
+        self.assertIn("Anti-Scenario-Loss Invariant", content)
+
+    def test_rule_03_operational_invariants_size_and_invariants(self):
+        """[RULE-03] rules/operational-invariants.md must be < 3,500 bytes with process boundaries."""
+        rule_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        size = len(rule_path.read_bytes())
+        self.assertLess(size, 3500, f"operational-invariants.md must be < 3,500 bytes, got {size}")
+        content = rule_path.read_text(encoding="utf-8")
+        self.assertIn("Anti-Monolithic Invariant", content)
+        self.assertIn("Pipeline Coordinator", content)
+        self.assertIn("Two-Stage Micro-Swarm", content)
+        self.assertIn("Skeptical Reporting Protocol", content)
+        self.assertIn("Active Improvement Worker", content)
+        self.assertIn("Double-Verification Gate", content)
+        self.assertIn("--direct", content)
+        self.assertIn("Ticket Ingestion & Metadata Extraction Protocol", content)
+        self.assertIn("Command Center Session", content)
+
+    def test_rule_04_code_quality_invariants_size_and_invariants(self):
+        """[RULE-04] rules/code-quality-invariants.md must be < 2,500 bytes with universal standards."""
+        rule_path = REPO_ROOT / "rules" / "code-quality-invariants.md"
+        size = len(rule_path.read_bytes())
+        self.assertLess(size, 2500, f"code-quality-invariants.md must be < 2,500 bytes, got {size}")
+        content = rule_path.read_text(encoding="utf-8")
+        self.assertIn("Clean Comment Discipline", content)
+        self.assertIn("Fowler Smell #13", content)
+        self.assertIn("Parse at Boundaries", content)
+        self.assertIn("HTMLInputElement", content)
+        self.assertIn("Red-Green-Refactor", content)
+        self.assertIn("Terminal Output as Truth", content)
+        self.assertIn("Deep Modules", content)
+        self.assertIn("Deletion Test", content)
+        self.assertIn("3-Tier Knowledge Hierarchy", content)
 
     def test_structured_brief_field_extraction(self):
         brief_text = """
@@ -742,10 +922,8 @@ class TestIntelligentTicketIngestion(unittest.TestCase):
             t2 = issues_dir / "02-implement-shorthand.md"
             t2.write_text("# 02: Shorthand\n**Status:** ready-for-agent\n", encoding="utf-8")
 
-            # Resolving 1 or 01 should find t1
             self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "1"), t1)
             self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "01"), t1)
-            # Resolving 2 or 02 should find t2
             self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "2"), t2)
             self.assertEqual(validator.resolve_ticket_shorthand(issues_dir, "02"), t2)
 
@@ -1206,6 +1384,26 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
         self.assertTrue(is_valid, f"Expected handoff to be valid, got: {errors}")
         self.assertEqual(errors, [])
 
+    def test_dash_02_format_chat_handoff_multi_frontier(self):
+        """[DASH-02] format_chat_handoff and format_multi_chat_handoff support multiple unblocked frontier tickets."""
+        validator = ManifestValidator()
+
+        multi_frontier = ["01", 2, {"id": "03", "title": "Dashboard"}]
+        expected = "/implement 01\n\n/implement 02\n\n/implement 03"
+
+        handoff = validator.format_chat_handoff(multi_frontier)
+        self.assertEqual(handoff, expected)
+
+        multi_res = validator.format_multi_chat_handoff(multi_frontier)
+        self.assertEqual(multi_res, expected)
+
+        tuple_res = validator.format_chat_handoff(("01", "02"))
+        self.assertEqual(tuple_res, "/implement 01\n\n/implement 02")
+
+        is_valid, errors = validator.validate_chat_handoff_content(handoff)
+        self.assertTrue(is_valid, f"Expected multi-frontier handoff to be valid, got: {errors}")
+        self.assertEqual(errors, [])
+
     def test_dash_02_format_chat_handoff_invalid_inputs(self):
         """[DASH-02] format_chat_handoff raises ValueError on empty or invalid inputs."""
         validator = ManifestValidator()
@@ -1218,6 +1416,14 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             validator.format_chat_handoff("   ")
         with self.assertRaises(ValueError):
             validator.format_chat_handoff({})
+        with self.assertRaises(ValueError):
+            validator.format_chat_handoff([])
+        with self.assertRaises(ValueError):
+            validator.format_chat_handoff(())
+        with self.assertRaises(ValueError):
+            validator.format_multi_chat_handoff([])
+        with self.assertRaises(ValueError):
+            validator.format_multi_chat_handoff(None)
         with self.assertRaises(ValueError):
             validator.format_chat_handoff({"title": "No ID or path"})
 
@@ -1301,6 +1507,8 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             "skills/to-tickets/SKILL.md must prohibit printing multi-line prompt blocks in chat",
         )
 
+        self.assertIn("multi-frontier", s_content.lower())
+
         rule_file = REPO_ROOT / "rules" / "prompt-engineering-discipline.md"
         r_content = rule_file.read_text(encoding="utf-8")
         self.assertIn("[DASH-01]", r_content)
@@ -1310,6 +1518,12 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             "1-line" in r_content or "one-line" in r_content,
             "rules/prompt-engineering-discipline.md must mandate 1-line execution recommendations",
         )
+
+        op_rule = REPO_ROOT / "rules" / "operational-invariants.md"
+        if op_rule.is_file():
+            op_content = op_rule.read_text(encoding="utf-8")
+            self.assertIn("[DASH-02]", op_content)
+            self.assertIn("multi-frontier", op_content.lower())
 
     def test_track_14_invariants_verification_dash_and_auto(self):
         """[DASH-01, DASH-02, AUTO-01, AUTO-02, AUTO-03] validate_track_14_invariants scans 7 invariants and passes cleanly on repo."""
@@ -1326,7 +1540,7 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             create_valid_track_14_fixtures(tmp_root)
 
             (tmp_root / "skills" / "to-tickets" / "SKILL.md").write_text(
-                "[DASH-01]\n[DASH-02]\nstatus progress table\nprohibit raw starter prompt code blocks\n/implement 01\n1-line command\n",
+                "[DASH-01]\n[DASH-02]\nstatus progress table\nprohibit raw starter prompt code blocks\n/implement 01\n1-line command\nmulti-frontier\n",
                 encoding="utf-8",
             )
             count, errors = validator.validate_track_14_invariants(tmp_root)
@@ -1335,13 +1549,37 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             self.assertTrue(any("Mermaid" in e.message for e in errors))
 
             (tmp_root / "skills" / "to-tickets" / "SKILL.md").write_text(
-                "[DASH-01]\n[DASH-02]\nMermaid\ngraph TD\nstatus progress table\nprohibit raw starter prompt code blocks\n/implement 01\nmulti-line command\n",
+                "[DASH-01]\n[DASH-02]\nMermaid\ngraph TD\nstatus progress table\nprohibit raw starter prompt code blocks\n/implement 01\nmulti-line command\nmulti-frontier\n",
                 encoding="utf-8",
             )
             count, errors = validator.validate_track_14_invariants(tmp_root)
             self.assertEqual(count, 7)
             self.assertTrue(all(e.category == "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION" for e in errors))
             self.assertTrue(any("1-line" in e.message for e in errors))
+
+            (tmp_root / "skills" / "to-tickets" / "SKILL.md").write_text(
+                "[DASH-01]\n[DASH-02]\nMermaid\ngraph TD\nstatus progress table\nprohibit raw starter prompt code blocks\n/implement 01\n1-line command\n",
+                encoding="utf-8",
+            )
+            count, errors = validator.validate_track_14_invariants(tmp_root)
+            self.assertEqual(count, 7)
+            self.assertTrue(all(e.category == "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION" for e in errors))
+            self.assertTrue(any("multi-frontier" in e.message for e in errors))
+
+    def test_validate_track_14_invariants_operational_invariants_violations(self):
+        """[DASH-02] validate_track_14_invariants catches missing multi-frontier handoff in operational-invariants.md."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            create_valid_track_14_fixtures(tmp_root)
+
+            (tmp_root / "rules" / "operational-invariants.md").write_text(
+                "## 4. Ticket Ingestion & Command Center Ergonomics\n[DASH-01]\n[DASH-02]\n/implement 01\n1-line\n",
+                encoding="utf-8",
+            )
+            count, errors = validator.validate_track_14_invariants(tmp_root)
+            self.assertEqual(count, 7)
+            self.assertTrue(any(e.category == "TRACK14_OPERATIONAL_INVARIANTS_MULTI_FRONTIER_VIOLATION" for e in errors))
 
     def test_validate_track_14_invariants_prompt_rule_violations(self):
         """[DASH-01 & DASH-02] validate_track_14_invariants catches missing Command Center session or 1-line guidance in prompt discipline rule."""
@@ -1461,6 +1699,751 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             self.assertEqual(count, 7)
             self.assertTrue(all(e.category == "TRACK14_PR_AUTO_VIOLATION" for e in errors))
 
+class TestAutomatedMechanicalSizeGuard(unittest.TestCase):
+    """
+    Test suite for Track 15 Ticket 03: Automated Mechanical Size Guard in Validator.
+    Covers scenarios [GATE-01] and [GATE-02].
+    """
+
+    def test_max_expanded_rule_bytes_constant(self):
+        """ManifestValidator defines MAX_EXPANDED_RULE_BYTES = 20_000."""
+        self.assertTrue(
+            hasattr(ManifestValidator, "MAX_EXPANDED_RULE_BYTES"),
+            "ManifestValidator must define MAX_EXPANDED_RULE_BYTES",
+        )
+        self.assertEqual(ManifestValidator.MAX_EXPANDED_RULE_BYTES, 20_000)
+
+    def test_gate_01_real_repo_rules_pass_size_limit(self):
+        """[GATE-01] Real repository rules/AGENTS.md and composed modules pass within 20,000 bytes."""
+        validator = ManifestValidator()
+        size, errors = validator.validate_rule_size_limit(REPO_ROOT / "rules")
+        self.assertEqual(errors, [], f"Real rules must have 0 size errors, got: {errors}")
+        self.assertLessEqual(
+            size,
+            20_000,
+            f"Real rules size ({size} bytes) must be <= 20,000 bytes",
+        )
+        self.assertGreater(size, 0, "Real rules size must be > 0 bytes")
+
+        size_root, errors_root = validator.validate_rule_size_limit(REPO_ROOT)
+        self.assertEqual(errors_root, [])
+        self.assertEqual(size_root, size)
+
+    def test_gate_01_mock_compliant_rules_pass(self):
+        """[GATE-01] Mock rule set <= 20,000 bytes passes with 0 errors."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            composer = (
+                "# Master Rules\n\n"
+                "@[part1](part1.md)\n\n"
+                "@[part2](part2.md)\n"
+            )
+            (tmp_path / "AGENTS.md").write_text(composer, encoding="utf-8")
+            (tmp_path / "part1.md").write_text("A" * 5000, encoding="utf-8")
+            (tmp_path / "part2.md").write_text("B" * 5000, encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(tmp_path)
+            self.assertEqual(errors, [])
+            self.assertGreater(size, 10000)
+            self.assertLessEqual(size, 20_000)
+
+    def test_gate_02_mock_rules_exceeding_ceiling_fails(self):
+        """[GATE-02] Mock rule set > 20,000 bytes fails with RULE_SIZE_LIMIT_EXCEEDED and descriptive diagnostics."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            composer = (
+                "# Master Rules\n\n"
+                "@[bloat](bloat.md)\n"
+            )
+            (tmp_path / "AGENTS.md").write_text(composer, encoding="utf-8")
+            (tmp_path / "bloat.md").write_text("X" * 22_000, encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(tmp_path)
+            self.assertGreater(size, 20_000)
+            self.assertEqual(len(errors), 1)
+            err = errors[0]
+            self.assertEqual(err.category, "RULE_SIZE_LIMIT_EXCEEDED")
+            self.assertIn(str(size), err.message)
+            self.assertIn("20000", err.message.replace(",", "").replace("_", ""))
+            overflow = size - 20_000
+            self.assertIn(str(overflow), err.message.replace(",", "").replace("_", ""))
+
+    def test_exact_boundary_pass_at_20000_bytes(self):
+        """validate_rule_size_limit passes cleanly when expanded size is exactly 20,000 bytes."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "AGENTS.md").write_text("@[part](part.md)", encoding="utf-8")
+            (tmp_path / "part.md").write_text("A" * 20_000, encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(tmp_path)
+            self.assertEqual(errors, [])
+            self.assertEqual(size, 20_000)
+
+    def test_utf8_multibyte_character_byte_measurement(self):
+        """validate_rule_size_limit calculates UTF-8 bytes rather than unicode character count."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            # 7,000 3-byte characters = 21,000 bytes (exceeds 20,000 bytes despite char length < 20,000)
+            cjk_payload = "\u4e16\u754c" * 3500
+            self.assertEqual(len(cjk_payload), 7000)
+            self.assertEqual(len(cjk_payload.encode("utf-8")), 21000)
+
+            (tmp_path / "AGENTS.md").write_text("@[multibyte](multibyte.md)\n", encoding="utf-8")
+            (tmp_path / "multibyte.md").write_text(cjk_payload, encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(tmp_path)
+            self.assertGreater(size, 20_000)
+            self.assertTrue(any(e.category == "RULE_SIZE_LIMIT_EXCEEDED" for e in errors))
+
+    def test_windows_backslash_and_url_encoded_path_resolution(self):
+        """validate_rule_size_limit normalizes backslashes, percent-encoding, and angle brackets."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            sub_dir = tmp_path / "sub"
+            sub_dir.mkdir()
+            (sub_dir / "win_child.md").write_text("Windows child content\n", encoding="utf-8")
+            (tmp_path / "spaced name.md").write_text("Spaced content\n", encoding="utf-8")
+            (tmp_path / "bracket.md").write_text("Bracket content\n", encoding="utf-8")
+
+            composer = (
+                "@[win](sub\\win_child.md)\n"
+                "@[space](spaced%20name.md)\n"
+                "@[bracket](<bracket.md>)\n"
+            )
+            (tmp_path / "AGENTS.md").write_text(composer, encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(tmp_path)
+            self.assertEqual(errors, [], f"Path normalization should succeed, got: {errors}")
+            self.assertGreater(size, 0)
+
+    def test_include_target_with_anchor_fragment(self):
+        """validate_rule_size_limit strips anchor fragments when locating target files on disk."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "section.md").write_text("Section content\n", encoding="utf-8")
+            (tmp_path / "AGENTS.md").write_text("@[section](section.md#heading-1)\n", encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(tmp_path)
+            self.assertEqual(errors, [])
+            self.assertGreater(size, 0)
+
+    def test_direct_composer_file_path_input(self):
+        """validate_rule_size_limit accepts direct Path to AGENTS.md file as input argument."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            composer_file = tmp_path / "AGENTS.md"
+            composer_file.write_text("Standalone root content\n", encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(composer_file)
+            self.assertEqual(errors, [])
+            self.assertGreater(size, 0)
+
+    def test_non_directive_lines_preserved(self):
+        """Prose lines containing @[label](path) with trailing text are not expanded as block directives."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            prose_line = "@[example](does_not_exist.md) is explained here in prose.\n"
+            (tmp_path / "AGENTS.md").write_text(prose_line, encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(tmp_path)
+            self.assertEqual(errors, [])
+            self.assertEqual(size, len(prose_line.encode("utf-8")))
+
+    def test_recursive_nested_includes(self):
+        """validate_rule_size_limit recursively resolves nested includes (A -> B -> C)."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "AGENTS.md").write_text("Root\n@[b](b.md)\n", encoding="utf-8")
+            (tmp_path / "b.md").write_text("Level B\n@[c](c.md)\n", encoding="utf-8")
+            (tmp_path / "c.md").write_text("Level C content: " + ("Z" * 3000), encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(tmp_path)
+            self.assertEqual(errors, [])
+            self.assertGreater(size, 3000)
+
+    def test_circular_include_protection(self):
+        """validate_rule_size_limit terminates gracefully on circular includes with RULE_CIRCULAR_INCLUDE."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "AGENTS.md").write_text("Root\n@[a](a.md)\n", encoding="utf-8")
+            (tmp_path / "a.md").write_text("A content\n@[b](b.md)\n", encoding="utf-8")
+            (tmp_path / "b.md").write_text("B content\n@[a](a.md)\n", encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(tmp_path)
+            self.assertTrue(
+                any(e.category == "RULE_CIRCULAR_INCLUDE" for e in errors),
+                f"Expected RULE_CIRCULAR_INCLUDE, got: {errors}",
+            )
+
+    def test_missing_include_target_file(self):
+        """validate_rule_size_limit reports RULE_INCLUDE_TARGET_NOT_FOUND when included target is missing."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            (tmp_path / "AGENTS.md").write_text("Root\n@[missing](does_not_exist.md)\n", encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(tmp_path)
+            self.assertTrue(
+                any(e.category == "RULE_INCLUDE_TARGET_NOT_FOUND" for e in errors),
+                f"Expected RULE_INCLUDE_TARGET_NOT_FOUND, got: {errors}",
+            )
+
+    def test_html_comments_and_code_blocks_ignored_in_size_guard(self):
+        """Directives inside HTML comments or fenced code blocks are not treated as active includes."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            content = (
+                "# Rules\n\n"
+                "<!-- @[commented](missing1.md) -->\n\n"
+                "```markdown\n"
+                "@[fenced_ticks](missing2.md)\n"
+                "```\n\n"
+                "~~~markdown\n"
+                "@[fenced_tildes](missing3.md)\n"
+                "~~~\n\n"
+                "@[active](active.md)\n"
+            )
+            (tmp_path / "AGENTS.md").write_text(content, encoding="utf-8")
+            (tmp_path / "active.md").write_text("Active rule content", encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(tmp_path)
+            self.assertEqual(errors, [], f"Commented/fenced includes must not cause errors, got: {errors}")
+            self.assertGreater(size, 0)
+
+    def test_missing_master_composer_rule_not_found(self):
+        """validate_rule_size_limit reports RULE_NOT_FOUND when AGENTS.md is absent."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            size, errors = validator.validate_rule_size_limit(tmp_path)
+            self.assertEqual(size, 0)
+            self.assertTrue(
+                any(e.category == "RULE_NOT_FOUND" for e in errors),
+                f"Expected RULE_NOT_FOUND, got: {errors}",
+            )
+
+
+class TestDualAnchorActivationPattern(unittest.TestCase):
+    """
+    Test suite for Track 15 Ticket 02: Dual-Anchor Activation Pattern & Frontmatter Tuning.
+    Covers scenarios [ANCHOR-01], [ANCHOR-02], [ANCHOR-03], [EVAL-01], [EVAL-02].
+    """
+
+    def test_anchor_01_writing_for_agents_frontmatter(self):
+        """[ANCHOR-01] skills/writing-for-agents/SKILL.md frontmatter description includes operational triggers and mandatory usage phrasing."""
+        skill_path = REPO_ROOT / "skills" / "writing-for-agents" / "SKILL.md"
+        self.assertTrue(skill_path.is_file(), "writing-for-agents/SKILL.md must exist")
+        data = parse_frontmatter(skill_path.read_text(encoding="utf-8"))
+        desc = data.get("description", "")
+
+        self.assertIn("prompt engineering", desc.lower())
+        self.assertTrue("subagent task briefs" in desc.lower() or "subagent briefs" in desc.lower())
+        self.assertTrue("xml delimiters" in desc.lower() or "xml boundaries" in desc.lower())
+        self.assertIn("context budgeting", desc.lower())
+        self.assertTrue("chain-of-thought sequencing" in desc.lower() or "cot sequencing" in desc.lower())
+        self.assertIn("Use when constructing subagent prompts, task briefs, skills, rules, AGENTS.md, or system prompts", desc)
+
+        # FrontmatterValidator cleanly accepts the description
+        fv = FrontmatterValidator()
+        errors = fv.validate_skill(skill_path)
+        self.assertEqual(errors, [], f"writing-for-agents/SKILL.md must pass frontmatter validation cleanly: {errors}")
+
+    def test_anchor_01_writing_for_agents_incorporates_prompt_engineering_body(self):
+        """[ANCHOR-01] skills/writing-for-agents/SKILL.md incorporates comprehensive prompt engineering guidelines."""
+        skill_path = REPO_ROOT / "skills" / "writing-for-agents" / "SKILL.md"
+        content = skill_path.read_text(encoding="utf-8")
+
+        # Semantic XML Tagging & Boundaries
+        self.assertIn("Semantic XML", content)
+        for tag in ["<objective>", "<context>", "<constraints>", "<instruction>", "<verification>", "<completion_protocol>"]:
+            self.assertIn(tag, content)
+
+        # 6-Field Structured Subagent Brief Contract
+        for tag in ["<role_and_objective>", "<context_pointers>", "<architectural_seam>", "<verification_gate>", "<strict_guardrails>", "<completion_protocol>"]:
+            self.assertIn(tag, content)
+
+        # Positive behavioral steering & Negation Trap
+        self.assertIn("Positive", content)
+        self.assertIn("Negation Trap", content)
+
+        # Context-load budgeting & No-Ops
+        self.assertIn("Context-Load", content)
+        self.assertIn("No-Op", content)
+
+        # Chain-of-Thought sequencing
+        self.assertIn("Chain-of-Thought", content)
+
+        # Session Architecture: Command Center vs. Worker Hygiene
+        self.assertIn("Command Center", content)
+        self.assertIn("Worker", content)
+
+    def test_anchor_02_dormant_skills_frontmatters_and_catalog_size(self):
+        """[ANCHOR-02] Skills codebase-design, domain-modeling, and code-review have action-oriented triggers and total skills count is 25."""
+        fv = FrontmatterValidator()
+
+        # 1. codebase-design
+        cbd_path = REPO_ROOT / "skills" / "codebase-design" / "SKILL.md"
+        cbd_data = parse_frontmatter(cbd_path.read_text(encoding="utf-8"))
+        cbd_desc = cbd_data.get("description", "")
+        self.assertTrue(fv.TRIGGER_PATTERN.search(cbd_desc), "codebase-design must match trigger phrasing")
+        self.assertIn("seam placement", cbd_desc.lower())
+        self.assertIn("deletion test", cbd_desc.lower())
+        self.assertIn("deep modules", cbd_desc.lower())
+
+        # 2. domain-modeling
+        dm_path = REPO_ROOT / "skills" / "domain-modeling" / "SKILL.md"
+        dm_data = parse_frontmatter(dm_path.read_text(encoding="utf-8"))
+        dm_desc = dm_data.get("description", "")
+        self.assertTrue(fv.TRIGGER_PATTERN.search(dm_desc), "domain-modeling must match trigger phrasing")
+        self.assertTrue("glossary" in dm_desc.lower())
+        self.assertTrue("3-gate adr" in dm_desc.lower() or "adr" in dm_desc.lower())
+
+        # 3. code-review
+        cr_path = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+        cr_data = parse_frontmatter(cr_path.read_text(encoding="utf-8"))
+        cr_desc = cr_data.get("description", "")
+        self.assertTrue(fv.TRIGGER_PATTERN.search(cr_desc), "code-review must match trigger phrasing")
+        self.assertIn("total typescript", cr_desc.lower())
+        self.assertTrue("fowler" in cr_desc.lower() or "smell" in cr_desc.lower())
+        self.assertIn("staged diff", cr_desc.lower())
+
+        # Total skills count on disk must remain exactly 25
+        skills_dir = REPO_ROOT / "skills"
+        skill_dirs = [d for d in skills_dir.iterdir() if d.is_dir() and (d / "SKILL.md").is_file()]
+        self.assertEqual(len(skill_dirs), 25, f"Total skill count on disk must remain exactly 25, got {len(skill_dirs)}")
+
+        # Manifest skills count in plugin.json must also remain exactly 25
+        plugin_json = json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(plugin_json.get("skills", [])), 25, "plugin.json skills array must declare exactly 25 skills")
+
+        # Every skill must cleanly pass FrontmatterValidator
+        for sdir in skill_dirs:
+            skill_file = sdir / "SKILL.md"
+            errs = fv.validate_skill(skill_file)
+            self.assertEqual(errs, [], f"Skill {sdir.name} failed frontmatter validation: {errs}")
+
+    def test_anchor_03_binding_rule_pointers_in_operational_invariants(self):
+        """[ANCHOR-03] rules/operational-invariants.md embeds single-line Binding Rule Pointers for writing-for-agents, codebase-design, and code-review."""
+        rule_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        content = rule_path.read_text(encoding="utf-8")
+
+        self.assertIn("Binding Rule Pointers", content)
+        self.assertIn("skills/writing-for-agents/SKILL.md", content)
+        self.assertIn("skills/codebase-design/SKILL.md", content)
+        self.assertIn("skills/code-review/SKILL.md", content)
+
+        # Operational invariants must remain compact (< 3,500 bytes) without inlining multi-page text
+        size = len(rule_path.read_bytes())
+        self.assertLess(size, 3500, f"operational-invariants.md must be < 3,500 bytes, got {size}")
+
+        # Binding Rule Pointers under Section 6 must be strictly single-line referral items
+        section_6_match = re.search(r"## 6\. Binding Rule Pointers\s*\n(.*?)(?:\n##|\Z)", content, re.DOTALL)
+        self.assertIsNotNone(section_6_match, "Section 6 Binding Rule Pointers must exist")
+        section_6_text = section_6_match.group(1).strip()
+        lines = [line.strip() for line in section_6_text.splitlines() if line.strip()]
+        self.assertEqual(len(lines), 3, f"Expected exactly 3 single-line pointers, got: {lines}")
+        for line in lines:
+            self.assertTrue(line.startswith("- **"), f"Pointer must be a bullet item: {line}")
+            self.assertIn("MUST inspect and follow", line)
+
+    def test_total_typescript_review_guidelines_in_code_reviewer(self):
+        """[ANCHOR-02] agents/code-reviewer.md incorporates Total TypeScript guidelines and references code-quality-invariants."""
+        agent_path = REPO_ROOT / "agents" / "code-reviewer.md"
+        content = agent_path.read_text(encoding="utf-8")
+
+        self.assertIn("Total TypeScript", content)
+        self.assertIn("any", content)
+        self.assertIn("blind type assertion", content.lower())
+        self.assertIn("tsc --noEmit", content)
+        self.assertIn("Fowler", content)
+        self.assertIn("Smell #13", content)
+
+        # Must not reference legacy unreferenced rules/typescript-standards.md
+        self.assertNotIn("rules/typescript-standards.md", content)
+
+    def test_eval_01_zero_collision_across_all_pairs(self):
+        """[EVAL-01] 25 skills evaluate to 0 warnings and 0 errors across all 300 pairwise comparisons."""
+        from scripts.internal import verify_routing
+
+        skills_dir = REPO_ROOT / "skills"
+        skills = verify_routing.load_skills(skills_dir)
+        self.assertEqual(len(skills), 25, "Must load exactly 25 skills")
+
+        matrix = verify_routing.CollisionMatrix(skills, warn_threshold=0.50, error_threshold=0.75)
+        collisions = matrix.compute_collisions()
+        total_pairs = len(skills) * (len(skills) - 1) // 2
+        warn_count = sum(1 for c in collisions if c.severity == "WARNING")
+        error_count = sum(1 for c in collisions if c.severity == "ERROR")
+
+        self.assertEqual(total_pairs, 300, f"Expected 300 pairwise comparisons, got {total_pairs}")
+        self.assertEqual(warn_count, 0, f"Expected 0 collision warnings, got {warn_count}: {collisions}")
+        self.assertEqual(error_count, 0, f"Expected 0 collision errors, got {error_count}: {collisions}")
+
+    def test_eval_02_writing_for_agents_routing_cases(self):
+        """[EVAL-02] evals/cases/writing-for-agents.json queries resolve with 100% precision and suite accuracy >= 95%."""
+        from scripts.internal import verify_routing
+
+        cases_path = REPO_ROOT / "evals" / "cases" / "writing-for-agents.json"
+        cases_data = json.loads(cases_path.read_text(encoding="utf-8"))
+        positives = cases_data.get("trigger", {}).get("positive", [])
+
+        # Must include positive queries for prompt engineering and subagent briefs
+        positives_str = " ".join(positives).lower()
+        self.assertIn("prompt engineering", positives_str)
+        self.assertTrue("subagent" in positives_str and "brief" in positives_str)
+
+        # Execute routing evaluator against actual skill catalog
+        skills_dir = REPO_ROOT / "skills"
+        evals_dir = REPO_ROOT / "evals" / "cases"
+        success, summary = verify_routing.run_routing_evaluation(
+            skills_dir,
+            evals_dir,
+            min_accuracy=0.95,
+        )
+        self.assertTrue(success, f"Routing evaluation failed:\n{summary}")
+        self.assertIn("Result: EVALUATION PASSED", summary)
+
+        # Verify writing-for-agents specific positive cases resolve with 100% precision
+        skills = verify_routing.load_skills(skills_dir)
+        engine = verify_routing.RoutingEngine(skills)
+        for prompt in positives:
+            ranked = engine.route(prompt)
+            top_skill, score = ranked[0]
+            self.assertEqual(
+                top_skill,
+                "writing-for-agents",
+                f"Prompt '{prompt}' expected to route to writing-for-agents, got '{top_skill}' ({score:.4f})",
+            )
+
+
+class TestRoutingEvalsCollisionGatesAndManifestSync(unittest.TestCase):
+    """
+    Test suite for Track 15 Ticket 04: Routing Evals, Collision Gates & Manifest Sync (ADR 0016).
+    Covers scenarios [EVAL-01], [EVAL-02], [SYNC-01].
+    """
+
+    def test_eval_01_check_skill_collisions_method_exists_and_real_repo_clean(self):
+        """[EVAL-01] ManifestValidator.check_skill_collisions evaluates all 300 pairwise comparisons with 0 errors."""
+        validator = ManifestValidator()
+        self.assertTrue(hasattr(validator, "check_skill_collisions"), "ManifestValidator must have check_skill_collisions")
+        count, errors = validator.check_skill_collisions(REPO_ROOT / "skills")
+        self.assertEqual(count, 300, f"Expected 300 pairwise comparisons across 25 skills, got {count}")
+        self.assertEqual(errors, [], f"Expected 0 collision errors on real skills, got: {errors}")
+
+    def test_eval_01_check_skill_collisions_detects_synthetic_collisions(self):
+        """[EVAL-01] check_skill_collisions flags warnings and errors on colliding skill descriptions."""
+        validator = ManifestValidator()
+        self.assertTrue(hasattr(validator, "check_skill_collisions"), "ManifestValidator must have check_skill_collisions")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_skills = Path(tmpdir)
+            s1 = tmp_skills / "skill-alpha"
+            s2 = tmp_skills / "skill-beta"
+            s1.mkdir()
+            s2.mkdir()
+            desc = "Test-driven development engine driving the red green refactor loop at public seams"
+            (s1 / "SKILL.md").write_text(f"---\nname: skill-alpha\ndescription: {desc}\n---\n# Alpha\n", encoding="utf-8")
+            (s2 / "SKILL.md").write_text(f"---\nname: skill-beta\ndescription: {desc}\n---\n# Beta\n", encoding="utf-8")
+
+            count, errors = validator.check_skill_collisions(tmp_skills)
+            self.assertEqual(count, 1)
+            self.assertGreaterEqual(len(errors), 1)
+            self.assertTrue(any("SKILL_COLLISION" in e.category for e in errors))
+
+    def test_eval_01_check_skill_collisions_cli_flag(self):
+        """[EVAL-01] verify_integrity.py supports --check-collisions flag and executes collision gate."""
+        cmd = [sys.executable, str(REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"), "--root", str(REPO_ROOT), "--check-collisions"]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"--check-collisions failed with output:\n{res.stdout}\n{res.stderr}")
+        self.assertIn("collision", res.stdout.lower())
+
+    def test_eval_02_writing_for_agents_eval_cases_and_suite_accuracy(self):
+        """[EVAL-02] evals/cases/writing-for-agents.json covers prompt engineering with 100% precision and suite accuracy >= 95%."""
+        from scripts.internal import verify_routing
+
+        cases_path = REPO_ROOT / "evals" / "cases" / "writing-for-agents.json"
+        self.assertTrue(cases_path.is_file(), "evals/cases/writing-for-agents.json must exist")
+        cases_data = json.loads(cases_path.read_text(encoding="utf-8"))
+        positives = cases_data.get("trigger", {}).get("positive", [])
+
+        pos_joined = " ".join(positives).lower()
+        self.assertIn("prompt engineering", pos_joined)
+        self.assertIn("subagent", pos_joined)
+        self.assertIn("brief", pos_joined)
+
+        skills = verify_routing.load_skills(REPO_ROOT / "skills")
+        engine = verify_routing.RoutingEngine(skills)
+        for query in positives:
+            routes = engine.route(query)
+            top_skill, _ = routes[0]
+            self.assertEqual(
+                top_skill,
+                "writing-for-agents",
+                f"Query '{query}' expected to route to writing-for-agents, routed to {top_skill}",
+            )
+
+        success, summary = verify_routing.run_routing_evaluation(
+            REPO_ROOT / "skills",
+            REPO_ROOT / "evals" / "cases",
+            min_accuracy=0.95,
+        )
+        self.assertTrue(success, f"Routing evaluation failed:\n{summary}")
+        self.assertIn("Result: EVALUATION PASSED", summary)
+
+    def test_eval_01_check_skill_collisions_not_a_directory(self):
+        """[EVAL-01] check_skill_collisions returns SKILLS_DIR_NOT_A_DIRECTORY when path is a file."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            file_path = Path(tmpdir) / "not_a_dir.txt"
+            file_path.write_text("dummy", encoding="utf-8")
+            count, errors = validator.check_skill_collisions(file_path)
+            self.assertEqual(count, 0)
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(errors[0].category, "SKILLS_DIR_NOT_A_DIRECTORY")
+
+    def test_eval_01_check_skill_collisions_invalid_thresholds(self):
+        """[EVAL-01] check_skill_collisions rejects invalid or inverted collision thresholds."""
+        validator = ManifestValidator()
+        count, errors = validator.check_skill_collisions(
+            REPO_ROOT / "skills",
+            warn_threshold=0.85,
+            error_threshold=0.50,
+        )
+        self.assertEqual(count, 0)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0].category, "INVALID_THRESHOLD")
+
+    def test_sync_01_downstream_manifest_sync_real_repo_clean(self):
+        """[SYNC-01] ManifestValidator.validate_downstream_manifest_sync confirms clean agy-matt naming with 0 errors."""
+        validator = ManifestValidator()
+        self.assertTrue(hasattr(validator, "validate_downstream_manifest_sync"), "ManifestValidator must have validate_downstream_manifest_sync")
+        count, errors = validator.validate_downstream_manifest_sync(REPO_ROOT)
+        self.assertGreater(count, 0, "Must scan downstream templates and configs")
+        self.assertEqual(errors, [], f"Expected 0 manifest sync errors, got: {errors}")
+
+    def test_sync_01_downstream_manifest_sync_detects_legacy_in_templates(self):
+        """[SYNC-01] validate_downstream_manifest_sync flags legacy 'agy-pocock' in templates/."""
+        validator = ManifestValidator()
+        self.assertTrue(hasattr(validator, "validate_downstream_manifest_sync"), "ManifestValidator must have validate_downstream_manifest_sync")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            t_dir = tmp_root / "templates"
+            t_dir.mkdir()
+            (t_dir / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": "/srv", "include_only": ["agy-pocock"]}]}),
+                encoding="utf-8",
+            )
+            count, errors = validator.validate_downstream_manifest_sync(tmp_root)
+            self.assertGreater(count, 0)
+            self.assertTrue(
+                any("agy-pocock" in e.message.lower() or "legacy" in e.category.lower() or "sync" in e.category.lower() for e in errors),
+                f"Expected error for legacy agy-pocock in templates/plugins.json, got: {errors}",
+            )
+
+    def test_sync_01_downstream_manifest_sync_detects_legacy_in_agents(self):
+        """[SYNC-01] validate_downstream_manifest_sync flags legacy 'agy-pocock' in .agents/plugins/."""
+        validator = ManifestValidator()
+        self.assertTrue(hasattr(validator, "validate_downstream_manifest_sync"), "ManifestValidator must have validate_downstream_manifest_sync")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            t_dir = tmp_root / "templates"
+            t_dir.mkdir()
+            (t_dir / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": "/srv", "include_only": ["agy-matt"]}]}),
+                encoding="utf-8",
+            )
+            a_dir = tmp_root / ".agents" / "plugins"
+            a_dir.mkdir(parents=True)
+            (a_dir / "agy-pocock").mkdir()
+
+            count, errors = validator.validate_downstream_manifest_sync(tmp_root)
+            self.assertTrue(
+                any("agy-pocock" in e.message.lower() or "legacy" in e.category.lower() or "sync" in e.category.lower() for e in errors),
+                f"Expected error for legacy agy-pocock in .agents/plugins/, got: {errors}",
+            )
+
+    def test_sync_01_downstream_manifest_sync_detects_symlink_legacy_target(self):
+        """[SYNC-01] validate_downstream_manifest_sync flags symlink in .agents/plugins/ pointing to legacy target."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            t_dir = tmp_root / "templates"
+            t_dir.mkdir()
+            (t_dir / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": "/srv", "include_only": ["agy-matt"]}]}),
+                encoding="utf-8",
+            )
+            a_dir = tmp_root / ".agents" / "plugins"
+            a_dir.mkdir(parents=True)
+            symlink = a_dir / "custom-link"
+            symlink.symlink_to("/opt/legacy/agy-pocock")
+
+            count, errors = validator.validate_downstream_manifest_sync(tmp_root)
+            self.assertTrue(
+                any("legacy target" in e.message.lower() or "agy-pocock" in e.message.lower() for e in errors),
+                f"Expected error for symlink pointing to agy-pocock, got: {errors}",
+            )
+
+    def test_sync_01_downstream_manifest_sync_case_insensitive_detection(self):
+        """[SYNC-01] validate_downstream_manifest_sync flags uppercase 'AGY-POCOCK' in template files."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            t_dir = tmp_root / "templates"
+            t_dir.mkdir()
+            (t_dir / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": "/srv", "include_only": ["agy-matt"]}]}),
+                encoding="utf-8",
+            )
+            (t_dir / "sample.md").write_text("# Config\nReference: AGY-POCOCK\n", encoding="utf-8")
+
+            count, errors = validator.validate_downstream_manifest_sync(tmp_root)
+            self.assertTrue(
+                any("agy-pocock" in e.message.lower() for e in errors),
+                f"Expected case-insensitive detection for AGY-POCOCK in template file, got: {errors}",
+            )
+
+    def test_sync_01_downstream_manifest_sync_malformed_plugins_json(self):
+        """[SYNC-01] validate_downstream_manifest_sync flags malformed plugins.json structure."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            t_dir = tmp_root / "templates"
+            t_dir.mkdir()
+            (t_dir / "plugins.json").write_text("{\"entries\": \"not-a-list\"}", encoding="utf-8")
+
+            count, errors = validator.validate_downstream_manifest_sync(tmp_root)
+            self.assertTrue(
+                any("missing or invalid 'entries'" in e.message.lower() for e in errors),
+                f"Expected error for non-list entries, got: {errors}",
+            )
+
+    def test_sync_01_downstream_manifest_sync_explicit_missing_directory(self):
+        """[SYNC-01] validate_downstream_manifest_sync reports error when explicit templates or agents dir is missing."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            count, errors = validator.validate_downstream_manifest_sync(
+                tmp_root,
+                templates_dir=tmp_root / "missing_templates",
+            )
+            self.assertEqual(count, 0)
+            self.assertTrue(any(e.category == "DIRECTORY_NOT_FOUND" for e in errors))
+
+    def test_sync_01_downstream_manifest_sync_workspace_manifest(self):
+        """[SYNC-01] validate_downstream_manifest_sync validates workspace_manifest.txt for canonical agy-matt."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            t_dir = tmp_root / "templates"
+            t_dir.mkdir()
+            (t_dir / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": "/srv", "include_only": ["agy-matt"]}]}),
+                encoding="utf-8",
+            )
+            wm = tmp_root / "workspace_manifest.txt"
+            wm.write_text("plugin=agy-pocock\n", encoding="utf-8")
+
+            count, errors = validator.validate_downstream_manifest_sync(tmp_root)
+            self.assertTrue(
+                any("agy-pocock" in e.message.lower() for e in errors),
+                f"Expected error for agy-pocock in workspace_manifest.txt, got: {errors}",
+            )
+            self.assertTrue(
+                any("missing canonical" in e.message.lower() for e in errors),
+                f"Expected error for missing agy-matt in workspace_manifest.txt, got: {errors}",
+            )
+
+    def test_sync_01_downstream_manifest_sync_requires_canonical_agy_matt(self):
+        """[SYNC-01] validate_downstream_manifest_sync requires 'agy-matt' in plugins.json."""
+        validator = ManifestValidator()
+        self.assertTrue(hasattr(validator, "validate_downstream_manifest_sync"), "ManifestValidator must have validate_downstream_manifest_sync")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            t_dir = tmp_root / "templates"
+            t_dir.mkdir()
+            (t_dir / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": "/srv", "include_only": ["other-plugin"]}]}),
+                encoding="utf-8",
+            )
+            count, errors = validator.validate_downstream_manifest_sync(tmp_root)
+            self.assertTrue(
+                any("agy-matt" in e.message.lower() for e in errors),
+                f"Expected error for missing agy-matt in templates/plugins.json, got: {errors}",
+            )
+
+
+class TestSemanticSecurityDefenseHardening(unittest.TestCase):
+    """
+    Test suite for Semantic Defense-in-Depth Hardening (ADR 0006).
+    Verifies path containment and boundary validation against traversal attacks.
+    """
+
+    def test_sec_01_spec_context_blocks_arbitrary_host_file_traversal(self):
+        """SEC-01: inspect_spec_context rejects absolute host files and directory traversal."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            spec_file = tmp_root / "spec.md"
+            spec_file.write_text("Line 1\nLine 2: Target\nLine 3\n", encoding="utf-8")
+
+            path, content = validator.inspect_spec_context("spec.md#L2", spec_root=tmp_root)
+            self.assertIsNotNone(path)
+            self.assertEqual(content, "Line 2: Target")
+
+            ext_path, ext_content = validator.inspect_spec_context("/etc/hosts#L1-L2", spec_root=tmp_root)
+            self.assertIsNone(ext_path)
+            self.assertIsNone(ext_content)
+
+            trav_path, trav_content = validator.inspect_spec_context("../../../../../etc/hosts#L1-L2", spec_root=tmp_root)
+            self.assertIsNone(trav_path)
+            self.assertIsNone(trav_content)
+
+    def test_sec_02_rule_size_limit_blocks_traversal_include_directives(self):
+        """SEC-02: validate_rule_size_limit rejects markdown include directives pointing outside rules boundary."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            rules_dir = tmp_root / "rules"
+            rules_dir.mkdir()
+            composer = (
+                "# Master Rules\n\n"
+                "@[malicious](../../../../etc/hosts)\n"
+            )
+            (rules_dir / "AGENTS.md").write_text(composer, encoding="utf-8")
+
+            size, errors = validator.validate_rule_size_limit(rules_dir)
+            self.assertTrue(
+                any(e.category == "RULE_INCLUDE_TARGET_NOT_FOUND" for e in errors),
+                f"Expected RULE_INCLUDE_TARGET_NOT_FOUND for out-of-boundary include, got: {errors}",
+            )
+
+    def test_sec_03_ticket_shorthand_blocks_traversal_paths(self):
+        """SEC-03: resolve_ticket_shorthand rejects traversal references escaping issues root."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            issues_dir = tmp_root / "issues"
+            issues_dir.mkdir()
+            (issues_dir / "01-valid.md").write_text("# Ticket 1", encoding="utf-8")
+
+            resolved = validator.resolve_ticket_shorthand(issues_dir, "01")
+            self.assertEqual(resolved, (issues_dir / "01-valid.md").resolve())
+
+            with self.assertRaises(FileNotFoundError):
+                validator.resolve_ticket_shorthand(issues_dir, "../../../../../etc/hosts")
+
 
 if __name__ == "__main__":
     unittest.main()
+

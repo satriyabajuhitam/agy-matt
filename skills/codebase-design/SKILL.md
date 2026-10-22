@@ -1,8 +1,9 @@
 ---
 name: codebase-design
 description: >-
-  Shared architectural vocabulary and methodology for designing deep modules. Use when designing
-  or improving module interfaces, identifying deepening opportunities, placing seams, and maximizing testability.
+  Architectural discipline and canonical vocabulary for designing deep modules, seam placement,
+  and verifying modularity via the deletion test. Use when designing module interfaces,
+  evaluating seam placement, or verifying boundaries with the deletion test.
 ---
 
 # Codebase Design (Antigravity Edition)

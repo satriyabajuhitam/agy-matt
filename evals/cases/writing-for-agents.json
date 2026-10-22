@@ -4,7 +4,12 @@
     "positive": [
       "Reference and meta-engineering discipline for authoring agent-consumed markdown",
       "Guide for writing skills and AGENTS.md managing context vs cognitive load",
-      "Document authoring discipline covering progressive disclosure and no-op pruning"
+      "Document authoring discipline covering progressive disclosure and no-op pruning",
+      "Prompt engineering guidelines for constructing subagent task briefs and XML boundaries",
+      "Synthesizing structured subagent briefs with XML delimiters and chain-of-thought sequencing",
+      "Prompt engineering patterns for subagent task briefs and XML boundaries",
+      "Constructing structured subagent briefs with context budgeting and XML delimiters",
+      "Best practices for prompt engineering and subagent task brief authoring"
     ],
     "negative": [
       {

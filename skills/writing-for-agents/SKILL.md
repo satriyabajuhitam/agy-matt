@@ -1,10 +1,10 @@
 ---
 name: writing-for-agents
 description: >-
-  Reference and meta-engineering discipline for writing documents agents consume
-  (skills, AGENTS.md, runbooks, and context pointers). Covers the two loads,
+  Reference and meta-engineering discipline for prompt engineering, subagent task briefs,
+  XML delimiters, context budgeting, and chain-of-thought sequencing. Covers the two loads,
   progressive disclosure, completion criteria, leading words, and no-op pruning.
-  Use when authoring agent-consumed markdown documents, skills, rules, or system prompts.
+  Use when constructing subagent prompts, task briefs, skills, rules, AGENTS.md, or system prompts.
 ---
 
 # Writing for Agents (Antigravity Edition)
@@ -128,22 +128,67 @@ Sediment consists of stale defensive rules accumulated from long-resolved bugs. 
 
 ## 7. Prompt Engineering for Agents & Subagents
 
-Authoring instructions that agents execute in downstream sessions or delegate to autonomous subagents requires a dual-session architecture and strict prompt engineering discipline.
+Authoring instructions that agents execute in downstream sessions or delegate to autonomous subagents requires a dual-session architecture, strict prompt engineering discipline, and robust boundary control.
 
-### The Session Architecture Model
+### 1. Semantic XML Tagging & Boundary Separation
+
+- **The Failure Mode**: Foundation models suffer from attention bleeding when executable instructions, contextual background, and reference code are interleaved in unstructured markdown. Downstream agents confuse examples for rules and treat context files as instructions.
+- **The Hard Rule**:
+  - Partition prompt components using explicit semantic XML tags:
+    - `<objective>` / `<role_and_objective>`: Single-responsibility mission and deliverables.
+    - `<context>` / `<context_pointers>`: File references with exact line anchors (`#Lxx-Lyy`), branch names, and environmental state.
+    - `<constraints>` / `<strict_guardrails>`: Non-negotiable invariants (zero `any`, no internal mocking, anti-truncation).
+    - `<instruction>` / `<architectural_seam>`: Step-by-step actions and target public API seam.
+    - `<verification>` / `<verification_gate>`: Deterministic terminal commands proving correctness (`tsc --noEmit && npm test`).
+    - `<completion_protocol>`: Exact reporting schema via `send_message`, git commit format, and exit payloads.
+  - **Zero Raw Context Dumping**: NEVER dump full file contents or large specs into prompt tags. Point subagents to files via `<context_pointers>` and let them inspect their slice via `view_file`.
+
+### 2. Positive Behavioral Steering & Avoiding The Negation Trap
+
+- **The Failure Mode**: Steering an agent primarily through negative prohibitions ("Do NOT do X", "Never do Y") activates the forbidden tokens directly in attention heads ("the pink elephant problem"), paradoxically increasing the probability of error.
+- **The Hard Rule**:
+  - **Prompt the Positive**: State the target behavior and preferred pattern directly (*"Use `unknown` with runtime narrowing and type guards"*).
+  - **The Paired Guardrail Invariant**: If a negative constraint is strictly necessary for safety or anti-patterns, **always pair it immediately with the concrete positive alternative**:
+    - ❌ *"Do not use blind type assertions."*
+    - ✅ *"NEVER use blind type assertions (`as TargetType`); validate data at runtime boundaries using Zod schemas or narrow unions with discriminant properties."*
+  - Direct the agent's attention forward to the target destination, not backward to the hazard.
+
+### 3. Context-Load Budgeting & Eliminating No-Ops
+
+- **The Failure Mode**: Inflating prompt size with generic platitudes, redundant file listings, or self-evident boilerplate thins attention heads across bloated tokens, degrading the model's ability to follow critical edge-case rules.
+- **The Hard Rule**:
+  - **High-Signal Context Pointers**: Express pointers as `path/to/file.ts#L10-L40 (Target interface or seam definition)`.
+  - **The No-Op Test**: Audit every prompt sentence: *"Does this sentence alter agent behavior compared to its default pretraining?"* If the agent already does it by default, delete the sentence.
+  - **Front-Load Leading Words**: Anchor critical concepts with compact, high-leverage terms (*tight*, *red-capable*, *tracer bullet*, *seam*, *load-bearing*) to recruit rich pretrained priors at minimal token cost.
+  - **Single Source of Truth**: Point to existing project files (`GLOSSARY.md`, `rules/`, `package.json`) rather than copy-pasting their contents into prompt text.
+
+### 4. Chain-of-Thought (CoT) Elicitation & Deliberate Sequencing
+
+- **The Failure Mode**: Premature action bias. When given a complex ticket, models impulsively jump to modifying files before confirming seams, understanding edge cases, or establishing verification baselines.
+- **The Hard Rule**:
+  - Enforce explicit reasoning order in execution prompts:
+    1. **Seam Confirmation**: Identify and state the public boundary before editing code.
+    2. **Falsifiable Prediction / Red Signal**: Run a failing test demonstrating the gap or bug before modifying production code.
+    3. **Minimal Implementation**: Write only enough code to pass the test.
+    4. **Compiler Verification**: Run `tsc --noEmit` and the focused test suite.
+  - For diagnostic or architectural tasks, mandate structured thinking steps prior to tool execution.
+  - Forbid declarations of completion without empirical terminal output showing zero exit codes.
+
+### 5. Session Architecture: Command Center vs. Worker Hygiene
 
 1. **Command Center Sessions (`/to-tickets`, `/implement-spec`)**:
    - The primary conversation where upstream planning, grilling (`/grill-with-docs`), and specification (`/to-spec`) occurred.
    - Holds the complete, unpolluted domain context, architectural rationale, and global task graph state.
-   - **The Zero-Click Push Invariant**: Synthesizes and outputs ready-to-run starter prompts for **ALL tickets (01 to N)** upfront, eliminating tedious manual prompt drafting.
+   - **Clean Visual Task Dashboards [DASH-01]**: Synthesizes clean visual task graph artifacts containing only the interactive Mermaid dependency DAG (`graph TD`) and Markdown status progress table. Strictly prohibits raw starter prompt code blocks in artifacts.
+   - **Single-Line Chat Stream Recommendations [DASH-02]**: Delivers minimal, copy-pasteable 1-line execution commands in chat (e.g., `/implement 01` or `/implement .scratch/<slug>/issues/01-<slug>.md`). Strictly avoids printing multi-line prompt blocks containing redundant Context, Seam, or Verification lines.
    - Collects developer progress reports, updates the active DAG frontier, and generates final handoff prompts (`/code-review`, `/security-audit`, `/pr`).
 
 2. **Worker Sessions (`/implement`)**:
    - Ephemeral, single-ticket implementation environments dedicated strictly to the Red-Green-Refactor loop.
-   - **Worker Session Hygiene**: Concludes with verified compiler checks (`tsc --noEmit`), test passes, git commits, and a concise completion notice instructing the developer to report back to the Command Center session.
+   - **Worker Session Hygiene**: Ingests first-class execution metadata directly from ticket files autonomously without operator prompting. Concludes with verified compiler checks (`tsc --noEmit`), test passes, git commits, and a concise completion notice instructing the developer to report back to the Command Center session.
    - **Strict Ban on Downstream Drift**: Worker sessions must NEVER generate downstream ticket starter prompts or review handoffs. All downstream prompts originate from the Command Center holding complete inception context.
 
-### The Structured Subagent Brief Contract
+### 6. The Structured Subagent Brief Contract
 
 When delegating tasks to autonomous subagents via `invoke_subagent`, the prompt must adhere to the 6-field schema using explicit semantic XML tags:
 
@@ -176,7 +221,7 @@ Report via send_message: status (COMPLETED), commit SHA, diff summary, and verif
 </completion_protocol>
 ```
 
-### Patterns vs. Anti-Patterns for Agent Handoffs
+### 7. Patterns vs. Anti-Patterns for Agent Handoffs
 
 | Dimension | Anti-Pattern ❌ | High-Signal Pattern ✅ |
 | :--- | :--- | :--- |
