@@ -1,6 +1,6 @@
 # agy-matt: Matt Pocock Engineering & Agent Quality Standards
 
-This master rules document serves as the canonical entrypoint for the `agy-matt` Antigravity plugin. Conforming to the Google Antigravity Customization Specification, it dynamically composes modular, context-specific engineering standards via native Antigravity Markdown include directives (`@[label](path)`).
+This master rules document serves as the canonical entrypoint for the `agy-matt` Antigravity plugin, dynamically composing modular engineering standards via native Antigravity Markdown include directives (`@[label](path)`).
 
 ## Composed Standards Architecture
 

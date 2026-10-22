@@ -12,19 +12,12 @@ Core execution and lifecycle process invariants.
 
 ---
 
-## 2. Hybrid Adaptive Micro-Swarm & Hierarchical Delegation (Sub-Triggers A2 & A3)
+## 2. Two-Stage Micro-Swarm Loop (Sub-Trigger A2) & Sub-Trigger A3 Delegation
 
-Single-ticket execution invokes Sub-Trigger A2 adaptively based on complexity:
-- **Autonomous Complexity Assessment ([ORCH-01], [ORCH-02], [ORCH-03])**: Tickets evaluate scenario count ($\ge 3$ Given/When/Then scenarios), architectural modules ($>2$), or the `--split` flag.
-  - **Lightweight (<3 scenarios)**: Standard two-stage loop (Stage 1 Builder `spec-implementer` $\to$ Stage 2 Improvement Worker `code-reviewer`).
-  - **Complex ($\ge 3$ scenarios, $>2$ modules, or `--split`)**: Decomposed Red-Green pipeline with Stage 1A (Red Worker) writing failing tests at seams and Stage 1B (Green Worker) implementing code with fresh context.
-  - **Trivial / Maintenance**: `--direct` escape hatch for single-turn in-session edits.
-- **Hierarchical Worker Delegation & Strict Level-2 Depth Limit (Sub-Trigger A3)**:
-  - `spec-implementer` may delegate diagnostic tasks to `bug-diagnoser` or `primary-researcher` (`Workspace: "inherit"`) ([HIER-01]).
-  - Strict Level-2 depth limit: orchestrator (L0) $\to$ worker (L1) $\to$ specialist (L2). Spawning another `spec-implementer` or leaf subagent recursion is strictly prohibited ([DEPTH-01]).
-  - Context hygiene: targeted test execution (`-t`, `--bail 1`) ([HYG-01]) and bounded line reads for files >100 lines ([HYG-02]).
-- **Milestone Notification Stream & Single-Notification Stream Invariant**: Emits concise 1-line progress updates without polling. Enforces silent pre-call dispatch (zero pre-call chat chatter) and bans conversational preambles, emitting strictly one single-line blockquote notification post-dispatch once the subagent ID is confirmed.
-
+Single-ticket execution invokes Sub-Trigger A2 adaptively (decomposing to Red-Green on complex tickets) and Sub-Trigger A3 (Level-2 leaf delegation):
+1. **Stage 1: Stage-TDD Builder**: Dispatches `spec-implementer` (`Workspace: "inherit"`) executing Red-Green-Refactor at ticket seams.
+2. **Stage 2: Active Improvement Worker Mandate**: Dispatches `code-reviewer` to break assumptions, patch in-place, and re-verify diffs.
+- **Milestone Notification Stream & Single-Notification Stream Invariant**: Emits concise 1-line progress updates without polling. Enforces silent pre-call dispatch (zero pre-call chatter) and bans conversational preambles, emitting strictly one single-line blockquote notification post-dispatch once confirmed.
 
 ---
 

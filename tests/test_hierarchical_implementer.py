@@ -500,7 +500,6 @@ You can jump directly to /implement or /to-tickets if you wish.
         """Validator reports error when Sub-Trigger A3 is missing from subagent-orchestration.md."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
-            # Create valid grill skill
             skill_dir = tmppath / "skills" / "grill-with-docs"
             skill_dir.mkdir(parents=True)
             (skill_dir / "SKILL.md").write_text(
@@ -516,6 +515,109 @@ You can jump directly to /implement or /to-tickets if you wish.
             (rules_dir / "subagent-orchestration.md").write_text(dummy_rules, encoding="utf-8")
             scanned, errors = self.validator.validate_orchestration_routing_invariants(tmppath)
             self.assertTrue(any("Sub-Trigger A3" in e.message for e in errors))
+
+    def test_validate_orchestration_routing_missing_level2_depth_limit(self):
+        """Validator reports error when Level-2 or [DEPTH-01] is omitted in subagent-orchestration.md."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "grill-with-docs"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                "[ROUT-01] docs/specs/<domain>/spec.md strictly recommend /to-spec --delta <domain>. Prohibit shortcuts to /implement or /to-tickets.",
+                encoding="utf-8",
+            )
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            dummy_rules = """# Rules
+#### Sub-Trigger A2: Single-Ticket
+[ORCH-01] [ORCH-02] [ORCH-03] --split Stage 1A Stage 1B
+#### Sub-Trigger A3: Hierarchical Worker Delegation
+[HIER-01] bug-diagnoser
+prohibit spawning another spec-implementer
+[HYG-01] --bail 1
+[HYG-02] StartLine EndLine
+"""
+            (rules_dir / "subagent-orchestration.md").write_text(dummy_rules, encoding="utf-8")
+            scanned, errors = self.validator.validate_orchestration_routing_invariants(tmppath)
+            self.assertTrue(any("DEPTH_LIMIT_VIOLATION" in e.category for e in errors))
+            self.assertTrue(any("Level-2" in e.message or "[DEPTH-01]" in e.message for e in errors))
+
+    def test_validate_orchestration_routing_missing_prohibit_spec_implementer(self):
+        """Validator reports error when prohibiting spawning another spec-implementer is omitted."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "grill-with-docs"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                "[ROUT-01] docs/specs/<domain>/spec.md strictly recommend /to-spec --delta <domain>. Prohibit shortcuts to /implement or /to-tickets.",
+                encoding="utf-8",
+            )
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            dummy_rules = """# Rules
+#### Sub-Trigger A2: Single-Ticket
+[ORCH-01] [ORCH-02] [ORCH-03] --split Stage 1A Stage 1B
+#### Sub-Trigger A3: Hierarchical Worker Delegation
+[HIER-01] bug-diagnoser
+[DEPTH-01] Level-2 depth limit allows child specialists.
+[HYG-01] --bail 1
+[HYG-02] StartLine EndLine
+"""
+            (rules_dir / "subagent-orchestration.md").write_text(dummy_rules, encoding="utf-8")
+            scanned, errors = self.validator.validate_orchestration_routing_invariants(tmppath)
+            self.assertTrue(any("prohibit spawning another spec-implementer" in e.message for e in errors))
+
+    def test_validate_orchestration_routing_missing_subtrigger_a3_in_op_invariants(self):
+        """Validator reports error when operational-invariants.md lacks Sub-Trigger A3."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "grill-with-docs"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                "[ROUT-01] docs/specs/<domain>/spec.md strictly recommend /to-spec --delta <domain>. Prohibit shortcuts to /implement or /to-tickets.",
+                encoding="utf-8",
+            )
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            valid_rules = """# Rules
+#### Sub-Trigger A2: Single-Ticket
+[ORCH-01] [ORCH-02] [ORCH-03] --split Stage 1A Stage 1B
+#### Sub-Trigger A3: Hierarchical Worker Delegation
+[HIER-01] bug-diagnoser
+[DEPTH-01] Level-2 depth limit strictly prohibits spawning another spec-implementer.
+[HYG-01] --bail 1
+[HYG-02] StartLine EndLine
+"""
+            (rules_dir / "subagent-orchestration.md").write_text(valid_rules, encoding="utf-8")
+            (rules_dir / "operational-invariants.md").write_text("# Operational Invariants\nNo subtrigger reference\n", encoding="utf-8")
+            scanned, errors = self.validator.validate_orchestration_routing_invariants(tmppath)
+            self.assertTrue(any("operational-invariants.md" in e.message and "Sub-Trigger A3" in e.message for e in errors))
+
+    def test_validate_orchestration_routing_missing_subtrigger_a3_in_agents_composer(self):
+        """Validator reports error when AGENTS.md lacks Sub-Trigger A3 summary."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "grill-with-docs"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                "[ROUT-01] docs/specs/<domain>/spec.md strictly recommend /to-spec --delta <domain>. Prohibit shortcuts to /implement or /to-tickets.",
+                encoding="utf-8",
+            )
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            valid_rules = """# Rules
+#### Sub-Trigger A2: Single-Ticket
+[ORCH-01] [ORCH-02] [ORCH-03] --split Stage 1A Stage 1B
+#### Sub-Trigger A3: Hierarchical Worker Delegation
+[HIER-01] bug-diagnoser
+[DEPTH-01] Level-2 depth limit strictly prohibits spawning another spec-implementer.
+[HYG-01] --bail 1
+[HYG-02] StartLine EndLine
+"""
+            (rules_dir / "subagent-orchestration.md").write_text(valid_rules, encoding="utf-8")
+            (rules_dir / "AGENTS.md").write_text("# Master Composer\nLegacy summary\n", encoding="utf-8")
+            scanned, errors = self.validator.validate_orchestration_routing_invariants(tmppath)
+            self.assertTrue(any("AGENTS.md" in e.message and "Sub-Trigger A3" in e.message for e in errors))
 
 
 if __name__ == "__main__":
