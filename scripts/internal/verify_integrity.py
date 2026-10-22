@@ -19,6 +19,22 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+try:
+    from scripts.internal import verify_routing
+except ImportError:
+    try:
+        import verify_routing
+    except ImportError:
+        _parent = Path(__file__).resolve().parent
+        if str(_parent) not in sys.path:
+            sys.path.insert(0, str(_parent))
+        try:
+            import verify_routing
+        except ImportError:
+            verify_routing = None  # type: ignore[assignment]
+
+MAX_EXPANDED_RULE_BYTES: int = 20_000
+
 
 class FrontmatterParseError(Exception):
     """Raised when YAML frontmatter is missing, unclosed, or invalid."""
@@ -298,12 +314,28 @@ PERMITTED_MANIFEST_KEYS: set[str] = {
 class ManifestValidator:
     """Validates plugin.json manifest conformance and hooks.json lifecycle definitions."""
 
+    MAX_EXPANDED_RULE_BYTES: int = 20_000
+
     CORE_TEMPLATE_ASSETS: tuple[str, ...] = (
         "report-template.html",
         "report-tokens.css",
         "prototype-switcher.html",
         "CONSTRAINTS.md",
         "definition-of-done.md",
+    )
+
+    TRICAMERAL_RULES: tuple[str, ...] = (
+        "gemini-behavior-guardrails.md",
+        "operational-invariants.md",
+        "code-quality-invariants.md",
+    )
+
+    LEGACY_MONOLITHIC_RULES: tuple[str, ...] = (
+        "subagent-orchestration.md",
+        "prompt-engineering-discipline.md",
+        "typescript-standards.md",
+        "architectural-principles.md",
+        "tdd-and-verification.md",
     )
 
     def validate_manifest(self, manifest_path: Path, skills_dir: Path) -> list[ValidationError]:
@@ -761,10 +793,10 @@ class ManifestValidator:
 
     def validate_rules(self, rules_dir: Path) -> tuple[int, list[ValidationError]]:
         """
-        Validates rules architecture and dynamic Master Composer inclusion:
+        Validates tricameral rules architecture and Master Composer inclusion:
         - Ensures rules/AGENTS.md exists and is non-empty.
-        - Ensures rules/prompt-engineering-discipline.md exists and is non-empty.
-        - Ensures rules/AGENTS.md includes rules/prompt-engineering-discipline.md.
+        - Ensures all tricameral rules exist, are non-empty, and are included in rules/AGENTS.md.
+        - Ensures legacy monolithic rule files are NOT referenced in rules/AGENTS.md.
         - Ensures all Antigravity include directives (@[...](path)) in rules/AGENTS.md reference valid, existing files.
         """
         errors: list[ValidationError] = []
@@ -781,62 +813,234 @@ class ManifestValidator:
         except Exception as exc:
             return 0, [ValidationError(master_composer, "FILE_READ_ERROR", f"Could not read rules/AGENTS.md: {exc}")]
 
-        # Required rule: prompt-engineering-discipline.md
-        prompt_rule = rules_dir / "prompt-engineering-discipline.md"
-        if not prompt_rule.is_file():
-            errors.append(
-                ValidationError(
-                    prompt_rule,
-                    "RULE_NOT_FOUND",
-                    "Required rule 'rules/prompt-engineering-discipline.md' does not exist",
-                )
-            )
-        else:
-            try:
-                if not prompt_rule.read_text(encoding="utf-8").strip():
-                    errors.append(
-                        ValidationError(
-                            prompt_rule,
-                            "RULE_EMPTY",
-                            "Required rule 'rules/prompt-engineering-discipline.md' is empty",
-                        )
+        if not composer_content.strip():
+            return 0, [ValidationError(master_composer, "RULE_EMPTY", "Master Composer entrypoint 'rules/AGENTS.md' is empty")]
+
+        for rule_name in self.TRICAMERAL_RULES:
+            rule_path = rules_dir / rule_name
+            if not rule_path.is_file():
+                errors.append(
+                    ValidationError(
+                        rule_path,
+                        "RULE_NOT_FOUND",
+                        f"Required tricameral rule 'rules/{rule_name}' does not exist",
                     )
-            except Exception as exc:
-                errors.append(ValidationError(prompt_rule, "FILE_READ_ERROR", f"Could not read prompt-engineering-discipline.md: {exc}"))
-
-        # Verify prompt-engineering-discipline inclusion in AGENTS.md
-        if not re.search(r"@\[.*?\]\(\.?/?prompt-engineering-discipline\.md\)", composer_content):
-            errors.append(
-                ValidationError(
-                    master_composer,
-                    "RULE_UNREFERENCED_IN_MASTER_COMPOSER",
-                    "Rule 'rules/prompt-engineering-discipline.md' is not included in 'rules/AGENTS.md' via '@[...](...prompt-engineering-discipline.md)'",
                 )
-            )
+            else:
+                try:
+                    if not rule_path.read_text(encoding="utf-8").strip():
+                        errors.append(
+                            ValidationError(
+                                rule_path,
+                                "RULE_EMPTY",
+                                f"Required tricameral rule 'rules/{rule_name}' is empty",
+                            )
+                        )
+                except Exception as exc:
+                    errors.append(ValidationError(rule_path, "FILE_READ_ERROR", f"Could not read {rule_name}: {exc}"))
 
-        # Verify all include directives @[label](target) in AGENTS.md
-        # Must only match line-level directives (not inline code spans like `@[label](path)`)
-        for line in composer_content.splitlines():
+        # Strip HTML comments and fenced code blocks to prevent commented-out directives from being treated as active includes.
+        active_content = re.sub(r"<!--.*?-->", "", composer_content, flags=re.DOTALL)
+        active_content = re.sub(r"(?:`{3,}|~{3,}).*?(?:`{3,}|~{3,})", "", active_content, flags=re.DOTALL)
+
+        active_included_rules: set[str] = set()
+
+        for line in active_content.splitlines():
             line_stripped = line.strip()
             m = re.match(r"^@\[([^\]]*)\]\(([^)]+)\)", line_stripped)
-            if m:
-                label = m.group(1).strip()
-                target = m.group(2).strip()
-                clean_target = target
-                if clean_target.startswith("./"):
-                    clean_target = clean_target[2:]
-                target_path = rules_dir / clean_target
-                if not target_path.is_file():
-                    errors.append(
-                        ValidationError(
-                            master_composer,
-                            "RULE_INCLUDE_TARGET_NOT_FOUND",
-                            f"Master Composer include target '{target}' (@[{label}]) does not exist in {rules_dir.name}/",
-                        )
+            if not m:
+                continue
+
+            label = m.group(1).strip()
+            raw_target = m.group(2).strip()
+
+            clean_target = raw_target.lstrip("/")
+            if clean_target.startswith("./"):
+                clean_target = clean_target[2:]
+            clean_target = clean_target.lstrip("/")
+            if clean_target.startswith("rules/"):
+                clean_target = clean_target[6:]
+            elif clean_target.startswith(f"{rules_dir.name}/"):
+                clean_target = clean_target[len(rules_dir.name) + 1:]
+
+            target_path = rules_dir / clean_target
+            if not target_path.is_file():
+                errors.append(
+                    ValidationError(
+                        master_composer,
+                        "RULE_INCLUDE_TARGET_NOT_FOUND",
+                        f"Master Composer include target '{raw_target}' (@[{label}]) does not exist in {rules_dir.name}/",
                     )
+                )
+            else:
+                active_included_rules.add(target_path.name)
+
+        for rule_name in self.TRICAMERAL_RULES:
+            if rule_name not in active_included_rules:
+                errors.append(
+                    ValidationError(
+                        master_composer,
+                        "RULE_UNREFERENCED_IN_MASTER_COMPOSER",
+                        f"Tricameral rule 'rules/{rule_name}' is not included in 'rules/AGENTS.md' via '@[...](...{rule_name})'",
+                    )
+                )
+
+        # Catch any include reference to legacy monolithic rules across directives or paths
+        for legacy_rule in self.LEGACY_MONOLITHIC_RULES:
+            pattern = rf"@\[.*?\]\([^)]*{re.escape(legacy_rule)}[^)]*\)"
+            if re.search(pattern, composer_content):
+                errors.append(
+                    ValidationError(
+                        master_composer,
+                        "RULE_LEGACY_INCLUDED",
+                        f"Legacy monolithic rule 'rules/{legacy_rule}' must not be referenced in 'rules/AGENTS.md'",
+                    )
+                )
 
         rule_files = sorted(rules_dir.glob("*.md"))
         return len(rule_files), errors
+
+    def validate_rule_size_limit(self, rules_dir_or_root: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates that rules/AGENTS.md and all recursively expanded include directives
+        comply with the mechanical size ceiling (MAX_EXPANDED_RULE_BYTES = 20,000 bytes).
+        Prevents silent truncation regressions below Antigravity's 24 KB context threshold.
+        """
+        errors: list[ValidationError] = []
+
+        rules_dir_or_root = Path(rules_dir_or_root)
+        if rules_dir_or_root.is_file() and rules_dir_or_root.name == "AGENTS.md":
+            composer_path = rules_dir_or_root
+            rules_dir = rules_dir_or_root.parent
+        elif (rules_dir_or_root / "rules" / "AGENTS.md").is_file():
+            composer_path = rules_dir_or_root / "rules" / "AGENTS.md"
+            rules_dir = rules_dir_or_root / "rules"
+        elif (rules_dir_or_root / "AGENTS.md").is_file():
+            composer_path = rules_dir_or_root / "AGENTS.md"
+            rules_dir = rules_dir_or_root
+        elif rules_dir_or_root.name == "rules":
+            composer_path = rules_dir_or_root / "AGENTS.md"
+            rules_dir = rules_dir_or_root
+        else:
+            composer_path = rules_dir_or_root / "rules" / "AGENTS.md"
+            rules_dir = rules_dir_or_root / "rules"
+
+        if not composer_path.is_file():
+            return 0, [
+                ValidationError(
+                    composer_path,
+                    "RULE_NOT_FOUND",
+                    "Missing Master Composer entrypoint 'rules/AGENTS.md'",
+                )
+            ]
+
+        def _get_inactive_spans(text: str) -> list[tuple[int, int]]:
+            spans: list[tuple[int, int]] = []
+            for m in re.finditer(r"<!--.*?-->", text, flags=re.DOTALL):
+                spans.append(m.span())
+            for m in re.finditer(r"(?:`{3,}|~{3,}).*?(?:`{3,}|~{3,})", text, flags=re.DOTALL):
+                spans.append(m.span())
+            return spans
+
+        def _is_inside_spans(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
+            for s_start, s_end in spans:
+                if not (end <= s_start or start >= s_end):
+                    return True
+            return False
+
+        def _resolve_target_path(current_file: Path, raw_target: str) -> Path | None:
+            clean = raw_target.strip().strip("<> ")
+            if "#" in clean:
+                clean = clean.split("#", 1)[0]
+            if "?" in clean:
+                clean = clean.split("?", 1)[0]
+            clean = unquote(clean).strip()
+            clean = clean.replace("\\", "/")
+            clean = clean.lstrip("/")
+            if clean.startswith("./"):
+                clean = clean[2:]
+            clean = clean.lstrip("/")
+
+            candidates = [
+                current_file.parent / clean,
+                rules_dir / clean,
+                rules_dir.parent / clean,
+            ]
+            if clean.startswith("rules/"):
+                candidates.append(rules_dir / clean[6:])
+            elif clean.startswith(f"{rules_dir.name}/"):
+                candidates.append(rules_dir / clean[len(rules_dir.name) + 1:])
+
+            allowed_boundary = (rules_dir.parent if rules_dir.name == "rules" else rules_dir).resolve()
+            for cand in candidates:
+                try:
+                    resolved = cand.resolve()
+                    if resolved.is_file() and (resolved == allowed_boundary or resolved.is_relative_to(allowed_boundary)):
+                        return resolved
+                except Exception:
+                    continue
+            return None
+
+        def _expand_file(file_path: Path, call_stack: set[Path]) -> str:
+            resolved_file = file_path.resolve()
+            if resolved_file in call_stack:
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "RULE_CIRCULAR_INCLUDE",
+                        f"Circular rule include detected: '{file_path.name}' is already being expanded in the include chain",
+                    )
+                )
+                return ""
+
+            try:
+                content = file_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(ValidationError(file_path, "FILE_READ_ERROR", f"Could not read rule file: {exc}"))
+                return ""
+
+            spans = _get_inactive_spans(content)
+            matches: list[re.Match[str]] = []
+            for m in re.finditer(r"(?m)^[ \t]*@\[([^\]]*)\]\(([^)]+)\)[ \t]*\r?$", content):
+                if not _is_inside_spans(m.start(), m.end(), spans):
+                    matches.append(m)
+
+            new_stack = call_stack | {resolved_file}
+            expanded = content
+            for m in reversed(matches):
+                label = m.group(1).strip()
+                raw_target = m.group(2).strip()
+                target_path = _resolve_target_path(file_path, raw_target)
+                if target_path is None:
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "RULE_INCLUDE_TARGET_NOT_FOUND",
+                            f"Rule include target '{raw_target}' (@[{label}]) does not exist",
+                        )
+                    )
+                    replacement = ""
+                else:
+                    replacement = _expand_file(target_path, new_stack)
+                expanded = expanded[: m.start()] + replacement + expanded[m.end() :]
+
+            return expanded
+
+        expanded_content = _expand_file(composer_path, set())
+        expanded_bytes = len(expanded_content.encode("utf-8"))
+
+        if expanded_bytes > self.MAX_EXPANDED_RULE_BYTES:
+            overflow = expanded_bytes - self.MAX_EXPANDED_RULE_BYTES
+            errors.append(
+                ValidationError(
+                    composer_path,
+                    "RULE_SIZE_LIMIT_EXCEEDED",
+                    f"Expanded rules footprint ({expanded_bytes} bytes) exceeds limit of "
+                    f"{self.MAX_EXPANDED_RULE_BYTES} bytes (overflow: {overflow} bytes)",
+                )
+            )
+
+        return expanded_bytes, errors
 
     def validate_template_assets(self, templates_dir: Path) -> list[ValidationError]:
         """
@@ -1982,19 +2186,33 @@ class ManifestValidator:
             return None, None
 
         candidates: list[Path] = []
+        allowed_roots: list[Path] = []
         if spec_root:
+            allowed_roots.append(spec_root.resolve())
             candidates.append(spec_root / spec_file_str)
         if base_dir:
+            allowed_roots.append(base_dir.resolve())
+            allowed_roots.append(base_dir.parent.resolve())
+            allowed_roots.append(base_dir.parent.parent.resolve())
             candidates.append(base_dir / spec_file_str)
             candidates.append(base_dir.parent / spec_file_str)
             candidates.append(base_dir.parent.parent / spec_file_str)
-        candidates.append(Path(spec_file_str))
+        allowed_roots.append(Path.cwd().resolve())
+
+        if Path(spec_file_str).is_absolute():
+            cand_abs = Path(spec_file_str).resolve()
+            if not any(cand_abs == root or cand_abs.is_relative_to(root) for root in allowed_roots):
+                return None, None
+            candidates.append(cand_abs)
+        else:
+            candidates.append(Path.cwd() / spec_file_str)
 
         spec_path: Path | None = None
         for candidate in candidates:
             try:
-                if candidate.is_file():
-                    spec_path = candidate.resolve()
+                resolved = candidate.resolve()
+                if resolved.is_file() and any(resolved == root or resolved.is_relative_to(root) for root in allowed_roots):
+                    spec_path = resolved
                     break
             except Exception:
                 continue
@@ -2052,9 +2270,22 @@ class ManifestValidator:
             return issues_dir
 
         raw_str = str(ticket_ref).strip()
+        allowed_roots = [
+            issues_dir.resolve(),
+            issues_dir.parent.resolve(),
+            Path.cwd().resolve(),
+        ]
+
+        def _is_safe(p: Path) -> bool:
+            try:
+                resolved = p.resolve()
+                return any(resolved == root or resolved.is_relative_to(root) for root in allowed_roots)
+            except Exception:
+                return False
+
         direct_path = issues_dir / raw_str
-        if direct_path.is_file():
-            return direct_path
+        if direct_path.is_file() and _is_safe(direct_path):
+            return direct_path.resolve()
 
         clean_ref = raw_str
         if clean_ref.startswith("#"):
@@ -2064,8 +2295,8 @@ class ManifestValidator:
         elif clean_ref.lower().startswith("issue-"):
             clean_ref = clean_ref[6:].strip()
 
-        if (issues_dir / clean_ref).is_file():
-            return issues_dir / clean_ref
+        if (issues_dir / clean_ref).is_file() and _is_safe(issues_dir / clean_ref):
+            return (issues_dir / clean_ref).resolve()
 
         search_dirs: list[Path] = []
         if issues_dir.name == "issues":
@@ -2095,17 +2326,17 @@ class ManifestValidator:
                 ]
                 for pat in pats:
                     for match in sorted(sdir.glob(pat)):
-                        if match.is_file() and match not in seen_matches:
+                        if match.is_file() and _is_safe(match) and match not in seen_matches:
                             seen_matches.add(match)
-                            all_matches.append(match)
+                            all_matches.append(match.resolve())
             else:
                 base = clean_ref[:-3] if clean_ref.endswith(".md") else clean_ref
                 pats = [f"{clean_ref}", f"{base}*.md"]
                 for pat in pats:
                     for match in sorted(sdir.glob(pat)):
-                        if match.is_file() and match not in seen_matches:
+                        if match.is_file() and _is_safe(match) and match not in seen_matches:
                             seen_matches.add(match)
-                            all_matches.append(match)
+                            all_matches.append(match.resolve())
 
         if not all_matches:
             raise FileNotFoundError(f"No ticket file found matching shorthand '{ticket_ref}' in {issues_dir}")
@@ -2374,14 +2605,21 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         )
         return artifact
 
-    def format_chat_handoff(self, frontier_ticket: str | int | dict | Path | None) -> str:
+    def format_chat_handoff(self, frontier_ticket: str | int | dict | Path | list | tuple | None) -> str:
         """
         [DASH-02] Formats minimal, copy-pasteable 1-line execution command for chat handoff
         (e.g., '/implement 01' or '/implement .scratch/<slug>/issues/01-<slug>.md').
+        Under Multi-Frontier Handoff, accepts a collection of frontier tickets and formats each.
         Forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
         """
         if frontier_ticket is None:
             raise ValueError("Frontier ticket identifier cannot be None")
+
+        if isinstance(frontier_ticket, (list, tuple)):
+            if not frontier_ticket:
+                raise ValueError("Frontier ticket collection cannot be empty")
+            commands = [self.format_chat_handoff(item) for item in frontier_ticket]
+            return "\n\n".join(commands)
 
         if isinstance(frontier_ticket, dict):
             if not frontier_ticket:
@@ -2431,6 +2669,17 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             return f"/implement {raw_str}"
 
         return f"/implement {raw_str}"
+
+    def format_multi_chat_handoff(self, frontier_tickets: list | tuple) -> str:
+        """
+        [DASH-02] Convenience helper formatting 1-line execution commands for a list or tuple
+        of unblocked active frontier tickets, separated by double newlines.
+        """
+        if frontier_tickets is None:
+            raise ValueError("Frontier tickets list cannot be None")
+        if not isinstance(frontier_tickets, (list, tuple)):
+            raise ValueError("Frontier tickets must be a list or tuple")
+        return self.format_chat_handoff(frontier_tickets)
 
     def validate_task_dashboard_content(self, content: str) -> tuple[bool, list[str]]:
         """
@@ -2561,12 +2810,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION", "skills/to-tickets/SKILL.md must document minimal 1-line command in chat handoff (e.g., '/implement 01')"))
                 if "1-line" not in tt_content and "one-line" not in tt_content:
                     errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION", "skills/to-tickets/SKILL.md must mandate 1-line execution command in chat handoff"))
+                if "multi-frontier" not in tt_content.lower():
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION", "skills/to-tickets/SKILL.md must mandate multi-frontier handoff for unblocked tickets"))
                 if "[DASH-02]" not in tt_content:
                     errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DASH-02]"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
 
-        # --- Invariant 4: rules/prompt-engineering-discipline.md ---
+        # --- Invariant 4: rules/prompt-engineering-discipline.md & rules/operational-invariants.md ---
         prompt_rule = root_dir / "rules" / "prompt-engineering-discipline.md"
         if not prompt_rule.is_file():
             errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "Missing required rule 'rules/prompt-engineering-discipline.md'"))
@@ -2585,6 +2836,15 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "rules/prompt-engineering-discipline.md Section 5 must mandate 1-line execution recommendations"))
             except Exception as exc:
                 errors.append(ValidationError(prompt_rule, "FILE_READ_ERROR", f"Could not read {prompt_rule.name}: {exc}"))
+
+        op_rule = root_dir / "rules" / "operational-invariants.md"
+        if op_rule.is_file():
+            try:
+                op_content = op_rule.read_text(encoding="utf-8")
+                if "multi-frontier" not in op_content.lower():
+                    errors.append(ValidationError(op_rule, "TRACK14_OPERATIONAL_INVARIANTS_MULTI_FRONTIER_VIOLATION", "rules/operational-invariants.md Section 4 must codify multi-frontier handoff"))
+            except Exception as exc:
+                errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
 
         # --- Invariant 5: skills/code-review/SKILL.md ([AUTO-01]) ---
         code_review_skill = root_dir / "skills" / "code-review" / "SKILL.md"
@@ -2651,6 +2911,296 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 errors.append(ValidationError(pr_skill, "FILE_READ_ERROR", f"Could not read {pr_skill.name}: {exc}"))
 
         return invariants_scanned, errors
+
+    def check_skill_collisions(
+        self,
+        skills_dir: Path,
+        warn_threshold: float = 0.50,
+        error_threshold: float = 0.75,
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        Calculates pairwise cosine similarity across all skill descriptions in skills_dir.
+        Checks all N*(N-1)//2 comparisons (300 pairs for 25 skills) and asserts 0 warnings and 0 errors ([EVAL-01]).
+        """
+        errors: list[ValidationError] = []
+        if verify_routing is None:
+            return 0, [ValidationError(skills_dir, "ROUTING_UNAVAILABLE", "Routing evaluation engine 'verify_routing' is not available")]
+
+        if not skills_dir.exists():
+            return 0, [ValidationError(skills_dir, "SKILLS_DIR_NOT_FOUND", f"Skills directory not found: {skills_dir}")]
+
+        if not skills_dir.is_dir():
+            return 0, [ValidationError(skills_dir, "SKILLS_DIR_NOT_A_DIRECTORY", f"Skills path is not a directory: {skills_dir}")]
+
+        if not (0.0 <= warn_threshold <= error_threshold <= 1.0):
+            return 0, [
+                ValidationError(
+                    skills_dir,
+                    "INVALID_THRESHOLD",
+                    f"Invalid collision thresholds: warn_threshold ({warn_threshold}) must be <= error_threshold ({error_threshold}) within [0.0, 1.0]",
+                )
+            ]
+
+        try:
+            skills = verify_routing.load_skills(skills_dir)
+        except Exception as exc:
+            return 0, [ValidationError(skills_dir, "SKILL_LOAD_ERROR", f"Failed to load skills for collision check: {exc}")]
+
+        n = len(skills)
+        total_pairs = n * (n - 1) // 2
+        if total_pairs == 0:
+            return 0, []
+
+        matrix = verify_routing.CollisionMatrix(skills, warn_threshold=warn_threshold, error_threshold=error_threshold)
+        collisions = matrix.compute_collisions()
+
+        for c in collisions:
+            cat = "SKILL_COLLISION_ERROR" if c.severity == "ERROR" else "SKILL_COLLISION_WARNING"
+            thresh = error_threshold if c.severity == "ERROR" else warn_threshold
+            errors.append(
+                ValidationError(
+                    file_path=skills_dir / c.skill_a / "SKILL.md",
+                    category=cat,
+                    message=f"Collision detected between '{c.skill_a}' and '{c.skill_b}' (similarity {c.similarity:.4f} >= {thresh:.2f})",
+                )
+            )
+
+        return total_pairs, errors
+
+    def validate_downstream_manifest_sync(
+        self,
+        root_dir: Path,
+        templates_dir: Path | None = None,
+        agents_dir: Path | None = None,
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        Validates downstream template and manifest synchronization ([SYNC-01]).
+        Ensures all plugin include declarations and manifest references uniformly
+        use 'agy-matt' and reject any legacy 'agy-pocock' remnants across templates/
+        and .agents/ declarative configurations.
+        """
+        errors: list[ValidationError] = []
+        scanned_count = 0
+
+        t_dir = templates_dir if templates_dir is not None else (root_dir / "templates")
+        a_dir = agents_dir if agents_dir is not None else (root_dir / ".agents")
+
+        if templates_dir is not None and not t_dir.exists():
+            errors.append(ValidationError(t_dir, "DIRECTORY_NOT_FOUND", f"Explicit templates directory not found: {t_dir}"))
+            return 0, errors
+
+        if agents_dir is not None and not a_dir.exists():
+            errors.append(ValidationError(a_dir, "DIRECTORY_NOT_FOUND", f"Explicit agents directory not found: {a_dir}"))
+            return 0, errors
+
+        plugins_json_path = t_dir / "plugins.json"
+        if plugins_json_path.exists():
+            scanned_count += 1
+            try:
+                content = plugins_json_path.read_text(encoding="utf-8")
+                if "agy-pocock" in content.lower():
+                    errors.append(
+                        ValidationError(
+                            plugins_json_path,
+                            "MANIFEST_SYNC_VIOLATION",
+                            "Legacy plugin identifier 'agy-pocock' detected in templates/plugins.json; must be 'agy-matt'",
+                        )
+                    )
+                data = json.loads(content)
+                if isinstance(data, dict):
+                    entries = data.get("entries")
+                    if isinstance(entries, list):
+                        has_agy_matt = False
+                        for entry in entries:
+                            if isinstance(entry, dict):
+                                include_only = entry.get("include_only")
+                                if isinstance(include_only, list):
+                                    if "agy-matt" in include_only:
+                                        has_agy_matt = True
+                                    if any(isinstance(p, str) and "agy-pocock" in p.lower() for p in include_only):
+                                        errors.append(
+                                            ValidationError(
+                                                plugins_json_path,
+                                                "MANIFEST_SYNC_VIOLATION",
+                                                "Legacy plugin identifier 'agy-pocock' declared in 'include_only'",
+                                            )
+                                        )
+                        if not has_agy_matt:
+                            errors.append(
+                                ValidationError(
+                                    plugins_json_path,
+                                    "MANIFEST_SYNC_VIOLATION",
+                                    "Missing canonical plugin identifier 'agy-matt' in templates/plugins.json 'include_only'",
+                                )
+                            )
+                    else:
+                        errors.append(
+                            ValidationError(
+                                plugins_json_path,
+                                "MANIFEST_SYNC_VIOLATION",
+                                "Missing or invalid 'entries' list in templates/plugins.json",
+                            )
+                        )
+                else:
+                    errors.append(
+                        ValidationError(
+                            plugins_json_path,
+                            "MANIFEST_SYNC_VIOLATION",
+                            "Invalid root format in templates/plugins.json: expected JSON object",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(
+                    ValidationError(
+                        plugins_json_path,
+                        "MANIFEST_SYNC_VIOLATION",
+                        f"Could not parse templates/plugins.json: {exc}",
+                    )
+                )
+
+        if t_dir.exists():
+            for t_file in sorted(t_dir.rglob("*")):
+                if t_file.is_file() and t_file.suffix in (".json", ".md", ".ts", ".html", ".css", ".yaml", ".yml"):
+                    if t_file.name == "plugins.json":
+                        continue
+                    scanned_count += 1
+                    try:
+                        content = t_file.read_text(encoding="utf-8")
+                        if "agy-pocock" in content.lower():
+                            errors.append(
+                                ValidationError(
+                                    t_file,
+                                    "LEGACY_IDENTIFIER_DETECTED",
+                                    f"Legacy identifier 'agy-pocock' detected in template '{t_file.name}'; must reference canonical 'agy-matt'",
+                                )
+                            )
+                    except Exception as exc:
+                        errors.append(
+                            ValidationError(t_file, "FILE_READ_ERROR", f"Could not read template file: {exc}")
+                        )
+
+        if a_dir.exists():
+            plugins_dir = a_dir / "plugins"
+            if plugins_dir.exists() and plugins_dir.is_dir():
+                for item in sorted(plugins_dir.iterdir()):
+                    scanned_count += 1
+                    if item.name.lower() == "agy-pocock":
+                        errors.append(
+                            ValidationError(
+                                item,
+                                "MANIFEST_SYNC_VIOLATION",
+                                "Legacy plugin directory/symlink '.agents/plugins/agy-pocock' detected; must be 'agy-matt'",
+                            )
+                        )
+                    if item.is_symlink():
+                        try:
+                            target_str = str(item.readlink())
+                            if "agy-pocock" in target_str.lower():
+                                errors.append(
+                                    ValidationError(
+                                        item,
+                                        "MANIFEST_SYNC_VIOLATION",
+                                        f"Symlink '{item.name}' points to legacy target containing 'agy-pocock' ({target_str}); must target canonical 'agy-matt'",
+                                    )
+                                )
+                        except OSError as exc:
+                            errors.append(
+                                ValidationError(item, "FILE_READ_ERROR", f"Could not read symlink target for '{item.name}': {exc}")
+                            )
+
+            agents_plugins_json = a_dir / "plugins.json"
+            if agents_plugins_json.exists():
+                scanned_count += 1
+                try:
+                    content = agents_plugins_json.read_text(encoding="utf-8")
+                    if "agy-pocock" in content.lower():
+                        errors.append(
+                            ValidationError(
+                                agents_plugins_json,
+                                "MANIFEST_SYNC_VIOLATION",
+                                "Legacy plugin identifier 'agy-pocock' detected in .agents/plugins.json; must be 'agy-matt'",
+                            )
+                        )
+                    data = json.loads(content)
+                    if isinstance(data, dict):
+                        entries = data.get("entries")
+                        if isinstance(entries, list):
+                            has_agy_matt = False
+                            for entry in entries:
+                                if isinstance(entry, dict):
+                                    include_only = entry.get("include_only")
+                                    if isinstance(include_only, list):
+                                        if "agy-matt" in include_only:
+                                            has_agy_matt = True
+                                        if any(isinstance(p, str) and "agy-pocock" in p.lower() for p in include_only):
+                                            errors.append(
+                                                ValidationError(
+                                                    agents_plugins_json,
+                                                    "MANIFEST_SYNC_VIOLATION",
+                                                    "Legacy plugin identifier 'agy-pocock' declared in .agents/plugins.json 'include_only'",
+                                                )
+                                            )
+                            if not has_agy_matt:
+                                errors.append(
+                                    ValidationError(
+                                        agents_plugins_json,
+                                        "MANIFEST_SYNC_VIOLATION",
+                                        "Missing canonical plugin identifier 'agy-matt' in .agents/plugins.json 'include_only'",
+                                    )
+                                )
+                except Exception as exc:
+                    errors.append(
+                        ValidationError(agents_plugins_json, "MANIFEST_SYNC_VIOLATION", f"Could not parse .agents/plugins.json: {exc}")
+                    )
+
+            for cfg_file in sorted(a_dir.glob("*.json")):
+                scanned_count += 1
+                try:
+                    content = cfg_file.read_text(encoding="utf-8")
+                    if "agy-pocock" in content.lower():
+                        errors.append(
+                            ValidationError(
+                                cfg_file,
+                                "LEGACY_IDENTIFIER_DETECTED",
+                                f"Legacy identifier 'agy-pocock' detected in active config '{cfg_file.name}'; must reference canonical 'agy-matt'",
+                            )
+                        )
+                except Exception as exc:
+                    errors.append(
+                        ValidationError(cfg_file, "FILE_READ_ERROR", f"Could not read config file: {exc}")
+                    )
+
+        seen_wm: set[Path] = set()
+        for wm_candidate in (root_dir / "workspace_manifest.txt", t_dir / "workspace_manifest.txt"):
+            if wm_candidate.exists() and wm_candidate.resolve() not in seen_wm:
+                seen_wm.add(wm_candidate.resolve())
+                scanned_count += 1
+                try:
+                    content = wm_candidate.read_text(encoding="utf-8")
+                    if "agy-pocock" in content.lower():
+                        errors.append(
+                            ValidationError(
+                                wm_candidate,
+                                "LEGACY_IDENTIFIER_DETECTED",
+                                f"Legacy identifier 'agy-pocock' detected in '{wm_candidate.name}'",
+                            )
+                        )
+                    if "agy-matt" not in content:
+                        errors.append(
+                            ValidationError(
+                                wm_candidate,
+                                "MANIFEST_SYNC_VIOLATION",
+                                f"Missing canonical identifier 'agy-matt' in '{wm_candidate.name}'",
+                            )
+                        )
+                except Exception as exc:
+                    errors.append(
+                        ValidationError(wm_candidate, "FILE_READ_ERROR", f"Could not read {wm_candidate.name}: {exc}")
+                    )
+
+        return scanned_count, errors
+
+    validate_manifest_sync = validate_downstream_manifest_sync
 
 
 
@@ -2968,7 +3518,12 @@ class DiagnosticReporter:
             print(f"{self.BOLD}{self.RED}Status: FAILED — {len(errors)} violation(s) found.{self.RESET}\n")
 
 
-def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = False) -> int:
+def run_integrity_check(
+    root_dir: Path,
+    verbose: bool = False,
+    no_color: bool = False,
+    check_collisions: bool = False,
+) -> int:
     reporter = DiagnosticReporter(no_color=no_color)
     reporter.banner()
 
@@ -3038,6 +3593,11 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
     if verbose or not rules_errors:
         reporter.report_success("rules architecture & master composer inclusion", rules_scanned)
 
+    rules_size, size_errors = manifest_validator.validate_rule_size_limit(rules_dir)
+    all_errors.extend(size_errors)
+    if verbose or not size_errors:
+        reporter.report_success("rules expanded size limit (<= 20,000 bytes)", 1)
+
     # 3d. Track 10 behavioral decision gates & adversarial invariants validation
     track10_scanned, track10_errors = manifest_validator.validate_track_10_invariants(root_dir)
     all_errors.extend(track10_errors)
@@ -3067,6 +3627,18 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
     all_errors.extend(track14_errors)
     if verbose or not track14_errors:
         reporter.report_success("Track 14 ticket-centric metadata & lean flow ergonomics invariants", track14_scanned)
+
+    # 3i. Downstream manifest & template synchronization (Track 15 [SYNC-01])
+    sync_scanned, sync_errors = manifest_validator.validate_downstream_manifest_sync(root_dir)
+    all_errors.extend(sync_errors)
+    if verbose or not sync_errors:
+        reporter.report_success("downstream manifest & template synchronization (agy-matt canonical)", sync_scanned)
+
+    if check_collisions:
+        collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)
+        all_errors.extend(collision_errors)
+        if verbose or not collision_errors:
+            reporter.report_success("skill descriptions pairwise collision checks", collision_pairs)
 
     # 4. Scripts permissions & syntax integrity validation
     scripts_dir = root_dir / "scripts"
@@ -3108,11 +3680,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Root directory of the plugin workspace")
     parser.add_argument("--verbose", "-v", action="store_true", help="Display verbose validation logging")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI color output")
+    parser.add_argument("--check-collisions", action="store_true", help="Execute pairwise skill collision gate check")
 
     args = parser.parse_args(argv)
     root_dir = args.root.resolve()
-    return run_integrity_check(root_dir, verbose=args.verbose, no_color=args.no_color)
+    return run_integrity_check(
+        root_dir,
+        verbose=args.verbose,
+        no_color=args.no_color,
+        check_collisions=args.check_collisions,
+    )
 
 
 if __name__ == "__main__":
     sys.exit(main())
+

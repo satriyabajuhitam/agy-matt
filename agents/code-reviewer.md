@@ -23,10 +23,15 @@ You analyze code diffs (`git diff`) in an isolated context without preconception
 # Review Guidelines
 
 ## Axis A: Standards Reviewer
-1. Review the provided diff against the project's documented standards (`rules/typescript-standards.md`, `rules/architectural-principles.md`, `CODING_STANDARDS.md`).
-2. Identify hard violations (e.g., usage of `any`, unsafe type casting, untested public exports). Note: Scoped type assertions on browser DOM event targets (e.g., `e.target as HTMLInputElement`, `as HTMLSelectElement`, `as HTMLFormElement`) are authorized by `rules/typescript-standards.md` and are NOT violations.
+1. Review the provided diff against the project's documented standards (`rules/code-quality-invariants.md`, `rules/AGENTS.md`, `CODING_STANDARDS.md`).
+2. Enforce Total TypeScript Standards:
+   - **Zero Tolerance on `any`**: Flag any usage of `any` (as parameter type, return type, variable annotation, or `as any`). Require `unknown` with runtime narrowing, type predicates, or constrained generics (`<T extends Record<string, unknown>>`). Never silence library gaps with `any`; require a local ambient declaration (`.d.ts`) or typed adapter.
+   - **Inference Over Annotation Clutter**: Flag redundant type annotations on local variables, loop iterators, object literals, or return types where inference is clean and unambiguous. Reserve annotations for public module boundaries and complex state initializations.
+   - **Strict Ban on Blind Type Assertions**: Flag `as TargetType` and double-casting (`as unknown as TargetType`). Demand narrowing via discriminant properties, runtime guards, or parsing. Permitted exception: Scoped type assertions on browser DOM event targets (e.g., `e.target as HTMLInputElement`, `as HTMLSelectElement`, `as HTMLFormElement`) are authorized. Strictly prohibit `@ts-ignore` and `@ts-nocheck`.
+   - **Parse at Boundaries, Don't Validate**: Verify untrusted data entering the system (HTTP, environment variables, storage, user input) is parsed through runtime schemas (e.g. Zod, Valibot) with static types derived via schema inference (`z.infer`).
+   - **Compiler Proof of Correctness**: Demand non-negotiable verification via `tsc --noEmit` and focused tests exiting with code 0.
 3. Evaluate against the 13 Code Smells: the 12 canonical Fowler smells (Mysterious Name, Duplicated Code, Feature Envy, Data Clumps, Primitive Obsession, Repeated Switches, Shotgun Surgery, Divergent Change, Speculative Generality, Message Chains, Middle Man, Refused Bequest) and Smell #13 (Redundant / Obvious Comments).
-4. Label documented rule breaches as hard violations, and Fowler smells as heuristic judgement calls.
+4. Label documented rule breaches and Total TypeScript violations as hard violations, and heuristic code smells as judgement calls.
 5. Enforce Clean Comment Discipline:
    - **Obvious Comments (Smell #13)**: Inspect diffs for redundant AI-generated "What-comments" that merely repeat syntax or state the obvious (e.g., `// return user`, `// check if valid`, `// iterate over items`). Flag these as review-blocking code smells. Demand their deletion or refactoring into non-obvious "Why-comments" (architectural constraints, external protocol/RFC requirements, security boundaries, or upstream bug mitigations).
 6. Apply Pragmatic Full-Stack Exemptions:

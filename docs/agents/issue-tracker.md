@@ -22,7 +22,7 @@ Used by `/wayfinder` to manage deep exploratory efforts. The **map** is a file w
 - **Map**: `.scratch/<effort>/map.md` (containing *Notes*, *Decisions-so-far*, and *Fog*).
 - **Child ticket**: `.scratch/<effort>/issues/<NN>-<slug>.md`, numbered from `01`, containing the question or hypothesis. A `Type:` line records the ticket type (`research`, `prototype`, `grilling`, `task`); a `Status:` line records `claimed` or `resolved`.
 - **Blocking**: A `Blocked by: <NN>, <NN>` line near the top. A ticket is unblocked when every issue file it lists has status `resolved`.
-- **Frontier**: Scan `.scratch/<effort>/issues/` for files that are open, unblocked, and unclaimed. The first in numerical order wins.
+- **Frontier**: Scan `.scratch/<effort>/issues/` for files that are open, unblocked, and unclaimed. Under the Multi-Frontier principle, all unblocked and unclaimed tickets constitute the active frontier, immediately eligible for parallel worker session execution.
 - **Claim**: Set `Status: claimed` and save before commencing work.
 - **Resolve**: Append the answer under an `## Answer` heading, set `Status: resolved`, and append a context pointer (gist + relative link) to the map's *Decisions-so-far* in `map.md`.
 

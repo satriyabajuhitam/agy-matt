@@ -43,7 +43,7 @@ Tickets produced by `/to-tickets` are already fully specified and tagged with `r
 - **No Confirmation Round-Trips**: Never ask *"Would you like me to generate the starter prompt?"* or require opt-in permission before displaying executable commands.
 - **Immediate Actionability & Lean Ergonomics**: Automatically provide immediate execution handoffs without prompting. In accordance with ADR 0015, enforce strict separation of concerns between visual reporting and chat interaction:
   - **Visual Task Dashboard Artifact [DASH-01]**: Dedicated exclusively to visual progress tracking (interactive Mermaid DAG and status progress table). Prohibit raw starter prompt code blocks in artifacts.
-  - **Command Center Chat Stream [DASH-02]**: Delivers conversational context, frontier progress updates, and a minimal, copy-pasteable 1-line execution command for the active frontier ticket (e.g., `/implement 01` or `/implement .scratch/<slug>/issues/01-<slug>.md`). Prohibits multi-line prompt blocks with redundant Context, Seam, or Verification lines in chat.
+  - **Command Center Chat Stream [DASH-02]**: Delivers conversational context, frontier progress updates, and minimal, copy-pasteable 1-line execution commands (e.g., `/implement 01` or `/implement .scratch/<slug>/issues/01-<slug>.md`). Under **Multi-Frontier Handoff**, when the DAG yields multiple unblocked frontier tickets, Command Center MUST emit 1-line execution commands for ALL active frontier tickets simultaneously, enabling immediate parallel worker session execution. Prohibits multi-line prompt blocks with redundant Context, Seam, or Verification lines in chat.
 
 ---
 
@@ -66,7 +66,7 @@ Tickets produced by `/to-tickets` are already fully specified and tagged with `r
 ### Step 3: Interactive Validation via Antigravity Artifacts
 1. **Render Clean Visual Task Dashboard Artifact [DASH-01]**:
    Create a markdown artifact containing exclusively the interactive visual roadmap:
-   - **Interactive Mermaid Dependency DAG (`graph TD`)**: Maps all tickets, dependencies, and highlights the active frontier:
+   - **Interactive Mermaid Dependency DAG (`graph TD`)**: Maps all tickets, dependencies, and highlights all active frontier tickets (Multi-Frontier):
      ```mermaid
      graph TD
        T01["01: [PRUNE] Eliminate Legacy Wrappers (Frontier)"] --> T02["02: New Core Engine Slice"]
@@ -108,10 +108,10 @@ Publish each ticket as an issue using the `gh` CLI:
 Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by outputting minimal, copy-pasteable execution commands directly in chat at the end of your response:
 
 - **Single-agent execution (Worker Sessions) [DASH-02]**:
-  - Format the Command Center chat handoff recommendation as a minimal, copy-pasteable 1-line execution command for the active frontier ticket (e.g., `/implement 01` or `/implement .scratch/<slug>/issues/01-<slug>.md`).
+  - **Multi-Frontier Handoff**: Format the Command Center chat handoff recommendations as minimal, copy-pasteable 1-line execution commands for ALL unblocked frontier tickets (e.g., `/implement 01` and `/implement 02`). If multiple frontier tickets are unblocked, emit the 1-line command for each active frontier ticket simultaneously so the developer can launch parallel worker sessions immediately.
   - **Strict Prohibition on Multi-Line Prompt Blocks in Chat**: Explicitly prohibit printing multi-line prompt blocks with redundant Context, Seam, Verification, or Guardrails lines in chat. Downstream `/implement` autonomously ingests all execution metadata from ticket key-values.
-  - Instruct the developer to open a fresh conversation tab (Worker Session) for isolated TDD execution.
-  - **The Report-Back Loop**: Explicitly instruct the developer to return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command (such as `/implement 03` or `/code-review` when all tickets are finished).
+  - Instruct the developer to open a fresh conversation tab (Worker Session) for isolated TDD execution of any frontier ticket.
+  - **The Report-Back Loop**: Explicitly instruct the developer to return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or `/code-review` when all tickets are finished).
 
 - **Parallel multi-agent execution (Swarm)** $\rightarrow$ Output the fenced starter command for [`/implement-spec`](../implement-spec/SKILL.md):
   ````markdown
