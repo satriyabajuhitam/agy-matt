@@ -2918,6 +2918,76 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_hierarchical_worker_invariants(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Hierarchical Subagent Orchestration & Context Hygiene invariants in agents/spec-implementer.md:
+        1. Tool whitelisting: invoke_subagent present in tools: list ([HIER-01])
+        2. Child delegation to bug-diagnoser (Workspace: "inherit") and distilled send_message ingestion ([HIER-01])
+        3. Strict Level-2 depth limit enforcement prohibiting spec-implementer recursions and leaf subagent recursion ([DEPTH-01])
+        4. Targeted test runner execution scoping with -t and --bail 1 ([HYG-01])
+        5. Line-bounded file inspection (StartLine/EndLine) for files exceeding 100 lines ([HYG-02])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 5
+
+        implementer_agent = root_dir / "agents" / "spec-implementer.md"
+        if not implementer_agent.is_file():
+            errors.append(ValidationError(implementer_agent, "HIERARCHICAL_WORKER_VIOLATION", "Missing required agent 'agents/spec-implementer.md'"))
+            return invariants_scanned, errors
+
+        try:
+            content = implementer_agent.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(implementer_agent, "FILE_READ_ERROR", f"Could not read {implementer_agent.name}: {exc}"))
+            return invariants_scanned, errors
+
+        try:
+            fm = parse_frontmatter(content)
+        except Exception as exc:
+            errors.append(ValidationError(implementer_agent, "FRONTMATTER_MALFORMED", f"Could not parse frontmatter: {exc}"))
+            return invariants_scanned, errors
+
+        # 1. invoke_subagent in tools: ([HIER-01])
+        tools = fm.get("tools")
+        if not isinstance(tools, list) or "invoke_subagent" not in tools:
+            errors.append(ValidationError(implementer_agent, "HIERARCHICAL_TOOL_VIOLATION", "agents/spec-implementer.md tools must include 'invoke_subagent' ([HIER-01])"))
+
+        # 2. bug-diagnoser delegation rules ([HIER-01])
+        if "[HIER-01]" not in content:
+            errors.append(ValidationError(implementer_agent, "HIERARCHICAL_DELEGATION_VIOLATION", "agents/spec-implementer.md must reference scenario [HIER-01]"))
+        if "bug-diagnoser" not in content:
+            errors.append(ValidationError(implementer_agent, "HIERARCHICAL_DELEGATION_VIOLATION", "agents/spec-implementer.md must document delegating test failure diagnosis to 'bug-diagnoser'"))
+        if 'Workspace: "inherit"' not in content and "Workspace: 'inherit'" not in content:
+            errors.append(ValidationError(implementer_agent, "HIERARCHICAL_DELEGATION_VIOLATION", "agents/spec-implementer.md must specify Workspace: 'inherit' for child subagent diagnostics"))
+        if "send_message" not in content:
+            errors.append(ValidationError(implementer_agent, "HIERARCHICAL_DELEGATION_VIOLATION", "agents/spec-implementer.md must specify ingesting distilled diagnostic findings via send_message"))
+
+        # 3. Strict Level-2 depth limit ([DEPTH-01])
+        if "[DEPTH-01]" not in content:
+            errors.append(ValidationError(implementer_agent, "DEPTH_LIMIT_VIOLATION", "agents/spec-implementer.md must reference scenario [DEPTH-01]"))
+        if "Level-2" not in content and "level-2" not in content:
+            errors.append(ValidationError(implementer_agent, "DEPTH_LIMIT_VIOLATION", "agents/spec-implementer.md must document Level-2 depth limit"))
+        if "prohibit" not in content.lower() and "barred" not in content.lower():
+            errors.append(ValidationError(implementer_agent, "DEPTH_LIMIT_VIOLATION", "agents/spec-implementer.md must explicitly prohibit spawning another spec-implementer"))
+        if "further subagents" not in content.lower() and "spawn further" not in content.lower():
+            errors.append(ValidationError(implementer_agent, "DEPTH_LIMIT_VIOLATION", "agents/spec-implementer.md must bar leaf child subagents from spawning further subagents"))
+
+        # 4. Targeted test runner execution ([HYG-01])
+        if "[HYG-01]" not in content:
+            errors.append(ValidationError(implementer_agent, "TERMINAL_HYGIENE_VIOLATION", "agents/spec-implementer.md must reference scenario [HYG-01]"))
+        if "--bail" not in content or "-t" not in content:
+            errors.append(ValidationError(implementer_agent, "TERMINAL_HYGIENE_VIOLATION", "agents/spec-implementer.md must mandate targeted test runner flags (-t and --bail 1)"))
+
+        # 5. Bounded file inspection ([HYG-02])
+        if "[HYG-02]" not in content:
+            errors.append(ValidationError(implementer_agent, "TERMINAL_HYGIENE_VIOLATION", "agents/spec-implementer.md must reference scenario [HYG-02]"))
+        if "StartLine" not in content or "EndLine" not in content:
+            errors.append(ValidationError(implementer_agent, "TERMINAL_HYGIENE_VIOLATION", "agents/spec-implementer.md must mandate StartLine and EndLine bounded file inspections"))
+        if "100" not in content:
+            errors.append(ValidationError(implementer_agent, "TERMINAL_HYGIENE_VIOLATION", "agents/spec-implementer.md must specify 100-line threshold for bounded inspection"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -3639,6 +3709,12 @@ def run_integrity_check(
     all_errors.extend(sync_errors)
     if verbose or not sync_errors:
         reporter.report_success("downstream manifest & template synchronization (agy-matt canonical)", sync_scanned)
+
+    # 3j. Hierarchical worker delegation & context hygiene validation (Track 16)
+    hier_scanned, hier_errors = manifest_validator.validate_hierarchical_worker_invariants(root_dir)
+    all_errors.extend(hier_errors)
+    if verbose or not hier_errors:
+        reporter.report_success("hierarchical subagent orchestration & worker context hygiene", hier_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

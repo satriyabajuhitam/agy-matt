@@ -276,6 +276,23 @@ _Avoid_: Rule size linter, byte checker
 A boundary input validation invariant mandating that any helper, tool, or validator resolving user-supplied, ticket-supplied, or markdown include file paths MUST verify that the resolved canonical path (`path.resolve()`) resides strictly within authorized repository or workspace boundaries using `.is_relative_to(boundary)`. Rejects directory traversal sequences (`../`) and arbitrary absolute host paths, returning safe `None` or raising `FileNotFoundError`.
 _Avoid_: Unbounded path resolution, unchecked path join
 
+**Hierarchical Subagent Orchestration**:
+The multi-tiered delegation architecture where a worker subagent acts as a sub-orchestrator, spawning specialized leaf subagents (`Level 2`) to perform bounded, computationally heavy tasks (such as bug diagnosis or primary research) while keeping its own context window shielded from raw output logs.
+_Avoid_: Recursive subagent loop, subagent nesting, subagent sprawl
+
+**Strict Level-2 Depth Limit**:
+The structural constraint prohibiting worker subagents from delegating beyond Level 2 (Lead Orchestrator $\to$ Worker $\to$ Leaf Diagnoser), strictly barring worker subagents from spawning additional `spec-implementer` subagents to eliminate infinite recursion and context loops.
+_Avoid_: Unbounded recursion, arbitrary agent depth
+
+**Adaptive Red-Green Decomposition**:
+The dynamic routing mechanism within `/implement` that evaluates ticket complexity (e.g., $\ge 3$ Given/When/Then scenarios, $>2$ architectural modules, or the `--split` flag) to automatically split Stage 1 into decoupled micro-workers: Stage 1A (Test Builder / Red Phase) and Stage 1B (Code Builder / Green Phase with fresh context).
+_Avoid_: Manual phase splitting, monolithic worker execution
+
+**Terminal Output Hygiene Protocol**:
+The execution guardrail requiring subagents to filter test runner and compiler commands (e.g. running targeted tests via `-t`, `--bail 1`, or piping output) and enforce bounded file reads (`StartLine`/`EndLine`), preventing terminal output dumps from flooding worker context trajectories.
+_Avoid_: Raw log dumping, verbose runner execution
+
+
 
 
 

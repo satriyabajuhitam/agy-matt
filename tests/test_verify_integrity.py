@@ -1218,6 +1218,18 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             self.assertIn("NONEXISTENT.md", errors[0].message)
 
 
+class TestHierarchicalWorkerIntegrityValidator(unittest.TestCase):
+    """Verifies Hierarchical Subagent Orchestration & Context Hygiene invariants ([HIER-01], [DEPTH-01], [HYG-01], [HYG-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_validate_hierarchical_worker_invariants_live(self):
+        scanned, errors = self.validator.validate_hierarchical_worker_invariants(REPO_ROOT)
+        self.assertEqual(scanned, 5)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
+
+
 if __name__ == "__main__":
     unittest.main()
 
