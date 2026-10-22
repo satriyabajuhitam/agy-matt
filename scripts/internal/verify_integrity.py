@@ -3065,6 +3065,105 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_orchestration_routing_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Phase Boundary Specification Routing ([ROUT-01]) and Sub-Trigger A3 Hierarchical Worker Delegation:
+        1. skills/grill-with-docs/SKILL.md enforces mandatory delta specification routing for living specs ([ROUT-01])
+        2. skills/grill-with-docs/SKILL.md explicitly prohibits shortcuts directly to /implement or /to-tickets
+        3. rules/subagent-orchestration.md documents Sub-Trigger A2 adaptive pipeline thresholds ([ORCH-01], [ORCH-02], [ORCH-03])
+        4. rules/subagent-orchestration.md documents Sub-Trigger A3 hierarchical delegation & Level-2 depth limit ([DEPTH-01], [HIER-01], [HYG-01], [HYG-02])
+        5. rules/operational-invariants.md and rules/AGENTS.md reflect Sub-Trigger A3 summary integrity
+        6. Expanded rule size in rules/AGENTS.md remains <= 20,000 bytes
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 6
+
+        root = Path(root_dir)
+        grill_skill = root / "skills" / "grill-with-docs" / "SKILL.md"
+        if not grill_skill.is_file():
+            errors.append(ValidationError(grill_skill, "ROUTING_VIOLATION", "Missing required skill 'skills/grill-with-docs/SKILL.md'"))
+            return invariants_scanned, errors
+
+        try:
+            grill_content = grill_skill.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(grill_skill, "FILE_READ_ERROR", f"Could not read {grill_skill.name}: {exc}"))
+            return invariants_scanned, errors
+
+        # 1. [ROUT-01] Mandatory delta specification routing for living specs
+        if "[ROUT-01]" not in grill_content:
+            errors.append(ValidationError(grill_skill, "ROUTING_VIOLATION", "skills/grill-with-docs/SKILL.md must reference scenario [ROUT-01]"))
+        if "/to-spec --delta" not in grill_content:
+            errors.append(ValidationError(grill_skill, "ROUTING_VIOLATION", "skills/grill-with-docs/SKILL.md must mandate '/to-spec --delta <domain>' for living specifications"))
+        if "docs/specs/" not in grill_content and "living spec" not in grill_content.lower():
+            errors.append(ValidationError(grill_skill, "ROUTING_VIOLATION", "skills/grill-with-docs/SKILL.md must reference living specifications in docs/specs/<domain>/spec.md"))
+
+        # 2. Prohibition of shortcuts directly to /implement or /to-tickets
+        prohibits_shortcut = (
+            ("prohibit" in grill_content.lower() or "bar" in grill_content.lower() or "never" in grill_content.lower())
+            and ("/implement" in grill_content or "/to-tickets" in grill_content)
+        )
+        if not prohibits_shortcut:
+            errors.append(ValidationError(grill_skill, "ROUTING_VIOLATION", "skills/grill-with-docs/SKILL.md must explicitly prohibit direct shortcuts to /implement or /to-tickets without delta reconciliation"))
+
+        # 3. rules/subagent-orchestration.md Sub-Trigger A2 and Sub-Trigger A3
+        orch_rules = root / "rules" / "subagent-orchestration.md"
+        if not orch_rules.is_file():
+            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+            return invariants_scanned, errors
+
+        try:
+            orch_content = orch_rules.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(orch_rules, "FILE_READ_ERROR", f"Could not read {orch_rules.name}: {exc}"))
+            return invariants_scanned, errors
+
+        # Sub-Trigger A2 adaptive pipeline thresholds
+        for tag in ["[ORCH-01]", "[ORCH-02]", "[ORCH-03]"]:
+            if tag not in orch_content:
+                errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", f"rules/subagent-orchestration.md must reference scenario {tag} in Sub-Trigger A2"))
+        if "--split" not in orch_content:
+            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "rules/subagent-orchestration.md must document the --split flag in Sub-Trigger A2"))
+        if "Stage 1A" not in orch_content or "Stage 1B" not in orch_content:
+            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "rules/subagent-orchestration.md must document Stage 1A and Stage 1B in Sub-Trigger A2"))
+
+        # Sub-Trigger A3 hierarchical delegation & Level-2 depth limit
+        if "Sub-Trigger A3" not in orch_content:
+            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "rules/subagent-orchestration.md must author Sub-Trigger A3"))
+        if "[HIER-01]" not in orch_content or "bug-diagnoser" not in orch_content:
+            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "rules/subagent-orchestration.md must document hierarchical delegation to bug-diagnoser ([HIER-01])"))
+        if "[DEPTH-01]" not in orch_content or "Level-2" not in orch_content:
+            errors.append(ValidationError(orch_rules, "DEPTH_LIMIT_VIOLATION", "rules/subagent-orchestration.md must document strict Level-2 depth limit ([DEPTH-01])"))
+        if not bool(re.search(r"(prohibit|bar|forbid)[^.\n]*spec-implementer", orch_content, re.IGNORECASE) or re.search(r"spec-implementer[^.\n]*(prohibit|bar|forbid)", orch_content, re.IGNORECASE)):
+            errors.append(ValidationError(orch_rules, "DEPTH_LIMIT_VIOLATION", "rules/subagent-orchestration.md must prohibit spawning another spec-implementer"))
+        if "[HYG-01]" not in orch_content or "--bail" not in orch_content:
+            errors.append(ValidationError(orch_rules, "TERMINAL_HYGIENE_VIOLATION", "rules/subagent-orchestration.md must document targeted test runner flags ([HYG-01])"))
+        if "[HYG-02]" not in orch_content or "StartLine" not in orch_content or "EndLine" not in orch_content:
+            errors.append(ValidationError(orch_rules, "TERMINAL_HYGIENE_VIOLATION", "rules/subagent-orchestration.md must document bounded file inspection ([HYG-02])"))
+
+        # 4. rules/operational-invariants.md and rules/AGENTS.md
+        op_inv = root / "rules" / "operational-invariants.md"
+        if op_inv.is_file():
+            try:
+                op_content = op_inv.read_text(encoding="utf-8")
+                if "Sub-Trigger A3" not in op_content:
+                    errors.append(ValidationError(op_inv, "ORCHESTRATION_RULE_VIOLATION", "rules/operational-invariants.md must reference Sub-Trigger A3"))
+            except Exception as exc:
+                errors.append(ValidationError(op_inv, "FILE_READ_ERROR", f"Could not read {op_inv.name}: {exc}"))
+
+        agents_rule = root / "rules" / "AGENTS.md"
+        if agents_rule.is_file():
+            try:
+                agents_content = agents_rule.read_text(encoding="utf-8")
+                if "Sub-Trigger A3" not in agents_content:
+                    errors.append(ValidationError(agents_rule, "ORCHESTRATION_RULE_VIOLATION", "rules/AGENTS.md must reference Sub-Trigger A3 in composed architecture summary"))
+                size, size_errors = self.validate_rule_size_limit(agents_rule)
+                errors.extend(size_errors)
+            except Exception as exc:
+                errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -3798,6 +3897,13 @@ def run_integrity_check(
     all_errors.extend(adaptive_errors)
     if verbose or not adaptive_errors:
         reporter.report_success("adaptive Red-Green micro-worker pipeline & complexity assessment", adaptive_scanned)
+
+    # 3l. Orchestration rules & phase boundary specification routing (Track 16 [ROUT-01], Sub-Trigger A3)
+    orch_scanned, orch_errors = manifest_validator.validate_orchestration_routing_invariants(root_dir)
+    all_errors.extend(orch_errors)
+    if verbose or not orch_errors:
+        reporter.report_success("orchestration rules & phase boundary specification routing", orch_scanned)
+
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

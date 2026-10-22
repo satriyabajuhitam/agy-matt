@@ -328,5 +328,197 @@ tools:
             self.assertTrue(any("TERMINAL_HYGIENE" in e.category for e in errors))
 
 
+class TestPhaseBoundarySpecificationRouting(unittest.TestCase):
+    """Verifies Requirement: Phase Boundary Specification Routing ([ROUT-01])."""
+
+    def setUp(self):
+        self.skill_path = REPO_ROOT / "skills" / "grill-with-docs" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/grill-with-docs/SKILL.md must exist")
+        self.content = self.skill_path.read_text(encoding="utf-8")
+        self.phase_boundaries_path = REPO_ROOT / "skills" / "ask-matt" / "references" / "PHASE-BOUNDARIES.md"
+        self.assertTrue(self.phase_boundaries_path.is_file(), "skills/ask-matt/references/PHASE-BOUNDARIES.md must exist")
+        self.phase_content = self.phase_boundaries_path.read_text(encoding="utf-8")
+
+    def test_rout_01_grill_with_docs_mandates_delta_spec_for_living_specs(self):
+        """[ROUT-01] Post-grilling outcomes for brownfield domains with living specs strictly mandate /to-spec --delta."""
+        self.assertIn(
+            "[ROUT-01]",
+            self.content,
+            "skills/grill-with-docs/SKILL.md must reference scenario [ROUT-01]",
+        )
+        self.assertIn(
+            "/to-spec --delta",
+            self.content,
+            "skills/grill-with-docs/SKILL.md must mandate '/to-spec --delta <domain>' for living specifications",
+        )
+        self.assertTrue(
+            "docs/specs/" in self.content or "living spec" in self.content.lower(),
+            "skills/grill-with-docs/SKILL.md must reference living specifications in docs/specs/<domain>/spec.md",
+        )
+
+    def test_rout_01_grill_with_docs_prohibits_direct_shortcuts_to_implement_or_tickets(self):
+        """[ROUT-01] Explicitly prohibits shortcuts directly to /implement or /to-tickets without delta spec reconciliation."""
+        self.assertTrue(
+            ("prohibit" in self.content.lower() or "bar" in self.content.lower() or "never" in self.content.lower())
+            and ("/implement" in self.content or "/to-tickets" in self.content),
+            "skills/grill-with-docs/SKILL.md must explicitly prohibit shortcuts to /implement or /to-tickets without delta spec reconciliation",
+        )
+
+    def test_rout_01_phase_boundaries_guide_reflects_delta_spec_routing(self):
+        """[ROUT-01] PHASE-BOUNDARIES.md distinguishes living spec domains and directs to /to-spec --delta."""
+        self.assertIn(
+            "/to-spec --delta",
+            self.phase_content,
+            "skills/ask-matt/references/PHASE-BOUNDARIES.md must reference /to-spec --delta for living spec domains",
+        )
+
+
+class TestSubTriggerA3AndAdaptiveOrchestrationRules(unittest.TestCase):
+    """Verifies Sub-Trigger A2 Adaptive Pipeline and Sub-Trigger A3 Hierarchical Worker Delegation."""
+
+    def setUp(self):
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+        self.invariants_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.assertTrue(self.invariants_path.is_file(), "rules/operational-invariants.md must exist")
+        self.invariants_content = self.invariants_path.read_text(encoding="utf-8")
+        self.agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(self.agents_path.is_file(), "rules/AGENTS.md must exist")
+        self.agents_content = self.agents_path.read_text(encoding="utf-8")
+
+    def test_subtrigger_a2_documents_adaptive_pipeline_thresholds(self):
+        """Sub-Trigger A2 documents Hybrid Adaptive Pipeline thresholds ([ORCH-01], [ORCH-02], [ORCH-03])."""
+        self.assertIn("[ORCH-01]", self.orch_content, "rules/subagent-orchestration.md must reference [ORCH-01]")
+        self.assertIn("[ORCH-02]", self.orch_content, "rules/subagent-orchestration.md must reference [ORCH-02]")
+        self.assertIn("[ORCH-03]", self.orch_content, "rules/subagent-orchestration.md must reference [ORCH-03]")
+        self.assertIn("--split", self.orch_content, "rules/subagent-orchestration.md must document --split flag")
+        self.assertIn("Stage 1A", self.orch_content, "rules/subagent-orchestration.md must document Stage 1A (Red Worker)")
+        self.assertIn("Stage 1B", self.orch_content, "rules/subagent-orchestration.md must document Stage 1B (Green Worker)")
+
+    def test_subtrigger_a3_documents_hierarchical_worker_delegation(self):
+        """Sub-Trigger A3 documents hierarchical worker delegation to bug-diagnoser ([HIER-01])."""
+        self.assertIn("Sub-Trigger A3", self.orch_content, "rules/subagent-orchestration.md must define Sub-Trigger A3")
+        self.assertIn("[HIER-01]", self.orch_content, "rules/subagent-orchestration.md must reference [HIER-01]")
+        self.assertIn("bug-diagnoser", self.orch_content, "rules/subagent-orchestration.md must authorize bug-diagnoser")
+        self.assertIn("primary-researcher", self.orch_content, "rules/subagent-orchestration.md must authorize primary-researcher")
+
+    def test_subtrigger_a3_documents_strict_level_2_depth_limit(self):
+        """Sub-Trigger A3 documents strict Level-2 depth limit ([DEPTH-01])."""
+        self.assertIn("[DEPTH-01]", self.orch_content, "rules/subagent-orchestration.md must reference [DEPTH-01]")
+        self.assertIn("Level-2", self.orch_content, "rules/subagent-orchestration.md must document Level-2 depth limit")
+        self.assertTrue(
+            ("prohibit" in self.orch_content.lower() or "barred" in self.orch_content.lower())
+            and "spec-implementer" in self.orch_content,
+            "rules/subagent-orchestration.md must prohibit spawning another spec-implementer",
+        )
+
+    def test_subtrigger_a3_documents_terminal_output_hygiene(self):
+        """Sub-Trigger A3 documents terminal output hygiene ([HYG-01], [HYG-02])."""
+        self.assertIn("[HYG-01]", self.orch_content, "rules/subagent-orchestration.md must reference [HYG-01]")
+        self.assertIn("[HYG-02]", self.orch_content, "rules/subagent-orchestration.md must reference [HYG-02]")
+        self.assertIn("--bail", self.orch_content, "rules/subagent-orchestration.md must document --bail 1")
+        self.assertIn("StartLine", self.orch_content, "rules/subagent-orchestration.md must document StartLine/EndLine")
+
+    def test_operational_invariants_and_agents_md_summary_integrity(self):
+        """rules/operational-invariants.md and rules/AGENTS.md reflect Sub-Trigger A3 and Adaptive Pipeline."""
+        self.assertIn("Sub-Trigger A3", self.invariants_content, "rules/operational-invariants.md must reference Sub-Trigger A3")
+        self.assertIn("Sub-Trigger A3", self.agents_content, "rules/AGENTS.md must reference Sub-Trigger A3")
+
+    def test_rules_agents_md_expanded_size_limit_under_20k_bytes(self):
+        """Expanded rules/AGENTS.md must remain strictly <= 20,000 bytes."""
+        validator = ManifestValidator()
+        size, errors = validator.validate_rule_size_limit(self.agents_path)
+        self.assertLessEqual(size, 20000, f"Expanded rules size {size} bytes exceeds 20,000 bytes limit")
+        self.assertEqual(len(errors), 0, f"Expected 0 rule size errors, got: {[e.message for e in errors]}")
+
+
+class TestIntegrityValidatorOrchestrationRouting(unittest.TestCase):
+    """Verifies ManifestValidator.validate_orchestration_routing_invariants across valid and invalid states."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_validate_orchestration_routing_invariants_method_exists(self):
+        """ManifestValidator must provide validate_orchestration_routing_invariants."""
+        self.assertTrue(
+            hasattr(self.validator, "validate_orchestration_routing_invariants"),
+            "ManifestValidator must implement validate_orchestration_routing_invariants",
+        )
+
+    def test_validate_orchestration_routing_invariants_pass_on_current_repo(self):
+        """validate_orchestration_routing_invariants returns zero errors on current valid repo."""
+        scanned, errors = self.validator.validate_orchestration_routing_invariants(REPO_ROOT)
+        self.assertGreater(scanned, 0)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
+
+    def test_validate_orchestration_routing_missing_grill_skill(self):
+        """Validator reports error when skills/grill-with-docs/SKILL.md is missing."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            scanned, errors = self.validator.validate_orchestration_routing_invariants(tmppath)
+            self.assertTrue(any("ROUTING_VIOLATION" in e.category and "skills/grill-with-docs/SKILL.md" in e.message for e in errors))
+
+    def test_validate_orchestration_routing_missing_rout_01(self):
+        """Validator reports error when [ROUT-01] or /to-spec --delta is missing in grill-with-docs."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "grill-with-docs"
+            skill_dir.mkdir(parents=True)
+            dummy_skill = """---
+name: grill-with-docs
+description: test
+---
+# Grill
+Step 4: Completion
+Recommend /to-spec or /to-tickets.
+"""
+            (skill_dir / "SKILL.md").write_text(dummy_skill, encoding="utf-8")
+            scanned, errors = self.validator.validate_orchestration_routing_invariants(tmppath)
+            self.assertTrue(any("ROUTING_VIOLATION" in e.category for e in errors))
+            self.assertTrue(any("[ROUT-01]" in e.message for e in errors))
+
+    def test_validate_orchestration_routing_missing_shortcut_prohibition(self):
+        """Validator reports error when shortcuts to /implement or /to-tickets are not prohibited."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "grill-with-docs"
+            skill_dir.mkdir(parents=True)
+            dummy_skill = """---
+name: grill-with-docs
+description: test
+---
+# Grill
+[ROUT-01] Recommend /to-spec --delta <domain> for docs/specs/<domain>/spec.md.
+You can jump directly to /implement or /to-tickets if you wish.
+"""
+            (skill_dir / "SKILL.md").write_text(dummy_skill, encoding="utf-8")
+            scanned, errors = self.validator.validate_orchestration_routing_invariants(tmppath)
+            self.assertTrue(any("prohibit direct shortcuts" in e.message for e in errors))
+
+    def test_validate_orchestration_routing_missing_subtrigger_a3(self):
+        """Validator reports error when Sub-Trigger A3 is missing from subagent-orchestration.md."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            # Create valid grill skill
+            skill_dir = tmppath / "skills" / "grill-with-docs"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                "[ROUT-01] docs/specs/<domain>/spec.md strictly recommend /to-spec --delta <domain>. Prohibit shortcuts to /implement or /to-tickets.",
+                encoding="utf-8",
+            )
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            dummy_rules = """# Rules
+#### Sub-Trigger A2: Single-Ticket
+[ORCH-01] [ORCH-02] [ORCH-03] --split Stage 1A Stage 1B
+"""
+            (rules_dir / "subagent-orchestration.md").write_text(dummy_rules, encoding="utf-8")
+            scanned, errors = self.validator.validate_orchestration_routing_invariants(tmppath)
+            self.assertTrue(any("Sub-Trigger A3" in e.message for e in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+

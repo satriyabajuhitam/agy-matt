@@ -80,7 +80,12 @@ Continuously apply the rules in [Domain Modeling Skill](../domain-modeling/SKILL
 ### Step 4: Completion & Handoff (Recommend and Stop)
 1. The interview concludes when the frontier is empty AND the user explicitly affirms consensus.
 2. Present a concise architectural summary of settled decisions.
-3. Direct the next phase by presenting the exact downstream invocation:
-   - For multi-ticket initiatives $\rightarrow$ Recommend running **`/to-spec`** followed by **`/to-tickets`**.
-   - For single-ticket/focused tasks $\rightarrow$ Recommend creating an issue ticket or invoking **`/implement <ticket-ref>`** (driven by **`/tdd`**).
+3. Direct the next phase by presenting the exact downstream invocation according to the **Phase Boundary Specification Routing** protocol ([ROUT-01]):
+   - **Brownfield Domains with Active Living Specifications (`docs/specs/<domain>/spec.md`) ([ROUT-01])**:
+     - The agent strictly mandates recommending **`/to-spec --delta <domain>`**.
+     - **Prohibition of Direct Implementation Shortcuts**: The agent is **strictly prohibited** from recommending jumping directly to `/implement` or `/to-tickets` without delta specification reconciliation. Settled domain decisions touching an existing living specification MUST produce an additive delta specification first.
+   - **Greenfield Domains (New Capabilities with No Prior Living Spec)**:
+     - For multi-ticket initiatives $\rightarrow$ Recommend running **`/to-spec`** (greenfield specification) followed by **`/to-tickets`**.
+     - For standalone single-ticket tasks without an existing domain spec $\rightarrow$ Recommend creating an issue ticket or invoking **`/implement <ticket-ref>`** (driven by **`/tdd`**).
 4. **MANDATORY STOP**: You MUST output the recommended command and **IMMEDIATELY CONCLUDE YOUR TURN**. Do NOT invoke tool calls, do NOT modify code, and do NOT launch implementation. Await explicit operator invocation.
+

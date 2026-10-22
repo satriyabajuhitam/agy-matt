@@ -80,21 +80,47 @@ The primary agent must evaluate user requests against these triggers and autonom
   - Inspects referenced spec lines directly without prompting the operator to provide or paste context strings.
   - Autonomously constructs the canonical 6-field Structured Subagent Brief for `spec-implementer` without operator interrogation.
 - **Fast Workspace Mode**: `Workspace: "inherit"` (executes directly against the active repository workspace without the disk and setup overhead of `.worktrees/`, branch cloning, or dependency symlinking).
-- **Two-Stage Pipeline (Boost-Imitation Pipeline)**:
-  1. **Stage 1: Builder Phase (`spec-implementer` with Skeptical Reporting Protocol)**:
-     - The orchestrator dispatches `spec-implementer` (`TypeName: "self"` or `spec-implementer`, `Workspace: "inherit"`) with the 6-field Structured Subagent Brief.
-     - The builder subagent executes the vertical slice TDD loop (Red $\to$ Green $\to$ Refactor) in the background, keeping heavy test runner traces and intermediate file modifications encapsulated away from the primary context window.
-     - **The Skeptical Reporting Protocol**:
-       - The builder subagent MUST report completion via `send_message` formatted with a mandatory skepticism disclaimer and a 3-tier verification breakdown:
-       ```markdown
-       > [!WARNING] **Skepticism Disclaimer**
-       > Self-reported green status may harbor subtle edge-case gaps, anchoring biases, or mock-leakage. All claims must be independently stress-tested.
+- **Autonomous Complexity Assessment & Adaptive Pipeline Routing ([ORCH-01], [ORCH-02], [ORCH-03])**:
+  Before dispatching subagents, the orchestrator evaluates ticket complexity across 3 empirical dimensions:
+  1. **Scenario Count**: Does the ticket specify $\ge 3$ Given/When/Then scenarios?
+  2. **Architectural Scope**: Does the ticket touch $> 2$ distinct architectural modules?
+  3. **Explicit Split Flag**: Was `/implement` invoked with the `--split` flag (`/implement <ticket-ref> --split`)?
 
-       ### 3-Tier Verification Record
-       - **Deep Verification**: [Real public APIs tested, deterministic behavior tests, end-to-end integration seams passing]
-       - **Shallow Verification**: [In-memory stubs, simple type checks without edge-case assertions, basic happy-path coverage]
-       - **Unverified**: [Untested edge cases, mock boundaries, third-party library integrations not exercised in automated tests]
-       ```
+  **Routing Decisions**:
+  - **Single-Turn Direct Execution Escape Hatch (`--direct`) ([ORCH-02])**:
+    - For trivial 1-line maintenance tasks, simple docstrings, or minor typos where subagent dispatch introduces unnecessary overhead, the developer supplies `--direct` (`/implement <ticket-ref> --direct`).
+    - The primary agent executes the change directly within the primary session with strict TDD and compiler verification, bypassing subagent spawning, and jumps to the Double-Verification Gate.
+  - **Standard Micro-Swarm (Lightweight Tickets: <3 scenarios, $\le 2$ modules, no `--split`) ([ORCH-01])**:
+    - The primary orchestrator transitions to the **Pipeline Coordinator** persona. Inline code editing in the primary session is prohibited (**Anti-Monolithic Invariant**).
+    - Dispatches a single `spec-implementer` (`TypeName: "self"` or `spec-implementer`, `Workspace: "inherit"`) with the 6-field Structured Subagent Brief.
+    - The builder subagent executes the vertical slice TDD loop (Red $\to$ Green $\to$ Refactor) in the background, keeping heavy test runner traces and intermediate file modifications encapsulated away from the primary context window.
+    - Emits Milestone 1 Notification:
+      `> 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...`
+  - **Decomposed Red-Green Pipeline (Complex Tickets: $\ge 3$ scenarios, $>2$ modules, or `--split`) ([ORCH-03])**:
+    - The Pipeline Coordinator automatically decomposes Stage 1 into two decoupled micro-workers:
+      - **Stage 1A: Test Builder (Red Worker)**:
+        - Dispatched with `spec-implementer` (`Workspace: "inherit"`). Reads ticket criteria, writes the failing behavior test at the architectural seam, verifies non-zero exit code, and reports back via `send_message` with the `### Stage 1A Red Report`.
+        - Lifetime is $<10\text{k}$ tokens; terminates immediately upon red exit confirmation.
+        - Emits Milestone 1A Notification:
+          `> 🔴 **Stage 1A (Red Worker)**: Subagent `spec-implementer` active in background. Standing by for failing behavior test...`
+      - **Stage 1B: Code Builder (Green Worker)**:
+        - Dispatched with a fresh context window containing only the Stage 1A Red Report and target module seam.
+        - Writes minimal implementation code until the test passes, completely unburdened by test-writing trajectory memory.
+        - Emits Milestone 1B Notification:
+          `> 🟢 **Stage 1B (Green Worker)**: Subagent `spec-implementer` active in background. Standing by for green pass...`
+
+- **Skeptical Reporting Protocol & Pipeline Completion**:
+  1. **The Skeptical Reporting Protocol**:
+     - The builder subagent (Standard Stage 1 or Stage 1B) MUST report completion via `send_message` formatted with a mandatory skepticism disclaimer and a 3-tier verification breakdown:
+     ```markdown
+     > [!WARNING] **Skepticism Disclaimer**
+     > Self-reported green status may harbor subtle edge-case gaps, anchoring biases, or mock-leakage. All claims must be independently stress-tested.
+
+     ### 3-Tier Verification Record
+     - **Deep Verification**: [Real public APIs tested, deterministic behavior tests, end-to-end integration seams passing]
+     - **Shallow Verification**: [In-memory stubs, simple type checks without edge-case assertions, basic happy-path coverage]
+     - **Unverified**: [Untested edge cases, mock boundaries, third-party library integrations not exercised in automated tests]
+     ```
      - **Circuit Breaker Activation**: If the builder subagent experiences 2 consecutive failing test cycles or encounters an insurmountable architectural contradiction, it halts retries immediately (Attack the Premise) and returns a failure diagnostic message to the orchestrator for developer consultation.
   2. **Stage 2: Adversarial Improvement Phase (Active Improvement Worker)**:
      - The orchestrator dispatches `code-reviewer` (`TypeName: "self"` or `code-reviewer`, `Workspace: "inherit"`) as an **Active Improvement Worker**.
@@ -104,20 +130,37 @@ The primary agent must evaluate user requests against these triggers and autonom
        - *Break the prior attempt*: Actively test hypotheses to find edge-case failures, unhandled error conditions, type flaws (`any`, loose casts), or Fowler code smells.
        - *Fix in-place*: Directly modify code, tests, and types in-place on the active workspace (`Workspace: "inherit"`).
        - *Re-verify*: Re-execute the test suite and compiler checks (`tsc --noEmit && npm test`) to confirm green exit status before reporting back.
+     - Emits Milestone 2 Notification:
+       `> 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...`
   3. **Stage 3: Double-Verification Gate (Anti-False-Green Invariant)**:
      - The primary orchestrator MUST independently execute the physical project verification command (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) via terminal command in the primary session after the worker pipeline finishes and before declaring the ticket resolved.
+     - Emits Milestone 3 Notification:
+       `> 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary terminal...`
      - Only when this physical command exits with status code 0 and clean output may the orchestrator declare the ticket resolved, commit changes, and present the completion artifact to the developer.
   4. **Token-Preserving Milestone Notification Stream & Single-Notification Stream Invariant**:
      - Governed by the **Single-Notification Stream Invariant** ([ADR 0017](../docs/adr/0017-swarm-ux-and-single-notification-stream.md)).
      - The orchestrator invokes `invoke_subagent` silently without pre-call chat announcements or speculative progress text (Turn 1).
-     - Exactly one concise, single-line blockquote notification is emitted post-dispatch once the confirmed subagent ID is returned (Turn 2):
-       - ``> 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...``
-       - ``> 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...``
-       - `> 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary terminal...`
+     - Exactly one concise, single-line blockquote notification is emitted post-dispatch once the confirmed subagent ID is returned (Turn 2).
      - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have initiated Stage 1..."*, *"Here is the current status..."*) are strictly prohibited. The message consists exclusively of the single blockquote line.
-  5. **Single-Turn Direct Execution Escape Hatch (`--direct`)**:
-     - For trivial 1-line maintenance tasks, simple docstring updates, or minor typo fixes where subagent dispatch introduces unnecessary overhead, the developer may supply the `--direct` flag (`/implement <ticket-ref> --direct`).
-     - In direct mode, the primary agent executes the change directly within the primary session with strict TDD and compiler verification, bypassing subagent spawning.
+
+#### Sub-Trigger A3: Hierarchical Worker Delegation & Strict Level-2 Depth Limit
+- **Scope & Context**: Sub-delegation by a running `spec-implementer` (Worker Subagent at Level 1 of the orchestration tree) during implementation execution.
+- **Hierarchical Diagnostic Delegation ([HIER-01])**:
+  - `spec-implementer` is equipped with `invoke_subagent` in its manifest tools.
+  - When the builder experiences $>1$ consecutive failing test cycle or encounters unexpected runtime panics, race conditions, or flakiness, it MUST NOT thrash in its own session or accumulate verbose traces.
+  - It invokes `bug-diagnoser` (`Workspace: "inherit"`) in a child context to isolate the root cause with a deterministic reproduction command and tagged probes.
+  - It may also invoke `primary-researcher` (`Workspace: "inherit"`) if unfamiliar external API contracts, library specifications, or broad type definitions require verification.
+  - Sub-delegation briefs MUST adhere to the canonical 6-field Structured Subagent Brief contract with precise file pointers rather than dumping raw error logs.
+  - The worker ingests only the distilled root-cause diagnosis and recommended patch returned via `send_message`, shielding its conversational context window.
+- **Strict Level-2 Depth Limit ([DEPTH-01])**:
+  - The hierarchical delegation tree is strictly capped at Level 2: `Lead Orchestrator (Level 0) -> Worker Subagent (Level 1) -> Leaf Specialist (Level 2)`.
+  - `spec-implementer` operates at Level 1 and is authorized to spawn ONLY leaf diagnostic subagents (`bug-diagnoser` or `primary-researcher`). Spawning another `spec-implementer` is **strictly prohibited**.
+  - Any child specialist subagent spawned at Level 2 is **strictly barred from spawning further subagents**, capping delegation depth strictly at Level 2.
+- **Terminal Output Hygiene Protocol ([HYG-01], [HYG-02])**:
+  - Subagents executing build and test commands MUST enforce strict context budgeting:
+    - **Targeted Test Runner Execution ([HYG-01])**: When executing tests during the Red or Green phase, always run targeted tests scoped to the scenario or file using flags like `-t "<scenario-tag>"` and `--bail 1` (e.g. `npm test -- <test-file> -t "<scenario-tag>" --bail 1`, `pytest <test-file> -k "<scenario-tag>" --maxfail=1`, or `python3 -m unittest -k "<scenario-tag>" -f`). Subagents avoid running the full repository test suite until final pre-completion synchronization.
+    - **Bounded File Inspection ([HYG-02])**: When inspecting existing source code files exceeding 100 lines of code, always use line-bounded reads (`view_file` or `read_file` with `StartLine` and `EndLine`). Avoid dumping entire unconstrained file buffers into your conversational context.
+
 
 ### Trigger B: Code Review & Pre-Merge Audit $\to$ Auto-Dispatch `code-reviewer`
 - **Detection**: User requests a code review, an audit of staged changes, or when an integration branch completes all tickets before opening a PR.
