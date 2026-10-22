@@ -2085,6 +2085,8 @@ class ManifestValidator:
                     errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing Double-Verification Gate"))
                 if "Milestone Notification Stream" not in o_content:
                     errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing Milestone Notification Stream"))
+                if "Single-Notification Stream Invariant" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing Single-Notification Stream Invariant"))
                 if "--direct" not in o_content:
                     errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing --direct escape hatch"))
             except Exception as exc:
@@ -2137,6 +2139,8 @@ class ManifestValidator:
                     errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "skills/implement/SKILL.md missing Anti-False-Green Invariant"))
                 if "Milestone 1" not in imp_content or "Milestone 2" not in imp_content or "Milestone 3" not in imp_content:
                     errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "skills/implement/SKILL.md missing Milestone 1, 2, or 3 notifications"))
+                if "Single-Notification Stream Invariant" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "skills/implement/SKILL.md missing Single-Notification Stream Invariant"))
                 if "Common Rationalizations" not in imp_content:
                     errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "skills/implement/SKILL.md missing Common Rationalizations section"))
                 if "Red Flags" not in imp_content:
@@ -2161,6 +2165,8 @@ class ManifestValidator:
                     errors.append(ValidationError(agents_rule, "TRACK13_MASTER_COMPOSER_VIOLATION", "rules/AGENTS.md must summarize Active Improvement Worker mandate"))
                 if "Double-Verification Gate" not in a_content:
                     errors.append(ValidationError(agents_rule, "TRACK13_MASTER_COMPOSER_VIOLATION", "rules/AGENTS.md must summarize Double-Verification Gate"))
+                if "Single-Notification Stream Invariant" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK13_MASTER_COMPOSER_VIOLATION", "rules/AGENTS.md must summarize Single-Notification Stream Invariant"))
                 if "--direct" not in a_content:
                     errors.append(ValidationError(agents_rule, "TRACK13_MASTER_COMPOSER_VIOLATION", "rules/AGENTS.md must summarize --direct escape hatch"))
             except Exception as exc:

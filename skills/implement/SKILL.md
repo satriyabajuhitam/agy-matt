@@ -93,11 +93,14 @@ flowchart TD
 
 ### Step 2: Milestone 1 Notification & Stage 1 Builder Subagent Dispatch
 
-1. **Emit Milestone 1 Notification**:
-   Output a single, concise milestone notification to the chat without dumping raw code dumps or verbose boilerplate:
-   ```markdown
-   > 🚀 **Stage 1 (Builder)**: Dispatching `spec-implementer` in background (TDD Red-Green-Refactor, `Workspace: "inherit"`)...
-   ```
+1. **Single-Notification Stream Invariant & Silent Pre-Call Dispatch ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
+   - **Turn 1 (Silent Dispatch)**: Execute `invoke_subagent` silently without pre-call chat announcements, status chatter, or speculative progress text. Immediate UI feedback is provided exclusively by Antigravity's native background task card widget.
+   - **Turn 2 (Post-Dispatch Milestone 1 Notification)**: Once `invoke_subagent` returns the confirmed subagent ID, emit exactly one concise, single-line blockquote notification to the chat:
+     ```markdown
+     > 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...
+     ```
+   - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have initiated Stage 1 of the implementation pipeline..."*, *"Here is the current status..."*) are strictly prohibited. The message must consist exclusively of the single blockquote line. Immediately conclude the turn in reactive standby.
+
 2. **Autonomous Brief Construction & Dispatch ([ING-02])**:
    Autonomously construct the canonical 6-field **Structured Subagent Brief** internally from the extracted ticket metadata (`Context`, `Seam`, `Verification`, `Guardrails`) without prompting the operator for context strings, and dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using `invoke_subagent` configured for fast local execution:
    - **`TypeName`**: `"self"` (or `"spec-implementer"`)
@@ -113,7 +116,7 @@ flowchart TD
      <context_pointers>
      - Ticket: <ticket-path>
      - Spec Section: docs/specs/<domain>/spec.md#Lxx-Lyy (or .scratch/<slug>/spec.md)
-     - ADRs: docs/adr/0014-single-ticket-micro-swarm-orchestration.md
+     - ADRs: docs/adr/0014-single-ticket-micro-swarm-orchestration.md, docs/adr/0017-swarm-ux-and-single-notification-stream.md
      - Seam: <tested-architectural-boundary>
      </context_pointers>
 
@@ -161,11 +164,14 @@ flowchart TD
 
 ### Step 3: Milestone 2 Notification & Stage 2 Active Improvement Worker Dispatch
 
-1. **Emit Milestone 2 Notification**:
-   Output a single, concise milestone notification to the chat:
-   ```markdown
-   > 🔍 **Stage 2 (Improvement)**: Dispatching `code-reviewer` as active improvement worker (break-and-fix audit)...
-   ```
+1. **Single-Notification Stream Invariant & Silent Pre-Call Dispatch ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
+   - **Turn 1 (Silent Dispatch)**: Execute `invoke_subagent` silently without pre-call chat announcements, status chatter, or speculative progress text.
+   - **Turn 2 (Post-Dispatch Milestone 2 Notification)**: Once `invoke_subagent` returns the confirmed subagent ID, emit exactly one concise, single-line blockquote notification to the chat:
+     ```markdown
+     > 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...
+     ```
+   - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have dispatched Stage 2..."*, *"Here is the current status..."*) are strictly prohibited. The message must consist exclusively of the single blockquote line. Immediately conclude the turn in reactive standby.
+
 2. **Dispatch Active Improvement Worker**:
    Rather than a passive, read-only review, dispatch [`agents/code-reviewer.md`](../../agents/code-reviewer.md) as an **Active Improvement Worker**:
    - **`TypeName`**: `"self"` (or `"code-reviewer"`)
@@ -206,11 +212,12 @@ flowchart TD
 
 ### Step 4: Milestone 3 Notification & Double-Verification Gate
 
-1. **Emit Milestone 3 Notification**:
-   Output a single, concise milestone notification to the chat:
+1. **Emit Milestone 3 Notification ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
+   Output exactly one concise, single-line blockquote notification to the chat:
    ```markdown
    > 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary session...
    ```
+   - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"Now running double verification..."*, *"Here is the current status..."*) are strictly prohibited. The notification must consist exclusively of the single blockquote line before executing the physical verification command.
 2. **Execute Physical Double-Verification Command**:
    To enforce the **Anti-False-Green Invariant** and eliminate subagent hallucination risk, the primary orchestrator MUST independently execute the physical verification command in the primary terminal session:
    ```bash
@@ -259,6 +266,7 @@ When executing assigned tickets, models and agents frequently rationalize shortc
 | *"I don't need to run the double-verification terminal command myself if the subagents reported passing tests."* | **Anti-False-Green Invariant & Double-Verification Gate.** Subagents may run in stubs or report false greens. The primary orchestrator must physically execute `./scripts/verify-build.sh` in the primary session and observe exit code 0. |
 | *"I'll just write the code directly in this primary session instead of dispatching a subagent because it feels faster."* | **Anti-Monolithic Invariant.** Implementing code directly in the primary session floods the context window with raw traces and file edits, triggering rolling window amnesia. Always delegate to `spec-implementer` unless the user explicitly passed `--direct`. |
 | *"The subagent failed twice; I'll let it retry in a loop until it passes."* | **Circuit Breaker Protocol.** 2 consecutive failing cycles means the fundamental premise or seam is flawed. Halt, attack the premise, and report the diagnostic to the developer. |
+| *"I should announce that I'm dispatching the subagent before calling the tool, and then send an update once started."* | **Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md)).** Emitting pre-call chat announcements produces duplicate bubbles and UI stutter. Turn 1 executes silently, relying on Antigravity's native background task card, followed by strictly one verified milestone blockquote in Turn 2. Conversational preambles are strictly banned. |
 
 ---
 
@@ -280,3 +288,4 @@ Halt implementation immediately if any of these red flags are detected:
 - Skipping the Stage 2 Active Improvement Worker or treating Stage 2 as passive read-only commentary instead of in-place remediation.
 - Allowing subagent retry loops after 2 consecutive failing test cycles instead of tripping the circuit breaker.
 - Polling in a loop instead of relying on reactive wakeup via `send_message`.
+- Emitting pre-call chat chatter or speculative progress text before tool execution, or adding conversational preambles to milestone blockquotes (violates the Single-Notification Stream Invariant).

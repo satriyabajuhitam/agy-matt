@@ -49,7 +49,15 @@ Autonomously resolve the active spec file from `.scratch/<feature-slug>/spec.md`
    *Rule*: Documented repository standards always override the baseline. Tool-enforced rules (linters/compilers) are skipped.
 
 ### Step 4: Dispatch Parallel Subagents via `invoke_subagent`
-Spawn both reviews in parallel using Antigravity's native `invoke_subagent` with the bundled reviewer agent (`agents/code-reviewer.md`):
+Spawn both reviews in parallel using Antigravity's native `invoke_subagent` with the bundled reviewer agent (`agents/code-reviewer.md`).
+
+**Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
+- **Turn 1 (Silent Dispatch)**: Execute `invoke_subagent` silently without pre-call chat announcements or speculative commentary.
+- **Turn 2 (Post-Dispatch Milestone)**: Once `invoke_subagent` returns the confirmed subagent IDs, emit exactly one concise single-line blockquote notification:
+  ```markdown
+  > 🔍 **Code Review**: Subagents active in background. Standing by for audit...
+  ```
+- **Ban on Conversational Preambles**: Conversational introductions or verbose status preambles are strictly prohibited. Conclude the turn immediately in reactive standby.
 
 ```json
 {

@@ -106,7 +106,14 @@ If the specification requires broad external API research or deep exploration ac
        ]
      }
      ```
-3. Mark dispatched tickets as `IN_PROGRESS`.
+3. **Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
+   - **Silent Dispatch**: When invoking `invoke_subagent`, execute the tool call silently without pre-call chat announcements or speculative progress commentary.
+   - **Post-Dispatch Milestone**: Once `invoke_subagent` returns confirmed subagent IDs, emit exactly one concise single-line blockquote notification:
+     ```markdown
+     > 🚀 **Frontier Batch**: Worker subagents active in background. Standing by for completion...
+     ```
+   - **Ban on Conversational Preambles**: Conversational introductions or polite narration are strictly prohibited. Conclude the turn immediately in reactive standby.
+4. Mark dispatched tickets as `IN_PROGRESS`.
 
 ### Step 4: Reactive Wakeup & Integration Merge Loop
 

@@ -107,11 +107,14 @@ The primary agent must evaluate user requests against these triggers and autonom
   3. **Stage 3: Double-Verification Gate (Anti-False-Green Invariant)**:
      - The primary orchestrator MUST independently execute the physical project verification command (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) via terminal command in the primary session after the worker pipeline finishes and before declaring the ticket resolved.
      - Only when this physical command exits with status code 0 and clean output may the orchestrator declare the ticket resolved, commit changes, and present the completion artifact to the developer.
-  4. **Token-Preserving Milestone Notification Stream**:
-     - The orchestrator emits sparse single-line progress notifications upon each phase transition to maintain developer awareness without token bloat:
-       - *"Stage 1: Builder executing TDD in background..."*
-       - *"Stage 2: Improvement worker auditing & stress-testing..."*
-       - *"Stage 3: Running physical double-verification..."*
+  4. **Token-Preserving Milestone Notification Stream & Single-Notification Stream Invariant**:
+     - Governed by the **Single-Notification Stream Invariant** ([ADR 0017](../docs/adr/0017-swarm-ux-and-single-notification-stream.md)).
+     - The orchestrator invokes `invoke_subagent` silently without pre-call chat announcements or speculative progress text (Turn 1).
+     - Exactly one concise, single-line blockquote notification is emitted post-dispatch once the confirmed subagent ID is returned (Turn 2):
+       - ``> 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...``
+       - ``> 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...``
+       - `> 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary terminal...`
+     - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have initiated Stage 1..."*, *"Here is the current status..."*) are strictly prohibited. The message consists exclusively of the single blockquote line.
   5. **Single-Turn Direct Execution Escape Hatch (`--direct`)**:
      - For trivial 1-line maintenance tasks, simple docstring updates, or minor typo fixes where subagent dispatch introduces unnecessary overhead, the developer may supply the `--direct` flag (`/implement <ticket-ref> --direct`).
      - In direct mode, the primary agent executes the change directly within the primary session with strict TDD and compiler verification, bypassing subagent spawning.
@@ -290,3 +293,12 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
    - In Sub-Trigger A2 (`Workspace: "inherit"`), execution is serial (Stage 1 Builder followed by Stage 2 Active Improvement Worker).
    - Because code modifications occur directly in the active working tree, no git worktree creation or branch merging is needed.
    - The primary orchestrator verifies exit code 0 via the Double-Verification Gate, formats the completion artifact, and commits directly to the branch.
+7. **Single-Notification Stream Invariant ([ADR 0017](../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
+   - **Silent Pre-Call Dispatch**: When invoking `invoke_subagent`, the primary orchestrator MUST execute the tool invocation silently without pre-call chat announcements or speculative progress text during Turn 1. Antigravity's native background task card provides immediate dispatch feedback in the UI.
+   - **Post-Dispatch Single Milestone Blockquote**: Exactly one concise, single-line blockquote notification is emitted during Turn 2, immediately after `invoke_subagent` returns the confirmed subagent ID:
+     - ``> 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...``
+     - ``> 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...``
+     - `> 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary terminal...`
+   - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have initiated Stage 1 of the implementation pipeline..."*, *"Here is the current status..."*) are strictly prohibited. The notification message must consist exclusively of the single blockquote line.
+   - **Turn Conclusion & Reactive Standby**: Immediately after emitting the milestone blockquote line, the orchestrator MUST conclude its turn without invoking further tools, polling status, or creating synthetic timers. The session remains in standby until reactively awoken by incoming `send_message` events or user input.
+

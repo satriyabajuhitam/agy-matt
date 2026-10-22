@@ -322,6 +322,74 @@ class TestMilestoneNotificationStream(unittest.TestCase):
             "skills/implement/SKILL.md must define Milestone 3 notification",
         )
 
+    def test_ux_02_single_notification_stream_invariant_and_preamble_ban(self):
+        """[UX-02] Single-Notification Stream Invariant enforces silent pre-call dispatch and bans conversational preamble (ADR 0017)."""
+        orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        orch_content = orch_path.read_text(encoding="utf-8")
+
+        self.assertIn(
+            "Single-Notification Stream Invariant",
+            orch_content,
+            "rules/subagent-orchestration.md must document Single-Notification Stream Invariant",
+        )
+        self.assertRegex(
+            orch_content,
+            r"(?i)conversational preamble",
+            "rules/subagent-orchestration.md must document ban on conversational preambles",
+        )
+        self.assertRegex(
+            orch_content,
+            r"(?i)silent(ly)?\b.*?(?:pre-call|dispatch)",
+            "rules/subagent-orchestration.md must specify silent pre-call subagent dispatch",
+        )
+
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        imp_content = implement_path.read_text(encoding="utf-8")
+
+        self.assertIn(
+            "Single-Notification Stream Invariant",
+            imp_content,
+            "skills/implement/SKILL.md must document Single-Notification Stream Invariant",
+        )
+        self.assertRegex(
+            imp_content,
+            r"(?i)conversational preamble",
+            "skills/implement/SKILL.md must document ban on conversational preambles",
+        )
+        self.assertRegex(
+            imp_content,
+            r"(?i)silent(ly)?\b.*?(?:pre-call|dispatch)",
+            "skills/implement/SKILL.md must specify silent pre-call subagent dispatch",
+        )
+
+
+        cr_path = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+        cr_content = cr_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "Single-Notification Stream Invariant",
+            cr_content,
+            "skills/code-review/SKILL.md must document Single-Notification Stream Invariant",
+        )
+        self.assertRegex(
+            cr_content,
+            r"(?i)preamble",
+            "skills/code-review/SKILL.md must document ban on conversational preambles",
+        )
+
+        imp_spec_path = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
+        imp_spec_content = imp_spec_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "Single-Notification Stream Invariant",
+            imp_spec_content,
+            "skills/implement-spec/SKILL.md must document Single-Notification Stream Invariant",
+        )
+        self.assertRegex(
+            imp_spec_content,
+            r"(?i)preamble",
+            "skills/implement-spec/SKILL.md must document ban on conversational preambles",
+        )
+
+
 
 class TestTrack13MechanicalValidator(unittest.TestCase):
     """Verifies ManifestValidator.validate_track_13_invariants on real repo and mock states."""
@@ -665,6 +733,61 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
                 "Should report missing <prior_attempt> tag in implement skill",
             )
 
+    def test_track13_validator_missing_single_notification_in_orchestration(self):
+        """Fails when rules/subagent-orchestration.md lacks Single-Notification Stream Invariant."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            self._setup_mock_rules_and_skills(tmp_root)
 
+            orch_file = tmp_root / "rules" / "subagent-orchestration.md"
+            orch_content = orch_file.read_text(encoding="utf-8")
+            orch_content = orch_content.replace("Single-Notification Stream Invariant", "Legacy Stream")
+            orch_file.write_text(orch_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("Single-Notification Stream Invariant" in e.message for e in errors),
+                "Should report missing Single-Notification Stream Invariant in orchestration",
+            )
+
+    def test_track13_validator_missing_single_notification_in_implement(self):
+        """Fails when skills/implement/SKILL.md lacks Single-Notification Stream Invariant."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            self._setup_mock_rules_and_skills(tmp_root)
+
+            imp_file = tmp_root / "skills" / "implement" / "SKILL.md"
+            imp_content = imp_file.read_text(encoding="utf-8")
+            imp_content = imp_content.replace("Single-Notification Stream Invariant", "Legacy Stream")
+            imp_file.write_text(imp_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("Single-Notification Stream Invariant" in e.message for e in errors),
+                "Should report missing Single-Notification Stream Invariant in implement skill",
+            )
+
+
+
+    def test_track13_validator_missing_single_notification_in_agents_composer(self):
+        """Fails when rules/AGENTS.md lacks Single-Notification Stream Invariant in summary."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            self._setup_mock_rules_and_skills(tmp_root)
+
+            agents_file = tmp_root / "rules" / "AGENTS.md"
+            agents_content = agents_file.read_text(encoding="utf-8")
+            agents_content = agents_content.replace("Single-Notification Stream Invariant", "Legacy Stream")
+            agents_file.write_text(agents_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_track_13_invariants(tmp_root)
+            self.assertEqual(scanned, 5)
+            self.assertTrue(
+                any("rules/AGENTS.md" in e.message and "Single-Notification Stream Invariant" in e.message for e in errors),
+                "Should report missing Single-Notification Stream Invariant in rules/AGENTS.md",
+            )
 if __name__ == "__main__":
     unittest.main()
+

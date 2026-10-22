@@ -244,6 +244,10 @@ _Avoid_: Generic completion message, unverified success declaration
 A sparse, single-line progress message emitted by the primary orchestrator upon subagent phase transitions, providing developer visibility while preserving context window hygiene.
 _Avoid_: Verbose log streaming, silent blocking without feedback
 
+**Single-Notification Stream Invariant**:
+The UX orchestration discipline requiring the primary orchestrator to invoke `invoke_subagent` silently without pre-call chat announcements, emitting exactly one concise, single-line blockquote notification post-dispatch once the subagent ID is confirmed, preventing duplicate notification bubbles.
+_Avoid_: Pre-call announcement, duplicate stage notification, double dispatch messaging, conversational preamble
+
 **Ticket-Centric Metadata**:
 The architectural convention where technical execution contracts (`Context:`, `Seam:`, `Verification:`, `Guardrails:`) are stored exclusively as first-class Markdown key-values within the ticket file as the single source of truth, rather than duplicated across prompts or artifacts.
 _Avoid_: Prompt templates, embedded starter prompts, prompt duplication
