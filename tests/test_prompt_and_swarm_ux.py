@@ -845,14 +845,16 @@ class TestIntelligentTicketIngestion(unittest.TestCase):
         self.assertEqual(errors, [], f"Expected 0 errors on real repo, got: {errors}")
 
     def test_validate_track_14_invariants_missing_files(self):
-        """ManifestValidator reports violation when implement skill or orchestration rule is missing."""
+        """ManifestValidator reports violation when implement skill, orchestration rule, to-tickets, or prompt rule is missing."""
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
             count, errors = validator.validate_track_14_invariants(tmp_root)
-            self.assertEqual(count, 2)
+            self.assertEqual(count, 4)
             self.assertTrue(any(e.category == "TRACK14_IMPLEMENT_INGESTION_VIOLATION" for e in errors))
             self.assertTrue(any(e.category == "TRACK14_TRIGGER_A2_INGESTION_VIOLATION" for e in errors))
+            self.assertTrue(any(e.category == "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION" for e in errors))
+            self.assertTrue(any(e.category == "TRACK14_PROMPT_DISCIPLINE_VIOLATION" for e in errors))
 
     def test_validate_track_14_invariants_missing_shorthand_in_skill(self):
         """ManifestValidator reports violation when implement skill lacks /implement <NN> shorthand."""
@@ -1023,6 +1025,189 @@ class TestIntelligentTicketIngestion(unittest.TestCase):
             brief = validator.synthesize_subagent_brief(t_file, spec_root=tmp_path)
             self.assertIn("<role_and_objective>", brief)
             self.assertIn("ghost-spec.md#L1-L10", brief)
+
+
+class TestCleanVisualTaskDashboard(unittest.TestCase):
+    """
+    Test suite for Ticket 03: Clean Visual Task Dashboard and Single-Line Chat Stream (ADR 0015).
+    Covers scenarios [DASH-01] and [DASH-02].
+    """
+
+    def test_dash_01_render_task_dashboard_structure(self):
+        """[DASH-01] render_task_dashboard generates Mermaid DAG and status table without prompt code blocks."""
+        validator = ManifestValidator()
+        tickets = [
+            {"id": "01", "title": "[PRUNE] Eliminate Dead Legacy Helpers", "blockers": [], "status": "ready-for-agent"},
+            {"id": "02", "title": "Implement Core Engine Slice", "blockers": ["01"], "status": "blocked"},
+            {"id": "03", "title": "Secondary Feature Slice", "blockers": ["01"], "status": "blocked"},
+            {"id": "04", "title": "End-to-End Integration", "blockers": ["02", "03"], "status": "blocked"},
+        ]
+        frontier = ["01"]
+
+        dashboard = validator.render_task_dashboard(tickets, frontier)
+
+        # Must contain Mermaid DAG
+        self.assertIn("```mermaid", dashboard)
+        self.assertIn("graph TD", dashboard)
+        self.assertIn('T01["01: [PRUNE] Eliminate Dead Legacy Helpers (Frontier)"]', dashboard)
+        self.assertIn("T01 --> T02", dashboard)
+        self.assertIn("T01 --> T03", dashboard)
+        self.assertIn("T02 --> T04", dashboard)
+        self.assertIn("T03 --> T04", dashboard)
+
+        # Must contain Markdown progress table
+        self.assertIn("| Ticket | Title | Blockers | Status |", dashboard)
+        self.assertIn("| 01 | [PRUNE] Eliminate Dead Legacy Helpers | None (Frontier) | ready-for-agent |", dashboard)
+        self.assertIn("| 02 | Implement Core Engine Slice | 01 | blocked |", dashboard)
+        self.assertIn("| 04 | End-to-End Integration | 02, 03 | blocked |", dashboard)
+
+        # Must NOT contain raw starter prompt code blocks or /implement code blocks
+        self.assertNotIn("## Ready-to-Run Starter Prompt", dashboard)
+        self.assertNotIn("```markdown\n/implement", dashboard)
+        self.assertNotIn("```bash\n/implement", dashboard)
+        self.assertNotIn("/implement 01", dashboard)
+
+        # Validation helper passes
+        is_valid, errors = validator.validate_task_dashboard_content(dashboard)
+        self.assertTrue(is_valid, f"Expected dashboard to be valid, got errors: {errors}")
+        self.assertEqual(errors, [])
+
+    def test_dash_01_validate_task_dashboard_content_violations(self):
+        """[DASH-01] validate_task_dashboard_content catches missing Mermaid DAG, missing table, and prompt code blocks."""
+        validator = ManifestValidator()
+
+        # Missing Mermaid DAG
+        bad_no_dag = "# Dashboard\n\n| Ticket | Title | Blockers | Status |\n| 01 | Init | None | done |\n"
+        is_valid, errors = validator.validate_task_dashboard_content(bad_no_dag)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("Mermaid DAG" in e for e in errors))
+
+        # Missing Progress Table
+        bad_no_table = "```mermaid\ngraph TD\n  T01 --> T02\n```\n"
+        is_valid, errors = validator.validate_task_dashboard_content(bad_no_table)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("progress table" in e.lower() for e in errors))
+
+        # Contains Prohibited Starter Prompt Code Block
+        bad_with_prompt = (
+            "```mermaid\ngraph TD\n  T01 --> T02\n```\n\n"
+            "| Ticket | Title | Blockers | Status |\n| 01 | Init | None | done |\n\n"
+            "## Ready-to-Run Starter Prompt\n"
+            "```markdown\n/implement 01\nContext: spec.md\n```\n"
+        )
+        is_valid, errors = validator.validate_task_dashboard_content(bad_with_prompt)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("prohibited" in e.lower() or "prompt" in e.lower() for e in errors))
+
+    def test_dash_02_format_chat_handoff(self):
+        """[DASH-02] format_chat_handoff returns minimal 1-line execution command for ticket shorthand, number, path, or dict."""
+        validator = ManifestValidator()
+
+        self.assertEqual(validator.format_chat_handoff("01"), "/implement 01")
+        self.assertEqual(validator.format_chat_handoff(1), "/implement 01")
+        self.assertEqual(validator.format_chat_handoff("2"), "/implement 02")
+        self.assertEqual(validator.format_chat_handoff("#3"), "/implement 03")
+        self.assertEqual(validator.format_chat_handoff("ticket-04"), "/implement 04")
+        self.assertEqual(
+            validator.format_chat_handoff(".scratch/lean-main-flow/issues/01-prune.md"),
+            "/implement .scratch/lean-main-flow/issues/01-prune.md",
+        )
+        self.assertEqual(
+            validator.format_chat_handoff({"id": "01", "title": "Prune Legacy Code"}),
+            "/implement 01",
+        )
+        self.assertEqual(
+            validator.format_chat_handoff({"path": ".scratch/lean-main-flow/issues/01-prune.md"}),
+            "/implement .scratch/lean-main-flow/issues/01-prune.md",
+        )
+
+        handoff = validator.format_chat_handoff("01")
+        is_valid, errors = validator.validate_chat_handoff_content(handoff)
+        self.assertTrue(is_valid, f"Expected handoff to be valid, got: {errors}")
+        self.assertEqual(errors, [])
+
+    def test_dash_02_validate_chat_handoff_content_violations(self):
+        """[DASH-02] validate_chat_handoff_content accepts clean 1-line commands and catches multi-line prompt blocks."""
+        validator = ManifestValidator()
+
+        # Clean 1-line command
+        self.assertTrue(validator.validate_chat_handoff_content("/implement 01")[0])
+        self.assertTrue(
+            validator.validate_chat_handoff_content(
+                "Frontier ticket ready: run `/implement 01` to start execution."
+            )[0]
+        )
+
+        # Missing /implement command
+        no_cmd = "You can now begin working on the frontier tickets."
+        is_valid, errors = validator.validate_chat_handoff_content(no_cmd)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("Missing /implement" in e for e in errors))
+
+        # Prohibited multi-line prompt block
+        verbose_prompt = (
+            "Here is the starter prompt:\n\n"
+            "```markdown\n"
+            "/implement 01\n"
+            "Context: .scratch/lean-main-flow/spec.md#L46-L61\n"
+            "Seam: skills/to-tickets/SKILL.md\n"
+            "Verification: ./scripts/verify-plugin-integrity.sh\n"
+            "Guardrails: Restrict task graph artifacts\n"
+            "```\n"
+        )
+        is_valid, errors = validator.validate_chat_handoff_content(verbose_prompt)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("multi-line" in e.lower() or "prompt block" in e.lower() for e in errors))
+
+    def test_dash_01_skills_to_tickets_spec_conformance(self):
+        """[DASH-01] skills/to-tickets/SKILL.md restricts artifacts to Mermaid DAG and progress table, banning prompt code blocks."""
+        skill_file = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        content = skill_file.read_text(encoding="utf-8")
+
+        self.assertIn("Mermaid", content)
+        self.assertIn("graph TD", content)
+        self.assertTrue(
+            "status progress table" in content.lower() or "progress table" in content.lower(),
+            "skills/to-tickets/SKILL.md must mandate status progress table in artifact",
+        )
+        self.assertTrue(
+            "prohibit" in content.lower() or "ban" in content.lower() or "eliminate" in content.lower(),
+            "skills/to-tickets/SKILL.md must prohibit raw starter prompt code blocks in artifacts",
+        )
+        self.assertIn("[DASH-01]", content)
+
+    def test_dash_02_skills_to_tickets_and_rules_spec_conformance(self):
+        """[DASH-02] skills/to-tickets/SKILL.md and rules/prompt-engineering-discipline.md enforce minimal 1-line chat command."""
+        skill_file = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        s_content = skill_file.read_text(encoding="utf-8")
+
+        self.assertIn("[DASH-02]", s_content)
+        self.assertIn("/implement 01", s_content)
+        self.assertTrue(
+            "1-line" in s_content or "one-line" in s_content,
+            "skills/to-tickets/SKILL.md must mandate 1-line execution command in chat handoff",
+        )
+        self.assertTrue(
+            "prohibit" in s_content.lower() or "ban" in s_content.lower() or "avoid" in s_content.lower(),
+            "skills/to-tickets/SKILL.md must prohibit printing multi-line prompt blocks in chat",
+        )
+
+        rule_file = REPO_ROOT / "rules" / "prompt-engineering-discipline.md"
+        r_content = rule_file.read_text(encoding="utf-8")
+        self.assertIn("[DASH-01]", r_content)
+        self.assertIn("[DASH-02]", r_content)
+        self.assertIn("/implement 01", r_content)
+        self.assertTrue(
+            "1-line" in r_content or "one-line" in r_content,
+            "rules/prompt-engineering-discipline.md must mandate 1-line execution recommendations",
+        )
+
+    def test_track_14_invariants_verification_dash_01_and_dash_02(self):
+        """[DASH-01 & DASH-02] validate_track_14_invariants scans 4 invariants and passes cleanly on repo."""
+        validator = ManifestValidator()
+        count, errors = validator.validate_track_14_invariants(REPO_ROOT)
+        self.assertEqual(count, 4, "Track 14 must scan 4 invariants")
+        self.assertEqual(errors, [], f"Expected 0 errors on clean repository, got: {errors}")
 
 
 if __name__ == "__main__":

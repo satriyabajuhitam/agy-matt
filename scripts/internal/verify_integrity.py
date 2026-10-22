@@ -2264,14 +2264,168 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 </completion_protocol>"""
         return brief
 
+    def render_task_dashboard(self, tickets: list[dict], active_frontier: list[str]) -> str:
+        """
+        [DASH-01] Renders the clean Antigravity task graph markdown artifact:
+        - Interactive Mermaid dependency DAG (`graph TD`) mapping tickets, dependencies, and highlighting the active frontier.
+        - Markdown progress table mapping Ticket, Title, Blockers, and Status.
+        - Strictly omits raw starter prompt code blocks.
+        """
+        frontier_set = {str(f).strip().lstrip("#").lower() for f in active_frontier}
+
+        mermaid_lines = ["```mermaid", "graph TD"]
+        table_rows = [
+            "| Ticket | Title | Blockers | Status |",
+            "| :--- | :--- | :--- | :--- |",
+        ]
+
+        for t in tickets:
+            t_id = str(t.get("id", "")).strip()
+            clean_id = t_id.lstrip("#")
+            if clean_id.isdigit():
+                clean_id = f"{int(clean_id):02d}"
+            title = str(t.get("title", "")).strip()
+            status = str(t.get("status", "ready-for-agent")).strip()
+            blockers = t.get("blockers", [])
+            if isinstance(blockers, str):
+                blockers = [b.strip() for b in blockers.split(",") if b.strip()]
+
+            is_frontier = clean_id.lower() in frontier_set or t_id.lower() in frontier_set
+
+            label = f"{clean_id}: {title}"
+            if is_frontier:
+                label += " (Frontier)"
+
+            node_var = f"T{clean_id}"
+            mermaid_lines.append(f'  {node_var}["{label}"]')
+
+            for b in blockers:
+                b_str = str(b).strip().lstrip("#")
+                if b_str.isdigit():
+                    b_str = f"{int(b_str):02d}"
+                mermaid_lines.append(f"  T{b_str} --> {node_var}")
+
+            if not blockers:
+                blockers_display = "None (Frontier)" if is_frontier else "None"
+            else:
+                blockers_display = ", ".join(
+                    f"{int(b):02d}" if str(b).strip().isdigit() else str(b).strip() for b in blockers
+                )
+
+            table_rows.append(f"| {clean_id} | {title} | {blockers_display} | {status} |")
+
+        mermaid_lines.append("```")
+
+        mermaid_block = "\n".join(mermaid_lines)
+        table_block = "\n".join(table_rows)
+
+        artifact = (
+            f"# Task Graph: Feature Dashboard\n\n"
+            f"## Dependency DAG\n"
+            f"{mermaid_block}\n\n"
+            f"## Status Progress Table\n"
+            f"{table_block}\n"
+        )
+        return artifact
+
+    def format_chat_handoff(self, frontier_ticket: str | int | dict) -> str:
+        """
+        [DASH-02] Formats minimal, copy-pasteable 1-line execution command for chat handoff
+        (e.g., '/implement 01' or '/implement .scratch/<slug>/issues/01-<slug>.md').
+        Forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
+        """
+        if isinstance(frontier_ticket, dict):
+            if "path" in frontier_ticket and frontier_ticket["path"]:
+                target = str(frontier_ticket["path"]).strip()
+                return f"/implement {target}"
+            t_id = str(frontier_ticket.get("id", "")).strip()
+            clean_id = t_id.lstrip("#")
+            if clean_id.lower().startswith("ticket-"):
+                clean_id = clean_id[7:]
+            if clean_id.isdigit():
+                clean_id = f"{int(clean_id):02d}"
+            return f"/implement {clean_id}"
+
+        if isinstance(frontier_ticket, int):
+            return f"/implement {frontier_ticket:02d}"
+
+        raw_str = str(frontier_ticket).strip()
+        if raw_str.startswith("#"):
+            num_part = raw_str[1:].strip()
+            if num_part.isdigit():
+                return f"/implement {int(num_part):02d}"
+        if raw_str.lower().startswith("ticket-"):
+            num_part = raw_str[7:].strip()
+            if num_part.isdigit():
+                return f"/implement {int(num_part):02d}"
+        if raw_str.isdigit():
+            return f"/implement {int(raw_str):02d}"
+        if "/" in raw_str or raw_str.endswith(".md"):
+            return f"/implement {raw_str}"
+
+        return f"/implement {raw_str}"
+
+    def validate_task_dashboard_content(self, content: str) -> tuple[bool, list[str]]:
+        """
+        [DASH-01] Validates Antigravity task graph artifact content:
+        - Must contain interactive Mermaid DAG ('graph TD').
+        - Must contain status progress table with columns: Ticket, Title, Blockers, Status.
+        - Strictly forbids raw starter prompt code blocks or fenced /implement commands.
+        """
+        errors: list[str] = []
+
+        if not re.search(r"```mermaid\s*\ngraph\s+TD", content):
+            errors.append("Task graph artifact missing interactive Mermaid DAG ('graph TD')")
+
+        if not re.search(r"\|\s*Ticket\s*\|\s*Title\s*\|\s*Blockers\s*\|\s*Status\s*\|", content, re.IGNORECASE):
+            errors.append("Task graph artifact missing status progress table with columns: Ticket, Title, Blockers, Status")
+
+        if re.search(r"^#+\s*Ready-to-Run Starter Prompt", content, re.MULTILINE | re.IGNORECASE):
+            errors.append("Task graph artifact contains prohibited 'Ready-to-Run Starter Prompt' section")
+
+        code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
+        if any("/implement" in block for block in code_blocks):
+            errors.append("Task graph artifact contains prohibited starter prompt code block with '/implement'")
+
+        return len(errors) == 0, errors
+
+    def validate_chat_handoff_content(self, content: str) -> tuple[bool, list[str]]:
+        """
+        [DASH-02] Validates Command Center chat handoff response content:
+        - Must contain minimal 1-line /implement execution command.
+        - Strictly forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
+        """
+        errors: list[str] = []
+
+        if not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
+            errors.append("Chat handoff response: Missing /implement execution command (e.g., '/implement 01')")
+
+        code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
+        has_multiline_block = False
+        for block in code_blocks:
+            if "/implement" in block and any(k in block for k in ("Context:", "Seam:", "Verification:", "Guardrails:")):
+                has_multiline_block = True
+                break
+
+        if not has_multiline_block:
+            if re.search(r"/implement[^\n]*\n[ \t]*(?:Context|Seam|Verification|Guardrails):", content, re.IGNORECASE):
+                has_multiline_block = True
+
+        if has_multiline_block:
+            errors.append("Chat handoff response contains prohibited multi-line prompt block with redundant Context, Seam, or Verification lines")
+
+        return len(errors) == 0, errors
+
     def validate_track_14_invariants(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
         """
         Validates Track 14 Ticket-Centric Metadata & Lean Flow Ergonomics invariants:
         1. Shorthand resolution and autonomous ticket metadata ingestion in skills/implement/SKILL.md ([ING-01], [ING-02])
         2. Sub-Trigger A2 autonomous ticket ingestion & metadata extraction protocol in rules/subagent-orchestration.md
+        3. Clean visual task dashboard and single-line chat stream in skills/to-tickets/SKILL.md ([DASH-01], [DASH-02])
+        4. Command Center session clean visual dashboard & single-line chat discipline in rules/prompt-engineering-discipline.md
         """
         errors: list[ValidationError] = []
-        invariants_scanned = 2
+        invariants_scanned = 4
 
         # --- Invariant 1: skills/implement/SKILL.md ---
         implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
@@ -2309,7 +2463,55 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             except Exception as exc:
                 errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
 
+        # --- Invariant 3: skills/to-tickets/SKILL.md ---
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            try:
+                tt_content = to_tickets_skill.read_text(encoding="utf-8")
+                # [DASH-01]: Restrict artifacts to visual Mermaid DAG and status progress table, banning prompt code blocks
+                if "Mermaid" not in tt_content or "graph TD" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION", "skills/to-tickets/SKILL.md must mandate interactive Mermaid DAG ('graph TD') in task graph artifact"))
+                if "progress table" not in tt_content.lower() and "status table" not in tt_content.lower():
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION", "skills/to-tickets/SKILL.md must mandate status progress table in task graph artifact"))
+                if "prohibit" not in tt_content.lower() and "ban" not in tt_content.lower() and "eliminate" not in tt_content.lower():
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION", "skills/to-tickets/SKILL.md must prohibit raw starter prompt code blocks in task graph artifacts"))
+                if "[DASH-01]" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DASH-01]"))
+
+                # [DASH-02]: Format Command Center chat handoff recommendations as minimal 1-line execution commands
+                if "/implement 01" not in tt_content and "/implement <NN>" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION", "skills/to-tickets/SKILL.md must document minimal 1-line command in chat handoff (e.g., '/implement 01')"))
+                if "1-line" not in tt_content and "one-line" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION", "skills/to-tickets/SKILL.md must mandate 1-line execution command in chat handoff"))
+                if "[DASH-02]" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DASH-02]"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        # --- Invariant 4: rules/prompt-engineering-discipline.md ---
+        prompt_rule = root_dir / "rules" / "prompt-engineering-discipline.md"
+        if not prompt_rule.is_file():
+            errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "Missing required rule 'rules/prompt-engineering-discipline.md'"))
+        else:
+            try:
+                pr_content = prompt_rule.read_text(encoding="utf-8")
+                if "Command Center Session" not in pr_content:
+                    errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "rules/prompt-engineering-discipline.md missing Section 5 Command Center Session specification"))
+                if "[DASH-01]" not in pr_content:
+                    errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "rules/prompt-engineering-discipline.md Section 5 must reference [DASH-01]"))
+                if "[DASH-02]" not in pr_content:
+                    errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "rules/prompt-engineering-discipline.md Section 5 must reference [DASH-02]"))
+                if "/implement 01" not in pr_content:
+                    errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "rules/prompt-engineering-discipline.md Section 5 must document minimal 1-line command (e.g. '/implement 01')"))
+                if "1-line" not in pr_content and "one-line" not in pr_content:
+                    errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "rules/prompt-engineering-discipline.md Section 5 must mandate 1-line execution recommendations"))
+            except Exception as exc:
+                errors.append(ValidationError(prompt_rule, "FILE_READ_ERROR", f"Could not read {prompt_rule.name}: {exc}"))
+
         return invariants_scanned, errors
+
 
 
 

@@ -41,7 +41,9 @@ Tickets produced by `/to-tickets` are already fully specified and tagged with `r
 
 ### 5. The Zero-Click Push Invariant
 - **No Confirmation Round-Trips**: Never ask *"Would you like me to generate the starter prompt?"* or require opt-in permission before displaying executable commands.
-- **Immediate Actionability**: Automatically output self-contained, copy-pasteable ready-to-run starter prompts for all unblocked frontier tickets in both the conversation response and the DAG markdown artifact.
+- **Immediate Actionability & Lean Ergonomics**: Automatically provide immediate execution handoffs without prompting. In accordance with ADR 0015, enforce strict separation of concerns between visual reporting and chat interaction:
+  - **Visual Task Dashboard Artifact [DASH-01]**: Dedicated exclusively to visual progress tracking (interactive Mermaid DAG and status progress table). Prohibit raw starter prompt code blocks in artifacts.
+  - **Command Center Chat Stream [DASH-02]**: Delivers conversational context, frontier progress updates, and a minimal, copy-pasteable 1-line execution command for the active frontier ticket (e.g., `/implement 01` or `/implement .scratch/<slug>/issues/01-<slug>.md`). Prohibits multi-line prompt blocks with redundant Context, Seam, or Verification lines in chat.
 
 ---
 
@@ -62,16 +64,26 @@ Tickets produced by `/to-tickets` are already fully specified and tagged with `r
 3. Identify **The Frontier**: Tickets with no blockers (or whose blockers are already resolved). These are immediately executable.
 
 ### Step 3: Interactive Validation via Antigravity Artifacts
-1. **Render DAG Visualization & Full-Graph Starter Prompts**:
-   Create a markdown artifact containing an interactive Mermaid DAG diagram (`graph TD`) mapping all tickets, dependencies, and highlighting the active frontier:
-   ```mermaid
-   graph TD
-     T01["01: [PRUNE] Eliminate Legacy Wrappers (Frontier)"] --> T02["02: New Core Engine Slice"]
-     T01 --> T03["03: Secondary Feature Slice"]
-     T02 --> T04["04: End-to-End Integration"]
-     T03 --> T04
-   ```
-   **Zero-Click Push Invariant**: Beneath the Mermaid diagram, render the **Ready-to-Run Starter Prompt** block for **EVERY ticket in the task graph (01 through N)**. This equips the Command Center session with all execution prompts upfront, authored with complete architectural inception context.
+1. **Render Clean Visual Task Dashboard Artifact [DASH-01]**:
+   Create a markdown artifact containing exclusively the interactive visual roadmap:
+   - **Interactive Mermaid Dependency DAG (`graph TD`)**: Maps all tickets, dependencies, and highlights the active frontier:
+     ```mermaid
+     graph TD
+       T01["01: [PRUNE] Eliminate Legacy Wrappers (Frontier)"] --> T02["02: New Core Engine Slice"]
+       T01 --> T03["03: Secondary Feature Slice"]
+       T02 --> T04["04: End-to-End Integration"]
+       T03 --> T04
+     ```
+   - **Markdown Status Progress Table**: Renders an uncluttered status table mapping Ticket, Title, Blockers, and Status:
+     | Ticket | Title | Blockers | Status |
+     | :--- | :--- | :--- | :--- |
+     | 01 | [PRUNE] Eliminate Legacy Wrappers | None (Frontier) | ready-for-agent |
+     | 02 | New Core Engine Slice | 01 | blocked |
+     | 03 | Secondary Feature Slice | 01 | blocked |
+     | 04 | End-to-End Integration | 02, 03 | blocked |
+   - **Strict Prohibition on Prompt Code Blocks in Artifacts**:
+     - Do NOT duplicate or output raw starter prompt code blocks in the task graph artifact.
+     - Eliminate all fenced `/implement` prompt blocks or `## Ready-to-Run Starter Prompt` sections from artifacts. Artifacts serve purely as high-level visual progress dashboards.
 2. **Review Granularity**:
    Confirm with the user using `ask_question` or prompt review:
    - Is the granularity right? (Neither too coarse nor too micro).
@@ -93,14 +105,15 @@ Publish each ticket as an issue using the `gh` CLI:
 - Tag with `ready-for-agent`.
 
 ### Step 5: Handoff to Implementation & The Report-Back Loop
-Enforce the **Zero-Click Push Invariant** by outputting the ready-to-run starter prompts directly in chat at the end of your response, so the developer can immediately copy-paste them without prompting:
+Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by outputting minimal, copy-pasteable execution commands directly in chat at the end of your response:
 
-- **Single-agent execution (Worker Sessions)**:
-  - Output the fenced starter prompts for the tickets on the active frontier (and provide the full set in the artifact).
+- **Single-agent execution (Worker Sessions) [DASH-02]**:
+  - Format the Command Center chat handoff recommendation as a minimal, copy-pasteable 1-line execution command for the active frontier ticket (e.g., `/implement 01` or `/implement .scratch/<slug>/issues/01-<slug>.md`).
+  - **Strict Prohibition on Multi-Line Prompt Blocks in Chat**: Explicitly prohibit printing multi-line prompt blocks with redundant Context, Seam, Verification, or Guardrails lines in chat. Downstream `/implement` autonomously ingests all execution metadata from ticket key-values.
   - Instruct the developer to open a fresh conversation tab (Worker Session) for isolated TDD execution.
-  - **The Report-Back Loop**: Explicitly instruct the developer to return to this Command Center session once ticket(s) are completed to report progress (e.g. *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next handoff prompt (such as `/code-review` when all tickets are finished).
+  - **The Report-Back Loop**: Explicitly instruct the developer to return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command (such as `/implement 03` or `/code-review` when all tickets are finished).
 
-- **Parallel multi-agent execution (Swarm)** $\rightarrow$ Output the fenced starter prompt for [`/implement-spec`](../implement-spec/SKILL.md):
+- **Parallel multi-agent execution (Swarm)** $\rightarrow$ Output the fenced starter command for [`/implement-spec`](../implement-spec/SKILL.md):
   ````markdown
   ```markdown
   /implement-spec .scratch/<feature-slug>/spec.md
