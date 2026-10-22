@@ -2264,14 +2264,21 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 </completion_protocol>"""
         return brief
 
-    def render_task_dashboard(self, tickets: list[dict], active_frontier: list[str]) -> str:
+    def render_task_dashboard(self, tickets: list[dict], active_frontier: list[str | int]) -> str:
         """
         [DASH-01] Renders the clean Antigravity task graph markdown artifact:
         - Interactive Mermaid dependency DAG (`graph TD`) mapping tickets, dependencies, and highlighting the active frontier.
         - Markdown progress table mapping Ticket, Title, Blockers, and Status.
         - Strictly omits raw starter prompt code blocks.
         """
-        frontier_set = {str(f).strip().lstrip("#").lower() for f in active_frontier}
+        frontier_set: set[str] = set()
+        for f in active_frontier:
+            f_s = str(f).strip().lstrip("#").lower()
+            if f_s.startswith("ticket-"):
+                f_s = f_s[7:].strip()
+            if f_s.isdigit():
+                frontier_set.add(f"{int(f_s):02d}")
+            frontier_set.add(f_s)
 
         mermaid_lines = ["```mermaid", "graph TD"]
         table_rows = [
@@ -2279,40 +2286,79 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             "| :--- | :--- | :--- | :--- |",
         ]
 
+        if not tickets:
+            mermaid_lines.append("  %% Empty task graph - no tickets scheduled")
+            table_rows.append("| None | No tasks scheduled | None | complete |")
+
         for t in tickets:
-            t_id = str(t.get("id", "")).strip()
-            clean_id = t_id.lstrip("#")
+            raw_id = (
+                t.get("id")
+                if t.get("id") is not None
+                else (t.get("number") if t.get("number") is not None else t.get("ticket"))
+            )
+            if raw_id is None:
+                raw_id = ""
+            clean_id = str(raw_id).strip().lstrip("#")
+            if clean_id.lower().startswith("ticket-"):
+                clean_id = clean_id[7:].strip()
             if clean_id.isdigit():
                 clean_id = f"{int(clean_id):02d}"
+
             title = str(t.get("title", "")).strip()
             status = str(t.get("status", "ready-for-agent")).strip()
-            blockers = t.get("blockers", [])
-            if isinstance(blockers, str):
-                blockers = [b.strip() for b in blockers.split(",") if b.strip()]
 
-            is_frontier = clean_id.lower() in frontier_set or t_id.lower() in frontier_set
+            raw_blockers = t.get("blockers")
+            if raw_blockers is None:
+                raw_blockers = t.get("blocked_by")
 
-            label = f"{clean_id}: {title}"
+            blockers: list[str] = []
+            if raw_blockers is not None:
+                if isinstance(raw_blockers, (int, float)):
+                    blockers = [str(int(raw_blockers))]
+                elif isinstance(raw_blockers, str):
+                    blockers = [b.strip() for b in raw_blockers.split(",") if b.strip()]
+                elif isinstance(raw_blockers, (list, tuple, set)):
+                    for b in raw_blockers:
+                        if b is not None:
+                            b_s = str(b).strip()
+                            if b_s:
+                                blockers.append(b_s)
+
+            blockers = [b for b in blockers if b.lower() not in ("none", "null", "[]", "")]
+
+            is_frontier = clean_id.lower() in frontier_set or str(raw_id).strip().lower() in frontier_set
+
+            safe_node_id = re.sub(r"[^a-zA-Z0-9_]", "_", clean_id) if clean_id else "unknown"
+            node_var = f"T{safe_node_id}"
+
+            escaped_title = title.replace('"', "#quot;")
+            label = f"{clean_id}: {escaped_title}"
             if is_frontier:
                 label += " (Frontier)"
 
-            node_var = f"T{clean_id}"
             mermaid_lines.append(f'  {node_var}["{label}"]')
 
+            formatted_blockers: list[str] = []
             for b in blockers:
-                b_str = str(b).strip().lstrip("#")
-                if b_str.isdigit():
-                    b_str = f"{int(b_str):02d}"
-                mermaid_lines.append(f"  T{b_str} --> {node_var}")
+                clean_b = str(b).strip().lstrip("#")
+                if clean_b.lower().startswith("ticket-"):
+                    clean_b = clean_b[7:].strip()
+                if clean_b.isdigit():
+                    clean_b = f"{int(clean_b):02d}"
+                    formatted_blockers.append(clean_b)
+                else:
+                    formatted_blockers.append(clean_b)
+                safe_b_id = re.sub(r"[^a-zA-Z0-9_]", "_", clean_b) if clean_b else "unknown"
+                node_b = f"T{safe_b_id}"
+                mermaid_lines.append(f"  {node_b} --> {node_var}")
 
             if not blockers:
                 blockers_display = "None (Frontier)" if is_frontier else "None"
             else:
-                blockers_display = ", ".join(
-                    f"{int(b):02d}" if str(b).strip().isdigit() else str(b).strip() for b in blockers
-                )
+                blockers_display = ", ".join(formatted_blockers)
 
-            table_rows.append(f"| {clean_id} | {title} | {blockers_display} | {status} |")
+            escaped_table_title = title.replace("|", "\\|")
+            table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {status} |")
 
         mermaid_lines.append("```")
 
@@ -2328,18 +2374,33 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         )
         return artifact
 
-    def format_chat_handoff(self, frontier_ticket: str | int | dict) -> str:
+    def format_chat_handoff(self, frontier_ticket: str | int | dict | Path | None) -> str:
         """
         [DASH-02] Formats minimal, copy-pasteable 1-line execution command for chat handoff
         (e.g., '/implement 01' or '/implement .scratch/<slug>/issues/01-<slug>.md').
         Forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
         """
+        if frontier_ticket is None:
+            raise ValueError("Frontier ticket identifier cannot be None")
+
         if isinstance(frontier_ticket, dict):
+            if not frontier_ticket:
+                raise ValueError("Frontier ticket dictionary cannot be empty")
             if "path" in frontier_ticket and frontier_ticket["path"]:
                 target = str(frontier_ticket["path"]).strip()
                 return f"/implement {target}"
-            t_id = str(frontier_ticket.get("id", "")).strip()
-            clean_id = t_id.lstrip("#")
+            raw_id = (
+                frontier_ticket.get("id")
+                if frontier_ticket.get("id") is not None
+                else (
+                    frontier_ticket.get("number")
+                    if frontier_ticket.get("number") is not None
+                    else frontier_ticket.get("ticket")
+                )
+            )
+            if raw_id is None or str(raw_id).strip() == "":
+                raise ValueError(f"Ticket dictionary missing 'id', 'number', or 'ticket' key: {frontier_ticket}")
+            clean_id = str(raw_id).strip().lstrip("#")
             if clean_id.lower().startswith("ticket-"):
                 clean_id = clean_id[7:]
             if clean_id.isdigit():
@@ -2349,7 +2410,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if isinstance(frontier_ticket, int):
             return f"/implement {frontier_ticket:02d}"
 
+        if isinstance(frontier_ticket, Path):
+            return f"/implement {frontier_ticket.as_posix()}"
+
         raw_str = str(frontier_ticket).strip()
+        if not raw_str:
+            raise ValueError("Frontier ticket identifier cannot be empty string")
+
         if raw_str.startswith("#"):
             num_part = raw_str[1:].strip()
             if num_part.isdigit():
@@ -2374,13 +2441,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         """
         errors: list[str] = []
 
-        if not re.search(r"```mermaid\s*\ngraph\s+TD", content):
+        if not re.search(r"(?:`{3,}|~{3,})mermaid\s*\n\s*graph\s+TD", content, re.IGNORECASE):
             errors.append("Task graph artifact missing interactive Mermaid DAG ('graph TD')")
 
         if not re.search(r"\|\s*Ticket\s*\|\s*Title\s*\|\s*Blockers\s*\|\s*Status\s*\|", content, re.IGNORECASE):
             errors.append("Task graph artifact missing status progress table with columns: Ticket, Title, Blockers, Status")
 
-        if re.search(r"^#+\s*Ready-to-Run Starter Prompt", content, re.MULTILINE | re.IGNORECASE):
+        if re.search(r"^#+\s*(?:Ready-to-Run\s+)?Starter\s+Prompt", content, re.MULTILINE | re.IGNORECASE):
             errors.append("Task graph artifact contains prohibited 'Ready-to-Run Starter Prompt' section")
 
         code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
@@ -2403,12 +2470,18 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
         has_multiline_block = False
         for block in code_blocks:
-            if "/implement" in block and any(k in block for k in ("Context:", "Seam:", "Verification:", "Guardrails:")):
-                has_multiline_block = True
-                break
+            if "/implement" in block:
+                non_empty_lines = [l.strip() for l in block.splitlines() if l.strip()]
+                if len(non_empty_lines) > 1:
+                    has_multiline_block = True
+                    break
+                block_lower = block.lower()
+                if any(k in block_lower for k in ("context:", "seam:", "verification:", "guardrails:")):
+                    has_multiline_block = True
+                    break
 
         if not has_multiline_block:
-            if re.search(r"/implement[^\n]*\n[ \t]*(?:Context|Seam|Verification|Guardrails):", content, re.IGNORECASE):
+            if re.search(r"/implement[^\n]*\n\s*(?:\*\*|\*)?(?:Context|Seam|Verification|Guardrails)(?:\*\*|\*)?:", content, re.IGNORECASE):
                 has_multiline_block = True
 
         if has_multiline_block:
