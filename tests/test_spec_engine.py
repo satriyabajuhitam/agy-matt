@@ -932,6 +932,74 @@ Requirement: Legacy Session Auth
                 "Must report TRACK12_TIER3_RULES_VIOLATION when Tier 3 Living Specs is missing",
             )
 
+    def test_spec_validator_rejects_greenfield_when_living_spec_exists(self):
+        """[ROUT-01] Verifies that attempting greenfield spec outside docs/specs/<domain>/ when living spec exists is rejected."""
+        validator = SpecValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            living_dir = tmp_root / "docs" / "specs" / "test_domain"
+            living_dir.mkdir(parents=True)
+            living_file = living_dir / "spec.md"
+            living_file.write_text(
+                "# Spec: Test Domain\n\nDomain: test_domain\nStatus: ready-for-agent\n\n## Requirements\n\n### Requirement: Base\nDesc.\n\n#### Scenario: [B-01] Base\n- GIVEN x\n- WHEN y\n- THEN z\n",
+                encoding="utf-8",
+            )
+
+            scratch_dir = tmp_root / ".scratch" / "feature"
+            scratch_dir.mkdir(parents=True)
+            scratch_file = scratch_dir / "spec.md"
+            scratch_file.write_text(
+                "# Spec: Feature\n\nDomain: test_domain\nStatus: ready-for-agent\n\n## Requirements\n\n### Requirement: Feat\nDesc.\n\n#### Scenario: [F-01] Feat\n- GIVEN x\n- WHEN y\n- THEN z\n",
+                encoding="utf-8",
+            )
+
+            res = validator.validate_file(scratch_file, strict=True, workspace_root=tmp_root)
+            self.assertFalse(res["valid"])
+            self.assertTrue(
+                any("Living specification for domain 'test_domain' already exists" in err for err in res["errors"]),
+                f"Expected living spec existence error, got: {res['errors']}",
+            )
+
+    def test_spec_validator_accepts_delta_when_living_spec_exists(self):
+        """[ROUT-01] Verifies that Delta Specification format is accepted when living spec exists."""
+        validator = SpecValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            living_dir = tmp_root / "docs" / "specs" / "test_domain"
+            living_dir.mkdir(parents=True)
+            living_file = living_dir / "spec.md"
+            living_file.write_text(
+                "# Spec: Test Domain\n\nDomain: test_domain\nStatus: ready-for-agent\n\n## Requirements\n\n### Requirement: Base\nDesc.\n\n#### Scenario: [B-01] Base\n- GIVEN x\n- WHEN y\n- THEN z\n",
+                encoding="utf-8",
+            )
+
+            scratch_dir = tmp_root / ".scratch" / "feature"
+            scratch_dir.mkdir(parents=True)
+            scratch_file = scratch_dir / "spec.md"
+            scratch_file.write_text(
+                "# Spec Delta: Feature Delta\n\nTarget Domain: test_domain\nTarget Spec: docs/specs/test_domain/spec.md\nStatus: ready-for-agent\n\n## Context & Motivation\nContext.\n\n## ADDED Requirements\n\n### Requirement: Feat\nDesc.\n\n#### Scenario: [F-01] Feat\n- GIVEN x\n- WHEN y\n- THEN z\n",
+                encoding="utf-8",
+            )
+
+            res = validator.validate_file(scratch_file, strict=True, workspace_root=tmp_root)
+            self.assertTrue(res["valid"], f"Expected delta spec to pass validation, got errors: {res.get('errors')}")
+
+    def test_spec_validator_accepts_living_spec_file_itself(self):
+        """[ROUT-01] Verifies that validating the living spec file itself passes without false rejection."""
+        validator = SpecValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            living_dir = tmp_root / "docs" / "specs" / "test_domain"
+            living_dir.mkdir(parents=True)
+            living_file = living_dir / "spec.md"
+            living_file.write_text(
+                "# Spec: Test Domain\n\nDomain: test_domain\nStatus: ready-for-agent\n\n## Requirements\n\n### Requirement: Base\nDesc.\n\n#### Scenario: [B-01] Base\n- GIVEN x\n- WHEN y\n- THEN z\n",
+                encoding="utf-8",
+            )
+
+            res = validator.validate_file(living_file, strict=True, workspace_root=tmp_root)
+            self.assertTrue(res["valid"], f"Expected living spec file to pass, got errors: {res.get('errors')}")
+
 
 if __name__ == "__main__":
     unittest.main()

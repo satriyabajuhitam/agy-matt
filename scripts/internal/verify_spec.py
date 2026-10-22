@@ -238,7 +238,12 @@ class SpecValidator:
     def __init__(self) -> None:
         self.parser = SpecASTParser()
 
-    def validate_file(self, file_path: Path | str, strict: bool = False) -> Dict[str, Any]:
+    def validate_file(
+        self,
+        file_path: Path | str,
+        strict: bool = False,
+        workspace_root: Optional[Path | str] = None,
+    ) -> Dict[str, Any]:
         path = Path(file_path)
         if path.is_dir() and (path / "spec.md").is_file():
             path = path / "spec.md"
@@ -250,7 +255,34 @@ class SpecValidator:
                 "stats": {},
             }
         content = path.read_text(encoding="utf-8")
-        return self.validate_string(content, strict=strict)
+        res = self.validate_string(content, strict=strict)
+
+        # Living specification brownfield gate ([ROUT-01])
+        if res.get("valid") and strict:
+            try:
+                ast = self.parser.parse_string(content)
+                domain = ast.headers.get("Target Domain") or ast.headers.get("Domain")
+                if ast.spec_type != "delta" and domain:
+                    root = Path(workspace_root) if workspace_root else Path.cwd()
+                    living_spec = root / "docs" / "specs" / domain / "spec.md"
+                    if living_spec.is_file():
+                        try:
+                            is_same_file = path.resolve() == living_spec.resolve()
+                        except Exception:
+                            is_same_file = False
+                        if not is_same_file:
+                            err_msg = (
+                                f"Living specification for domain '{domain}' already exists at "
+                                f"docs/specs/{domain}/spec.md. Brownfield modifications must use Delta Specification format "
+                                f"('# Spec Delta: <title>', 'Target Domain: {domain}', and 'Target Spec: docs/specs/{domain}/spec.md') "
+                                f"via '/to-spec --delta {domain}' to preserve baseline scenarios ([ROUT-01])."
+                            )
+                            res["valid"] = False
+                            res["errors"].append(err_msg)
+            except Exception:
+                pass
+
+        return res
 
     def validate_string(self, content: str, strict: bool = False) -> Dict[str, Any]:
         errors: List[str] = []
