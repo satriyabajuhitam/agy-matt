@@ -21,6 +21,52 @@ from scripts.internal.verify_integrity import (
     ValidationError,
 )
 
+def create_valid_track_14_fixtures(tmp_root: Path) -> None:
+    """Populates a clean mock repository with valid implementations for all 7 Track 14 invariants."""
+    skills_dir = tmp_root / "skills"
+    (skills_dir / "implement").mkdir(parents=True, exist_ok=True)
+    (skills_dir / "to-tickets").mkdir(parents=True, exist_ok=True)
+    (skills_dir / "code-review").mkdir(parents=True, exist_ok=True)
+    (skills_dir / "security-audit").mkdir(parents=True, exist_ok=True)
+    (skills_dir / "pr").mkdir(parents=True, exist_ok=True)
+    rules_dir = tmp_root / "rules"
+    rules_dir.mkdir(parents=True, exist_ok=True)
+
+    (skills_dir / "implement" / "SKILL.md").write_text(
+        "/implement <NN>\n.scratch/<feature-slug>/issues/<NN>-*.md\n"
+        "**Context:**\n**Seam:**\n**Verification:**\n**Guardrails:**\nwithout prompting the user\n",
+        encoding="utf-8",
+    )
+    (rules_dir / "subagent-orchestration.md").write_text(
+        "/implement <NN>\nTicket Ingestion & Metadata Extraction Protocol\nContext, Seam, Verification, Guardrails\n",
+        encoding="utf-8",
+    )
+    (skills_dir / "to-tickets" / "SKILL.md").write_text(
+        "[DASH-01]\n[DASH-02]\nMermaid\ngraph TD\nstatus progress table\nprohibit raw starter prompt code blocks\n/implement 01\n1-line command\n",
+        encoding="utf-8",
+    )
+    (rules_dir / "prompt-engineering-discipline.md").write_text(
+        "## Section 5: Command Center Session\n[DASH-01]\n[DASH-02]\n/implement 01\n1-line recommendations\n",
+        encoding="utf-8",
+    )
+    (skills_dir / "code-review" / "SKILL.md").write_text(
+        "[AUTO-01]\ngit merge-base main HEAD\n.scratch/<feature-slug>/spec.md\n"
+        "without prompting the user\n1-line handoff commands\n/security-audit\n/pr\n",
+        encoding="utf-8",
+    )
+    (skills_dir / "security-audit" / "SKILL.md").write_text(
+        "/security-audit\n[AUTO-02]\ngit merge-base main HEAD\n5 full-stack threat vectors\n"
+        "without prompting for scoping flags\n",
+        encoding="utf-8",
+    )
+    (skills_dir / "pr" / "SKILL.md").write_text(
+        "[AUTO-03]\n.scratch/<feature-slug>/issues/\nSpecification Delta\n"
+        "import review and security verdicts directly from session artifacts\n"
+        "without requesting manual prose input\n",
+        encoding="utf-8",
+    )
+
+
 
 class TestStarterPromptTemplates(unittest.TestCase):
     """Test suite for Ticket 01: Ticket-Centric Metadata & Excision of Legacy Starter Prompts (ADR 0015)."""
@@ -841,7 +887,7 @@ class TestIntelligentTicketIngestion(unittest.TestCase):
         """ManifestValidator.validate_track_14_invariants passes with 0 errors on real repository."""
         validator = ManifestValidator()
         count, errors = validator.validate_track_14_invariants(REPO_ROOT)
-        self.assertGreaterEqual(count, 2, "Must scan at least 2 Track 14 invariants")
+        self.assertEqual(count, 7, "Must scan 7 Track 14 invariants")
         self.assertEqual(errors, [], f"Expected 0 errors on real repo, got: {errors}")
 
     def test_validate_track_14_invariants_missing_files(self):
@@ -864,52 +910,27 @@ class TestIntelligentTicketIngestion(unittest.TestCase):
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            skills_dir = tmp_root / "skills" / "implement"
-            skills_dir.mkdir(parents=True)
-            (skills_dir / "SKILL.md").write_text("# Implement\nNo shorthand here\n", encoding="utf-8")
-
-            rules_dir = tmp_root / "rules"
-            rules_dir.mkdir(parents=True)
-            (rules_dir / "subagent-orchestration.md").write_text(
-                "Sub-Trigger A2: Single-Ticket Two-Stage Micro-Swarm\n"
-                "/implement <NN>\n"
-                "Ticket Ingestion & Metadata Extraction Protocol\n"
-                "Context, Seam, Verification, Guardrails\n",
-                encoding="utf-8",
-            )
+            create_valid_track_14_fixtures(tmp_root)
+            (tmp_root / "skills" / "implement" / "SKILL.md").write_text("# Implement\nNo shorthand here\n", encoding="utf-8")
             count, errors = validator.validate_track_14_invariants(tmp_root)
-            self.assertTrue(
-                any(e.category == "TRACK14_IMPLEMENT_INGESTION_VIOLATION" and "/implement <NN>" in e.message for e in errors)
-            )
+            self.assertEqual(count, 7)
+            self.assertTrue(all(e.category == "TRACK14_IMPLEMENT_INGESTION_VIOLATION" for e in errors))
+            self.assertTrue(any("/implement <NN>" in e.message for e in errors))
 
     def test_validate_track_14_invariants_missing_protocol_in_rules(self):
         """ManifestValidator reports violation when subagent orchestration lacks ticket ingestion protocol."""
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            skills_dir = tmp_root / "skills" / "implement"
-            skills_dir.mkdir(parents=True)
-            (skills_dir / "SKILL.md").write_text(
-                "/implement <NN>\n"
-                ".scratch/<feature-slug>/issues/<NN>-*.md\n"
-                "**Context:**\n"
-                "**Seam:**\n"
-                "**Verification:**\n"
-                "**Guardrails:**\n"
-                "without prompting the user\n",
-                encoding="utf-8",
-            )
-
-            rules_dir = tmp_root / "rules"
-            rules_dir.mkdir(parents=True)
-            (rules_dir / "subagent-orchestration.md").write_text(
+            create_valid_track_14_fixtures(tmp_root)
+            (tmp_root / "rules" / "subagent-orchestration.md").write_text(
                 "Sub-Trigger A2: Single-Ticket Two-Stage Micro-Swarm\nNo protocol here\n",
                 encoding="utf-8",
             )
             count, errors = validator.validate_track_14_invariants(tmp_root)
-            self.assertTrue(
-                any(e.category == "TRACK14_TRIGGER_A2_INGESTION_VIOLATION" and "Ticket Ingestion & Metadata Extraction Protocol" in e.message for e in errors)
-            )
+            self.assertEqual(count, 7)
+            self.assertTrue(all(e.category == "TRACK14_TRIGGER_A2_INGESTION_VIOLATION" for e in errors))
+            self.assertTrue(any("Ticket Ingestion & Metadata Extraction Protocol" in e.message for e in errors))
 
 
     def test_shorthand_resolution_three_digit_zero_and_hash_prefix(self):
@@ -1302,82 +1323,50 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            skills_dir = tmp_root / "skills"
-            (skills_dir / "implement").mkdir(parents=True)
-            (skills_dir / "to-tickets").mkdir(parents=True)
-            rules_dir = tmp_root / "rules"
-            rules_dir.mkdir(parents=True)
+            create_valid_track_14_fixtures(tmp_root)
 
-            (skills_dir / "implement" / "SKILL.md").write_text(
-                "/implement <NN>\n.scratch/<feature-slug>/issues/<NN>-*.md\n"
-                "**Context:**\n**Seam:**\n**Verification:**\n**Guardrails:**\nwithout prompting the user\n",
-                encoding="utf-8",
-            )
-            (rules_dir / "subagent-orchestration.md").write_text(
-                "/implement <NN>\nTicket Ingestion & Metadata Extraction Protocol\nContext, Seam, Verification, Guardrails\n",
-                encoding="utf-8",
-            )
-            (rules_dir / "prompt-engineering-discipline.md").write_text(
-                "## Section 5: Command Center Session\n[DASH-01]\n[DASH-02]\n/implement 01\n1-line recommendations\n",
-                encoding="utf-8",
-            )
-
-            # Missing Mermaid DAG in to-tickets
-            (skills_dir / "to-tickets" / "SKILL.md").write_text(
+            (tmp_root / "skills" / "to-tickets" / "SKILL.md").write_text(
                 "[DASH-01]\n[DASH-02]\nstatus progress table\nprohibit raw starter prompt code blocks\n/implement 01\n1-line command\n",
                 encoding="utf-8",
             )
             count, errors = validator.validate_track_14_invariants(tmp_root)
-            self.assertTrue(any(e.category == "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION" and "Mermaid" in e.message for e in errors))
+            self.assertEqual(count, 7)
+            self.assertTrue(all(e.category == "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION" for e in errors))
+            self.assertTrue(any("Mermaid" in e.message for e in errors))
 
-            # Missing 1-line handoff in to-tickets
-            (skills_dir / "to-tickets" / "SKILL.md").write_text(
+            (tmp_root / "skills" / "to-tickets" / "SKILL.md").write_text(
                 "[DASH-01]\n[DASH-02]\nMermaid\ngraph TD\nstatus progress table\nprohibit raw starter prompt code blocks\n/implement 01\nmulti-line command\n",
                 encoding="utf-8",
             )
             count, errors = validator.validate_track_14_invariants(tmp_root)
-            self.assertTrue(any(e.category == "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION" and "1-line" in e.message for e in errors))
+            self.assertEqual(count, 7)
+            self.assertTrue(all(e.category == "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION" for e in errors))
+            self.assertTrue(any("1-line" in e.message for e in errors))
 
     def test_validate_track_14_invariants_prompt_rule_violations(self):
         """[DASH-01 & DASH-02] validate_track_14_invariants catches missing Command Center session or 1-line guidance in prompt discipline rule."""
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            skills_dir = tmp_root / "skills"
-            (skills_dir / "implement").mkdir(parents=True)
-            (skills_dir / "to-tickets").mkdir(parents=True)
-            rules_dir = tmp_root / "rules"
-            rules_dir.mkdir(parents=True)
+            create_valid_track_14_fixtures(tmp_root)
 
-            (skills_dir / "implement" / "SKILL.md").write_text(
-                "/implement <NN>\n.scratch/<feature-slug>/issues/<NN>-*.md\n"
-                "**Context:**\n**Seam:**\n**Verification:**\n**Guardrails:**\nwithout prompting the user\n",
-                encoding="utf-8",
-            )
-            (rules_dir / "subagent-orchestration.md").write_text(
-                "/implement <NN>\nTicket Ingestion & Metadata Extraction Protocol\nContext, Seam, Verification, Guardrails\n",
-                encoding="utf-8",
-            )
-            (skills_dir / "to-tickets" / "SKILL.md").write_text(
-                "[DASH-01]\n[DASH-02]\nMermaid\ngraph TD\nstatus progress table\nprohibit raw starter prompt code blocks\n/implement 01\n1-line command\n",
-                encoding="utf-8",
-            )
-
-            # Missing Section 5 in prompt rule
-            (rules_dir / "prompt-engineering-discipline.md").write_text(
+            (tmp_root / "rules" / "prompt-engineering-discipline.md").write_text(
                 "# Prompt Discipline\n[DASH-01]\n[DASH-02]\n/implement 01\n1-line\n",
                 encoding="utf-8",
             )
             count, errors = validator.validate_track_14_invariants(tmp_root)
-            self.assertTrue(any(e.category == "TRACK14_PROMPT_DISCIPLINE_VIOLATION" and "Command Center Session" in e.message for e in errors))
+            self.assertEqual(count, 7)
+            self.assertTrue(all(e.category == "TRACK14_PROMPT_DISCIPLINE_VIOLATION" for e in errors))
+            self.assertTrue(any("Command Center Session" in e.message for e in errors))
 
-            # Missing 1-line requirement in prompt rule
-            (rules_dir / "prompt-engineering-discipline.md").write_text(
+            (tmp_root / "rules" / "prompt-engineering-discipline.md").write_text(
                 "## Section 5: Command Center Session\n[DASH-01]\n[DASH-02]\n/implement 01\n",
                 encoding="utf-8",
             )
             count, errors = validator.validate_track_14_invariants(tmp_root)
-            self.assertTrue(any(e.category == "TRACK14_PROMPT_DISCIPLINE_VIOLATION" and "1-line" in e.message for e in errors))
+            self.assertEqual(count, 7)
+            self.assertTrue(all(e.category == "TRACK14_PROMPT_DISCIPLINE_VIOLATION" for e in errors))
+            self.assertTrue(any("1-line" in e.message for e in errors))
 
     def test_auto_01_skills_code_review_spec_conformance(self):
         """[AUTO-01] skills/code-review/SKILL.md defines zero-argument invocation with merge-base, spec detection, and 1-line handoffs."""
@@ -1398,8 +1387,15 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             "1-line" in content or "one-line" in content,
             "skills/code-review/SKILL.md Step 6 must mandate minimal 1-line handoff commands",
         )
+        self.assertIn("/security-audit", content)
+        self.assertIn("/pr", content)
         self.assertNotIn(
             "Branch: <current-branch>",
+            content,
+            "skills/code-review/SKILL.md Step 6 must not contain multi-line starter prompt blocks",
+        )
+        self.assertNotIn(
+            "Base: <base-ref>",
             content,
             "skills/code-review/SKILL.md Step 6 must not contain multi-line starter prompt blocks",
         )
@@ -1411,6 +1407,7 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
 
         self.assertIn("[AUTO-02]", content)
         self.assertIn("git merge-base main HEAD", content)
+        self.assertIn("/security-audit", content)
         self.assertTrue(
             "without prompting" in content.lower() or "without requiring flags" in content.lower(),
             "skills/security-audit/SKILL.md must mandate zero-argument scoping without prompting for flags",
@@ -1435,74 +1432,34 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             "without requesting manual prose" in content.lower() or "without asking" in content.lower() or "zero-prose" in content.lower(),
             "skills/pr/SKILL.md must compile PR body without requesting manual prose from the operator",
         )
+        self.assertTrue(
+            "verdict" in content.lower() or "audit" in content.lower(),
+            "skills/pr/SKILL.md must document importing review and security verdicts into PR body",
+        )
 
     def test_validate_track_14_invariants_downstream_auto_violations(self):
         """[AUTO-01, AUTO-02, AUTO-03] validate_track_14_invariants catches violations in code-review, security-audit, and pr skills."""
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            skills_dir = tmp_root / "skills"
-            (skills_dir / "implement").mkdir(parents=True)
-            (skills_dir / "to-tickets").mkdir(parents=True)
-            (skills_dir / "code-review").mkdir(parents=True)
-            (skills_dir / "security-audit").mkdir(parents=True)
-            (skills_dir / "pr").mkdir(parents=True)
-            rules_dir = tmp_root / "rules"
-            rules_dir.mkdir(parents=True)
+            create_valid_track_14_fixtures(tmp_root)
 
-            (skills_dir / "implement" / "SKILL.md").write_text(
-                "/implement <NN>\n.scratch/<feature-slug>/issues/<NN>-*.md\n"
-                "**Context:**\n**Seam:**\n**Verification:**\n**Guardrails:**\nwithout prompting the user\n",
-                encoding="utf-8",
-            )
-            (rules_dir / "subagent-orchestration.md").write_text(
-                "/implement <NN>\nTicket Ingestion & Metadata Extraction Protocol\nContext, Seam, Verification, Guardrails\n",
-                encoding="utf-8",
-            )
-            (rules_dir / "prompt-engineering-discipline.md").write_text(
-                "## Section 5: Command Center Session\n[DASH-01]\n[DASH-02]\n/implement 01\n1-line recommendations\n",
-                encoding="utf-8",
-            )
-            (skills_dir / "to-tickets" / "SKILL.md").write_text(
-                "[DASH-01]\n[DASH-02]\nMermaid\ngraph TD\nstatus progress table\nprohibit raw starter prompt code blocks\n/implement 01\n1-line command\n",
-                encoding="utf-8",
-            )
-
-            # Valid base files for code-review, security-audit, and pr
-            valid_cr = (
-                "[AUTO-01]\ngit merge-base main HEAD\n.scratch/<feature-slug>/spec.md\n"
-                "without prompting the user\n1-line handoff commands\n"
-            )
-            valid_sa = (
-                "[AUTO-02]\ngit merge-base main HEAD\n5 full-stack threat vectors\n"
-                "without prompting for scoping flags\n"
-            )
-            valid_pr = (
-                "[AUTO-03]\n.scratch/<feature-slug>/issues/\nSpecification Delta\n"
-                "without requesting manual prose input\n"
-            )
-
-            # Test missing code-review invariant
-            (skills_dir / "code-review" / "SKILL.md").write_text("prompt the user for fixed point\n", encoding="utf-8")
-            (skills_dir / "security-audit" / "SKILL.md").write_text(valid_sa, encoding="utf-8")
-            (skills_dir / "pr" / "SKILL.md").write_text(valid_pr, encoding="utf-8")
+            (tmp_root / "skills" / "code-review" / "SKILL.md").write_text("prompt the user for fixed point\n", encoding="utf-8")
             count, errors = validator.validate_track_14_invariants(tmp_root)
             self.assertEqual(count, 7)
-            self.assertTrue(any(e.category == "TRACK14_CODE_REVIEW_AUTO_VIOLATION" for e in errors))
+            self.assertTrue(all(e.category == "TRACK14_CODE_REVIEW_AUTO_VIOLATION" for e in errors))
 
-            # Test missing security-audit invariant
-            (skills_dir / "code-review" / "SKILL.md").write_text(valid_cr, encoding="utf-8")
-            (skills_dir / "security-audit" / "SKILL.md").write_text("requires --branch flag\n", encoding="utf-8")
-            (skills_dir / "pr" / "SKILL.md").write_text(valid_pr, encoding="utf-8")
+            create_valid_track_14_fixtures(tmp_root)
+            (tmp_root / "skills" / "security-audit" / "SKILL.md").write_text("requires --branch flag\n", encoding="utf-8")
             count, errors = validator.validate_track_14_invariants(tmp_root)
-            self.assertTrue(any(e.category == "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION" for e in errors))
+            self.assertEqual(count, 7)
+            self.assertTrue(all(e.category == "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION" for e in errors))
 
-            # Test missing pr invariant
-            (skills_dir / "code-review" / "SKILL.md").write_text(valid_cr, encoding="utf-8")
-            (skills_dir / "security-audit" / "SKILL.md").write_text(valid_sa, encoding="utf-8")
-            (skills_dir / "pr" / "SKILL.md").write_text("ask user to write PR description\n", encoding="utf-8")
+            create_valid_track_14_fixtures(tmp_root)
+            (tmp_root / "skills" / "pr" / "SKILL.md").write_text("ask user to write PR description\n", encoding="utf-8")
             count, errors = validator.validate_track_14_invariants(tmp_root)
-            self.assertTrue(any(e.category == "TRACK14_PR_AUTO_VIOLATION" for e in errors))
+            self.assertEqual(count, 7)
+            self.assertTrue(all(e.category == "TRACK14_PR_AUTO_VIOLATION" for e in errors))
 
 
 if __name__ == "__main__":

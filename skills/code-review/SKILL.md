@@ -39,9 +39,9 @@ Conduct a strict, two-axis review of changes between `HEAD` and a specified fixe
 
 ### Step 2: Locate the Originating Spec
 Autonomously resolve the active spec file from `.scratch/<feature-slug>/spec.md` or `docs/specs/` without prompting the user ([AUTO-01]). Search in this priority order:
-1. Matching spec files under `.scratch/<feature-slug>/spec.md` or `docs/specs/`.
-2. Issue references in commit messages (`#123`, `Closes #45`), fetched via `docs/agents/issue-tracker.md`.
-3. Path passed directly in user arguments.
+1. Path passed directly in user arguments (if provided).
+2. Matching spec files under `.scratch/<feature-slug>/spec.md` or `docs/specs/`.
+3. Issue references in commit messages (`#123`, `Closes #45`), fetched via `docs/agents/issue-tracker.md`.
 4. If no spec exists after autonomous discovery, inform the user; the Spec axis will report "No spec available".
 
 ### Step 3: Identify Repository Standards & Baseline Smells

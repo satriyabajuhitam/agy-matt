@@ -2603,7 +2603,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md must mandate zero-argument resolution without prompting the user"))
                 if "1-line" not in cr_content and "one-line" not in cr_content and "single-line" not in cr_content:
                     errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md Step 6 must mandate 1-line execution handoff commands"))
-                if "Branch: <current-branch>" in cr_content or "Target: Staged changes" in cr_content:
+                if "/security-audit" not in cr_content or "/pr" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md Step 6 must provide 1-line execution commands for /security-audit and /pr"))
+                if "Branch: <current-branch>" in cr_content or "Target: Staged changes" in cr_content or "Base: <base-ref>" in cr_content:
                     errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md Step 6 must eliminate multi-line starter prompt blocks in chat handoff"))
             except Exception as exc:
                 errors.append(ValidationError(code_review_skill, "FILE_READ_ERROR", f"Could not read {code_review_skill.name}: {exc}"))
@@ -2621,6 +2623,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must document autonomous diff computation against base branch via 'git merge-base main HEAD'"))
                 if "without prompting" not in sa_content.lower() and "without requiring flags" not in sa_content.lower():
                     errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must mandate zero-argument scoping without prompting for scoping flags"))
+                if "/security-audit" not in sa_content:
+                    errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must document /security-audit invocation"))
                 if "5 full-stack threat vectors" not in sa_content:
                     errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must mandate evaluation against the 5 full-stack threat vectors"))
             except Exception as exc:
@@ -2641,6 +2645,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "skills/pr/SKILL.md must document extracting Specification Delta from active spec file"))
                 if "without requesting manual prose" not in pr_content.lower() and "without asking" not in pr_content.lower() and "zero-prose" not in pr_content.lower():
                     errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "skills/pr/SKILL.md must compile PR body without requesting manual prose input from operator"))
+                if "verdict" not in pr_content.lower() and "audit" not in pr_content.lower():
+                    errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "skills/pr/SKILL.md must document gathering review and security verdicts"))
             except Exception as exc:
                 errors.append(ValidationError(pr_skill, "FILE_READ_ERROR", f"Could not read {pr_skill.name}: {exc}"))
 

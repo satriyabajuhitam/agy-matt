@@ -24,7 +24,7 @@ Execute on-demand or automated pre-PR semantic security audits against full-stac
 | Work State | Action |
 | :--- | :--- |
 | **On-Demand / Local Feature Branch** | Run `/security-audit --staged` to verify staged changes before committing. |
-| **Pre-PR Attack Surface Gate (Trigger H)** | Automatically or manually run `/security-audit --branch main` prior to running `/pr`. |
+| **Pre-PR Attack Surface Gate (Trigger H)** | Automatically or manually run `/security-audit` (autonomously scoped against merge-base) prior to running `/pr`. |
 | **Comprehensive Attack Surface Sweep** | Run `/security-audit --all` to audit all public routes, server actions, and middleware in the codebase. |
 | **Post-Ticket Implementation** | Run `/security-audit` right after completing a ticket modifying authentication, persistence, or backend APIs. |
 | Standard Code Style & Smell Review | Use [`skills/code-review/`](../code-review/SKILL.md) (Standards & Spec axes). |
@@ -174,7 +174,7 @@ Synthesize the subagent's evaluation into the [Audit Report Template](./resource
 ### Step 5: Recommend-and-Stop Protocol
 After presenting the audit report and remediation diffs:
 1. Clearly state the recommended action:
-   - If blocked: *"Critical/High vulnerabilities detected. Recommended action: apply the remediation patch diffs below, then re-run `/security-audit --staged`."*
+   - If blocked: *"Critical/High vulnerabilities detected. Recommended action: apply the remediation patch diffs below, then re-run `/security-audit` (or `/security-audit --staged`)."*
    - If clean/advisory: *"Security audit passed. You may proceed with `/code-review` or `/pr`."*
 2. **STOP YOUR TURN IMMEDIATELY**.
 3. Do not unilaterally modify files, apply patches, or proceed to other workflow phases without human developer authorization.
@@ -204,7 +204,7 @@ For blocking findings, the audit report provides concrete `git diff` hunks. Deve
 1. Inspecting the target file with `view_file`.
 2. Applying the replacement code using `replace_file_content` adhering strictly to the remediated pattern.
 3. Verifying that the application continues to compile (`tsc --noEmit`) and tests pass.
-4. Re-running `/security-audit --staged` to confirm the vulnerability is resolved (`PASSED`).
+4. Re-running `/security-audit` (or `/security-audit --staged`) to confirm the vulnerability is resolved (`PASSED`).
 
 ### Acknowledging Advisory Notes (Medium & Low)
 For Medium and Low findings:
