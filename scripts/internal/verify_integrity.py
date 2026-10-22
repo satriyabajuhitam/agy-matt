@@ -381,7 +381,6 @@ class ManifestValidator:
             )
 
         # Validate skills manifest array
-        # Validate skills manifest array
         skills = data.get("skills")
         if skills is not None:
             if not isinstance(skills, list):
@@ -2999,6 +2998,73 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_adaptive_pipeline_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Adaptive Red-Green Micro-Worker Pipeline & Complexity Assessment invariants in skills/implement/SKILL.md:
+        1. Two-Stage Micro-Swarm default on single ticket invocations ([ORCH-01])
+        2. Single-turn direct execution escape hatch via --direct ([ORCH-02])
+        3. Autonomous Complexity Assessment evaluating scenario count (>=3), architectural modules (>2), and --split ([ORCH-03])
+        4. Decomposed Red-Green pipeline with Stage 1A (Red Worker) and Stage 1B (Green Worker) with fresh context ([ORCH-03])
+        5. Single-Notification Stream milestone formatting for Stage 1A, Stage 1B, and Standard Stage 1
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 5
+
+        root = Path(root_dir)
+        skill_file = root / "skills" / "implement" / "SKILL.md"
+        if not skill_file.is_file():
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+            return invariants_scanned, errors
+
+        try:
+            content = skill_file.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(skill_file, "FILE_READ_ERROR", f"Could not read {skill_file.name}: {exc}"))
+            return invariants_scanned, errors
+
+        # 1. Scenario tags [ORCH-01], [ORCH-02], [ORCH-03]
+        for tag in ["[ORCH-01]", "[ORCH-02]", "[ORCH-03]"]:
+            if tag not in content:
+                errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", f"skills/implement/SKILL.md must reference scenario {tag}"))
+
+        # 2. [ORCH-01] Micro-swarm delegation & Pipeline Coordinator
+        if "Pipeline Coordinator" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify Pipeline Coordinator persona transition"))
+        if 'Workspace: "inherit"' not in content and "Workspace: 'inherit'" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify Workspace: 'inherit' for builder subagents"))
+
+        # 3. [ORCH-02] --direct escape hatch
+        if "--direct" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must document --direct execution flag"))
+
+        # 4. [ORCH-03] Autonomous Complexity Assessment criteria
+        if "Given/When/Then" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must reference Given/When/Then scenario count in complexity assessment"))
+        if "module" not in content.lower():
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must reference architectural module scope in complexity assessment"))
+        if "--split" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must document the --split flag in complexity assessment"))
+
+        # 5. [ORCH-03] Decomposed Stage 1A and Stage 1B micro-workers & Milestones
+        if "Stage 1A" not in content or "Stage 1B" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must document Stage 1A (Red Worker) and Stage 1B (Green Worker)"))
+        if "fresh context" not in content.lower():
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify fresh context window for Stage 1B (Green Worker)"))
+        if "Termination Rule" not in content and "terminates immediately" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must define termination rule for Stage 1A (Red Worker)"))
+        if "### Stage 1A Red Report" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify format for Stage 1A Red Report"))
+        if "> 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify milestone notification format for Stage 1 (Builder)"))
+        if "> 🔴 **Stage 1A (Red Worker)**: Subagent `spec-implementer` active in background" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify milestone notification format for Stage 1A (Red Worker)"))
+        if "> 🟢 **Stage 1B (Green Worker)**: Subagent `spec-implementer` active in background" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify milestone notification format for Stage 1B (Green Worker)"))
+        if "flowchart TD" not in content or "Stage 1A" not in content or "Stage 1B" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md flowchart must depict Stage 1A and Stage 1B"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -3726,6 +3792,12 @@ def run_integrity_check(
     all_errors.extend(hier_errors)
     if verbose or not hier_errors:
         reporter.report_success("hierarchical subagent orchestration & worker context hygiene", hier_scanned)
+
+    # 3k. Adaptive Red-Green micro-worker pipeline & complexity assessment (Track 16 [ORCH-01]-[ORCH-03])
+    adaptive_scanned, adaptive_errors = manifest_validator.validate_adaptive_pipeline_invariants(root_dir)
+    all_errors.extend(adaptive_errors)
+    if verbose or not adaptive_errors:
+        reporter.report_success("adaptive Red-Green micro-worker pipeline & complexity assessment", adaptive_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

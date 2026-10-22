@@ -292,16 +292,3 @@ _Avoid_: Manual phase splitting, monolithic worker execution
 The execution guardrail requiring subagents to filter test runner and compiler commands (e.g. running targeted tests via `-t`, `--bail 1`, or piping output) and enforce bounded file reads (`StartLine`/`EndLine`), preventing terminal output dumps from flooding worker context trajectories.
 _Avoid_: Raw log dumping, verbose runner execution
 
-
-
-
-
-
-
-
-
-
-
-
-
-

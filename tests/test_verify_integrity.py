@@ -1230,6 +1230,18 @@ class TestHierarchicalWorkerIntegrityValidator(unittest.TestCase):
         self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
 
 
+class TestAdaptivePipelineIntegrityValidator(unittest.TestCase):
+    """Verifies Adaptive Red-Green Micro-Worker Pipeline & Complexity Assessment invariants ([ORCH-01], [ORCH-02], [ORCH-03])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_validate_adaptive_pipeline_invariants_live(self):
+        scanned, errors = self.validator.validate_adaptive_pipeline_invariants(REPO_ROOT)
+        self.assertEqual(scanned, 5)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
+
+
 if __name__ == "__main__":
     unittest.main()
 
