@@ -2918,7 +2918,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
-    def validate_hierarchical_worker_invariants(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+    def validate_hierarchical_worker_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
         Validates Hierarchical Subagent Orchestration & Context Hygiene invariants in agents/spec-implementer.md:
         1. Tool whitelisting: invoke_subagent present in tools: list ([HIER-01])
@@ -2930,7 +2930,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         errors: list[ValidationError] = []
         invariants_scanned = 5
 
-        implementer_agent = root_dir / "agents" / "spec-implementer.md"
+        root = Path(root_dir)
+        implementer_agent = root / "agents" / "spec-implementer.md"
         if not implementer_agent.is_file():
             errors.append(ValidationError(implementer_agent, "HIERARCHICAL_WORKER_VIOLATION", "Missing required agent 'agents/spec-implementer.md'"))
             return invariants_scanned, errors
@@ -2967,15 +2968,25 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(implementer_agent, "DEPTH_LIMIT_VIOLATION", "agents/spec-implementer.md must reference scenario [DEPTH-01]"))
         if "Level-2" not in content and "level-2" not in content:
             errors.append(ValidationError(implementer_agent, "DEPTH_LIMIT_VIOLATION", "agents/spec-implementer.md must document Level-2 depth limit"))
-        if "prohibit" not in content.lower() and "barred" not in content.lower():
+        body = content.split("---", 2)[2] if content.count("---") >= 2 else content
+        prohibit_spec_implementer = bool(
+            re.search(r"(prohibit|bar|forbid)[^.\n]*spec-implementer", body, re.IGNORECASE)
+            or re.search(r"spec-implementer[^.\n]*(prohibit|bar|forbid)", body, re.IGNORECASE)
+        )
+        if not prohibit_spec_implementer:
             errors.append(ValidationError(implementer_agent, "DEPTH_LIMIT_VIOLATION", "agents/spec-implementer.md must explicitly prohibit spawning another spec-implementer"))
-        if "further subagents" not in content.lower() and "spawn further" not in content.lower():
+        leaf_subagent_barred = (
+            "further subagents" in content.lower()
+            or "spawn further" in content.lower()
+            or "subagent recursion" in content.lower()
+        )
+        if not leaf_subagent_barred:
             errors.append(ValidationError(implementer_agent, "DEPTH_LIMIT_VIOLATION", "agents/spec-implementer.md must bar leaf child subagents from spawning further subagents"))
 
         # 4. Targeted test runner execution ([HYG-01])
         if "[HYG-01]" not in content:
             errors.append(ValidationError(implementer_agent, "TERMINAL_HYGIENE_VIOLATION", "agents/spec-implementer.md must reference scenario [HYG-01]"))
-        if "--bail" not in content or "-t" not in content:
+        if "--bail" not in content or ("-t" not in content and "--testNamePattern" not in content):
             errors.append(ValidationError(implementer_agent, "TERMINAL_HYGIENE_VIOLATION", "agents/spec-implementer.md must mandate targeted test runner flags (-t and --bail 1)"))
 
         # 5. Bounded file inspection ([HYG-02])

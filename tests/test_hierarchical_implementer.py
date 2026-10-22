@@ -63,8 +63,16 @@ class TestHierarchicalSubagentDelegation(unittest.TestCase):
             "agents/spec-implementer.md must specify ingesting distilled findings via send_message",
         )
 
+    def test_hier_01_primary_researcher_authorized(self):
+        """[HIER-01] Authorizes primary-researcher for bounded external spec verification."""
+        self.assertIn(
+            "primary-researcher",
+            self.content,
+            "agents/spec-implementer.md must document primary-researcher as authorized child specialist",
+        )
+
     def test_depth_01_level_2_depth_limit_enforcement(self):
-        """[DEPTH-01] Strict Level-2 depth limit enforcement."""
+        """[DEPTH-01] Strict Level-2 depth limit enforcement without recursion."""
         self.assertIn(
             "[DEPTH-01]",
             self.content,
@@ -75,13 +83,11 @@ class TestHierarchicalSubagentDelegation(unittest.TestCase):
             self.content,
             "agents/spec-implementer.md must document strict Level-2 depth limit",
         )
-        # Must explicitly prohibit spec-implementer from spawning another spec-implementer
         self.assertTrue(
             ("prohibit" in self.content.lower() or "barred" in self.content.lower())
             and "spec-implementer" in self.content,
             "agents/spec-implementer.md must explicitly prohibit spawning another spec-implementer",
         )
-        # Must bar leaf subagents from spawning further subagents
         self.assertTrue(
             "further subagents" in self.content.lower()
             or "spawn further" in self.content.lower()
@@ -154,17 +160,60 @@ class TestIntegrityValidatorHierarchicalInvariants(unittest.TestCase):
 
     def test_validate_hierarchical_worker_invariants_pass_on_current_repo(self):
         """validate_hierarchical_worker_invariants returns zero errors on current valid repo."""
-        if not hasattr(self.validator, "validate_hierarchical_worker_invariants"):
-            self.skipTest("validate_hierarchical_worker_invariants not yet implemented")
         scanned, errors = self.validator.validate_hierarchical_worker_invariants(REPO_ROOT)
         self.assertGreater(scanned, 0)
         self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
 
+    def test_validate_hierarchical_worker_invariants_accepts_str_root(self):
+        """validate_hierarchical_worker_invariants accepts str or Path without TypeError."""
+        scanned, errors = self.validator.validate_hierarchical_worker_invariants(str(REPO_ROOT))
+        self.assertGreater(scanned, 0)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
+
+    def test_validate_hierarchical_worker_missing_file(self):
+        """Validator reports error when agents/spec-implementer.md does not exist."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            scanned, errors = self.validator.validate_hierarchical_worker_invariants(tmppath)
+            self.assertTrue(any("HIERARCHICAL_WORKER_VIOLATION" in e.category for e in errors))
+
+    def test_validate_hierarchical_worker_malformed_frontmatter(self):
+        """Validator reports error when frontmatter is malformed YAML (unclosed delimiter)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            agents_dir = tmppath / "agents"
+            agents_dir.mkdir(parents=True)
+            malformed = """---
+name: unclosed frontmatter
+no closing delimiter
+"""
+            (agents_dir / "spec-implementer.md").write_text(malformed, encoding="utf-8")
+            scanned, errors = self.validator.validate_hierarchical_worker_invariants(tmppath)
+            self.assertTrue(any("FRONTMATTER_MALFORMED" in e.category for e in errors))
+
+    def test_validate_hierarchical_worker_invalid_tools_type(self):
+        """Validator reports error when tools is not a list (e.g. string or None)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            agents_dir = tmppath / "agents"
+            agents_dir.mkdir(parents=True)
+            dummy_content = """---
+name: spec-implementer
+description: Test implementer
+tools: invoke_subagent
+---
+# System Prompt
+[HIER-01] bug-diagnoser Workspace: "inherit" send_message
+[DEPTH-01] Level-2 prohibit spec-implementer further subagents
+[HYG-01] -t --bail 1
+[HYG-02] StartLine EndLine 100 lines
+"""
+            (agents_dir / "spec-implementer.md").write_text(dummy_content, encoding="utf-8")
+            scanned, errors = self.validator.validate_hierarchical_worker_invariants(tmppath)
+            self.assertTrue(any("HIERARCHICAL_TOOL_VIOLATION" in e.category for e in errors))
+
     def test_validate_hierarchical_worker_missing_invoke_subagent(self):
         """Validator reports error when invoke_subagent is missing from tools."""
-        if not hasattr(self.validator, "validate_hierarchical_worker_invariants"):
-            self.skipTest("validate_hierarchical_worker_invariants not yet implemented")
-
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             agents_dir = tmppath / "agents"
@@ -188,9 +237,6 @@ tools:
 
     def test_validate_hierarchical_worker_missing_depth_limit(self):
         """Validator reports error when [DEPTH-01] or depth limit is omitted."""
-        if not hasattr(self.validator, "validate_hierarchical_worker_invariants"):
-            self.skipTest("validate_hierarchical_worker_invariants not yet implemented")
-
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             agents_dir = tmppath / "agents"
@@ -211,6 +257,30 @@ tools:
             (agents_dir / "spec-implementer.md").write_text(dummy_content, encoding="utf-8")
             scanned, errors = self.validator.validate_hierarchical_worker_invariants(tmppath)
             self.assertTrue(any("DEPTH" in e.category or "Level-2" in e.message for e in errors))
+
+    def test_validate_hierarchical_worker_missing_spec_implementer_prohibition(self):
+        """Validator reports error when generic prohibition is present without prohibiting spec-implementer."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            agents_dir = tmppath / "agents"
+            agents_dir.mkdir(parents=True)
+            dummy_content = """---
+name: spec-implementer
+description: Test implementer
+tools:
+  - view_file
+  - run_command
+  - invoke_subagent
+---
+# System Prompt
+[HIER-01] bug-diagnoser Workspace: "inherit" send_message
+[DEPTH-01] Level-2 We prohibit faulty logic. Leaf child subagents cannot spawn further subagents.
+[HYG-01] -t --bail 1
+[HYG-02] StartLine EndLine 100 lines
+"""
+            (agents_dir / "spec-implementer.md").write_text(dummy_content, encoding="utf-8")
+            scanned, errors = self.validator.validate_hierarchical_worker_invariants(tmppath)
+            self.assertTrue(any("prohibit spawning another spec-implementer" in e.message for e in errors))
 
     def test_validate_hierarchical_worker_missing_hier_delegation(self):
         """Validator reports error when [HIER-01] or bug-diagnoser delegation is omitted."""
@@ -260,4 +330,3 @@ tools:
 
 if __name__ == "__main__":
     unittest.main()
-
