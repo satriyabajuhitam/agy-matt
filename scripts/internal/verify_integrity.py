@@ -2496,9 +2496,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         2. Sub-Trigger A2 autonomous ticket ingestion & metadata extraction protocol in rules/subagent-orchestration.md
         3. Clean visual task dashboard and single-line chat stream in skills/to-tickets/SKILL.md ([DASH-01], [DASH-02])
         4. Command Center session clean visual dashboard & single-line chat discipline in rules/prompt-engineering-discipline.md
+        5. Zero-argument code review with autonomous merge-base, spec detection, and 1-line handoffs in skills/code-review/SKILL.md ([AUTO-01])
+        6. Zero-argument security audit scoping against merge base in skills/security-audit/SKILL.md ([AUTO-02])
+        7. Autonomous evidence-driven pull request body synthesis in skills/pr/SKILL.md ([AUTO-03])
         """
         errors: list[ValidationError] = []
-        invariants_scanned = 4
+        invariants_scanned = 7
 
         # --- Invariant 1: skills/implement/SKILL.md ---
         implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
@@ -2582,6 +2585,64 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "rules/prompt-engineering-discipline.md Section 5 must mandate 1-line execution recommendations"))
             except Exception as exc:
                 errors.append(ValidationError(prompt_rule, "FILE_READ_ERROR", f"Could not read {prompt_rule.name}: {exc}"))
+
+        # --- Invariant 5: skills/code-review/SKILL.md ([AUTO-01]) ---
+        code_review_skill = root_dir / "skills" / "code-review" / "SKILL.md"
+        if not code_review_skill.is_file():
+            errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "Missing required skill 'skills/code-review/SKILL.md'"))
+        else:
+            try:
+                cr_content = code_review_skill.read_text(encoding="utf-8")
+                if "[AUTO-01]" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md must reference scenario [AUTO-01]"))
+                if "git merge-base main HEAD" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md must mandate autonomous base fixed point determination via 'git merge-base main HEAD'"))
+                if ".scratch/<feature-slug>/spec.md" not in cr_content and "docs/specs/" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md must document autonomous spec resolution from .scratch/<feature-slug>/spec.md or docs/specs/"))
+                if "without prompting" not in cr_content.lower() and "without asking" not in cr_content.lower():
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md must mandate zero-argument resolution without prompting the user"))
+                if "1-line" not in cr_content and "one-line" not in cr_content and "single-line" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md Step 6 must mandate 1-line execution handoff commands"))
+                if "Branch: <current-branch>" in cr_content or "Target: Staged changes" in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md Step 6 must eliminate multi-line starter prompt blocks in chat handoff"))
+            except Exception as exc:
+                errors.append(ValidationError(code_review_skill, "FILE_READ_ERROR", f"Could not read {code_review_skill.name}: {exc}"))
+
+        # --- Invariant 6: skills/security-audit/SKILL.md ([AUTO-02]) ---
+        security_audit_skill = root_dir / "skills" / "security-audit" / "SKILL.md"
+        if not security_audit_skill.is_file():
+            errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "Missing required skill 'skills/security-audit/SKILL.md'"))
+        else:
+            try:
+                sa_content = security_audit_skill.read_text(encoding="utf-8")
+                if "[AUTO-02]" not in sa_content:
+                    errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [AUTO-02]"))
+                if "git merge-base main HEAD" not in sa_content:
+                    errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must document autonomous diff computation against base branch via 'git merge-base main HEAD'"))
+                if "without prompting" not in sa_content.lower() and "without requiring flags" not in sa_content.lower():
+                    errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must mandate zero-argument scoping without prompting for scoping flags"))
+                if "5 full-stack threat vectors" not in sa_content:
+                    errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must mandate evaluation against the 5 full-stack threat vectors"))
+            except Exception as exc:
+                errors.append(ValidationError(security_audit_skill, "FILE_READ_ERROR", f"Could not read {security_audit_skill.name}: {exc}"))
+
+        # --- Invariant 7: skills/pr/SKILL.md ([AUTO-03]) ---
+        pr_skill = root_dir / "skills" / "pr" / "SKILL.md"
+        if not pr_skill.is_file():
+            errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "Missing required skill 'skills/pr/SKILL.md'"))
+        else:
+            try:
+                pr_content = pr_skill.read_text(encoding="utf-8")
+                if "[AUTO-03]" not in pr_content:
+                    errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "skills/pr/SKILL.md must reference scenario [AUTO-03]"))
+                if ".scratch/<feature-slug>/issues/" not in pr_content and "issues/" not in pr_content:
+                    errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "skills/pr/SKILL.md must document gathering completed tickets from .scratch/<feature-slug>/issues/"))
+                if "specification delta" not in pr_content.lower() and "spec delta" not in pr_content.lower():
+                    errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "skills/pr/SKILL.md must document extracting Specification Delta from active spec file"))
+                if "without requesting manual prose" not in pr_content.lower() and "without asking" not in pr_content.lower() and "zero-prose" not in pr_content.lower():
+                    errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "skills/pr/SKILL.md must compile PR body without requesting manual prose input from operator"))
+            except Exception as exc:
+                errors.append(ValidationError(pr_skill, "FILE_READ_ERROR", f"Could not read {pr_skill.name}: {exc}"))
 
         return invariants_scanned, errors
 
