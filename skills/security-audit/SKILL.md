@@ -24,7 +24,7 @@ Execute on-demand or automated pre-PR semantic security audits against full-stac
 | Work State | Action |
 | :--- | :--- |
 | **On-Demand / Local Feature Branch** | Run `/security-audit --staged` to verify staged changes before committing. |
-| **Pre-PR Attack Surface Gate (Trigger H)** | Automatically or manually run `/security-audit --branch main` prior to running `/pr`. |
+| **Pre-PR Attack Surface Gate (Trigger H)** | Automatically or manually run `/security-audit` (autonomously scoped against merge-base) prior to running `/pr`. |
 | **Comprehensive Attack Surface Sweep** | Run `/security-audit --all` to audit all public routes, server actions, and middleware in the codebase. |
 | **Post-Ticket Implementation** | Run `/security-audit` right after completing a ticket modifying authentication, persistence, or backend APIs. |
 | Standard Code Style & Smell Review | Use [`skills/code-review/`](../code-review/SKILL.md) (Standards & Spec axes). |
@@ -79,22 +79,26 @@ Findings are categorized into four strict severity tiers:
 
 ## Scoping Arguments & CLI Reference
 
-When invoking `/security-audit`, developers and agents can specify diff scoping via standard flags:
+When invoking `/security-audit`, developers and agents can invoke without arguments or specify diff scoping via standard flags:
 
 ```bash
-# 1. Audit currently staged git changes (Default)
+# 1. Zero-argument autonomous scoping against base branch (Default on feature branch)
+/security-audit
+
+# 2. Audit currently staged git changes
 /security-audit --staged
 
-# 2. Audit all branch changes relative to a base branch (e.g. main)
+# 3. Audit all branch changes relative to a specific base branch (e.g. main)
 /security-audit --branch main
 
-# 3. Audit a specific commit range or SHA
+# 4. Audit a specific commit range or SHA
 /security-audit --range HEAD~2..HEAD
 
-# 4. Comprehensive sweep across all attack surface files in the repository
+# 5. Comprehensive sweep across all attack surface files in the repository
 /security-audit --all
 ```
 
+- **Zero-Argument Autonomous Scoping ([AUTO-02])**: When invoked without arguments on a feature branch, `/security-audit` autonomously computes the diff against the base branch (`git merge-base main HEAD`) and evaluates the changes against the 5 full-stack threat vectors without prompting for scoping flags. If invoked on `main`/default branch without staged changes, it audits the working tree diff against `HEAD`.
 - `--staged`: Limits audit scope to changes staged in the git index (`git diff --staged`).
 - `--branch <base>`: Audits all commits and working diff on the active branch compared to the merge-base of `<base>`.
 - `--all`: Sweeps all attack surface paths matching:
@@ -105,20 +109,24 @@ When invoking `/security-audit`, developers and agents can specify diff scoping 
   - `**/middleware.ts`
   - `**/auth/**`
   - Any file containing `'use server'`
-- If invoked without arguments, `/security-audit` inspects staged changes first; if no files are staged, it audits the working tree diff against `HEAD`.
 
 ---
 
 ## Execution Runbook
 
 ### Step 1: Scoping & Attack Surface Identification
-1. Determine target scope from user arguments (`--staged`, `--branch <base>`, `--all`, or default).
+1. **Determine Target Scope ([AUTO-02])**:
+   - If arguments are omitted on a feature branch: autonomously determine the base ref using `git merge-base main HEAD` and evaluate against the 5 full-stack threat vectors without prompting for scoping flags.
+   - If user explicitly passed `--staged`, `--branch <base>`, `--range <range>`, or `--all`, respect those flags.
 2. Gather changed files:
    ```bash
+   # For zero-argument feature branch diff against merge base:
+   git diff $(git merge-base main HEAD)...HEAD --name-only
+
    # For staged changes:
    git diff --staged --name-only
-   
-   # For branch diff against base:
+
+   # For branch diff against explicit base:
    git diff <base>...HEAD --name-only
    ```
 3. Check whether changed files touch the public attack surface:
@@ -166,7 +174,7 @@ Synthesize the subagent's evaluation into the [Audit Report Template](./resource
 ### Step 5: Recommend-and-Stop Protocol
 After presenting the audit report and remediation diffs:
 1. Clearly state the recommended action:
-   - If blocked: *"Critical/High vulnerabilities detected. Recommended action: apply the remediation patch diffs below, then re-run `/security-audit --staged`."*
+   - If blocked: *"Critical/High vulnerabilities detected. Recommended action: apply the remediation patch diffs below, then re-run `/security-audit` (or `/security-audit --staged`)."*
    - If clean/advisory: *"Security audit passed. You may proceed with `/code-review` or `/pr`."*
 2. **STOP YOUR TURN IMMEDIATELY**.
 3. Do not unilaterally modify files, apply patches, or proceed to other workflow phases without human developer authorization.
@@ -196,7 +204,7 @@ For blocking findings, the audit report provides concrete `git diff` hunks. Deve
 1. Inspecting the target file with `view_file`.
 2. Applying the replacement code using `replace_file_content` adhering strictly to the remediated pattern.
 3. Verifying that the application continues to compile (`tsc --noEmit`) and tests pass.
-4. Re-running `/security-audit --staged` to confirm the vulnerability is resolved (`PASSED`).
+4. Re-running `/security-audit` (or `/security-audit --staged`) to confirm the vulnerability is resolved (`PASSED`).
 
 ### Acknowledging Advisory Notes (Medium & Low)
 For Medium and Low findings:

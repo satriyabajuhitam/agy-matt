@@ -660,12 +660,20 @@ class ManifestValidator:
         "ticket-template-local.md",
         "ticket-template-github.md",
     )
+    REQUIRED_TICKET_METADATA_KEYS: tuple[str, ...] = (
+        "**Context:**",
+        "**Seam:**",
+        "**Verification:**",
+        "**Guardrails:**",
+    )
 
     def validate_ticket_templates(self, resources_dir: Path) -> tuple[int, list[ValidationError]]:
         """
         Validates ticket templates (ticket-template-local.md and ticket-template-github.md).
-        Ensures each file exists, is non-empty, contains '## Ready-to-Run Starter Prompt',
-        and contains a fenced markdown code block with '/implement'.
+        Ensures each file exists, is non-empty, contains first-class execution contract
+        metadata keys (**Context:**, **Seam:**, **Verification:**, **Guardrails:**),
+        and confirms legacy '## Ready-to-Run Starter Prompt' sections and embedded '/implement'
+        code blocks are strictly absent.
         """
         errors: list[ValidationError] = []
         if not resources_dir.exists():
@@ -697,25 +705,53 @@ class ManifestValidator:
                     )
                     continue
 
-                if "## Ready-to-Run Starter Prompt" not in content:
+                for key in self.REQUIRED_TICKET_METADATA_KEYS:
+                    clean_key = key.replace("*", "").rstrip(":")
+                    key_pattern = re.compile(rf"^\s*\*\*{re.escape(clean_key)}:\*\*", re.MULTILINE)
+                    if not key_pattern.search(content):
+                        unbolded_pattern = re.compile(rf"^\s*{re.escape(clean_key)}:", re.MULTILINE)
+                        misplaced_colon_pattern = re.compile(rf"^\s*\*\*{re.escape(clean_key)}\*\*:", re.MULTILINE)
+                        if unbolded_pattern.search(content):
+                            errors.append(
+                                ValidationError(
+                                    target_file,
+                                    "TEMPLATE_MISSING_METADATA",
+                                    f"Ticket template '{template_name}' has unbolded metadata key '{clean_key}:' (must be formatted as '**{clean_key}:**')",
+                                )
+                            )
+                        elif misplaced_colon_pattern.search(content):
+                            errors.append(
+                                ValidationError(
+                                    target_file,
+                                    "TEMPLATE_MISSING_METADATA",
+                                    f"Ticket template '{template_name}' has misplaced colon in '**{clean_key}**:' (must be formatted as '**{clean_key}:**')",
+                                )
+                            )
+                        else:
+                            errors.append(
+                                ValidationError(
+                                    target_file,
+                                    "TEMPLATE_MISSING_METADATA",
+                                    f"Ticket template '{template_name}' is missing required metadata key '{key}'",
+                                )
+                            )
+
+                if re.search(r"^#+\s*Ready-to-Run Starter Prompt", content, re.MULTILINE | re.IGNORECASE):
                     errors.append(
                         ValidationError(
                             target_file,
-                            "TEMPLATE_MISSING_STARTER_PROMPT",
-                            f"Ticket template '{template_name}' is missing '## Ready-to-Run Starter Prompt' section heading",
+                            "TEMPLATE_LEGACY_STARTER_PROMPT",
+                            f"Ticket template '{template_name}' contains deprecated '## Ready-to-Run Starter Prompt' section",
                         )
                     )
-                    continue
 
-                prompt_section = content.split("## Ready-to-Run Starter Prompt", 1)[1]
-                code_blocks = re.findall(r"```(?:markdown)?\s*\n(.*?)\n```", prompt_section, re.DOTALL)
-                has_implement_block = any("/implement" in block for block in code_blocks)
-                if not has_implement_block:
+                code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
+                if any("/implement" in block for block in code_blocks):
                     errors.append(
                         ValidationError(
                             target_file,
-                            "TEMPLATE_MALFORMED_STARTER_PROMPT",
-                            f"Ticket template '{template_name}' is missing a fenced code block containing '/implement' under '## Ready-to-Run Starter Prompt'",
+                            "TEMPLATE_LEGACY_STARTER_PROMPT",
+                            f"Ticket template '{template_name}' contains deprecated fenced code block with '/implement'",
                         )
                     )
             except Exception as exc:
@@ -1928,6 +1964,695 @@ class ManifestValidator:
 
         return invariants_scanned, errors
 
+    def inspect_spec_context(
+        self, context_ref: str, spec_root: Path | None = None, base_dir: Path | None = None
+    ) -> tuple[Path | None, str | None]:
+        """
+        [ING-02] Inspects referenced spec section lines via read_file semantics.
+        Resolves spec file location against spec_root, ticket directory, or repository root.
+        Extracts line ranges (e.g. #L10-L25 or #L42) if specified.
+        Falls back gracefully returning (None, None) if the spec file cannot be located.
+        """
+        if not context_ref or not isinstance(context_ref, str):
+            return None, None
+
+        spec_file_str, _, line_range = context_ref.partition("#")
+        spec_file_str = spec_file_str.strip()
+        if not spec_file_str:
+            return None, None
+
+        candidates: list[Path] = []
+        if spec_root:
+            candidates.append(spec_root / spec_file_str)
+        if base_dir:
+            candidates.append(base_dir / spec_file_str)
+            candidates.append(base_dir.parent / spec_file_str)
+            candidates.append(base_dir.parent.parent / spec_file_str)
+        candidates.append(Path(spec_file_str))
+
+        spec_path: Path | None = None
+        for candidate in candidates:
+            try:
+                if candidate.is_file():
+                    spec_path = candidate.resolve()
+                    break
+            except Exception:
+                continue
+
+        if not spec_path:
+            return None, None
+
+        try:
+            content_str = spec_path.read_text(encoding="utf-8")
+        except Exception:
+            return spec_path, None
+
+        if not line_range:
+            return spec_path, content_str
+
+        m = re.match(r"^L?(\d+)(?:-L?(\d+))?$", line_range.strip())
+        if not m:
+            return spec_path, None
+
+        start_line = int(m.group(1))
+        end_line = int(m.group(2)) if m.group(2) else start_line
+        lines = content_str.splitlines()
+        selected = lines[max(0, start_line - 1):end_line]
+        return spec_path, "\n".join(selected)
+
+    def _detect_active_branch(self, target_dir: Path) -> str:
+        """Inspects .git/HEAD to detect current branch name without subprocess overhead."""
+        try:
+            curr = target_dir if target_dir.is_dir() else target_dir.parent
+            for _ in range(5):
+                head_file = curr / ".git" / "HEAD"
+                if head_file.is_file():
+                    head_content = head_file.read_text(encoding="utf-8").strip()
+                    if head_content.startswith("ref: refs/heads/"):
+                        return head_content[16:].strip()
+                    return head_content
+                if curr.parent == curr:
+                    break
+                curr = curr.parent
+        except Exception:
+            pass
+        return ""
+
+    def resolve_ticket_shorthand(self, issues_dir: Path, ticket_ref: str | int) -> Path:
+        """
+        [ING-01] Resolves a ticket shorthand (1-, 2-, or 3-digit number, '#NN', 'ticket-NN', or slug)
+        against an issues directory, a feature directory, .scratch/, or project root.
+        Autonomously locates .scratch/<feature-slug>/issues/<NN>-*.md without operator prompting.
+        Disambiguates between multiple feature trackers via active git branch.
+        """
+        if not issues_dir.exists():
+            raise FileNotFoundError(f"Issues directory does not exist: {issues_dir}")
+
+        if issues_dir.is_file():
+            return issues_dir
+
+        raw_str = str(ticket_ref).strip()
+        direct_path = issues_dir / raw_str
+        if direct_path.is_file():
+            return direct_path
+
+        clean_ref = raw_str
+        if clean_ref.startswith("#"):
+            clean_ref = clean_ref[1:].strip()
+        elif clean_ref.lower().startswith("ticket-"):
+            clean_ref = clean_ref[7:].strip()
+        elif clean_ref.lower().startswith("issue-"):
+            clean_ref = clean_ref[6:].strip()
+
+        if (issues_dir / clean_ref).is_file():
+            return issues_dir / clean_ref
+
+        search_dirs: list[Path] = []
+        if issues_dir.name == "issues":
+            search_dirs.append(issues_dir)
+        else:
+            if (issues_dir / "issues").is_dir():
+                search_dirs.append(issues_dir / "issues")
+            if (issues_dir / ".scratch").is_dir():
+                search_dirs.extend([p for p in sorted((issues_dir / ".scratch").glob("*/issues")) if p.is_dir()])
+            search_dirs.extend([p for p in sorted(issues_dir.glob("*/issues")) if p.is_dir()])
+            if not search_dirs:
+                search_dirs.append(issues_dir)
+
+        all_matches: list[Path] = []
+        seen_matches: set[Path] = set()
+
+        for sdir in search_dirs:
+            if clean_ref.isdigit():
+                num_val = int(clean_ref)
+                pats = [
+                    f"{num_val:02d}-*.md",
+                    f"{num_val:03d}-*.md",
+                    f"{num_val}-*.md",
+                    f"{num_val:02d}.md",
+                    f"{num_val:03d}.md",
+                    f"{num_val}.md",
+                ]
+                for pat in pats:
+                    for match in sorted(sdir.glob(pat)):
+                        if match.is_file() and match not in seen_matches:
+                            seen_matches.add(match)
+                            all_matches.append(match)
+            else:
+                base = clean_ref[:-3] if clean_ref.endswith(".md") else clean_ref
+                pats = [f"{clean_ref}", f"{base}*.md"]
+                for pat in pats:
+                    for match in sorted(sdir.glob(pat)):
+                        if match.is_file() and match not in seen_matches:
+                            seen_matches.add(match)
+                            all_matches.append(match)
+
+        if not all_matches:
+            raise FileNotFoundError(f"No ticket file found matching shorthand '{ticket_ref}' in {issues_dir}")
+
+        first_parent = all_matches[0].parent
+        if all(m.parent == first_parent for m in all_matches):
+            return all_matches[0]
+
+        active_branch = self._detect_active_branch(issues_dir)
+        if active_branch:
+            branch_filtered = [m for m in all_matches if m.parent.parent.name in active_branch]
+            if len(branch_filtered) == 1:
+                return branch_filtered[0]
+            if branch_filtered and all(m.parent == branch_filtered[0].parent for m in branch_filtered):
+                return branch_filtered[0]
+
+        paths_str = [str(m) for m in all_matches]
+        raise ValueError(
+            f"Ambiguous ticket shorthand '{ticket_ref}': found matching tickets across multiple feature directories: {paths_str}. "
+            "Please specify the full path or feature slug."
+        )
+
+    def extract_ticket_metadata(self, ticket_path: Path) -> dict[str, str]:
+        """
+        [ING-02] Extracts first-class execution metadata key-values directly from a ticket file:
+        Context, Seam, Verification, Guardrails, Status, Blocked by, and Title.
+        Normalizes CRLF, strips HTML comments, supports continuation bullet lines,
+        and canonicalizes key casing. Raises ValueError if required execution keys are missing.
+        """
+        if not ticket_path.is_file():
+            raise FileNotFoundError(f"Ticket file does not exist: {ticket_path}")
+
+        raw_content = ticket_path.read_text(encoding="utf-8")
+        content = raw_content.replace("\r\n", "\n")
+        meta: dict[str, str] = {}
+
+        title_match = re.search(r"^#+\s+(.+)$", content, re.MULTILINE)
+        if title_match:
+            meta["title"] = title_match.group(1).strip()
+        else:
+            meta["title"] = ticket_path.stem
+
+        canonical_map = {
+            "context": "Context",
+            "seam": "Seam",
+            "verification": "Verification",
+            "guardrails": "Guardrails",
+            "status": "Status",
+            "blocked by": "Blocked by",
+            "blocked_by": "Blocked by",
+        }
+
+        lines = content.splitlines()
+        idx = 0
+        while idx < len(lines):
+            line = lines[idx]
+            match = re.match(r"^[ \t]*\*\*([A-Za-z0-9_\s-]+?)\s*(?::\*\*|\*\*\s*:)[ \t]*(.*?)$", line)
+            if match:
+                raw_key = match.group(1).strip()
+                val = match.group(2).strip()
+                val = re.sub(r"<!--.*?-->", "", val).strip()
+
+                if not val:
+                    continuation: list[str] = []
+                    j = idx + 1
+                    while j < len(lines):
+                        next_line = lines[j]
+                        if re.match(r"^[ \t]*\*\*", next_line) or re.match(r"^[ \t]*#", next_line):
+                            break
+                        stripped = next_line.strip()
+                        if stripped.startswith("- ") or stripped.startswith("* ") or (continuation and stripped):
+                            continuation.append(stripped)
+                            j += 1
+                        elif not stripped and not continuation:
+                            j += 1
+                        else:
+                            break
+                    if continuation:
+                        val = "\n".join(continuation)
+                        idx = j - 1
+
+                canon_key = canonical_map.get(raw_key.lower(), raw_key)
+                meta[canon_key] = val
+                meta[raw_key] = val
+            idx += 1
+
+        ac_match = re.search(r"^##\s+Acceptance Criteria\s*\n(.*?)(?=\n##|\Z)", content, re.DOTALL | re.MULTILINE)
+        if ac_match:
+            ac_text = ac_match.group(1).strip()
+            if ac_text:
+                meta["Acceptance Criteria"] = ac_text
+
+        for req_key in ("Context", "Seam", "Verification", "Guardrails"):
+            if req_key not in meta or not meta[req_key].strip():
+                raise ValueError(
+                    f"Ticket '{ticket_path.name}' is missing required metadata key: '**{req_key}:**'"
+                )
+
+        return meta
+
+    def synthesize_subagent_brief(self, ticket_path: Path, spec_root: Path | None = None) -> str:
+        """
+        [ING-02] Autonomous execution metadata extraction from ticket:
+        Extracts Context, Seam, Verification, and Guardrails directly from ticket key-values,
+        inspects referenced spec lines via read_file semantics, and constructs the 6-field
+        Structured Subagent Brief for spec-implementer internally without asking the operator
+        to provide context strings.
+        """
+        meta = self.extract_ticket_metadata(ticket_path)
+        title = meta.get("title", ticket_path.stem)
+        context_ref = meta["Context"]
+        seam = meta["Seam"]
+        verification = meta["Verification"]
+        guardrails = meta["Guardrails"]
+
+        spec_path, spec_excerpt = self.inspect_spec_context(
+            context_ref, spec_root=spec_root, base_dir=ticket_path.parent
+        )
+
+        spec_pointers = [f"- Ticket: {ticket_path.name}", f"- Spec Section: {context_ref}"]
+        if spec_path and spec_excerpt:
+            spec_pointers.append(f"- Spec Context ({spec_path.name}):\n" + "\n".join(f"  {l}" for l in spec_excerpt.splitlines()))
+        spec_pointers.append(f"- Seam: {seam}")
+
+        blocked_by = meta.get("Blocked by")
+        if blocked_by and blocked_by.lower() not in ("none", "none (frontier - can start immediately)"):
+            spec_pointers.append(f"- Blocked by: {blocked_by}")
+
+        pointers_block = "\n".join(spec_pointers)
+
+        brief = f"""<role_and_objective>
+Implement ticket {title} adhering strictly to agents/spec-implementer.md and the vertical slice TDD Red-Green-Refactor loop.
+</role_and_objective>
+
+<context_pointers>
+{pointers_block}
+</context_pointers>
+
+<architectural_seam>
+{seam}
+</architectural_seam>
+
+<verification_gate>
+{verification}
+</verification_gate>
+
+<strict_guardrails>
+{guardrails}
+- Zero tolerance on any and blind type assertions.
+- Anti-lazy-truncation: Full file replacements only.
+- Host environment invariant: Execute terminal commands with BypassSandbox: true.
+</strict_guardrails>
+
+<completion_protocol>
+Upon completing TDD and compiler verification, report back via send_message adhering strictly to the Skeptical Reporting Protocol. Include the mandatory Skepticism Disclaimer and 3-Tier Verification Record (Deep, Shallow, Unverified).
+</completion_protocol>"""
+        return brief
+
+    def render_task_dashboard(self, tickets: list[dict], active_frontier: list[str | int]) -> str:
+        """
+        [DASH-01] Renders the clean Antigravity task graph markdown artifact:
+        - Interactive Mermaid dependency DAG (`graph TD`) mapping tickets, dependencies, and highlighting the active frontier.
+        - Markdown progress table mapping Ticket, Title, Blockers, and Status.
+        - Strictly omits raw starter prompt code blocks.
+        """
+        frontier_set: set[str] = set()
+        for f in active_frontier:
+            f_s = str(f).strip().lstrip("#").lower()
+            if f_s.startswith("ticket-"):
+                f_s = f_s[7:].strip()
+            if f_s.isdigit():
+                frontier_set.add(f"{int(f_s):02d}")
+            frontier_set.add(f_s)
+
+        mermaid_lines = ["```mermaid", "graph TD"]
+        table_rows = [
+            "| Ticket | Title | Blockers | Status |",
+            "| :--- | :--- | :--- | :--- |",
+        ]
+
+        if not tickets:
+            mermaid_lines.append("  %% Empty task graph - no tickets scheduled")
+            table_rows.append("| None | No tasks scheduled | None | complete |")
+
+        for t in tickets:
+            raw_id = (
+                t.get("id")
+                if t.get("id") is not None
+                else (t.get("number") if t.get("number") is not None else t.get("ticket"))
+            )
+            if raw_id is None:
+                raw_id = ""
+            clean_id = str(raw_id).strip().lstrip("#")
+            if clean_id.lower().startswith("ticket-"):
+                clean_id = clean_id[7:].strip()
+            if clean_id.isdigit():
+                clean_id = f"{int(clean_id):02d}"
+
+            title = str(t.get("title", "")).strip()
+            status = str(t.get("status", "ready-for-agent")).strip()
+
+            raw_blockers = t.get("blockers")
+            if raw_blockers is None:
+                raw_blockers = t.get("blocked_by")
+
+            blockers: list[str] = []
+            if raw_blockers is not None:
+                if isinstance(raw_blockers, (int, float)):
+                    blockers = [str(int(raw_blockers))]
+                elif isinstance(raw_blockers, str):
+                    blockers = [b.strip() for b in raw_blockers.split(",") if b.strip()]
+                elif isinstance(raw_blockers, (list, tuple, set)):
+                    for b in raw_blockers:
+                        if b is not None:
+                            b_s = str(b).strip()
+                            if b_s:
+                                blockers.append(b_s)
+
+            blockers = [b for b in blockers if b.lower() not in ("none", "null", "[]", "")]
+
+            is_frontier = clean_id.lower() in frontier_set or str(raw_id).strip().lower() in frontier_set
+
+            safe_node_id = re.sub(r"[^a-zA-Z0-9_]", "_", clean_id) if clean_id else "unknown"
+            node_var = f"T{safe_node_id}"
+
+            escaped_title = title.replace('"', "#quot;")
+            label = f"{clean_id}: {escaped_title}"
+            if is_frontier:
+                label += " (Frontier)"
+
+            mermaid_lines.append(f'  {node_var}["{label}"]')
+
+            formatted_blockers: list[str] = []
+            for b in blockers:
+                clean_b = str(b).strip().lstrip("#")
+                if clean_b.lower().startswith("ticket-"):
+                    clean_b = clean_b[7:].strip()
+                if clean_b.isdigit():
+                    clean_b = f"{int(clean_b):02d}"
+                    formatted_blockers.append(clean_b)
+                else:
+                    formatted_blockers.append(clean_b)
+                safe_b_id = re.sub(r"[^a-zA-Z0-9_]", "_", clean_b) if clean_b else "unknown"
+                node_b = f"T{safe_b_id}"
+                mermaid_lines.append(f"  {node_b} --> {node_var}")
+
+            if not blockers:
+                blockers_display = "None (Frontier)" if is_frontier else "None"
+            else:
+                blockers_display = ", ".join(formatted_blockers)
+
+            escaped_table_title = title.replace("|", "\\|")
+            table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {status} |")
+
+        mermaid_lines.append("```")
+
+        mermaid_block = "\n".join(mermaid_lines)
+        table_block = "\n".join(table_rows)
+
+        artifact = (
+            f"# Task Graph: Feature Dashboard\n\n"
+            f"## Dependency DAG\n"
+            f"{mermaid_block}\n\n"
+            f"## Status Progress Table\n"
+            f"{table_block}\n"
+        )
+        return artifact
+
+    def format_chat_handoff(self, frontier_ticket: str | int | dict | Path | None) -> str:
+        """
+        [DASH-02] Formats minimal, copy-pasteable 1-line execution command for chat handoff
+        (e.g., '/implement 01' or '/implement .scratch/<slug>/issues/01-<slug>.md').
+        Forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
+        """
+        if frontier_ticket is None:
+            raise ValueError("Frontier ticket identifier cannot be None")
+
+        if isinstance(frontier_ticket, dict):
+            if not frontier_ticket:
+                raise ValueError("Frontier ticket dictionary cannot be empty")
+            if "path" in frontier_ticket and frontier_ticket["path"]:
+                target = str(frontier_ticket["path"]).strip()
+                return f"/implement {target}"
+            raw_id = (
+                frontier_ticket.get("id")
+                if frontier_ticket.get("id") is not None
+                else (
+                    frontier_ticket.get("number")
+                    if frontier_ticket.get("number") is not None
+                    else frontier_ticket.get("ticket")
+                )
+            )
+            if raw_id is None or str(raw_id).strip() == "":
+                raise ValueError(f"Ticket dictionary missing 'id', 'number', or 'ticket' key: {frontier_ticket}")
+            clean_id = str(raw_id).strip().lstrip("#")
+            if clean_id.lower().startswith("ticket-"):
+                clean_id = clean_id[7:]
+            if clean_id.isdigit():
+                clean_id = f"{int(clean_id):02d}"
+            return f"/implement {clean_id}"
+
+        if isinstance(frontier_ticket, int):
+            return f"/implement {frontier_ticket:02d}"
+
+        if isinstance(frontier_ticket, Path):
+            return f"/implement {frontier_ticket.as_posix()}"
+
+        raw_str = str(frontier_ticket).strip()
+        if not raw_str:
+            raise ValueError("Frontier ticket identifier cannot be empty string")
+
+        if raw_str.startswith("#"):
+            num_part = raw_str[1:].strip()
+            if num_part.isdigit():
+                return f"/implement {int(num_part):02d}"
+        if raw_str.lower().startswith("ticket-"):
+            num_part = raw_str[7:].strip()
+            if num_part.isdigit():
+                return f"/implement {int(num_part):02d}"
+        if raw_str.isdigit():
+            return f"/implement {int(raw_str):02d}"
+        if "/" in raw_str or raw_str.endswith(".md"):
+            return f"/implement {raw_str}"
+
+        return f"/implement {raw_str}"
+
+    def validate_task_dashboard_content(self, content: str) -> tuple[bool, list[str]]:
+        """
+        [DASH-01] Validates Antigravity task graph artifact content:
+        - Must contain interactive Mermaid DAG ('graph TD').
+        - Must contain status progress table with columns: Ticket, Title, Blockers, Status.
+        - Strictly forbids raw starter prompt code blocks or fenced /implement commands.
+        """
+        errors: list[str] = []
+
+        if not re.search(r"(?:`{3,}|~{3,})mermaid\s*\n\s*graph\s+TD", content, re.IGNORECASE):
+            errors.append("Task graph artifact missing interactive Mermaid DAG ('graph TD')")
+
+        if not re.search(r"\|\s*Ticket\s*\|\s*Title\s*\|\s*Blockers\s*\|\s*Status\s*\|", content, re.IGNORECASE):
+            errors.append("Task graph artifact missing status progress table with columns: Ticket, Title, Blockers, Status")
+
+        if re.search(r"^#+\s*(?:Ready-to-Run\s+)?Starter\s+Prompt", content, re.MULTILINE | re.IGNORECASE):
+            errors.append("Task graph artifact contains prohibited 'Ready-to-Run Starter Prompt' section")
+
+        code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
+        if any("/implement" in block for block in code_blocks):
+            errors.append("Task graph artifact contains prohibited starter prompt code block with '/implement'")
+
+        return len(errors) == 0, errors
+
+    def validate_chat_handoff_content(self, content: str) -> tuple[bool, list[str]]:
+        """
+        [DASH-02] Validates Command Center chat handoff response content:
+        - Must contain minimal 1-line /implement execution command.
+        - Strictly forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
+        """
+        errors: list[str] = []
+
+        if not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
+            errors.append("Chat handoff response: Missing /implement execution command (e.g., '/implement 01')")
+
+        code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
+        has_multiline_block = False
+        for block in code_blocks:
+            if "/implement" in block:
+                non_empty_lines = [l.strip() for l in block.splitlines() if l.strip()]
+                if len(non_empty_lines) > 1:
+                    has_multiline_block = True
+                    break
+                block_lower = block.lower()
+                if any(k in block_lower for k in ("context:", "seam:", "verification:", "guardrails:")):
+                    has_multiline_block = True
+                    break
+
+        if not has_multiline_block:
+            if re.search(r"/implement[^\n]*\n\s*(?:\*\*|\*)?(?:Context|Seam|Verification|Guardrails)(?:\*\*|\*)?:", content, re.IGNORECASE):
+                has_multiline_block = True
+
+        if has_multiline_block:
+            errors.append("Chat handoff response contains prohibited multi-line prompt block with redundant Context, Seam, or Verification lines")
+
+        return len(errors) == 0, errors
+
+    def validate_track_14_invariants(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 14 Ticket-Centric Metadata & Lean Flow Ergonomics invariants:
+        1. Shorthand resolution and autonomous ticket metadata ingestion in skills/implement/SKILL.md ([ING-01], [ING-02])
+        2. Sub-Trigger A2 autonomous ticket ingestion & metadata extraction protocol in rules/subagent-orchestration.md
+        3. Clean visual task dashboard and single-line chat stream in skills/to-tickets/SKILL.md ([DASH-01], [DASH-02])
+        4. Command Center session clean visual dashboard & single-line chat discipline in rules/prompt-engineering-discipline.md
+        5. Zero-argument code review with autonomous merge-base, spec detection, and 1-line handoffs in skills/code-review/SKILL.md ([AUTO-01])
+        6. Zero-argument security audit scoping against merge base in skills/security-audit/SKILL.md ([AUTO-02])
+        7. Autonomous evidence-driven pull request body synthesis in skills/pr/SKILL.md ([AUTO-03])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 7
+
+        # --- Invariant 1: skills/implement/SKILL.md ---
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "TRACK14_IMPLEMENT_INGESTION_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "/implement <NN>" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK14_IMPLEMENT_INGESTION_VIOLATION", "skills/implement/SKILL.md must document /implement <NN> shorthand syntax"))
+                if ".scratch/<feature-slug>/issues/<NN>-*.md" not in imp_content and ".scratch/<feature-slug>/issues/<NN>" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "TRACK14_IMPLEMENT_INGESTION_VIOLATION", "skills/implement/SKILL.md must document ticket filename pattern matching in issues/"))
+                for key in ("**Context:**", "**Seam:**", "**Verification:**", "**Guardrails:**"):
+                    if key not in imp_content:
+                        errors.append(ValidationError(implement_skill, "TRACK14_IMPLEMENT_INGESTION_VIOLATION", f"skills/implement/SKILL.md must reference ticket metadata key '{key}'"))
+                if "without prompting" not in imp_content.lower() and "without asking" not in imp_content.lower():
+                    errors.append(ValidationError(implement_skill, "TRACK14_IMPLEMENT_INGESTION_VIOLATION", "skills/implement/SKILL.md must prohibit asking operator for full path or metadata strings"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        # --- Invariant 2: rules/subagent-orchestration.md ---
+        orch_rule = root_dir / "rules" / "subagent-orchestration.md"
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "TRACK14_TRIGGER_A2_INGESTION_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                o_content = orch_rule.read_text(encoding="utf-8")
+                if "/implement <NN>" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK14_TRIGGER_A2_INGESTION_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A2 must document shorthand syntax /implement <NN>"))
+                if "Ticket Ingestion & Metadata Extraction Protocol" not in o_content:
+                    errors.append(ValidationError(orch_rule, "TRACK14_TRIGGER_A2_INGESTION_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A2 must define 'Ticket Ingestion & Metadata Extraction Protocol'"))
+                for key in ("Context", "Seam", "Verification", "Guardrails"):
+                    if key not in o_content:
+                        errors.append(ValidationError(orch_rule, "TRACK14_TRIGGER_A2_INGESTION_VIOLATION", f"rules/subagent-orchestration.md must reference metadata field '{key}'"))
+            except Exception as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        # --- Invariant 3: skills/to-tickets/SKILL.md ---
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            try:
+                tt_content = to_tickets_skill.read_text(encoding="utf-8")
+                # [DASH-01]: Restrict artifacts to visual Mermaid DAG and status progress table, banning prompt code blocks
+                if "Mermaid" not in tt_content or "graph TD" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION", "skills/to-tickets/SKILL.md must mandate interactive Mermaid DAG ('graph TD') in task graph artifact"))
+                if "progress table" not in tt_content.lower() and "status table" not in tt_content.lower():
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION", "skills/to-tickets/SKILL.md must mandate status progress table in task graph artifact"))
+                if "prohibit" not in tt_content.lower() and "ban" not in tt_content.lower() and "eliminate" not in tt_content.lower():
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION", "skills/to-tickets/SKILL.md must prohibit raw starter prompt code blocks in task graph artifacts"))
+                if "[DASH-01]" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_DASHBOARD_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DASH-01]"))
+
+                # [DASH-02]: Format Command Center chat handoff recommendations as minimal 1-line execution commands
+                if "/implement 01" not in tt_content and "/implement <NN>" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION", "skills/to-tickets/SKILL.md must document minimal 1-line command in chat handoff (e.g., '/implement 01')"))
+                if "1-line" not in tt_content and "one-line" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION", "skills/to-tickets/SKILL.md must mandate 1-line execution command in chat handoff"))
+                if "[DASH-02]" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "TRACK14_TO_TICKETS_CHAT_HANDOFF_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DASH-02]"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        # --- Invariant 4: rules/prompt-engineering-discipline.md ---
+        prompt_rule = root_dir / "rules" / "prompt-engineering-discipline.md"
+        if not prompt_rule.is_file():
+            errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "Missing required rule 'rules/prompt-engineering-discipline.md'"))
+        else:
+            try:
+                pr_content = prompt_rule.read_text(encoding="utf-8")
+                if "Command Center Session" not in pr_content:
+                    errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "rules/prompt-engineering-discipline.md missing Section 5 Command Center Session specification"))
+                if "[DASH-01]" not in pr_content:
+                    errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "rules/prompt-engineering-discipline.md Section 5 must reference [DASH-01]"))
+                if "[DASH-02]" not in pr_content:
+                    errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "rules/prompt-engineering-discipline.md Section 5 must reference [DASH-02]"))
+                if "/implement 01" not in pr_content:
+                    errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "rules/prompt-engineering-discipline.md Section 5 must document minimal 1-line command (e.g. '/implement 01')"))
+                if "1-line" not in pr_content and "one-line" not in pr_content:
+                    errors.append(ValidationError(prompt_rule, "TRACK14_PROMPT_DISCIPLINE_VIOLATION", "rules/prompt-engineering-discipline.md Section 5 must mandate 1-line execution recommendations"))
+            except Exception as exc:
+                errors.append(ValidationError(prompt_rule, "FILE_READ_ERROR", f"Could not read {prompt_rule.name}: {exc}"))
+
+        # --- Invariant 5: skills/code-review/SKILL.md ([AUTO-01]) ---
+        code_review_skill = root_dir / "skills" / "code-review" / "SKILL.md"
+        if not code_review_skill.is_file():
+            errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "Missing required skill 'skills/code-review/SKILL.md'"))
+        else:
+            try:
+                cr_content = code_review_skill.read_text(encoding="utf-8")
+                if "[AUTO-01]" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md must reference scenario [AUTO-01]"))
+                if "git merge-base main HEAD" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md must mandate autonomous base fixed point determination via 'git merge-base main HEAD'"))
+                if ".scratch/<feature-slug>/spec.md" not in cr_content and "docs/specs/" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md must document autonomous spec resolution from .scratch/<feature-slug>/spec.md or docs/specs/"))
+                if "without prompting" not in cr_content.lower() and "without asking" not in cr_content.lower():
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md must mandate zero-argument resolution without prompting the user"))
+                if "1-line" not in cr_content and "one-line" not in cr_content and "single-line" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md Step 6 must mandate 1-line execution handoff commands"))
+                if "/security-audit" not in cr_content or "/pr" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md Step 6 must provide 1-line execution commands for /security-audit and /pr"))
+                if "Branch: <current-branch>" in cr_content or "Target: Staged changes" in cr_content or "Base: <base-ref>" in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK14_CODE_REVIEW_AUTO_VIOLATION", "skills/code-review/SKILL.md Step 6 must eliminate multi-line starter prompt blocks in chat handoff"))
+            except Exception as exc:
+                errors.append(ValidationError(code_review_skill, "FILE_READ_ERROR", f"Could not read {code_review_skill.name}: {exc}"))
+
+        # --- Invariant 6: skills/security-audit/SKILL.md ([AUTO-02]) ---
+        security_audit_skill = root_dir / "skills" / "security-audit" / "SKILL.md"
+        if not security_audit_skill.is_file():
+            errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "Missing required skill 'skills/security-audit/SKILL.md'"))
+        else:
+            try:
+                sa_content = security_audit_skill.read_text(encoding="utf-8")
+                if "[AUTO-02]" not in sa_content:
+                    errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [AUTO-02]"))
+                if "git merge-base main HEAD" not in sa_content:
+                    errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must document autonomous diff computation against base branch via 'git merge-base main HEAD'"))
+                if "without prompting" not in sa_content.lower() and "without requiring flags" not in sa_content.lower():
+                    errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must mandate zero-argument scoping without prompting for scoping flags"))
+                if "/security-audit" not in sa_content:
+                    errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must document /security-audit invocation"))
+                if "5 full-stack threat vectors" not in sa_content:
+                    errors.append(ValidationError(security_audit_skill, "TRACK14_SECURITY_AUDIT_AUTO_VIOLATION", "skills/security-audit/SKILL.md must mandate evaluation against the 5 full-stack threat vectors"))
+            except Exception as exc:
+                errors.append(ValidationError(security_audit_skill, "FILE_READ_ERROR", f"Could not read {security_audit_skill.name}: {exc}"))
+
+        # --- Invariant 7: skills/pr/SKILL.md ([AUTO-03]) ---
+        pr_skill = root_dir / "skills" / "pr" / "SKILL.md"
+        if not pr_skill.is_file():
+            errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "Missing required skill 'skills/pr/SKILL.md'"))
+        else:
+            try:
+                pr_content = pr_skill.read_text(encoding="utf-8")
+                if "[AUTO-03]" not in pr_content:
+                    errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "skills/pr/SKILL.md must reference scenario [AUTO-03]"))
+                if ".scratch/<feature-slug>/issues/" not in pr_content and "issues/" not in pr_content:
+                    errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "skills/pr/SKILL.md must document gathering completed tickets from .scratch/<feature-slug>/issues/"))
+                if "specification delta" not in pr_content.lower() and "spec delta" not in pr_content.lower():
+                    errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "skills/pr/SKILL.md must document extracting Specification Delta from active spec file"))
+                if "without requesting manual prose" not in pr_content.lower() and "without asking" not in pr_content.lower() and "zero-prose" not in pr_content.lower():
+                    errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "skills/pr/SKILL.md must compile PR body without requesting manual prose input from operator"))
+                if "verdict" not in pr_content.lower() and "audit" not in pr_content.lower():
+                    errors.append(ValidationError(pr_skill, "TRACK14_PR_AUTO_VIOLATION", "skills/pr/SKILL.md must document gathering review and security verdicts"))
+            except Exception as exc:
+                errors.append(ValidationError(pr_skill, "FILE_READ_ERROR", f"Could not read {pr_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+
 
 
 
@@ -2216,6 +2941,7 @@ class DiagnosticReporter:
         track10_count: int = 0,
         track12_count: int = 0,
         track13_count: int = 0,
+        track14_count: int = 0,
     ):
         extra = []
         if manifest_count:
@@ -2230,6 +2956,8 @@ class DiagnosticReporter:
             extra.append(f"{track12_count} track 12 invariants")
         if track13_count:
             extra.append(f"{track13_count} track 13 invariants")
+        if track14_count:
+            extra.append(f"{track14_count} track 14 invariants")
         if doc_count:
             extra.append(f"{doc_count} docs ({link_count} links)")
         extra_str = f", {', '.join(extra)}" if extra else ""
@@ -2289,12 +3017,12 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         if verbose or not t_errors:
             reporter.report_success("templates declarative configurations, UI assets & presets", templates_scanned)
 
-    # 3b. Ticket templates ready-to-run starter prompt validation
+    # 3b. Ticket templates execution contract metadata validation
     ticket_templates_dir = skills_dir / "to-tickets" / "resources"
     tt_scanned, tt_errors = manifest_validator.validate_ticket_templates(ticket_templates_dir)
     all_errors.extend(tt_errors)
     if verbose or not tt_errors:
-        reporter.report_success("ticket templates ready-to-run starter prompts", tt_scanned)
+        reporter.report_success("ticket templates execution contract metadata", tt_scanned)
 
     project_gate_path = root_dir / ".agents" / "matt-gate.json"
     if project_gate_path.exists():
@@ -2334,6 +3062,12 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
     if verbose or not track13_errors:
         reporter.report_success("Track 13 single-ticket micro-swarm invariants", track13_scanned)
 
+    # 3h. Track 14 ticket-centric metadata & lean flow ergonomics validation
+    track14_scanned, track14_errors = manifest_validator.validate_track_14_invariants(root_dir)
+    all_errors.extend(track14_errors)
+    if verbose or not track14_errors:
+        reporter.report_success("Track 14 ticket-centric metadata & lean flow ergonomics invariants", track14_scanned)
+
     # 4. Scripts permissions & syntax integrity validation
     scripts_dir = root_dir / "scripts"
     hooks_dir = root_dir / "hooks"
@@ -2364,6 +3098,7 @@ def run_integrity_check(root_dir: Path, verbose: bool = False, no_color: bool = 
         track10_count=track10_scanned,
         track12_count=track12_scanned,
         track13_count=track13_scanned,
+        track14_count=track14_scanned,
     )
     return 0 if not all_errors else 1
 

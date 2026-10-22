@@ -29,7 +29,7 @@ Conduct a strict, two-axis review of changes between `HEAD` and a specified fixe
 ## Execution Runbook
 
 ### Step 1: Pin and Validate the Fixed Point
-1. Identify the fixed point passed by the user (e.g., `main`, `HEAD~1`, commit SHA, tag). If omitted, prompt the user for it.
+1. **Autonomous Base Determination ([AUTO-01])**: When invoked without arguments, autonomously determine the base fixed point using `git merge-base main HEAD` (or default branch) without prompting the user. If an explicit fixed point was passed (e.g., `main`, `HEAD~1`, commit SHA, tag), use that instead.
 2. Verify that the git reference resolves and the diff is not empty before dispatching subagents:
    ```bash
    git rev-parse --verify <fixed-point>
@@ -38,11 +38,11 @@ Conduct a strict, two-axis review of changes between `HEAD` and a specified fixe
    *If the ref is invalid or diff is empty, halt immediately with an explanatory error.*
 
 ### Step 2: Locate the Originating Spec
-Search for the source specification in this priority order:
-1. Issue references in commit messages (`#123`, `Closes #45`), fetched via `docs/agents/issue-tracker.md`.
-2. Path passed directly in user arguments.
-3. Matching spec files under `specs/`, `docs/`, or `.scratch/<feature-slug>/spec.md`.
-4. If no spec exists, inform the user; the Spec axis will report "No spec available".
+Autonomously resolve the active spec file from `.scratch/<feature-slug>/spec.md` or `docs/specs/` without prompting the user ([AUTO-01]). Search in this priority order:
+1. Path passed directly in user arguments (if provided).
+2. Matching spec files under `.scratch/<feature-slug>/spec.md` or `docs/specs/`.
+3. Issue references in commit messages (`#123`, `Closes #45`), fetched via `docs/agents/issue-tracker.md`.
+4. If no spec exists after autonomous discovery, inform the user; the Spec axis will report "No spec available".
 
 ### Step 3: Identify Repository Standards & Baseline Smells
 1. Locate repository standards: `rules/AGENTS.md`, `CODING_STANDARDS.md`, `CONTRIBUTING.md`.
@@ -84,33 +84,18 @@ Synthesize the subagent reports side-by-side using the [Review Artifact Template
 - Conclude with the worst issue *within each axis*.
 - **Storage & Git Invariant**: Render the authoritative review artifact in the session artifact directory (`<conversation-artifacts>/code-review-<id>.md`). Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
 
-### Step 6: Post-Review Delivery Handoff (Zero-Click Push)
-Enforce the **Zero-Click Push Invariant** upon concluding the review:
+### Step 6: Post-Review Delivery Handoff (Zero-Click Push & Lean Main-Flow)
+Enforce the **Zero-Click Push Invariant** and lean main-flow ergonomics upon concluding the review:
 - If either axis yields `FAIL` or blocking non-conformance:
   Instruct the user to address violations in an active ticket or revision session before re-reviewing.
 - If both axes yield `PASS` / `CONFORMANT`:
-  Automatically output the **Ready-to-Run Starter Prompts** for security gating and PR creation directly in chat:
+  Automatically output minimal, 1-line execution handoff commands directly in chat (prohibiting multi-line starter prompt blocks):
 
   1. **Pre-PR Security Gate** (mandatory if attack surfaces `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/auth/**` were modified):
-     ````markdown
-     ```markdown
-     /security-audit --staged
-     Branch: <current-branch>
-     Target: Staged changes against 5 full-stack threat vectors
-     Verification: Ensure zero Critical/High vulnerabilities before PR generation
-     ```
-     ````
+     `/security-audit`
 
   2. **Pull Request Synthesis**:
-     ````markdown
-     ```markdown
-     /pr
-     Branch: <current-branch>
-     Base: <base-ref>
-     Pre-PR Gate: Run /security-audit --staged if attack surfaces were modified.
-     Instructions: Synthesize evidence-driven PR description with visual architecture summary and merge danger assessment.
-     ```
-     ````
+     `/pr`
 
 ---
 

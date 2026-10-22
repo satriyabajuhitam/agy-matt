@@ -90,6 +90,16 @@ flowchart TD
 
 ---
 
+## Autonomous Context Resolution & Pre-PR Synthesis ([AUTO-03])
+
+Conforming to the **"If on Disk or in Git, Never Ask"** invariant:
+When `/pr` is invoked without arguments, the agent MUST autonomously synthesize the pull request description without requesting manual prose input from the operator:
+1. **Gather Completed Tickets**: Extract ticket titles, status, and acceptance criteria directly from `.scratch/<feature-slug>/issues/` (or the configured issue tracker).
+2. **Extract Specification Delta**: Read the active specification (`.scratch/<feature-slug>/spec.md` or `docs/specs/<domain>/spec.md`) and extract the ADDED, MODIFIED, and REMOVED deltas.
+3. **Compile Canonical PR Body**: Harvest empirical evidence from test and build verification runs, import review and security verdicts directly from session artifacts, select the smallest visual diagram, and assemble `.scratch/pr-body.md` without requesting manual prose input from the operator.
+
+---
+
 ## Pre-PR Living Spec Reconciliation Gate
 
 To ensure that the living system specification remains the evergreen source of truth (completing Tier 3 of the 3-Tier Knowledge Hierarchy), `/pr` executes reconciliation prior to code review fan-out and PR publication:
