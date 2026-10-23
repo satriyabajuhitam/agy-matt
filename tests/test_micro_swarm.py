@@ -3677,6 +3677,122 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
         self.assertGreater(scanned, 0)
         self.assertEqual(errors, [])
 
+    def test_circuit_breaker_08_multiline_findings_formatting_maintains_blockquote(self):
+        """[FIX-02] evaluate_circuit_breaker formats multiline findings with > prefix on every line."""
+        payload_fail = {
+            "verdict": "FAIL",
+            "findings": "- SyntaxError on line 42\n- Unhandled promise rejection\n- Seam contract breach",
+            "commits_reviewed": ["sha-multi-line"],
+        }
+        anchor = {"fixLoopCount": 3, "activePhase": "code-review"}
+        tripped, alert = self.validator.evaluate_circuit_breaker(anchor, payload_fail, max_loops=2)
+        self.assertTrue(tripped)
+        for line in alert.splitlines():
+            if line.strip():
+                self.assertTrue(line.startswith(">"), f"Every non-empty alert line must start with >: {line}")
+        self.assertIn("SyntaxError on line 42", alert)
+        self.assertIn("Unhandled promise rejection", alert)
+
+    def test_circuit_breaker_09_reviewed_commits_as_list_not_rendered_as_repr(self):
+        """[FIX-02] evaluate_circuit_breaker formats list of commits as space-separated tokens, never raw python repr."""
+        payload_fail = "verdict: FAIL\nfindings: bad invariant"
+        anchor = {
+            "fixLoopCount": 3,
+            "activePhase": "code-review",
+            "reviewedCommits": ["sha-alpha", "sha-beta"],
+        }
+        tripped, alert = self.validator.evaluate_circuit_breaker(anchor, payload_fail, max_loops=2)
+        self.assertTrue(tripped)
+        self.assertIn("`sha-alpha sha-beta`", alert)
+        self.assertNotIn("['sha-alpha'", alert)
+
+    def test_circuit_breaker_10_failing_phase_used_instead_of_remediation_phase_fix(self):
+        """[FIX-02] route_review_failure and evaluate_circuit_breaker use true evaluation phase, not remediation phase fix."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "phase-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-phase",
+                feature_slug="phase-feature",
+                active_phase="fix",  # anchor left in 'fix' from previous iteration
+            )
+            self.validator.update_session_anchor(feature_dir, fix_loop_count=3)
+
+            res = self.validator.route_review_failure(
+                payload="verdict: FAIL\nfindings: repeated type violation",
+                tracker_dir_or_feature_dir=feature_dir,
+                failing_phase="security-audit",
+            )
+            self.assertTrue(res["circuit_breaker_tripped"])
+            self.assertIn("Continuous failure detected during evaluation phase: `security-audit`", res["brief"])
+            self.assertNotIn("evaluation phase: `fix`", res["brief"])
+
+    def test_circuit_breaker_11_route_review_failure_survives_none_fix_loop_count(self):
+        """[FIX-02] route_review_failure gracefully handles None or non-integer fixLoopCount without dropping anchor fields."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "corrupt-flc-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            # Write anchor directly with fixLoopCount: None
+            anchor_path = feature_dir / "session.json"
+            anchor_data = {
+                "feature": "corrupt-flc-feature",
+                "commandCenterConversationId": "conv-cc-survive-none",
+                "createdAt": "2026-10-23T21:00:00Z",
+                "activePhase": "code-review",
+                "fixLoopCount": None,
+                "reviewedCommits": ["sha-survive-1"],
+            }
+            anchor_path.write_text(json.dumps(anchor_data, indent=2) + "\n", encoding="utf-8")
+
+            res = self.validator.route_review_failure(
+                payload="verdict: FAIL\nfindings: simple lint error",
+                tracker_dir_or_feature_dir=feature_dir,
+                failing_phase="code-review",
+            )
+            # fixLoopCount should increment from 0 to 1
+            self.assertFalse(res["circuit_breaker_tripped"])
+            self.assertEqual(res["fix_loop_count"], 1)
+            self.assertIn("agentapi_client.py send conv-cc-survive-none", res["brief"])
+            self.assertIn("sha-survive-1", res["brief"])
+
+    def test_circuit_breaker_12_build_pr_brief_empty_branch_and_commits_fallback_to_anchor(self):
+        """[ROUTE-01] build_pr_brief preserves anchor branch and commits when empty arguments are passed."""
+        anchor = {
+            "feature": "anchor-feature",
+            "branch": "feat/anchor-branch",
+            "reviewedCommits": ["sha-c1", "sha-c2"],
+            "commandCenterConversationId": "conv-cc-anchor-pr",
+        }
+        brief = self.validator.build_pr_brief(
+            session_anchor=anchor,
+            branch="",
+            commits=[],
+        )
+        self.assertIn("sha-c1 sha-c2 (branch: feat/anchor-branch)", brief)
+        is_valid, errors = self.validator.validate_session_brief_content(brief)
+        self.assertTrue(is_valid, f"Brief must be valid: {errors}")
+
+    def test_circuit_breaker_13_build_pr_brief_empty_cid_env_fallback(self):
+        """[ROUTE-01] build_pr_brief falls back to default token when conversation ID and env var are empty."""
+        old_env = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+        try:
+            os.environ["ANTIGRAVITY_CONVERSATION_ID"] = ""
+            brief = self.validator.build_pr_brief(
+                session_anchor={"feature": "test-env"},
+                conversation_id="",
+            )
+            self.assertIn("Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID>", brief)
+            is_valid, errors = self.validator.validate_session_brief_content(brief)
+            self.assertTrue(is_valid, f"Brief must be valid: {errors}")
+        finally:
+            if old_env is not None:
+                os.environ["ANTIGRAVITY_CONVERSATION_ID"] = old_env
+            else:
+                os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+
 
 if __name__ == "__main__":
     unittest.main()

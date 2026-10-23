@@ -3573,6 +3573,7 @@ class ManifestValidator:
         session_anchor: dict[str, Any] | Path | str | None,
         verdict_payload: dict[str, Any] | str,
         max_loops: int = 2,
+        failing_phase: str | None = None,
     ) -> tuple[bool, str]:
         """
         [FIX-02] Evaluates fix loop circuit breaker escalation:
@@ -3588,53 +3589,77 @@ class ManifestValidator:
                 if isinstance(read_data, dict):
                     anchor_data = read_data
             except Exception:
-                pass
+                anchor_data = {}
         elif isinstance(session_anchor, dict):
             anchor_data = session_anchor
 
         raw_flc = anchor_data.get("fixLoopCount", 0)
         try:
-            curr_loops = int(raw_flc)
+            curr_loops = max(0, int(raw_flc))
         except (ValueError, TypeError):
             curr_loops = 0
+
+        try:
+            eff_max_loops = max(0, int(max_loops))
+        except (ValueError, TypeError):
+            eff_max_loops = 2
 
         parsed = self.parse_verdict_signal(verdict_payload, fallback=True)
         verdict = parsed.get("verdict", "")
         if verdict != "FAIL":
             return False, ""
 
-        if curr_loops <= max_loops:
+        if curr_loops <= eff_max_loops:
             return False, ""
 
-        active_phase = anchor_data.get("activePhase", "code-review")
+        # Architectural constraint: 'fix' is remediation, not an evaluation phase
+        raw_phase = str((failing_phase or anchor_data.get("activePhase") or "").strip())
+        active_phase = raw_phase if raw_phase and raw_phase != "fix" else "code-review"
+
         findings = parsed.get("findings", "")
         commits = parsed.get("commits_reviewed", [])
-        commits_str = " ".join(commits) if isinstance(commits, list) else str(commits)
+        if isinstance(commits, list):
+            commits_str = " ".join(str(c).strip() for c in commits if str(c).strip())
+        else:
+            commits_str = str(commits or "").strip()
+
         if not commits_str:
-            commits_str = str(anchor_data.get("reviewedCommits", "") or "<failing-commits>")
+            raw_rc = anchor_data.get("reviewedCommits")
+            if isinstance(raw_rc, list):
+                commits_str = " ".join(str(c).strip() for c in raw_rc if str(c).strip())
+            else:
+                commits_str = str(raw_rc or "").strip()
+        if not commits_str:
+            commits_str = "<failing-commits>"
 
         findings_str = ""
         if isinstance(findings, list):
-            findings_str = "; ".join(str(f) for f in findings if str(f).strip())
+            findings_str = "; ".join(str(f).strip() for f in findings if str(f).strip())
         elif isinstance(findings, dict):
-            findings_str = "; ".join(f"{k}: {v}" for k, v in findings.items() if str(v).strip())
+            findings_str = "; ".join(f"{k}: {v}".strip() for k, v in findings.items() if str(v).strip())
         else:
-            findings_str = str(findings).strip()
+            findings_str = str(findings or "").strip()
 
         if not findings_str:
             findings_str = "Continuous evaluation failures detected."
 
+        # RFC 7763 / GitHub Alert invariant: preserve blockquote prefix across multiline findings
+        if "\n" in findings_str:
+            formatted_findings = "\n>   " + "\n>   ".join(line.strip() for line in findings_str.splitlines() if line.strip())
+        else:
+            formatted_findings = findings_str
+
         alert_message = (
             f"> [!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded\n"
             f">\n"
-            f"> Automated fix loop dispatch has been halted after reaching {curr_loops} fix attempts (threshold: {max_loops}).\n"
+            f"> Automated fix loop dispatch has been halted after reaching {curr_loops} fix attempts (threshold: {eff_max_loops}).\n"
             f"> Continuous failure detected during evaluation phase: `{active_phase}`.\n"
             f">\n"
             f"> **Diagnostic Summary**:\n"
             f"> - Phase: `{active_phase}`\n"
-            f"> - Fix Loop Count: {curr_loops} (max allowed: {max_loops})\n"
+            f"> - Fix Loop Count: {curr_loops} (max allowed: {eff_max_loops})\n"
             f"> - Failing Commits: `{commits_str}`\n"
-            f"> - Findings: {findings_str}\n"
+            f"> - Findings: {formatted_findings}\n"
             f">\n"
             f"> Operator intervention is required. Please inspect the workspace, resolve the underlying regression or test flakiness, "
             f"and manually re-trigger `/code-review` or `/implement`."
@@ -3662,22 +3687,22 @@ class ManifestValidator:
                 if isinstance(read_data, dict):
                     anchor_data = read_data
             except Exception:
-                pass
+                anchor_data = {}
         elif isinstance(session_anchor, dict):
             anchor_data = session_anchor
 
-        effective_commits = commits if commits is not None else anchor_data.get("reviewedCommits", "")
+        effective_commits = commits if commits is not None and commits != "" and commits != [] else anchor_data.get("reviewedCommits", "")
         if isinstance(effective_commits, list):
             commits_str = " ".join(str(c).strip() for c in effective_commits if str(c).strip())
         else:
-            commits_str = str(effective_commits).strip()
+            commits_str = str(effective_commits or "").strip()
 
-        effective_branch = branch if branch is not None else anchor_data.get("branch", "")
+        effective_branch = (branch or "").strip() or str(anchor_data.get("branch", "")).strip()
         commits_line = commits_str
         if effective_branch:
             commits_line = f"{commits_str} (branch: {effective_branch})" if commits_str else f"(branch: {effective_branch})"
 
-        cid = (conversation_id or "").strip() or str(anchor_data.get("commandCenterConversationId", "")).strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
+        cid = (conversation_id or "").strip() or str(anchor_data.get("commandCenterConversationId", "")).strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip() or "<COMMAND_CENTER_CONVERSATION_ID>"
 
         feature_slug = str(anchor_data.get("feature", "") or anchor_data.get("featureSlug", "")).strip()
         eff_spec = spec_path or str(anchor_data.get("specPath", "")).strip() or "docs/specs/<domain>/spec.md"
@@ -3778,7 +3803,11 @@ class ManifestValidator:
                 target_file = self._resolve_session_anchor_path(tracker_dir_or_feature_dir)
                 anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
                 if anchor:
-                    curr_count = int(anchor.get("fixLoopCount", 0))
+                    raw_flc = anchor.get("fixLoopCount", 0)
+                    try:
+                        curr_count = max(0, int(raw_flc))
+                    except (ValueError, TypeError):
+                        curr_count = 0
                     if not cid:
                         cid = str(anchor.get("commandCenterConversationId", "")).strip()
                     if not effective_commits and anchor.get("reviewedCommits"):
@@ -3825,15 +3854,19 @@ class ManifestValidator:
                 if spec_anchors:
                     resolved_spec = "; ".join(spec_anchors)
 
-        # Check circuit breaker before incrementing and dispatching fix
+        # [FIX-02] Circuit breaker trips when fixLoopCount > max_loops to halt runaway loops and alert operator.
+        # Ensure evaluate_circuit_breaker evaluates against failing evaluation phase rather than remediation phase ("fix").
+        breaker_anchor = dict(anchor) if isinstance(anchor, dict) else {}
+        breaker_anchor.setdefault("fixLoopCount", curr_count)
+        breaker_anchor["activePhase"] = failing_phase
+        if effective_commits and not breaker_anchor.get("reviewedCommits"):
+            breaker_anchor["reviewedCommits"] = effective_commits
+
         tripped, alert = self.evaluate_circuit_breaker(
-            session_anchor=anchor or {
-                "fixLoopCount": curr_count,
-                "activePhase": failing_phase,
-                "reviewedCommits": effective_commits,
-            },
+            session_anchor=breaker_anchor,
             verdict_payload=payload,
             max_loops=2,
+            failing_phase=failing_phase,
         )
 
         if tripped:
@@ -6367,12 +6400,16 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
 
-        # Programmatic helper checks
+        # [FIX-02] Verify evaluate_circuit_breaker threshold logic, boundary conditions, and build_pr_brief schema.
         invariants_scanned += 1
         try:
             tripped_low, _ = self.evaluate_circuit_breaker({"fixLoopCount": 1}, "verdict: FAIL", max_loops=2)
             if tripped_low:
                 errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "evaluate_circuit_breaker tripped unexpectedly on count 1 <= 2"))
+
+            tripped_boundary, _ = self.evaluate_circuit_breaker({"fixLoopCount": 2}, "verdict: FAIL", max_loops=2)
+            if tripped_boundary:
+                errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "evaluate_circuit_breaker tripped unexpectedly on boundary count 2 <= 2"))
 
             tripped_high, alert = self.evaluate_circuit_breaker({"fixLoopCount": 3}, "verdict: FAIL", max_loops=2)
             if not tripped_high:
