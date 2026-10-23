@@ -25,6 +25,31 @@ except ImportError:
     from verify_integrity import ManifestValidator  # type: ignore[no-redef]
 
 
+def is_dag_completed(
+    tracker_dir_or_feature_dir: Path | str,
+    validator: ManifestValidator | None = None,
+) -> bool:
+    """
+    [SUPP-01] Evaluates whether all tickets in the target tracker directory or feature DAG
+    have reached 'Status: resolved'. Returns True if at least one ticket exists and all
+    tickets are resolved; returns False if unresolved tickets remain or no tickets exist.
+    """
+    v = validator or ManifestValidator()
+    base_path = Path(tracker_dir_or_feature_dir).resolve()
+    tickets = v.scan_tickets_from_tracker(base_path)
+
+    if not tickets and (base_path / ".scratch").is_dir():
+        for feature_issues in sorted((base_path / ".scratch").glob("*/issues")):
+            if feature_issues.is_dir():
+                sub_tickets = v.scan_tickets_from_tracker(feature_issues)
+                if sub_tickets:
+                    tickets.extend(sub_tickets)
+
+    return len(tickets) > 0 and all(
+        v._is_status_resolved(t.get("status", "")) for t in tickets
+    )
+
+
 def resolve_ticket_atomic(
     ticket_ref: str,
     commit_sha: str,
@@ -35,8 +60,10 @@ def resolve_ticket_atomic(
     summary: str = "",
 ) -> tuple[int, str]:
     """
-    [RES-01] [RES-02] Atomically updates ticket status to resolved on disk and dispatches
-    a ConnectRPC completion signal to the Command Center session anchor.
+    [RES-01] [RES-02] [SUPP-01] [SIG-01] Atomically updates ticket status to resolved
+    on disk and dispatches a ConnectRPC completion signal to the Command Center session anchor
+    only when unresolved downstream tickets remain in the feature DAG.
+    Suppresses ConnectRPC dispatch when all tickets in the DAG reach resolution.
     Gracefully degrades if session.json is missing or the client fails.
     """
     if not ticket_ref or not str(ticket_ref).strip():
@@ -85,6 +112,33 @@ def resolve_ticket_atomic(
 
     issues_dir = ticket_path.parent
     feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    # [SUPP-01] Last-Ticket Signal Suppression Invariant:
+    # Inspect DAG completion immediately after updating ticket status on disk.
+    # When zero uncompleted tickets remain in the DAG, autonomously suppress
+    # ConnectRPC signal dispatch without waking the dormant Command Center.
+    if is_dag_completed(issues_dir, validator=validator):
+        try:
+            anchor_file = validator._resolve_session_anchor_path(feature_dir)
+            if anchor_file and anchor_file.is_file():
+                validator.update_session_anchor(
+                    feature_dir,
+                    active_phase="code-review",
+                    reviewed_commits=[clean_sha],
+                )
+        except Exception:
+            pass
+
+        summary_msg = (
+            f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').\n"
+            f"🎉 All tickets in the feature DAG are resolved (100% complete)!\n"
+            f"ConnectRPC signal dispatch suppressed (Command Center preserved in dormant state).\n\n"
+            f"Next Steps:\n"
+            f"Proceed directly to downstream review phases:\n"
+            f"  /code-review\n"
+            f"  /pr"
+        )
+        return 0, summary_msg
 
     anchor_file = validator._resolve_session_anchor_path(feature_dir)
     anchor_exists = anchor_file is not None and anchor_file.is_file()
@@ -171,10 +225,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.check_dag_only:
         search_target = tracker_arg or root_arg or REPO_ROOT
         try:
-            tickets = validator.scan_tickets_from_tracker(search_target)
-            all_resolved = len(tickets) > 0 and all(
-                validator._is_status_resolved(t.get("status", "")) for t in tickets
-            )
+            all_resolved = is_dag_completed(search_target, validator=validator)
             status_label = "all_resolved" if all_resolved else "unresolved_tickets_remain"
             sys.stdout.write(f"DAG Status: {status_label}\n")
             return 0 if all_resolved else 1

@@ -34,25 +34,31 @@ Options:
   --tracker-dir <path>        Explicit path to issues tracker directory
   --client-path <path>        Path to agentapi_client.py executable
   --timeout <seconds>         Timeout for ConnectRPC dispatch in seconds (default: 15.0)
+  --check-dag-only            Inspect DAG completion status without resolving
   -h, --help                  Show this usage guide and exit
 USAGE_EOF
 }
 
 # Seam for DAG completion evaluation implemented in Ticket 02 [SUPP-01]
 check_dag_completion() {
-    python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" --check-dag-only "$@"
+    local args=()
+    local has_flag=false
+    for a in "$@"; do
+        if [[ "$a" == "--check-dag-only" ]]; then
+            has_flag=true
+        fi
+        args+=("$a")
+    done
+    if [[ "$has_flag" == "false" ]]; then
+        args=(--check-dag-only "${args[@]}")
+    fi
+    python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${args[@]}"
 }
 
 main() {
     if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
         show_usage
         exit 0
-    fi
-
-    if [[ $# -lt 2 ]]; then
-        echo "Error: Both <ticket-id> and <commit-sha> are required arguments." >&2
-        show_usage >&2
-        exit 1
     fi
 
     # Forward default repository root if not explicitly provided by caller
@@ -67,6 +73,20 @@ main() {
 
     if [[ "$HAS_ROOT" == "false" ]]; then
         FORWARD_ARGS+=(--root "${REPO_ROOT}")
+    fi
+
+    # [SUPP-01] Inspect DAG completion status directly without requiring positional arguments
+    for arg in "$@"; do
+        if [[ "$arg" == "--check-dag-only" ]]; then
+            check_dag_completion "${FORWARD_ARGS[@]}"
+            exit $?
+        fi
+    done
+
+    if [[ $# -lt 2 ]]; then
+        echo "Error: Both <ticket-id> and <commit-sha> are required arguments." >&2
+        show_usage >&2
+        exit 1
     fi
 
     exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"

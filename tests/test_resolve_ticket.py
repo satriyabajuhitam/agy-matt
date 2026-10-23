@@ -270,6 +270,11 @@ Implementation details here.
             title="01: First Ticket",
             status="in-progress",
         )
+        self._create_sample_ticket(
+            ticket_filename="02-downstream.md",
+            title="02: Downstream Ticket",
+            status="ready-for-agent",
+        )
 
         res = subprocess.run(
             [
@@ -305,6 +310,11 @@ Implementation details here.
             ticket_filename="01-sample.md",
             title="01: First Ticket",
             status="in-progress",
+        )
+        self._create_sample_ticket(
+            ticket_filename="02-downstream.md",
+            title="02: Downstream Ticket",
+            status="ready-for-agent",
         )
         # Create malformed session.json with invalid JSON syntax
         anchor_path = self.feature_dir / "session.json"
@@ -523,6 +533,229 @@ Implementation details here.
         )
         self.assertIn("DAG Status: unresolved_tickets_remain", res.stdout)
         self.assertEqual(res.returncode, 1)
+
+    def test_suppress_signal_when_all_tickets_resolved_multi_ticket(self):
+        """
+        [SUPP-01] GIVEN an active worker session resolving the final ticket in .scratch/<feature-slug>/issues/
+        such that all tickets in the feature DAG reach Status: resolved,
+        WHEN scripts/resolve-ticket.sh processes ticket resolution,
+        THEN it updates ticket status on disk to resolved, detects zero uncompleted frontier tickets,
+        suppresses ConnectRPC signal dispatch to the Command Center,
+        and outputs a completion summary directing operator to /code-review or /pr.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-sample.md",
+            title="01: First Ticket",
+            status="resolved",
+        )
+        ticket2 = self._create_sample_ticket(
+            ticket_filename="02-final.md",
+            title="02: Final Ticket",
+            status="in-progress",
+            blocked_by="01: First Ticket",
+        )
+        self._create_session_anchor(conversation_id="conv-cc-supp-multi")
+
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "02",
+                "feedface5678",
+                "--root",
+                str(self.test_root),
+                "--client-path",
+                str(self.mock_client_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Script failed with stderr:\n{res.stderr}\nstdout:\n{res.stdout}")
+        updated_content = ticket2.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", updated_content)
+
+        # Invariant [SUPP-01]: ConnectRPC mock client must NOT be invoked
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC signal must be suppressed on DAG completion")
+
+        # Invariant [SUPP-01]: Output directs operator to /code-review or /pr
+        combined_output = res.stdout + res.stderr
+        self.assertIn("resolved", combined_output.lower())
+        self.assertTrue(
+            "/code-review" in combined_output or "/pr" in combined_output,
+            f"Completion summary must direct operator to /code-review or /pr, got:\n{combined_output}",
+        )
+        self.assertTrue(
+            "suppress" in combined_output.lower() or "dormant" in combined_output.lower() or "100%" in combined_output,
+            f"Output must indicate suppression or 100% completion, got:\n{combined_output}",
+        )
+
+    def test_suppress_signal_when_single_ticket_dag_resolved(self):
+        """
+        [SUPP-01] Single-ticket DAG: resolving ticket 01 makes all tickets in DAG resolved.
+        Suppresses ConnectRPC signal and outputs completion summary directing to /code-review or /pr.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-solo.md",
+            title="01: Solo Ticket",
+            status="in-progress",
+        )
+        self._create_session_anchor(conversation_id="conv-cc-supp-solo")
+
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "01",
+                "deadbeef9999",
+                "--root",
+                str(self.test_root),
+                "--client-path",
+                str(self.mock_client_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC signal must be suppressed for single-ticket completion")
+        combined_output = res.stdout + res.stderr
+        self.assertTrue("/code-review" in combined_output or "/pr" in combined_output)
+
+    def test_suppress_signal_updates_session_anchor_active_phase(self):
+        """
+        [SUPP-01] On DAG completion, session.json activePhase transitions to 'code-review'
+        and reviewedCommits includes the slice commit SHA.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-solo.md",
+            title="01: Solo Ticket",
+            status="in-progress",
+        )
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-supp-anchor")
+
+        commit_sha = "a1b2c3d4e5f6"
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "01",
+                commit_sha,
+                "--root",
+                str(self.test_root),
+                "--client-path",
+                str(self.mock_client_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0)
+
+        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
+        self.assertEqual(anchor_data.get("activePhase"), "code-review")
+        self.assertIn(commit_sha, anchor_data.get("reviewedCommits", []))
+
+    def test_dispatch_signal_when_uncompleted_tickets_remain(self):
+        """
+        [SIG-01] When resolving a ticket and uncompleted downstream tickets remain,
+        ConnectRPC signal IS dispatched to the Command Center.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-sample.md",
+            title="01: First Ticket",
+            status="in-progress",
+        )
+        self._create_sample_ticket(
+            ticket_filename="02-downstream.md",
+            title="02: Downstream Ticket",
+            status="ready-for-agent",
+        )
+        self._create_session_anchor(conversation_id="conv-cc-sig01-active")
+
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "01",
+                "c0ffee001122",
+                "--root",
+                str(self.test_root),
+                "--client-path",
+                str(self.mock_client_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+        self.assertTrue(self.invocation_log.exists(), "ConnectRPC signal must be dispatched when uncompleted tickets remain")
+        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
+        self.assertEqual(len(invocations), 1)
+        self.assertEqual(invocations[0]["argv"][1], "conv-cc-sig01-active")
+
+    def test_check_dag_completion_seam_via_resolve_ticket_sh(self):
+        """
+        [SUPP-01] Verifies scripts/resolve-ticket.sh --check-dag-only inspects DAG completion
+        at the bash seam cleanly.
+        """
+        # Test standalone --check-dag-only invocation without positional ticket/sha arguments
+        res_bare = subprocess.run(
+            [str(self.script_path), "--check-dag-only"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("DAG Status:", res_bare.stdout)
+        self.assertNotIn("Error: Both <ticket-id> and <commit-sha> are required arguments.", res_bare.stderr)
+        self.assertIn(res_bare.returncode, (0, 1), f"Expected 0 or 1, got {res_bare.returncode}: {res_bare.stderr}")
+
+        res_standalone = subprocess.run(
+            [
+                str(self.script_path),
+                "--check-dag-only",
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        # Empty tracker -> exit 1 (no resolved tickets)
+        self.assertEqual(res_standalone.returncode, 1)
+
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-sample.md",
+            title="01: First Ticket",
+            status="resolved",
+        )
+        # All resolved -> exit 0
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "--check-dag-only",
+                "--tracker-dir",
+                str(self.issues_dir),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("DAG Status: all_resolved", res.stdout)
+
+        # Add uncompleted ticket -> exit 1
+        self._create_sample_ticket(
+            ticket_filename="02-downstream.md",
+            title="02: Downstream Ticket",
+            status="ready-for-agent",
+        )
+        res2 = subprocess.run(
+            [
+                str(self.script_path),
+                "--check-dag-only",
+                "--tracker-dir",
+                str(self.issues_dir),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res2.returncode, 1)
+        self.assertIn("DAG Status: unresolved_tickets_remain", res2.stdout)
 
 
 if __name__ == "__main__":
