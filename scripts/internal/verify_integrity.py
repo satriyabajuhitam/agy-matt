@@ -2537,35 +2537,62 @@ class ManifestValidator:
         Captures commandCenterConversationId, feature, and createdAt (ISO-8601 UTC timestamp).
         Resolves from $ANTIGRAVITY_CONVERSATION_ID environment variable if conversation_id is omitted.
         """
-        p = Path(tracker_dir_or_feature_dir)
-        if p.is_file() or p.suffix in (".json", ".md"):
-            if p.name == "session.json":
-                target_file = p
-                feature_dir = p.parent
-            else:
-                feature_dir = p.parent
-                if feature_dir.name == "issues":
-                    feature_dir = feature_dir.parent
-                target_file = feature_dir / "session.json"
-        elif p.name == "issues":
-            feature_dir = p.parent
-            target_file = feature_dir / "session.json"
+        if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
+            raise ValueError("A non-empty tracker_dir_or_feature_dir is required to persist session anchor")
+
+        raw_path = Path(tracker_dir_or_feature_dir)
+        explicit_slug = (feature_slug or "").strip()
+
+        if raw_path.name == "session.json":
+            target_file = raw_path
+            feature_dir = raw_path.parent
         else:
-            feature_dir = p
+            curr = raw_path.parent if (raw_path.is_file() or raw_path.suffix in (".json", ".md")) else raw_path
+
+            feature_dir = None
+            if curr.name == "issues":
+                feature_dir = curr.parent
+            else:
+                for ancestor in curr.parents:
+                    if ancestor.name == "issues":
+                        feature_dir = ancestor.parent
+                        break
+
+            if feature_dir is None:
+                if curr.name == ".scratch":
+                    if not explicit_slug:
+                        raise ValueError(
+                            "A non-empty feature_slug is required when tracker_dir_or_feature_dir points to root .scratch"
+                        )
+                    feature_dir = curr / explicit_slug
+                elif curr.parent.name == ".scratch":
+                    feature_dir = curr
+                elif curr.name in ("", ".", "/"):
+                    if not explicit_slug:
+                        raise ValueError(
+                            "A non-empty feature_slug is required when tracker_dir_or_feature_dir is empty or root"
+                        )
+                    scratch_sub = curr / ".scratch"
+                    feature_dir = (scratch_sub / explicit_slug) if scratch_sub.is_dir() else (curr / explicit_slug)
+                else:
+                    feature_dir = curr
+
             target_file = feature_dir / "session.json"
 
-        # Explicit argument overrides environment variable
-        resolved_cid = (conversation_id or "").strip()
-        if not resolved_cid:
-            resolved_cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+        if target_file.is_dir():
+            raise IsADirectoryError(f"Target session anchor path '{target_file}' is an existing directory")
+
+        resolved_cid = (conversation_id or "").strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
         if not resolved_cid:
             raise ValueError(
                 "A non-empty conversation_id or ANTIGRAVITY_CONVERSATION_ID environment variable is required to persist session anchor"
             )
 
-        resolved_slug = (feature_slug or "").strip()
-        if not resolved_slug:
-            resolved_slug = feature_dir.name
+        resolved_slug = explicit_slug or (feature_dir.name if feature_dir else "")
+        if not resolved_slug or resolved_slug in (".scratch", ".", "/"):
+            raise ValueError(
+                "A non-empty feature_slug or valid feature directory is required to persist session anchor"
+            )
 
         created_at = datetime.now(timezone.utc).isoformat()
         data = {
@@ -2578,24 +2605,57 @@ class ManifestValidator:
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return target_file
 
-    def read_session_anchor(self, tracker_dir_or_feature_dir: Path | str) -> dict[str, Any] | None:
+    def read_session_anchor(
+        self,
+        tracker_dir_or_feature_dir: Path | str | None,
+        feature_slug: str | None = None,
+    ) -> dict[str, Any] | None:
         """
         [ANCH-01] Reads and validates the Command Center Session Anchor (.scratch/<feature-slug>/session.json).
         Returns parsed dict if valid, None if file does not exist, or raises ValueError if malformed.
         """
+        if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
+            return None
+
         p = Path(tracker_dir_or_feature_dir)
-        if p.is_file() or p.suffix in (".json", ".md"):
-            if p.name == "session.json":
-                target_file = p
-            else:
-                feature_dir = p.parent
-                if feature_dir.name == "issues":
-                    feature_dir = feature_dir.parent
-                target_file = feature_dir / "session.json"
-        elif p.name == "issues":
-            target_file = p.parent / "session.json"
+        explicit_slug = (feature_slug or "").strip()
+
+        if p.name == "session.json" and p.is_file():
+            target_file = p
         else:
-            target_file = p / "session.json"
+            candidates: list[Path] = []
+            if explicit_slug:
+                candidates.extend([
+                    p / explicit_slug / "session.json",
+                    p / ".scratch" / explicit_slug / "session.json",
+                ])
+
+            curr = p.parent if (p.is_file() or p.suffix in (".json", ".md")) else p
+
+            if curr.name == "issues":
+                candidates.append(curr.parent / "session.json")
+            for ancestor in curr.parents:
+                if ancestor.name == "issues":
+                    candidates.append(ancestor.parent / "session.json")
+                    break
+
+            candidates.append(curr / "session.json")
+            if curr.parent.name == ".scratch":
+                candidates.append(curr / "session.json")
+
+            if curr.name == ".scratch" and curr.is_dir():
+                sub_anchors = sorted(curr.glob("*/session.json"))
+                if len(sub_anchors) == 1:
+                    candidates.append(sub_anchors[0])
+
+            target_file = None
+            for cand in candidates:
+                if cand.is_file():
+                    target_file = cand
+                    break
+
+            if target_file is None:
+                target_file = (curr.parent / "session.json") if curr.name == "issues" else (curr / "session.json")
 
         if not target_file.is_file():
             return None
@@ -2610,8 +2670,20 @@ class ManifestValidator:
             raise ValueError(f"Session anchor in '{target_file}' must be a JSON object, got {type(data).__name__}")
 
         for req in ("commandCenterConversationId", "feature", "createdAt"):
-            if req not in data or not str(data[req]).strip():
+            if req not in data:
                 raise ValueError(f"Session anchor in '{target_file}' is missing required field: '{req}'")
+            val = data[req]
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"Session anchor in '{target_file}' field '{req}' must be a non-empty string, got {val!r}")
+
+        try:
+            parsed_dt = datetime.fromisoformat(data["createdAt"])
+            if parsed_dt.tzinfo is None:
+                raise ValueError("Timestamp must include explicit timezone offset (e.g. UTC)")
+        except Exception as exc:
+            raise ValueError(
+                f"Session anchor in '{target_file}' field 'createdAt' must be a valid ISO-8601 UTC timestamp: {exc}"
+            ) from exc
 
         return data
 
@@ -4212,6 +4284,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
              containing commandCenterConversationId, feature, and createdAt (ISO-8601 UTC timestamp).
            - Mandates that individual ticket files remain clean domain specifications without session IDs.
            - Step 5: Documents session anchor resolution by worker sessions.
+        2. docs/agents/issue-tracker.md:
+           - Documents .scratch/<feature-slug>/session.json in directory structure conventions.
         """
         root_dir = Path(root_dir)
         errors: list[ValidationError] = []
@@ -4253,6 +4327,22 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must reference commandCenterConversationId resolution"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        issue_tracker_doc = root_dir / "docs" / "agents" / "issue-tracker.md"
+        if issue_tracker_doc.is_file():
+            invariants_scanned += 1
+            try:
+                it_content = issue_tracker_doc.read_text(encoding="utf-8")
+                if "session.json" not in it_content:
+                    errors.append(
+                        ValidationError(
+                            issue_tracker_doc,
+                            "SESSION_ANCHOR_VIOLATION",
+                            "docs/agents/issue-tracker.md must document session.json in directory conventions",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(ValidationError(issue_tracker_doc, "FILE_READ_ERROR", f"Could not read {issue_tracker_doc.name}: {exc}"))
 
         return invariants_scanned, errors
 
