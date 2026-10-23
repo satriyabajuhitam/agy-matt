@@ -387,6 +387,7 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 
 ### Track 19: Autonomous Report-Back & ConnectRPC Cross-Conversation Signaling (ADR 0021) — Completed (3/3 Tickets) 🎉
 - **Status**: 🎉 Track 19 Completed (3/3 Tickets). Complete Autonomous Report-Back loop with ConnectRPC signaling and Command Center dynamic dashboard refresh.
+  - Pull Request: [PR #22 (`feat/track-19-autonomous-report-back`)](https://github.com/satriyabajuhitam/agy-matt/pull/22)
   - Architectural decisions locked in [`docs/adr/0021-autonomous-cross-conversation-signal-and-session-anchor.md`](./docs/adr/0021-autonomous-cross-conversation-signal-and-session-anchor.md).
   - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md) (`Command Center Session Anchor`, `ConnectRPC Signal Dispatch`, `Autonomous Turn Injection`, `Command Center Dynamic Refresh`).
   - Formal Delta Spec authored at [`.scratch/autonomous-report-back/spec.md`](./.scratch/autonomous-report-back/spec.md) (`Status: ready-for-agent`, 4 Requirements, 6 Given/When/Then Scenarios verified via `./scripts/verify-spec.sh --validate`).
