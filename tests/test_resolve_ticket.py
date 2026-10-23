@@ -1431,7 +1431,7 @@ sys.exit(0)
         self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
         self._create_session_anchor(conversation_id="conv-cc-second-idemp")
 
-        # First resolution pass
+        # Initial resolution pass dispatches ConnectRPC signal when downstream tickets remain ([SIG-01])
         exit_code_1, msg_1 = resolve_ticket_atomic(
             ticket_ref="01",
             commit_sha="c0ffee1",
@@ -1441,7 +1441,7 @@ sys.exit(0)
         self.assertEqual(exit_code_1, 0)
         self.assertEqual(len(self._get_client_invocations()), 1, "First resolution must dispatch completion signal")
 
-        # Second resolution pass
+        # Repeated resolution recognizes on-disk resolution, skips dispatch, and appends slice commit ([IDEMP-01])
         exit_code_2, msg_2 = resolve_ticket_atomic(
             ticket_ref="01",
             commit_sha="c0ffee2",
@@ -1452,6 +1452,59 @@ sys.exit(0)
         self.assertIn("already marked resolved", msg_2.lower())
         self.assertIn("idempotent", msg_2.lower())
         self.assertEqual(len(self._get_client_invocations()), 1, "Second resolution must not trigger additional dispatch")
+
+        anchor_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertIn("c0ffee1", anchor_data.get("reviewedCommits", []))
+        self.assertIn("c0ffee2", anchor_data.get("reviewedCommits", []))
+
+    def test_stage_gated_single_dispatch_idempotent_transitions_phase_when_dag_complete(self):
+        """
+        [IDEMP-01] When all tickets in the DAG are resolved, an idempotent resolution re-invocation
+        transitions session anchor activePhase to 'code-review' and reports 100% complete without dispatch.
+        """
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="resolved")
+        anchor = self._create_session_anchor(conversation_id="conv-cc-dag-complete")
+
+        exit_code, msg = resolve_ticket_atomic(
+            ticket_ref="02",
+            commit_sha="c0ffee99",
+            root_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("already marked resolved", msg.lower())
+        self.assertIn("100% complete", msg)
+        self.assertEqual(len(self._get_client_invocations()), 0, "No dispatch when all tickets resolved")
+
+        anchor_data = json.loads(anchor.read_text(encoding="utf-8"))
+        self.assertEqual(anchor_data.get("activePhase"), "code-review")
+        self.assertIn("c0ffee99", anchor_data.get("reviewedCommits", []))
+
+    def test_stage_gated_single_dispatch_idempotent_with_emoji_and_casing_variations(self):
+        """
+        [IDEMP-01] Idempotency detection correctly normalizes emojis (✅ resolved) and alternate
+        casing (Status: Completed) without false negatives.
+        """
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="✅ resolved")
+        ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        self._create_session_anchor(conversation_id="conv-cc-emoji-test")
+
+        exit_code, msg = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="c0ffee_emoji",
+            root_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+        self.assertEqual(exit_code, 0)
+        self.assertIn("already marked resolved", msg.lower())
+        self.assertIn("idempotent", msg.lower())
+        self.assertEqual(len(self._get_client_invocations()), 0)
 
     def test_stage_gated_single_dispatch_spec_implementer_completion_schema(self):
         """

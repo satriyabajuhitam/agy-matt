@@ -116,35 +116,47 @@ def resolve_ticket_atomic(
     # Inspect current on-disk ticket status before modifying ticket or dispatching signals.
     # If the ticket is already marked with 'Status: resolved' on disk, skip ConnectRPC
     # completion signal dispatch, output an idempotent confirmation message, and exit with code 0.
+    current_status = ""
     try:
         current_content = ticket_path.read_text(encoding="utf-8")
         current_status = validator._extract_ticket_status_from_text(current_content)
-        if validator._is_status_resolved(current_status):
-            issues_dir = ticket_path.parent
-            feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
-            try:
-                anchor_file = validator._resolve_session_anchor_path(feature_dir)
-                if anchor_file and anchor_file.is_file():
-                    existing_anchor = validator.read_session_anchor(feature_dir)
-                    existing_commits: list[str] = []
-                    if existing_anchor and isinstance(existing_anchor.get("reviewedCommits"), list):
-                        existing_commits = list(existing_anchor.get("reviewedCommits"))
-                    if clean_sha and clean_sha not in existing_commits:
-                        existing_commits.append(clean_sha)
-                        validator.update_session_anchor(
-                            feature_dir,
-                            reviewed_commits=existing_commits,
-                        )
-            except Exception:
-                pass
-
-            idemp_msg = (
-                f"ℹ️ Ticket '{canonical_id}' is already marked resolved on disk (commit: '{clean_sha}').\n"
-                f"ConnectRPC completion signal dispatch skipped (idempotent)."
-            )
-            return 0, idemp_msg
-    except Exception:
+    except OSError:
         pass
+
+    if validator._is_status_resolved(current_status):
+        issues_dir = ticket_path.parent
+        feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+        dag_complete = is_dag_completed(issues_dir, validator=validator)
+        try:
+            anchor_file = validator._resolve_session_anchor_path(feature_dir)
+            if anchor_file and anchor_file.is_file():
+                existing_anchor = validator.read_session_anchor(feature_dir)
+                existing_commits: list[str] = []
+                if existing_anchor and isinstance(existing_anchor.get("reviewedCommits"), list):
+                    existing_commits = list(existing_anchor.get("reviewedCommits"))
+                needs_update = False
+                if clean_sha and clean_sha not in existing_commits:
+                    existing_commits.append(clean_sha)
+                    needs_update = True
+                target_phase = "code-review" if dag_complete else None
+                if dag_complete and existing_anchor.get("activePhase") != "code-review":
+                    needs_update = True
+                if needs_update:
+                    validator.update_session_anchor(
+                        feature_dir,
+                        active_phase=target_phase,
+                        reviewed_commits=existing_commits,
+                    )
+        except Exception:
+            # Session anchor might be absent or malformed in isolated runs; non-fatal for idempotent skip
+            pass
+
+        completion_extra = "\n🎉 All tickets in the feature DAG are resolved (100% complete)!" if dag_complete else ""
+        idemp_msg = (
+            f"ℹ️ Ticket '{canonical_id}' is already marked resolved on disk (commit: '{clean_sha}').\n"
+            f"ConnectRPC completion signal dispatch skipped (idempotent).{completion_extra}"
+        )
+        return 0, idemp_msg
 
     try:
         validator.update_ticket_status(ticket_path, "resolved")
@@ -196,7 +208,7 @@ def resolve_ticket_atomic(
         anchor_data = None
         anchor_err = str(exc)
 
-    # Accumulate verified commit SHA into session anchor for intermediate tickets
+    # Record verified slice commit in session anchor so downstream tools can trace ticket commits without reading git log directly.
     if anchor_exists and anchor_data:
         try:
             mid_commits: list[str] = []
