@@ -1599,20 +1599,17 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             mock_rules_dir = tmp_root / "rules"
             mock_rules_dir.mkdir(parents=True, exist_ok=True)
 
-            # Test missing files
             scanned, errors = validator.validate_command_center_frontier_filtering_invariants(tmp_root)
             self.assertEqual(scanned, 0)
             self.assertEqual(len(errors), 2)
             self.assertTrue(any("Missing required skill" in e.message for e in errors))
             self.assertTrue(any("Missing required rule" in e.message for e in errors))
 
-            # Test missing [DASH-03] in to-tickets
             (mock_skill_dir / "SKILL.md").write_text("### Step 5: Handoff\nSome handoff\n", encoding="utf-8")
             (mock_rules_dir / "operational-invariants.md").write_text("## 4. Ticket Ingestion\n[DASH-03]\nin-progress standby\n", encoding="utf-8")
             scanned, errors = validator.validate_command_center_frontier_filtering_invariants(tmp_root)
             self.assertTrue(any("must reference scenario [DASH-03]" in e.message for e in errors))
 
-            # Test missing standby in operational-invariants.md
             (mock_skill_dir / "SKILL.md").write_text(
                 "### Step 5: Handoff\n[DASH-03]\n🟡 in-progress in progress table\nexclude resolved\nstandby notification\n",
                 encoding="utf-8",
@@ -1623,6 +1620,86 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             )
             scanned, errors = validator.validate_command_center_frontier_filtering_invariants(tmp_root)
             self.assertTrue(any("in-progress filtering and standby" in e.message for e in errors))
+
+    def test_dash_03_format_chat_handoff_with_disk_path(self):
+        """[DASH-03] format_chat_handoff dynamically inspects on-disk ticket files and excludes in-progress/resolved."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            t1 = tmp / "01-engine-core.md"
+            t1.write_text("# 01: Engine Core\n\n**Status:** in-progress\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n", encoding="utf-8")
+            t2 = tmp / "02-integration.md"
+            t2.write_text("# 02: Integration\n\n**Status:** ready-for-agent\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n", encoding="utf-8")
+            t3 = tmp / "03-final.md"
+            t3.write_text("# 03: Final\n\n**Status:** resolved\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n", encoding="utf-8")
+
+            standby_res = validator.format_chat_handoff(t1)
+            self.assertIn("Standby", standby_res)
+            self.assertIn("in-progress", standby_res.lower())
+            self.assertNotIn("/implement", standby_res)
+
+            resolved_res = validator.format_chat_handoff(t3)
+            self.assertEqual(resolved_res, "")
+
+            ready_res = validator.format_chat_handoff(t2)
+            self.assertEqual(ready_res, f"/implement {t2.as_posix()}")
+
+            multi_res = validator.format_chat_handoff([t1, t2, t3])
+            self.assertEqual(multi_res, f"/implement {t2.as_posix()}")
+
+            all_in_progress = validator.format_chat_handoff([t1, t1])
+            self.assertIn("Standby", all_in_progress)
+            self.assertNotIn("/implement", all_in_progress)
+
+    def test_dash_03_format_chat_handoff_with_tracker_dir(self):
+        """[DASH-03] format_chat_handoff resolves ticket IDs against an on-disk tracker directory."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            (tmp / "01-core.md").write_text("# 01: Core\n\n**Status:** in-progress\n", encoding="utf-8")
+            (tmp / "02-api.md").write_text("# 02: API\n\n**Status:** ready-for-agent\n", encoding="utf-8")
+
+            handoff = validator.format_chat_handoff(["01", "02"], tracker_dir=tmp)
+            self.assertEqual(handoff, "/implement 02")
+
+            standby_res = validator.format_chat_handoff("01", tracker_dir=tmp)
+            self.assertIn("Standby", standby_res)
+
+    def test_dash_03_render_task_dashboard_with_paths_and_status_variants(self):
+        """[DASH-03] render_task_dashboard handles on-disk ticket paths and multiple in-progress status variations."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            p1 = tmp / "01-core.md"
+            p1.write_text(
+                "# 01: Core Engine\n\n**Status:** in-progress (worker 1)\n**Blocked by:** None\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            p2 = tmp / "02-ui.md"
+            p2.write_text(
+                "# 02: User Interface\n\n**Status:** `in-progress`\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+
+            dashboard = validator.render_task_dashboard([p1, p2], active_frontier=["01"])
+            self.assertIn("| 01 | Core Engine | None (Frontier) | 🟡 in-progress (worker 1) |", dashboard)
+            self.assertIn("| 02 | User Interface | 01 | 🟡 `in-progress` |", dashboard)
+
+            tickets = [{"id": "03", "title": "Worker Test", "blockers": [], "status": "🟡 in-progress"}]
+            dash2 = validator.render_task_dashboard(tickets, ["03"])
+            self.assertIn("| 03 | Worker Test | None (Frontier) | 🟡 in-progress |", dash2)
+            self.assertNotIn("🟡 🟡", dash2)
+
+    def test_dash_03_validate_chat_handoff_content_accepts_standby(self):
+        """[DASH-03] validate_chat_handoff_content accepts valid standby notifications without requiring /implement."""
+        validator = ManifestValidator()
+        standby_msg = (
+            "> ⏳ Standby: All active frontier tickets are currently in-progress. "
+            "Awaiting worker completion before calculating downstream unblocked tickets."
+        )
+        is_valid, errors = validator.validate_chat_handoff_content(standby_msg)
+        self.assertTrue(is_valid, f"Expected standby message to be valid, got: {errors}")
+        self.assertEqual(errors, [])
 
     def test_track_14_invariants_verification_dash_and_auto(self):
         """[DASH-01, DASH-02, AUTO-01, AUTO-02, AUTO-03] validate_track_14_invariants scans 7 invariants and passes cleanly on repo."""

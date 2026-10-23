@@ -2779,11 +2779,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 </completion_protocol>"""
         return brief
 
-    def render_task_dashboard(self, tickets: list[dict], active_frontier: list[str | int]) -> str:
+    def render_task_dashboard(self, tickets: list[dict | Path | str], active_frontier: list[str | int]) -> str:
         """
-        [DASH-01] Renders the clean Antigravity task graph markdown artifact:
+        [DASH-01] [DASH-03] Renders the clean Antigravity task graph markdown artifact:
         - Interactive Mermaid dependency DAG (`graph TD`) mapping tickets, dependencies, and highlighting the active frontier.
         - Markdown progress table mapping Ticket, Title, Blockers, and Status.
+        - Dynamic frontier reflection: displays active tickets currently undergoing execution with '🟡 in-progress'.
         - Strictly omits raw starter prompt code blocks.
         """
         frontier_set: set[str] = set()
@@ -2805,7 +2806,59 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             mermaid_lines.append("  %% Empty task graph - no tickets scheduled")
             table_rows.append("| None | No tasks scheduled | None | complete |")
 
+        normalized_tickets: list[dict] = []
         for t in tickets:
+            if isinstance(t, Path) or (isinstance(t, str) and (Path(t).is_file() or "/" in t or t.endswith(".md"))):
+                t_path = Path(t)
+                if t_path.is_file():
+                    try:
+                        file_content = t_path.read_text(encoding="utf-8")
+                        meta = self._parse_ticket_markdown(file_content, t_path.stem)
+                        stem = t_path.stem
+                        m_id = re.match(r"^([0-9]{1,3})", stem)
+                        ticket_id = m_id.group(1) if m_id else stem
+                        blockers_raw = meta.get("Blocked by", "")
+                        blockers = [b.strip() for b in blockers_raw.split(",") if b.strip()]
+                        raw_title = meta.get("title", meta.get("Title", stem))
+                        if ":" in raw_title:
+                            clean_title = raw_title.split(":", 1)[1].strip()
+                        else:
+                            clean_title = raw_title
+                        normalized_tickets.append({
+                            "id": ticket_id,
+                            "title": clean_title,
+                            "status": meta.get("Status", meta.get("status", "ready-for-agent")),
+                            "blockers": blockers,
+                            "path": t_path.as_posix(),
+                        })
+                        continue
+                    except Exception:
+                        pass
+            if isinstance(t, dict):
+                t_dict = dict(t)
+                if ("status" not in t_dict or not t_dict["status"]) and "path" in t_dict and t_dict["path"]:
+                    t_path = Path(str(t_dict["path"]))
+                    if t_path.is_file():
+                        try:
+                            file_content = t_path.read_text(encoding="utf-8")
+                            meta = self._parse_ticket_markdown(file_content, t_path.stem)
+                            t_dict["status"] = meta.get("Status", meta.get("status", "ready-for-agent"))
+                            if "title" not in t_dict or not t_dict["title"]:
+                                raw_title = meta.get("title", meta.get("Title", t_path.stem))
+                                if ":" in raw_title:
+                                    clean_title = raw_title.split(":", 1)[1].strip()
+                                else:
+                                    clean_title = raw_title
+                                t_dict["title"] = clean_title
+                            if "blockers" not in t_dict and "Blocked by" in meta:
+                            	t_dict["blockers"] = [b.strip() for b in meta["Blocked by"].split(",") if b.strip()]
+                        except Exception:
+                            pass
+                normalized_tickets.append(t_dict)
+            else:
+                normalized_tickets.append({"id": str(t), "title": str(t), "status": "ready-for-agent", "blockers": []})
+
+        for t in normalized_tickets:
             raw_id = (
                 t.get("id")
                 if t.get("id") is not None
@@ -2874,7 +2927,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
             escaped_table_title = title.replace("|", "\\|")
             display_status = status
-            if status.lower() in ("in-progress", "in_progress") and not status.startswith("🟡"):
+            clean_status = status.lower().strip("`* \t")
+            if clean_status.startswith("🟡"):
+                clean_status = clean_status[1:].strip("`* \t")
+            if ("in-progress" in clean_status or "in_progress" in clean_status) and not display_status.startswith("🟡"):
                 display_status = f"🟡 {status}"
             table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {display_status} |")
 
@@ -2892,7 +2948,161 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         )
         return artifact
 
-    def format_chat_handoff(self, frontier_ticket: str | int | dict | Path | list | tuple | None) -> str:
+    @staticmethod
+    def _is_status_in_progress(status: str) -> bool:
+        s = status.lower().strip("`* \t")
+        if s.startswith("🟡"):
+            s = s[1:].strip("`* \t")
+        return "in-progress" in s or "in_progress" in s
+
+    @staticmethod
+    def _is_status_resolved(status: str) -> bool:
+        s = status.lower().strip("`* \t")
+        return any(r in s for r in ("resolved", "closed", "complete", "completed"))
+
+    def _extract_ticket_status_from_text(self, text: str) -> str:
+        m = re.search(r"^[ \t]*(?:[-*][ \t]+)?\*\*Status:\*\*[ \t]*(.*?)$", text, re.MULTILINE | re.IGNORECASE)
+        if not m:
+            m = re.search(r"^[ \t]*(?:[-*][ \t]+)?Status:\s*(.*?)$", text, re.MULTILINE | re.IGNORECASE)
+        if m:
+            val = m.group(1).strip()
+            val = re.sub(r"<!--.*?-->", "", val).strip()
+            val = re.sub(r"\s*\(.*?\)", "", val).strip()
+            return val.strip("`* \t")
+        return ""
+
+    def _resolve_ticket_target_and_status(
+        self,
+        item: str | int | dict | Path,
+        tracker_dir: Path | str | None = None,
+    ) -> tuple[str, str]:
+        if item is None:
+            raise ValueError("Frontier ticket identifier cannot be None")
+
+        if isinstance(item, dict):
+            if not item:
+                raise ValueError("Frontier ticket dictionary cannot be empty")
+            status = str(item.get("status", "")).strip()
+            if "path" in item and item["path"]:
+                target = str(item["path"]).strip()
+                if not status:
+                    p = Path(target)
+                    if p.is_file():
+                        try:
+                            status = self._extract_ticket_status_from_text(p.read_text(encoding="utf-8"))
+                        except Exception:
+                            pass
+                return target, status
+
+            raw_id = (
+                item.get("id")
+                if item.get("id") is not None
+                else (
+                    item.get("number")
+                    if item.get("number") is not None
+                    else item.get("ticket")
+                )
+            )
+            if raw_id is None or str(raw_id).strip() == "":
+                raise ValueError(f"Ticket dictionary missing 'id', 'number', or 'ticket' key: {item}")
+            clean_id = str(raw_id).strip().lstrip("#")
+            if clean_id.lower().startswith("ticket-"):
+                clean_id = clean_id[7:].strip()
+            if clean_id.isdigit():
+                clean_id = f"{int(clean_id):02d}"
+
+            if not status and tracker_dir:
+                td = Path(tracker_dir)
+                if td.is_dir():
+                    for pattern in (f"{clean_id}-*.md", f"*{clean_id}*.md"):
+                        matches = list(td.glob(pattern))
+                        if matches:
+                            try:
+                                status = self._extract_ticket_status_from_text(matches[0].read_text(encoding="utf-8"))
+                                break
+                            except Exception:
+                                pass
+
+            return clean_id, status
+
+        if isinstance(item, int):
+            clean_id = f"{item:02d}"
+            status = ""
+            if tracker_dir:
+                td = Path(tracker_dir)
+                if td.is_dir():
+                    for pattern in (f"{clean_id}-*.md", f"*{clean_id}*.md"):
+                        matches = list(td.glob(pattern))
+                        if matches:
+                            try:
+                                status = self._extract_ticket_status_from_text(matches[0].read_text(encoding="utf-8"))
+                                break
+                            except Exception:
+                                pass
+            return clean_id, status
+
+        if isinstance(item, Path):
+            status = ""
+            if item.is_file():
+                try:
+                    status = self._extract_ticket_status_from_text(item.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+            return item.as_posix(), status
+
+        raw_str = str(item).strip()
+        if not raw_str:
+            raise ValueError("Frontier ticket identifier cannot be empty string")
+
+        if "\n" in raw_str or (raw_str.startswith("#") and " " in raw_str):
+            status = self._extract_ticket_status_from_text(raw_str)
+            meta = self._parse_ticket_markdown(raw_str, "ticket")
+            raw_id = meta.get("id", meta.get("Title", "01"))
+            m = re.match(r"^([0-9]{1,3})", str(raw_id).strip())
+            clean_id = f"{int(m.group(1)):02d}" if m else str(raw_id).strip()
+            return clean_id, status
+
+        p = Path(raw_str)
+        if p.is_file():
+            status = ""
+            try:
+                status = self._extract_ticket_status_from_text(p.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+            return raw_str, status
+
+        target = raw_str
+        if raw_str.startswith("#"):
+            num_part = raw_str[1:].strip()
+            if num_part.isdigit():
+                target = f"{int(num_part):02d}"
+        elif raw_str.lower().startswith("ticket-"):
+            num_part = raw_str[7:].strip()
+            if num_part.isdigit():
+                target = f"{int(num_part):02d}"
+        elif raw_str.isdigit():
+            target = f"{int(raw_str):02d}"
+
+        status = ""
+        if tracker_dir and (raw_str.isdigit() or raw_str.startswith("#") or raw_str.lower().startswith("ticket-")):
+            td = Path(tracker_dir)
+            if td.is_dir():
+                for pattern in (f"{target}-*.md", f"*{target}*.md"):
+                    matches = list(td.glob(pattern))
+                    if matches:
+                        try:
+                            status = self._extract_ticket_status_from_text(matches[0].read_text(encoding="utf-8"))
+                            break
+                        except Exception:
+                            pass
+
+        return target, status
+
+    def format_chat_handoff(
+        self,
+        frontier_ticket: str | int | dict | Path | list | tuple | None,
+        tracker_dir: Path | str | None = None,
+    ) -> str:
         """
         [DASH-02] [DASH-03] Formats minimal, copy-pasteable 1-line execution command for chat handoff
         (e.g., '/implement 01' or '/implement .scratch/<slug>/issues/01-<slug>.md').
@@ -2901,6 +3111,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         or 'resolved'. If all active frontier tickets are in-progress, emits a standby notification.
         Forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
         """
+        standby_msg = (
+            "> ⏳ Standby: All active frontier tickets are currently in-progress. "
+            "Awaiting worker completion before calculating downstream unblocked tickets."
+        )
+
         if frontier_ticket is None:
             raise ValueError("Frontier ticket identifier cannot be None")
 
@@ -2908,81 +3123,38 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if not frontier_ticket:
                 raise ValueError("Frontier ticket collection cannot be empty")
 
-            executable_items: list = []
+            executable_targets: list[str] = []
             has_in_progress = False
             for item in frontier_ticket:
-                if isinstance(item, dict):
-                    status = str(item.get("status", "")).strip().lower()
-                    if "in-progress" in status or "in_progress" in status:
-                        has_in_progress = True
-                        continue
-                    if "resolved" in status or "closed" in status or "complete" in status:
-                        continue
-                executable_items.append(item)
+                target, status = self._resolve_ticket_target_and_status(item, tracker_dir)
+                if self._is_status_in_progress(status):
+                    has_in_progress = True
+                    continue
+                if self._is_status_resolved(status):
+                    continue
+                executable_targets.append(target)
 
-            if not executable_items:
+            if not executable_targets:
                 if has_in_progress:
-                    return "> ⏳ Standby: All active frontier tickets are currently in-progress. Awaiting worker completion."
+                    return standby_msg
                 return ""
 
-            commands = [self.format_chat_handoff(item) for item in executable_items]
+            commands = [f"/implement {target}" for target in executable_targets]
             return "\n\n".join(commands)
 
-        if isinstance(frontier_ticket, dict):
-            if not frontier_ticket:
-                raise ValueError("Frontier ticket dictionary cannot be empty")
-            status = str(frontier_ticket.get("status", "")).strip().lower()
-            if "in-progress" in status or "in_progress" in status:
-                return "> ⏳ Standby: All active frontier tickets are currently in-progress. Awaiting worker completion."
-            if "resolved" in status or "closed" in status or "complete" in status:
-                return ""
-            if "path" in frontier_ticket and frontier_ticket["path"]:
-                target = str(frontier_ticket["path"]).strip()
-                return f"/implement {target}"
-            raw_id = (
-                frontier_ticket.get("id")
-                if frontier_ticket.get("id") is not None
-                else (
-                    frontier_ticket.get("number")
-                    if frontier_ticket.get("number") is not None
-                    else frontier_ticket.get("ticket")
-                )
-            )
-            if raw_id is None or str(raw_id).strip() == "":
-                raise ValueError(f"Ticket dictionary missing 'id', 'number', or 'ticket' key: {frontier_ticket}")
-            clean_id = str(raw_id).strip().lstrip("#")
-            if clean_id.lower().startswith("ticket-"):
-                clean_id = clean_id[7:]
-            if clean_id.isdigit():
-                clean_id = f"{int(clean_id):02d}"
-            return f"/implement {clean_id}"
+        target, status = self._resolve_ticket_target_and_status(frontier_ticket, tracker_dir)
+        if self._is_status_in_progress(status):
+            return standby_msg
+        if self._is_status_resolved(status):
+            return ""
 
-        if isinstance(frontier_ticket, int):
-            return f"/implement {frontier_ticket:02d}"
+        return f"/implement {target}"
 
-        if isinstance(frontier_ticket, Path):
-            return f"/implement {frontier_ticket.as_posix()}"
-
-        raw_str = str(frontier_ticket).strip()
-        if not raw_str:
-            raise ValueError("Frontier ticket identifier cannot be empty string")
-
-        if raw_str.startswith("#"):
-            num_part = raw_str[1:].strip()
-            if num_part.isdigit():
-                return f"/implement {int(num_part):02d}"
-        if raw_str.lower().startswith("ticket-"):
-            num_part = raw_str[7:].strip()
-            if num_part.isdigit():
-                return f"/implement {int(num_part):02d}"
-        if raw_str.isdigit():
-            return f"/implement {int(raw_str):02d}"
-        if "/" in raw_str or raw_str.endswith(".md"):
-            return f"/implement {raw_str}"
-
-        return f"/implement {raw_str}"
-
-    def format_multi_chat_handoff(self, frontier_tickets: list | tuple) -> str:
+    def format_multi_chat_handoff(
+        self,
+        frontier_tickets: list | tuple,
+        tracker_dir: Path | str | None = None,
+    ) -> str:
         """
         [DASH-02] Convenience helper formatting 1-line execution commands for a list or tuple
         of unblocked active frontier tickets, separated by double newlines.
@@ -2991,7 +3163,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             raise ValueError("Frontier tickets list cannot be None")
         if not isinstance(frontier_tickets, (list, tuple)):
             raise ValueError("Frontier tickets must be a list or tuple")
-        return self.format_chat_handoff(frontier_tickets)
+        return self.format_chat_handoff(frontier_tickets, tracker_dir=tracker_dir)
 
     def validate_task_dashboard_content(self, content: str) -> tuple[bool, list[str]]:
         """
@@ -3019,13 +3191,18 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_chat_handoff_content(self, content: str) -> tuple[bool, list[str]]:
         """
-        [DASH-02] Validates Command Center chat handoff response content:
-        - Must contain minimal 1-line /implement execution command.
+        [DASH-02] [DASH-03] Validates Command Center chat handoff response content:
+        - Must contain minimal 1-line /implement execution command, OR standby notification when all frontier tickets are in-progress.
         - Strictly forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
         """
         errors: list[str] = []
 
-        if not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
+        is_standby = bool(
+            re.search(r">\s*⏳?\s*Standby\s*:", content, re.IGNORECASE)
+            or ("standby" in content.lower() and "in-progress" in content.lower())
+        )
+
+        if not is_standby and not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
             errors.append("Chat handoff response: Missing /implement execution command (e.g., '/implement 01')")
 
         code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
@@ -3887,7 +4064,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_command_center_frontier_filtering_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        Validates Command Center Dynamic Frontier Filtering (Track 17 [DASH-03]):
+        Validates Command Center Dynamic Frontier Filtering (Track 18 [DASH-03]):
         1. skills/to-tickets/SKILL.md:
            - Declares scenario tag [DASH-03]
            - Step 5: Documents inspecting on-disk ticket files in .scratch/<feature-slug>/issues/ for Status:
@@ -4722,7 +4899,7 @@ def run_integrity_check(
     if verbose or not term_errors:
         reporter.report_success("single-ticket termination & anti-frontier-draining invariants", term_scanned)
 
-    # 3r. Command Center dynamic frontier filtering invariants (Track 17 [DASH-03])
+    # 3r. Command Center dynamic frontier filtering invariants (Track 18 [DASH-03])
     dash03_scanned, dash03_errors = manifest_validator.validate_command_center_frontier_filtering_invariants(root_dir)
     all_errors.extend(dash03_errors)
     if verbose or not dash03_errors:
