@@ -2873,7 +2873,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 blockers_display = ", ".join(formatted_blockers)
 
             escaped_table_title = title.replace("|", "\\|")
-            table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {status} |")
+            display_status = status
+            if status.lower() in ("in-progress", "in_progress") and not status.startswith("🟡"):
+                display_status = f"🟡 {status}"
+            table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {display_status} |")
 
         mermaid_lines.append("```")
 
@@ -2891,9 +2894,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def format_chat_handoff(self, frontier_ticket: str | int | dict | Path | list | tuple | None) -> str:
         """
-        [DASH-02] Formats minimal, copy-pasteable 1-line execution command for chat handoff
+        [DASH-02] [DASH-03] Formats minimal, copy-pasteable 1-line execution command for chat handoff
         (e.g., '/implement 01' or '/implement .scratch/<slug>/issues/01-<slug>.md').
         Under Multi-Frontier Handoff, accepts a collection of frontier tickets and formats each.
+        Under Dynamic Frontier Filtering [DASH-03], strictly filters out tickets with status 'in-progress'
+        or 'resolved'. If all active frontier tickets are in-progress, emits a standby notification.
         Forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
         """
         if frontier_ticket is None:
@@ -2902,12 +2907,35 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if isinstance(frontier_ticket, (list, tuple)):
             if not frontier_ticket:
                 raise ValueError("Frontier ticket collection cannot be empty")
-            commands = [self.format_chat_handoff(item) for item in frontier_ticket]
+
+            executable_items: list = []
+            has_in_progress = False
+            for item in frontier_ticket:
+                if isinstance(item, dict):
+                    status = str(item.get("status", "")).strip().lower()
+                    if "in-progress" in status or "in_progress" in status:
+                        has_in_progress = True
+                        continue
+                    if "resolved" in status or "closed" in status or "complete" in status:
+                        continue
+                executable_items.append(item)
+
+            if not executable_items:
+                if has_in_progress:
+                    return "> ⏳ Standby: All active frontier tickets are currently in-progress. Awaiting worker completion."
+                return ""
+
+            commands = [self.format_chat_handoff(item) for item in executable_items]
             return "\n\n".join(commands)
 
         if isinstance(frontier_ticket, dict):
             if not frontier_ticket:
                 raise ValueError("Frontier ticket dictionary cannot be empty")
+            status = str(frontier_ticket.get("status", "")).strip().lower()
+            if "in-progress" in status or "in_progress" in status:
+                return "> ⏳ Standby: All active frontier tickets are currently in-progress. Awaiting worker completion."
+            if "resolved" in status or "closed" in status or "complete" in status:
+                return ""
             if "path" in frontier_ticket and frontier_ticket["path"]:
                 target = str(frontier_ticket["path"]).strip()
                 return f"/implement {target}"
@@ -3857,6 +3885,73 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_command_center_frontier_filtering_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Command Center Dynamic Frontier Filtering (Track 17 [DASH-03]):
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tag [DASH-03]
+           - Step 5: Documents inspecting on-disk ticket files in .scratch/<feature-slug>/issues/ for Status:
+           - Step 5: Documents displaying active tickets with '🟡 in-progress' (or 'in-progress') in progress table
+           - Step 5: Documents strictly suppressing/excluding tickets with status 'in-progress' or 'resolved' from chat recommendations
+           - Step 5: Documents outputting standby notification awaiting worker completion when all active frontier tickets are in-progress
+        2. rules/operational-invariants.md:
+           - Declares scenario tag [DASH-03] under Section 4
+           - Codifies dynamic on-disk frontier filtering, status progress table, chat command suppression, and standby notification.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[DASH-03]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DASH-03]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "[DASH-03]" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must reference scenario [DASH-03]"))
+                    if not ("in-progress" in s5.lower() and ("table" in s5.lower() or "progress" in s5.lower())):
+                        errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must specify displaying in-progress in progress table"))
+                    if not (("exclude" in s5.lower() or "suppress" in s5.lower() or "filter" in s5.lower()) and "resolved" in s5.lower()):
+                        errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must specify excluding in-progress and resolved tickets from chat execution commands"))
+                    if "standby" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must specify standby notification when all frontier tickets are in-progress"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        op_rules = root_dir / "rules" / "operational-invariants.md"
+        if not op_rules.is_file():
+            errors.append(ValidationError(op_rules, "FRONTIER_FILTERING_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                op_content = op_rules.read_text(encoding="utf-8")
+                if "[DASH-03]" not in op_content:
+                    errors.append(ValidationError(op_rules, "FRONTIER_FILTERING_VIOLATION", "rules/operational-invariants.md must reference scenario [DASH-03]"))
+
+                s4_match = re.search(r"## 4\.\s+Ticket Ingestion.*?Ergonomics.*?(?=\n---|\n## |\Z)", op_content, re.DOTALL)
+                if not s4_match:
+                    errors.append(ValidationError(op_rules, "FRONTIER_FILTERING_VIOLATION", "rules/operational-invariants.md must contain Section 4 'Ticket Ingestion & Command Center Ergonomics'"))
+                else:
+                    s4 = s4_match.group(0)
+                    if "[DASH-03]" not in s4:
+                        errors.append(ValidationError(op_rules, "FRONTIER_FILTERING_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [DASH-03]"))
+                    if not ("in-progress" in s4.lower() and "standby" in s4.lower()):
+                        errors.append(ValidationError(op_rules, "FRONTIER_FILTERING_VIOLATION", "rules/operational-invariants.md Section 4 must document in-progress filtering and standby notification"))
+            except Exception as exc:
+                errors.append(ValidationError(op_rules, "FILE_READ_ERROR", f"Could not read {op_rules.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -4626,6 +4721,12 @@ def run_integrity_check(
     all_errors.extend(term_errors)
     if verbose or not term_errors:
         reporter.report_success("single-ticket termination & anti-frontier-draining invariants", term_scanned)
+
+    # 3r. Command Center dynamic frontier filtering invariants (Track 17 [DASH-03])
+    dash03_scanned, dash03_errors = manifest_validator.validate_command_center_frontier_filtering_invariants(root_dir)
+    all_errors.extend(dash03_errors)
+    if verbose or not dash03_errors:
+        reporter.report_success("command center dynamic frontier filtering invariants", dash03_scanned)
 
 
     if check_collisions:

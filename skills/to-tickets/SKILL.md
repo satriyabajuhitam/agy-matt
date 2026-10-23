@@ -124,8 +124,14 @@ Publish each ticket as an issue using the `gh` CLI:
 ### Step 5: Handoff to Implementation & The Report-Back Loop
 Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by outputting minimal, copy-pasteable execution commands directly in chat at the end of your response:
 
-- **Single-agent execution (Worker Sessions) [DASH-02]**:
-  - **Multi-Frontier Handoff**: Format the Command Center chat handoff recommendations as minimal, copy-pasteable 1-line execution commands for ALL unblocked frontier tickets (e.g., `/implement 01` and `/implement 02`). If multiple frontier tickets are unblocked, emit the 1-line command for each active frontier ticket simultaneously so the developer can launch parallel worker sessions immediately.
+- **Single-agent execution (Worker Sessions) [DASH-02] [DASH-03]**:
+  - **Dynamic On-Disk Frontier Filtering [DASH-03]**:
+    - **On-Disk Inspection**: The Command Center dynamically inspects on-disk ticket files in `.scratch/<feature-slug>/issues/` to read ticket frontmatter `Status:` (`ready-for-agent`, `in-progress`, `resolved`).
+    - **Visual Progress Table Reflection**: In the task graph artifact's status progress table, display active tickets currently undergoing execution with `🟡 in-progress`.
+    - **Chat Recommendation Filtering**: Strictly exclude tickets with `Status: in-progress` or `Status: resolved` from the copy-pasteable 1-line execution recommendations in chat. Only unblocked tickets with `Status: ready-for-agent` are emitted as executable `/implement <NN>` commands.
+    - **Standby Notification**: If ALL active frontier tickets are currently `in-progress`, the Command Center must NOT emit duplicate `/implement` commands; instead, it outputs a standby notification awaiting worker completion:
+      `> ⏳ Standby: All active frontier tickets are currently in-progress. Awaiting worker completion before calculating downstream unblocked tickets.`
+  - **Multi-Frontier Handoff [DASH-02]**: Format the Command Center chat handoff recommendations as minimal, copy-pasteable 1-line execution commands for ALL unblocked frontier tickets (e.g., `/implement 01` and `/implement 02`). If multiple frontier tickets are unblocked, emit the 1-line command for each active frontier ticket simultaneously so the developer can launch parallel worker sessions immediately.
   - **Strict Prohibition on Multi-Line Prompt Blocks in Chat**: Explicitly prohibit printing multi-line prompt blocks with redundant Context, Seam, Verification, or Guardrails lines in chat. Downstream `/implement` autonomously ingests all execution metadata from ticket key-values.
   - Instruct the developer to open a fresh conversation tab (Worker Session) for isolated TDD execution of any frontier ticket.
   - **The Report-Back Loop**: Explicitly instruct the developer to return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or `/code-review` when all tickets are finished).

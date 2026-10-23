@@ -1525,6 +1525,105 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             self.assertIn("[DASH-02]", op_content)
             self.assertIn("multi-frontier", op_content.lower())
 
+    def test_dash_03_format_chat_handoff_filtering(self):
+        """[DASH-03] format_chat_handoff strictly excludes tickets with status 'in-progress' or 'resolved'."""
+        validator = ManifestValidator()
+        frontier_tickets = [
+            {"id": "01", "status": "resolved"},
+            {"id": "02", "status": "in-progress"},
+            {"id": "03", "status": "ready-for-agent"},
+        ]
+        handoff = validator.format_chat_handoff(frontier_tickets)
+        self.assertEqual(handoff, "/implement 03")
+
+    def test_dash_03_format_chat_handoff_standby_when_all_in_progress(self):
+        """[DASH-03] format_chat_handoff outputs standby notification when all active frontier tickets are in-progress."""
+        validator = ManifestValidator()
+        frontier_tickets = [
+            {"id": "01", "status": "in-progress"},
+            {"id": "02", "status": "in-progress"},
+        ]
+        handoff = validator.format_chat_handoff(frontier_tickets)
+        self.assertIn("Standby", handoff)
+        self.assertIn("in-progress", handoff.lower())
+        self.assertNotIn("/implement", handoff)
+
+    def test_dash_03_render_task_dashboard_in_progress_indicator(self):
+        """[DASH-03] render_task_dashboard displays in-progress (🟡 in-progress) in the status progress table."""
+        validator = ManifestValidator()
+        tickets = [
+            {"id": "01", "title": "Engine Core", "blockers": [], "status": "in-progress"},
+            {"id": "02", "title": "Integration", "blockers": ["01"], "status": "ready-for-agent"},
+        ]
+        dashboard = validator.render_task_dashboard(tickets, ["01"])
+        self.assertIn("| 01 | Engine Core | None (Frontier) | 🟡 in-progress |", dashboard)
+        self.assertIn("| 02 | Integration | 01 | ready-for-agent |", dashboard)
+
+    def test_dash_03_skills_to_tickets_and_rules_spec_conformance(self):
+        """[DASH-03] skills/to-tickets/SKILL.md and rules/operational-invariants.md specify dynamic frontier filtering."""
+        skill_file = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        s_content = skill_file.read_text(encoding="utf-8")
+        self.assertIn("[DASH-03]", s_content)
+        self.assertIn("in-progress", s_content)
+        self.assertTrue(
+            "🟡 in-progress" in s_content or "in-progress" in s_content,
+            "skills/to-tickets/SKILL.md must specify displaying in-progress in progress table",
+        )
+        self.assertTrue(
+            "standby" in s_content.lower(),
+            "skills/to-tickets/SKILL.md must specify standby notification when all active frontier tickets are in-progress",
+        )
+
+        op_rule = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.assertTrue(op_rule.is_file())
+        op_content = op_rule.read_text(encoding="utf-8")
+        self.assertIn("[DASH-03]", op_content)
+        self.assertIn("in-progress", op_content)
+        self.assertIn("standby", op_content.lower())
+
+    def test_dash_03_manifest_validator_integrity_check(self):
+        """[DASH-03] ManifestValidator.validate_command_center_frontier_filtering_invariants mechanically verifies requirements."""
+        validator = ManifestValidator()
+        self.assertTrue(hasattr(validator, "validate_command_center_frontier_filtering_invariants"))
+        scanned, errors = validator.validate_command_center_frontier_filtering_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 2)
+        self.assertEqual(errors, [], f"Expected 0 errors on repo, got: {errors}")
+
+    def test_dash_03_manifest_validator_scoping_failures(self):
+        """[DASH-03] Verifies validate_command_center_frontier_filtering_invariants failure detection across missing files and mutated requirements."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill_dir = tmp_root / "skills" / "to-tickets"
+            mock_skill_dir.mkdir(parents=True, exist_ok=True)
+            mock_rules_dir = tmp_root / "rules"
+            mock_rules_dir.mkdir(parents=True, exist_ok=True)
+
+            # Test missing files
+            scanned, errors = validator.validate_command_center_frontier_filtering_invariants(tmp_root)
+            self.assertEqual(scanned, 0)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("Missing required skill" in e.message for e in errors))
+            self.assertTrue(any("Missing required rule" in e.message for e in errors))
+
+            # Test missing [DASH-03] in to-tickets
+            (mock_skill_dir / "SKILL.md").write_text("### Step 5: Handoff\nSome handoff\n", encoding="utf-8")
+            (mock_rules_dir / "operational-invariants.md").write_text("## 4. Ticket Ingestion\n[DASH-03]\nin-progress standby\n", encoding="utf-8")
+            scanned, errors = validator.validate_command_center_frontier_filtering_invariants(tmp_root)
+            self.assertTrue(any("must reference scenario [DASH-03]" in e.message for e in errors))
+
+            # Test missing standby in operational-invariants.md
+            (mock_skill_dir / "SKILL.md").write_text(
+                "### Step 5: Handoff\n[DASH-03]\n🟡 in-progress in progress table\nexclude resolved\nstandby notification\n",
+                encoding="utf-8",
+            )
+            (mock_rules_dir / "operational-invariants.md").write_text(
+                "## 4. Ticket Ingestion & Command Center Ergonomics\n[DASH-03]\nNo waiting mentioned\n",
+                encoding="utf-8",
+            )
+            scanned, errors = validator.validate_command_center_frontier_filtering_invariants(tmp_root)
+            self.assertTrue(any("in-progress filtering and standby" in e.message for e in errors))
+
     def test_track_14_invariants_verification_dash_and_auto(self):
         """[DASH-01, DASH-02, AUTO-01, AUTO-02, AUTO-03] validate_track_14_invariants scans 7 invariants and passes cleanly on repo."""
         validator = ManifestValidator()
