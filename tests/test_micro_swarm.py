@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from scripts.internal.verify_integrity import (
     ManifestValidator,
     ValidationError,
+    TicketRejectionError,
 )
 
 
@@ -788,6 +789,398 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
                 any("rules/AGENTS.md" in e.message and "Single-Notification Stream Invariant" in e.message for e in errors),
                 "Should report missing Single-Notification Stream Invariant in rules/AGENTS.md",
             )
+
+
+class TestPreFlightTicketRejectionGate(unittest.TestCase):
+    """Verifies Pre-Flight Ticket Rejection Gate ([REJ-01], [REJ-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_rej_01_rejection_of_tickets_lacking_line_anchors(self):
+        """[REJ-01] Rejects tickets lacking line anchors (#Lxx-Lyy) in Context or lacking spec file."""
+        for invalid_ctx in (
+            "docs/specs/auth/spec.md",
+            "#L10-L25",
+            "docs/specs/auth/#L10-L25",
+            "",
+        ):
+            ticket_content = (
+                f"# 02: Build Feature\n\n"
+                f"**Status:** ready-for-agent\n"
+                f"**Blocked by:** None\n"
+                f"**Context:** {invalid_ctx}\n"
+                f"**Seam:** src/auth/token.ts#validateToken\n"
+                f"**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
+                f"**Guardrails:** Zero any\n\n"
+                f"## Acceptance Criteria\n"
+                f"- [ ] **[AUTH-01]**: Given a valid token When validated Then returns true\n"
+            )
+            status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
+            self.assertNotEqual(status, 0, f"Ticket with invalid Context '{invalid_ctx}' must fail pre-flight gate")
+            self.assertTrue(
+                any("Context" in err for err in errors),
+                f"Expected error regarding Context line anchor for '{invalid_ctx}', got: {errors}",
+            )
+            self.assertIn("/to-tickets", diagnostic, "Rejection diagnostic must instruct operator to regenerate via /to-tickets")
+
+    def test_rej_01_rejection_of_tickets_with_broad_directory_seams(self):
+        """[REJ-01] Rejects tickets specifying broad directory, missing file, or missing symbol anchor."""
+        for invalid_seam in (
+            "src/auth/",
+            "src/auth",
+            "#validateToken",
+            "src/auth/#validateToken",
+            "src/auth/token.ts#",
+            "",
+        ):
+            ticket_content = (
+                f"# 02: Build Feature\n\n"
+                f"**Status:** ready-for-agent\n"
+                f"**Blocked by:** None\n"
+                f"**Context:** docs/specs/auth/spec.md#L10-L25\n"
+                f"**Seam:** {invalid_seam}\n"
+                f"**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
+                f"**Guardrails:** Zero any\n\n"
+                f"## Acceptance Criteria\n"
+                f"- [ ] **[AUTH-01]**: Given a valid token When validated Then returns true\n"
+            )
+            status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
+            self.assertNotEqual(status, 0, f"Ticket specifying invalid seam '{invalid_seam}' must fail pre-flight gate")
+            self.assertTrue(
+                any("Seam" in err for err in errors),
+                f"Expected error regarding Seam for '{invalid_seam}', got: {errors}",
+            )
+            self.assertIn("/to-tickets", diagnostic, "Rejection diagnostic must instruct operator to regenerate via /to-tickets")
+
+    def test_rej_01_rejection_of_tickets_with_broad_verification_commands(self):
+        """[REJ-01] Rejects tickets specifying broad repository test suites without targeted flags/files."""
+        broad_commands = (
+            "npm test",
+            "npm test --",
+            "npm run test",
+            "pytest",
+            "pytest -v",
+            "py.test",
+            "python -m unittest",
+            "python3 -m unittest",
+            "python3 -m unittest discover",
+            "python3 -m unittest -v",
+            "python3  -m unittest",
+            "python -m pytest",
+            "python3 -m pytest",
+            "python3 -m pytest -v",
+            "cargo test",
+            "cargo test --all",
+            "go test",
+            "go test ./...",
+            "vitest run",
+            "jest",
+            "./scripts/verify-build.sh",
+            "./scripts/verify-plugin-integrity.sh",
+        )
+        for broad_cmd in broad_commands:
+            ticket_content = (
+                f"# 02: Build Feature\n\n"
+                f"**Status:** ready-for-agent\n"
+                f"**Blocked by:** None\n"
+                f"**Context:** docs/specs/auth/spec.md#L10-L25\n"
+                f"**Seam:** src/auth/token.ts#validateToken\n"
+                f"**Verification:** {broad_cmd}\n"
+                f"**Guardrails:** Zero any\n\n"
+                f"## Acceptance Criteria\n"
+                f"- [ ] **[AUTH-01]**: Given a valid token When validated Then returns true\n"
+            )
+            status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
+            self.assertNotEqual(status, 0, f"Ticket with broad command '{broad_cmd}' must fail pre-flight gate")
+            self.assertTrue(
+                any("Verification" in err and ("targeted" in err.lower() or "broad" in err.lower()) for err in errors),
+                f"Expected error regarding targeted verification command for '{broad_cmd}', got: {errors}",
+            )
+            self.assertIn("/to-tickets", diagnostic)
+
+    def test_rej_01_rejection_of_tickets_lacking_scenarios(self):
+        """[REJ-01] Rejects tickets lacking Given/When/Then or tagged BDD scenarios (preventing checkboxes from acting as false tags)."""
+        invalid_ac_cases = (
+            "- [ ] Implement auth helper\n",
+            "- [X] Implement auth helper without scenario\n",
+            "- [x] Fix token bug\n",
+            "- [ ] Fix bug without any tags or GWT\n",
+            "",
+        )
+        for invalid_ac in invalid_ac_cases:
+            ticket_content = (
+                f"# 02: Build Feature\n\n"
+                f"**Status:** ready-for-agent\n"
+                f"**Blocked by:** None\n"
+                f"**Context:** docs/specs/auth/spec.md#L10-L25\n"
+                f"**Seam:** src/auth/token.ts#validateToken\n"
+                f"**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
+                f"**Guardrails:** Zero any\n\n"
+                f"## Acceptance Criteria\n"
+                f"{invalid_ac}"
+            )
+            status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
+            self.assertNotEqual(status, 0, f"Ticket lacking scenarios '{invalid_ac}' must fail pre-flight gate")
+            self.assertTrue(
+                any("Acceptance Criteria" in err or "scenario" in err.lower() for err in errors),
+                f"Expected error regarding Acceptance Criteria scenarios for '{invalid_ac}', got: {errors}",
+            )
+            self.assertIn("/to-tickets", diagnostic)
+
+    def test_rej_01_structured_rejection_diagnostic_and_halt_mandate(self):
+        """[REJ-01] Rejection diagnostic mandates immediate HALT and refusal to explore codebase."""
+        ticket_content = (
+            "# 02: Empty Feature\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n"
+            "**Context:** spec.md\n"
+            "**Seam:** src/\n"
+            "**Verification:** npm test\n"
+            "**Guardrails:** none\n\n"
+        )
+        status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
+        self.assertNotEqual(status, 0)
+        self.assertIn("HALT", diagnostic.upper())
+        self.assertIn("/to-tickets", diagnostic)
+        # Verify skills/implement/SKILL.md documents immediate halt and refusal to explore
+        imp_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        imp_content = imp_path.read_text(encoding="utf-8")
+        self.assertIn("[REJ-01]", imp_content)
+        self.assertIn("Pre-Flight Ticket Rejection Gate", imp_content)
+        self.assertIn("/to-tickets", imp_content)
+
+    def test_rej_02_clean_gate_clearance_for_fully_formed_contracts(self):
+        """[REJ-02] Fully-formed tickets across test frameworks clear Pre-Flight Ticket Rejection Gate with status 0."""
+        valid_verification_cmds = (
+            "python3 -m unittest tests/test_micro_swarm.py",
+            "python3 -m unittest tests.test_micro_swarm",
+            "npm test -- tests/auth.test.ts -t \"valid token\" --bail 1",
+            "pytest -k \"test_token\"",
+            "pytest -k=\"test_token\"",
+            "pytest -m smoke",
+            "cargo test --filter auth",
+            "go test -run TestAuth",
+        )
+        for valid_cmd in valid_verification_cmds:
+            ticket_content = (
+                f"# 02: Pre-Flight Ticket Rejection Gate\n\n"
+                f"**Status:** ready-for-agent\n"
+                f"**Blocked by:** 01-upstream-ticket-standards.md\n"
+                f"**Context:** .scratch/ticket-gate/spec.md#L16-L31\n"
+                f"**Seam:** skills/implement/SKILL.md#Step 1\n"
+                f"**Verification:** {valid_cmd}\n"
+                f"**Guardrails:** Deterministic validation, immediate Halt & Reject on ambiguous or missing execution contracts, no exploratory codebase reads.\n\n"
+                f"## Acceptance Criteria\n"
+                f"- [ ] **[REJ-01]**: /implement deterministically rejects tickets lacking line anchors, concrete seams, targeted verification commands, or scenarios, immediately halting execution with instructions to regenerate via /to-tickets.\n"
+                f"- [ ] **[REJ-02]**: Valid tickets with complete execution contracts clear the Pre-Flight Ticket Rejection Gate cleanly and proceed to subagent dispatch.\n"
+            )
+            status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
+            self.assertEqual(status, 0, f"Valid ticket with command '{valid_cmd}' must pass pre-flight validation, got errors: {errors}")
+            self.assertEqual(errors, [])
+            self.assertEqual(diagnostic, "")
+
+        # Test from file path as well
+        ticket_file_content = (
+            "# 02: File Based Ticket\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n"
+            "**Context:** docs/specs/auth/spec.md#L10-L25\n"
+            "**Seam:** src/auth/token.ts#validateToken\n"
+            "**Verification:** npm test -- tests/auth.test.ts -t \"auth\"\n"
+            "**Guardrails:** Zero any\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[AUTH-01]**: Given valid token When validated Then return true\n"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ticket_file = Path(tmpdir) / "02-test-ticket.md"
+            ticket_file.write_text(ticket_file_content, encoding="utf-8")
+            status_f, errors_f, _ = self.validator.validate_ticket_preflight(ticket_file)
+            self.assertEqual(status_f, 0)
+            self.assertEqual(errors_f, [])
+
+    def test_rej_02_manifest_validator_integrity_check(self):
+        """[REJ-02] ManifestValidator mechanical check for Pre-Flight Ticket Rejection Gate invariants."""
+        scanned, errors = self.validator.validate_preflight_ticket_rejection_gate(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [], f"Expected 0 errors on real repo, got: {[e.format(REPO_ROOT) for e in errors]}")
+
+        # Test negative mutations on mock skill
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill_dir = tmp_root / "skills" / "implement"
+            mock_skill_dir.mkdir(parents=True, exist_ok=True)
+            skill_file = mock_skill_dir / "SKILL.md"
+
+            real_skill = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+
+            skill_file.write_text(real_skill.replace("[REJ-01]", "[MUTATED-01]"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_preflight_ticket_rejection_gate(tmp_root)
+            self.assertGreaterEqual(scanned_m, 1)
+            self.assertTrue(any("[REJ-01]" in e.message for e in errors_m))
+
+            skill_file.write_text(real_skill.replace("line range anchors", "arbitrary text"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_preflight_ticket_rejection_gate(tmp_root)
+            self.assertGreaterEqual(scanned_m, 1)
+            self.assertTrue(any("line range anchor" in e.message for e in errors_m))
+
+
+class TestZeroPreExecutionInvariant(unittest.TestCase):
+    """Verifies Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_pre_01_prohibition_of_primary_session_test_runners(self):
+        """[PRE-01] Primary orchestrator is strictly barred from calling run_command with test runners prior to subagent dispatch."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(implement_path.is_file())
+        imp_content = implement_path.read_text(encoding="utf-8")
+
+        self.assertIn("[PRE-01]", imp_content)
+        self.assertIn("Zero Primary Session Pre-Execution Invariant", imp_content)
+        # Ambiguous Empirical Gate Pre-Flight in Step 1 must be eliminated
+        self.assertNotIn("Empirical Gate Pre-Flight", imp_content)
+        self.assertRegex(
+            imp_content,
+            r"(?i)strictly (?:barred|prohibited) from (?:calling|invoking|executing) `?run_command`? with (?:terminal )?test runners",
+        )
+
+        orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(orch_path.is_file())
+        orch_content = orch_path.read_text(encoding="utf-8")
+        self.assertIn("[PRE-01]", orch_content)
+        self.assertIn("Zero Primary Session Pre-Execution Invariant", orch_content)
+
+        op_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.assertTrue(op_path.is_file())
+        op_content = op_path.read_text(encoding="utf-8")
+        self.assertIn("[PRE-01]", op_content)
+        self.assertIn("Zero Primary Session Pre-Execution Invariant", op_content)
+
+    def test_pre_02_bounded_file_reading_and_fast_turn_dispatch(self):
+        """[PRE-02] Primary session file reading bounded to <= 2 files and invoke_subagent called on Turn 1 or Turn 2."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        imp_content = implement_path.read_text(encoding="utf-8")
+
+        self.assertIn("[PRE-02]", imp_content)
+        self.assertRegex(imp_content, r"(?i)at most two files")
+        self.assertRegex(imp_content, r"(?i)Turn 1 or Turn 2")
+
+        orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        orch_content = orch_path.read_text(encoding="utf-8")
+        self.assertIn("[PRE-02]", orch_content)
+        self.assertRegex(orch_content, r"(?i)at most two files")
+        self.assertRegex(orch_content, r"(?i)Turn 1 or Turn 2")
+
+        op_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        op_content = op_path.read_text(encoding="utf-8")
+        self.assertIn("[PRE-02]", op_content)
+        self.assertRegex(op_content, r"(?i)at most two files")
+        self.assertRegex(op_content, r"(?i)Turn 1 or Turn 2")
+
+    def test_pre_01_and_pre_02_manifest_validator_integrity_check(self):
+        """[PRE-01] [PRE-02] ManifestValidator mechanical check for Zero Pre-Execution Invariants."""
+        self.assertTrue(hasattr(self.validator, "validate_zero_pre_execution_invariants"))
+        scanned, errors = self.validator.validate_zero_pre_execution_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [], f"Expected 0 errors on repo, got: {[e.format(REPO_ROOT) for e in errors]}")
+
+        # String path input support
+        scanned_str, errors_str = self.validator.validate_zero_pre_execution_invariants(str(REPO_ROOT))
+        self.assertEqual(scanned_str, scanned)
+        self.assertEqual(errors_str, [])
+
+        # Negative mutation tests on mock repo
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill_dir = tmp_root / "skills" / "implement"
+            mock_skill_dir.mkdir(parents=True, exist_ok=True)
+            mock_rules_dir = tmp_root / "rules"
+            mock_rules_dir.mkdir(parents=True, exist_ok=True)
+
+            real_skill = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+            real_orch = (REPO_ROOT / "rules" / "subagent-orchestration.md").read_text(encoding="utf-8")
+            real_op = (REPO_ROOT / "rules" / "operational-invariants.md").read_text(encoding="utf-8")
+            real_agents = (REPO_ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+
+            (mock_rules_dir / "subagent-orchestration.md").write_text(real_orch, encoding="utf-8")
+            (mock_rules_dir / "operational-invariants.md").write_text(real_op, encoding="utf-8")
+            (mock_rules_dir / "AGENTS.md").write_text(real_agents, encoding="utf-8")
+
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("Missing required skill" in e.message for e in errors_m))
+
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("[PRE-01]", "[MUTATED-01]"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("[PRE-01]" in e.message for e in errors_m))
+
+            (mock_skill_dir / "SKILL.md").write_text(real_skill + "\n### Empirical Gate Pre-Flight\n", encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("Empirical Gate Pre-Flight" in e.message for e in errors_m))
+
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("strictly barred", "allowed").replace("strictly prohibited", "permitted"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("strict prohibition on primary session test runners" in e.message for e in errors_m))
+
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("at most two files", "unlimited files"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("two files" in e.message for e in errors_m))
+
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("Turn 1", "Turn 5").replace("Turn 2", "Turn 6"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("Turn 1 or Turn 2" in e.message for e in errors_m))
+
+            (mock_skill_dir / "SKILL.md").write_text(real_skill, encoding="utf-8")
+
+            (mock_rules_dir / "subagent-orchestration.md").write_text(real_orch.replace("[PRE-01]", "[MUTATED]"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("[PRE-01]" in e.message for e in errors_m))
+
+            (mock_rules_dir / "subagent-orchestration.md").write_text(real_orch.replace("strictly barred", "allowed"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("prohibition on primary session test runners" in e.message for e in errors_m))
+
+            (mock_rules_dir / "subagent-orchestration.md").write_text(real_orch.replace("at most two files", "unlimited"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("at most two files" in e.message for e in errors_m))
+
+            (mock_rules_dir / "subagent-orchestration.md").write_text(real_orch, encoding="utf-8")
+
+            (mock_rules_dir / "operational-invariants.md").write_text(real_op.replace("[PRE-02]", "[MUTATED]"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("[PRE-02]" in e.message for e in errors_m))
+
+            (mock_rules_dir / "operational-invariants.md").write_text(real_op.replace("strictly barred from calling test runners or compilers", "permitted"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("prohibition on primary session test runners" in e.message for e in errors_m))
+
+            (mock_rules_dir / "operational-invariants.md").write_text(real_op.replace("at most two files", "unlimited files"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("at most two files" in e.message for e in errors_m))
+
+            (mock_rules_dir / "operational-invariants.md").write_text(real_op.replace("Turn 1 or Turn 2", "Turn 5 or Turn 6"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("Turn 1 or Turn 2" in e.message for e in errors_m))
+
+            (mock_rules_dir / "operational-invariants.md").write_text(real_op, encoding="utf-8")
+
+            (mock_rules_dir / "AGENTS.md").write_text(real_agents.replace("Zero Primary Session Pre-Execution", "Mutated"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("rules/AGENTS.md" in e.message for e in errors_m))
+
+            (mock_rules_dir / "AGENTS.md").unlink()
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("rules/AGENTS.md" in e.message for e in errors_m))
+
+            (mock_rules_dir / "operational-invariants.md").unlink()
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("rules/operational-invariants.md" in e.message for e in errors_m))
+
+            (mock_rules_dir / "subagent-orchestration.md").unlink()
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("rules/subagent-orchestration.md" in e.message for e in errors_m))
+
+
 if __name__ == "__main__":
     unittest.main()
-

@@ -40,6 +40,10 @@ class FrontmatterParseError(Exception):
     """Raised when YAML frontmatter is missing, unclosed, or invalid."""
 
 
+class TicketRejectionError(Exception):
+    """Raised when an implementation ticket fails the Pre-Flight Ticket Rejection Gate ([REJ-01])."""
+
+
 @dataclass
 class ValidationError:
     """Represents a single validation violation."""
@@ -2364,17 +2368,7 @@ class ManifestValidator:
             "Please specify the full path or feature slug."
         )
 
-    def extract_ticket_metadata(self, ticket_path: Path) -> dict[str, str]:
-        """
-        [ING-02] Extracts first-class execution metadata key-values directly from a ticket file:
-        Context, Seam, Verification, Guardrails, Status, Blocked by, and Title.
-        Normalizes CRLF, strips HTML comments, supports continuation bullet lines,
-        and canonicalizes key casing. Raises ValueError if required execution keys are missing.
-        """
-        if not ticket_path.is_file():
-            raise FileNotFoundError(f"Ticket file does not exist: {ticket_path}")
-
-        raw_content = ticket_path.read_text(encoding="utf-8")
+    def _parse_ticket_markdown(self, raw_content: str, default_title: str = "ticket") -> dict[str, str]:
         content = raw_content.replace("\r\n", "\n")
         meta: dict[str, str] = {}
 
@@ -2382,7 +2376,7 @@ class ManifestValidator:
         if title_match:
             meta["title"] = title_match.group(1).strip()
         else:
-            meta["title"] = ticket_path.stem
+            meta["title"] = default_title
 
         canonical_map = {
             "context": "Context",
@@ -2434,6 +2428,20 @@ class ManifestValidator:
             if ac_text:
                 meta["Acceptance Criteria"] = ac_text
 
+        return meta
+
+    def extract_ticket_metadata(self, ticket_path: Path) -> dict[str, str]:
+        """
+        [ING-02] Extracts first-class execution metadata key-values directly from a ticket file:
+        Context, Seam, Verification, Guardrails, Status, Blocked by, and Title.
+        Normalizes CRLF, strips HTML comments, supports continuation bullet lines,
+        and canonicalizes key casing. Raises ValueError if required execution keys are missing.
+        """
+        if not ticket_path.is_file():
+            raise FileNotFoundError(f"Ticket file does not exist: {ticket_path}")
+
+        meta = self._parse_ticket_markdown(ticket_path.read_text(encoding="utf-8"), ticket_path.stem)
+
         for req_key in ("Context", "Seam", "Verification", "Guardrails"):
             if req_key not in meta or not meta[req_key].strip():
                 raise ValueError(
@@ -2441,6 +2449,202 @@ class ManifestValidator:
                 )
 
         return meta
+
+    @staticmethod
+    def _is_targeted_verification(cmd: str) -> bool:
+        cmd_clean = cmd.strip()
+        if not cmd_clean:
+            return False
+
+        # Whole-repository build and plugin integrity scripts are never targeted test commands
+        if re.search(r"\b(?:verify-build\.sh|verify-plugin-integrity\.sh)\b", cmd_clean):
+            return False
+
+        # Strip python interpreter invocation so interpreter -m switch is not confused with test runner filter flags
+        cmd_no_py = re.sub(
+            r"^\s*python[0-9.]*\s+(?:-[a-zA-Z0-9]+\s+)*-m\s+(?:unittest|pytest)\b",
+            "",
+            cmd_clean,
+        )
+
+        # Check for targeted test runner filter flags (-t, -k, --filter, --grep, -run, or pytest -m <marker>)
+        has_filter_flag = bool(
+            re.search(r"(?:^|\s)(?:-t\b|--testNamePattern\b|-k\b|--grep\b|--filter\b|-run\b)", cmd_no_py)
+            or re.search(r"(?:^|\s)-m\s+['\"]?[a-zA-Z0-9_]+", cmd_no_py)
+        )
+
+        # Check for targeted test files or python unittest module paths
+        has_test_target = bool(
+            re.search(
+                r"(\btests?/[\w./-]+\.(py|ts|js|tsx|jsx|sh)\b|\b[\w.-]+\.(test|spec)\.(ts|js|tsx|jsx)\b|\btest_\w+\.py\b|\b[\w_]+_test\.go\b|\btests\.[a-zA-Z0-9_.]+\b)",
+                cmd_clean,
+            )
+        )
+
+        # Explicitly ban bare broad runner invocations without target files or selectors
+        bare_broad_patterns = [
+            r"^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|check)(?:\s+--)?$",
+            r"^(?:npx\s+)?(?:vitest|jest)(?:\s+run)?$",
+            r"^(?:pytest|py\.test)(?:\s+-[a-zA-Z0-9]+)*$",
+            r"^(?:python[0-9.]*\s+)?-m\s+pytest(?:\s+-[a-zA-Z0-9]+)*$",
+            r"^(?:python[0-9.]*\s+)?-m\s+unittest(?:\s+(?:discover|-[a-zA-Z0-9]+))*$",
+            r"^cargo\s+test(?:\s+--(?:all|workspace))?$",
+            r"^go\s+test(?:\s+\./\.\.\.)?$",
+        ]
+        for pattern in bare_broad_patterns:
+            if re.search(pattern, cmd_clean):
+                return False
+
+        return has_filter_flag or has_test_target
+
+    @staticmethod
+    def _format_ticket_rejection_diagnostic(errors: list[str]) -> str:
+        lines = [
+            "🛑 PRE-FLIGHT TICKET REJECTION: Ticket execution contracts are missing or incomplete.",
+            "Violations:",
+        ]
+        for err in errors:
+            lines.append(f"  - {err}")
+        lines.extend([
+            "",
+            "Action Required:",
+            "  Immediately HALT execution. Do NOT explore the codebase or execute test runners in the primary session.",
+            "  Regenerate this ticket via '/to-tickets' to ensure complete, concrete execution contracts.",
+        ])
+        return "\n".join(lines)
+
+    def validate_ticket_preflight(
+        self,
+        ticket_input: Path | str | dict[str, str],
+        raise_on_error: bool = False,
+    ) -> tuple[int, list[str], str]:
+        """
+        [REJ-01] [REJ-02] Pre-Flight Ticket Rejection Gate:
+        Deterministically validates ticket execution contracts upon ingestion:
+        1. Context: Must include exact line range anchors ('#Lxx-Lyy' or '#Lxx').
+        2. Seam: Must point to an exact file and symbol ('#symbol'), strictly prohibiting broad directories.
+        3. Verification: Must specify a targeted test command (with targeted test file or '-t'/'-k' filter flag),
+           strictly prohibiting broad repository test suites ('npm test', 'pytest', './scripts/verify-build.sh' alone).
+        4. Acceptance Criteria: Must declare at least one Given/When/Then scenario or tagged BDD scenario ('[TAG-01]').
+
+        If any contract is missing or ambiguous, halts with status 1 and returns a structured rejection
+        diagnostic directing the operator to run /to-tickets.
+        If all contracts are present and concrete, clears with status 0, empty errors, and proceeds.
+        """
+        meta: dict[str, str] = {}
+        ticket_name = "ticket"
+
+        if isinstance(ticket_input, dict):
+            meta = dict(ticket_input)
+            ticket_name = meta.get("title", "ticket")
+        elif isinstance(ticket_input, Path):
+            ticket_name = ticket_input.name
+            if not ticket_input.is_file():
+                errors = [f"Ticket file does not exist: {ticket_input}"]
+                diagnostic = self._format_ticket_rejection_diagnostic(errors)
+                if raise_on_error:
+                    raise TicketRejectionError(diagnostic)
+                return 1, errors, diagnostic
+            meta = self._parse_ticket_markdown(ticket_input.read_text(encoding="utf-8"), ticket_name)
+        elif isinstance(ticket_input, str):
+            if "\n" in ticket_input or ticket_input.strip().startswith("#"):
+                meta = self._parse_ticket_markdown(ticket_input, "ticket")
+            else:
+                p = Path(ticket_input)
+                if p.is_file():
+                    ticket_name = p.name
+                    meta = self._parse_ticket_markdown(p.read_text(encoding="utf-8"), ticket_name)
+                else:
+                    meta = self._parse_ticket_markdown(ticket_input, "ticket")
+        else:
+            errors = [f"Invalid ticket input type: {type(ticket_input)}"]
+            diagnostic = self._format_ticket_rejection_diagnostic(errors)
+            if raise_on_error:
+                raise TicketRejectionError(diagnostic)
+            return 1, errors, diagnostic
+
+        errors: list[str] = []
+
+        # [REJ-01] Require line anchors to prevent amnesia during context compaction
+        context_val = meta.get("Context", "").strip()
+        if not context_val:
+            errors.append("Context: missing required execution key '**Context:**'")
+        elif "#L" not in context_val or not re.search(r"#L\d+(?:-L?\d+)?", context_val):
+            errors.append(
+                f"Context: missing exact line range anchor ('#Lxx-Lyy') in '{context_val}'. "
+                "Context must anchor to specific specification lines."
+            )
+        else:
+            context_file = context_val.split("#", 1)[0].strip()
+            context_file = re.sub(r"^\[.*?\]\(", "", context_file).strip()
+            context_file = context_file.strip("`'\"")
+            if not context_file or context_file.endswith("/") or ("\\" in context_file and context_file.endswith("\\")):
+                errors.append(
+                    f"Context: '{context_val}' lacks a concrete specification file path before line anchor. "
+                    "Context must specify a concrete specification file ('spec.md#Lxx-Lyy')."
+                )
+
+        # [REJ-01] Prohibit broad directories to enforce tracer-bullet execution at concrete seams
+        seam_val = meta.get("Seam", "").strip()
+        if not seam_val:
+            errors.append("Seam: missing required execution key '**Seam:**'")
+        elif "#" not in seam_val:
+            errors.append(
+                f"Seam: '{seam_val}' lacks concrete symbol anchor ('path/to/file.ext#symbol'). "
+                "Broad directories or ambiguous module paths are strictly prohibited."
+            )
+        else:
+            file_part, symbol_part = seam_val.split("#", 1)
+            file_part = file_part.strip().strip("`'\"")
+            symbol_part = symbol_part.strip().strip("`'\"")
+            is_broad_dir = (
+                not file_part
+                or file_part.endswith("/")
+                or ("\\" in file_part and file_part.endswith("\\"))
+            )
+            if is_broad_dir:
+                errors.append(
+                    f"Seam: '{seam_val}' specifies a broad directory or lacks concrete file path ('path/to/file.ext#symbol'). "
+                    "Broad directories or ambiguous module paths are strictly prohibited."
+                )
+            elif not symbol_part:
+                errors.append(
+                    f"Seam: '{seam_val}' lacks concrete symbol anchor after '#' ('path/to/file.ext#symbol'). "
+                    "Every seam must identify a concrete export or structural entrypoint."
+                )
+
+        # [REJ-01] Bar whole-repo runners to prevent context window log flooding
+        verification_val = meta.get("Verification", "").strip()
+        if not verification_val:
+            errors.append("Verification: missing required execution key '**Verification:**'")
+        else:
+            if not self._is_targeted_verification(verification_val):
+                errors.append(
+                    f"Verification: '{verification_val}' is a broad repository test command. "
+                    "Verification must specify a targeted test file or filter flag ('-t' or '-k')."
+                )
+
+        # [REJ-01] Strip list checkboxes so [X] cannot masquerade as BDD scenario tags
+        ac_val = meta.get("Acceptance Criteria", "").strip()
+        if not ac_val:
+            errors.append("Acceptance Criteria: missing required '## Acceptance Criteria' section or content")
+        else:
+            ac_without_checkboxes = re.sub(r"^[ \t]*[-*]\s*\[[ xX+-]\]\s*", "", ac_val, flags=re.MULTILINE)
+            has_bdd_tag = bool(re.search(r"\[[A-Z0-9_]+-[A-Z0-9_]+\]", ac_without_checkboxes))
+            has_gwt = bool(re.search(r"(?i)\bgiven\b.*\bwhen\b.*\bthen\b", ac_without_checkboxes, re.DOTALL))
+            if not (has_bdd_tag or has_gwt):
+                errors.append(
+                    "Acceptance Criteria: missing Given/When/Then scenario or tagged BDD scenario ([TAG-01]). "
+                    "Every ticket must specify at least one verifiable behavioral scenario."
+                )
+
+        if errors:
+            diagnostic = self._format_ticket_rejection_diagnostic(errors)
+            if raise_on_error:
+                raise TicketRejectionError(diagnostic)
+            return 1, errors, diagnostic
+
+        return 0, [], ""
 
     def synthesize_subagent_brief(self, ticket_path: Path, spec_root: Path | None = None) -> str:
         """
@@ -3161,6 +3365,232 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 errors.extend(size_errors)
             except Exception as exc:
                 errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_upstream_ticket_standards(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Upstream Ticket Generation Standards & Tracer-Bullet Slicing Ceiling ([UP-01], [UP-02]):
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tags [UP-01] and [UP-02]
+           - Mandates concrete seam anchors ('path/to/file.ts#symbol_or_handler') and prohibits broad directories
+           - Mandates targeted test commands in Verification and prohibits broad repository test suites
+           - Mandates tracer-bullet slicing ceiling of maximum 2 Given/When/Then scenarios per ticket
+        2. skills/to-tickets/resources/ (ticket-template-local.md and ticket-template-github.md):
+           - Declares concrete seam anchor placeholder with '#symbol' and prohibits broad directories
+           - Declares targeted test command placeholder with runner flag ('-t ' or '-k ') and prohibits broad repository test suites
+           - Restricts Acceptance Criteria to <= 2 scenarios
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                tt_content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[UP-01]" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-01]"))
+                if "path/to/file.ts#symbol_or_handler" not in tt_content and "#symbol_or_handler" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate concrete seam anchor format 'path/to/file.ts#symbol_or_handler'"))
+                if not ("broad director" in tt_content.lower() or "broad module" in tt_content.lower()):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly prohibit broad directories or ambiguous module paths in seams"))
+                if not ("targeted test" in tt_content.lower() or "targeted verification" in tt_content.lower()):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must require targeted test commands in Verification"))
+                if not ("broad repository test" in tt_content.lower() or "broad test suite" in tt_content.lower() or "global test" in tt_content.lower()):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly prohibit broad repository test suites in ticket contracts"))
+
+                if "[UP-02]" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-02]"))
+                if not ("maximum of 2" in tt_content.lower() or "<= 2" in tt_content or "1–2" in tt_content or "1-2" in tt_content):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly bound ticket slicing to a maximum of 2 scenarios"))
+                if not ("partition" in tt_content.lower() or "split" in tt_content.lower()):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate splitting or partitioning slices with 3 or more scenarios"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        # Both local markdown and GitHub issue templates must enforce identical execution contracts
+        templates_dir = root_dir / "skills" / "to-tickets" / "resources"
+        template_names = ("ticket-template-local.md", "ticket-template-github.md")
+        for template_name in template_names:
+            template_path = templates_dir / template_name
+            if not template_path.is_file():
+                errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"Missing required template '{template_name}'"))
+                continue
+            invariants_scanned += 1
+            try:
+                tmpl_content = template_path.read_text(encoding="utf-8")
+                if "#symbol" not in tmpl_content:
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Seam key must specify concrete file#symbol anchor"))
+                if not ("broad director" in tmpl_content.lower() or "broad module" in tmpl_content.lower()):
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Seam key must prohibit broad directories"))
+                if not ("-t " in tmpl_content or "-k " in tmpl_content):
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Verification key must demonstrate targeted test runner flags (-t or -k)"))
+                if not ("broad repository test" in tmpl_content.lower() or "broad test suite" in tmpl_content.lower()):
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Verification key must prohibit broad test suites"))
+                if not ("2" in tmpl_content and ("max" in tmpl_content.lower() or "scenario" in tmpl_content.lower())):
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must specify <= 2 scenarios ceiling in Acceptance Criteria or Sizing"))
+            except Exception as exc:
+                errors.append(ValidationError(template_path, "FILE_READ_ERROR", f"Could not read {template_name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_preflight_ticket_rejection_gate(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Pre-Flight Ticket Rejection Gate Invariants ([REJ-01], [REJ-02]):
+        1. skills/implement/SKILL.md:
+           - Declares scenario tags [REJ-01] and [REJ-02]
+           - Documents the Pre-Flight Ticket Rejection Gate in Step 1
+           - Mandates line range anchors in Context ('#Lxx-Lyy')
+           - Mandates concrete file and symbol anchor in Seam ('#symbol') and prohibits broad directories
+           - Mandates targeted test commands in Verification and prohibits broad repository test suites
+           - Mandates Given/When/Then or tagged BDD scenarios in Acceptance Criteria
+           - Mandates immediate HALT with structured rejection diagnostic directing to /to-tickets upon rejection
+           - Mandates gate clearance with status 0 and proceeding to subagent dispatch upon valid execution contracts
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+            return 0, errors
+
+        invariants_scanned += 1
+        try:
+            content = implement_skill.read_text(encoding="utf-8")
+            if "[REJ-01]" not in content:
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must reference scenario [REJ-01]"))
+            if "[REJ-02]" not in content:
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must reference scenario [REJ-02]"))
+            if "Pre-Flight Ticket Rejection Gate" not in content and "Pre-Flight Ticket Rejection" not in content:
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must document 'Pre-Flight Ticket Rejection Gate' in Step 1"))
+            if not ("line range anchor" in content.lower() or "line anchor" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must mandate exact line range anchors (#Lxx-Lyy) in Context"))
+            if not ("#symbol" in content or "symbol anchor" in content.lower() or "file and symbol" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must mandate concrete seam anchor with symbol ('#symbol')"))
+            if not ("broad director" in content.lower() or "broad module" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must strictly prohibit broad directories in Seam"))
+            if not ("targeted test" in content.lower() or "targeted verification" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must mandate targeted test commands in Verification"))
+            if not ("broad repository test" in content.lower() or "broad test suite" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must strictly prohibit broad repository test suites in Verification"))
+            if not ("given/when/then" in content.lower() or "bdd scenario" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must require Given/When/Then or tagged BDD scenarios in Acceptance Criteria"))
+            if not ("halt" in content.lower() and "/to-tickets" in content):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must mandate immediate HALT and direction to regenerate via /to-tickets upon contract failure"))
+            if not ("status 0" in content.lower() or "exit status 0" in content.lower() or "clears" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must specify clearing gate with status 0 upon valid contracts"))
+        except Exception as exc:
+            errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_zero_pre_execution_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Zero Primary Session Pre-Execution Invariants ([PRE-01], [PRE-02]):
+        1. skills/implement/SKILL.md:
+           - Declares scenario tags [PRE-01] and [PRE-02]
+           - Documents 'Zero Primary Session Pre-Execution Invariant' in Step 1
+           - Does not contain ambiguous 'Empirical Gate Pre-Flight' in Step 1
+           - Prohibits primary session test runners, compilers, linters, or build scripts prior to subagent dispatch ([PRE-01])
+           - Restricts pre-flight file reading to at most two files ([PRE-02])
+           - Mandates invoke_subagent dispatch on Turn 1 or Turn 2 ([PRE-02])
+        2. rules/subagent-orchestration.md:
+           - Sub-Trigger A2 documents Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])
+           - Prohibits primary session test runners before subagent dispatch ([PRE-01])
+           - Restricts file reading to at most two files ([PRE-02])
+           - Mandates dispatch on Turn 1 or Turn 2 ([PRE-02])
+        3. rules/operational-invariants.md:
+           - Documents Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])
+           - Prohibits primary session test runners or compilers before dispatch ([PRE-01])
+           - Restricts file reading to at most two files ([PRE-02])
+           - Mandates dispatch on Turn 1 or Turn 2 ([PRE-02])
+        4. rules/AGENTS.md:
+           - Summarizes Zero Primary Session Pre-Execution Invariant
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = implement_skill.read_text(encoding="utf-8")
+                if "[PRE-01]" not in content:
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must reference scenario [PRE-01]"))
+                if "[PRE-02]" not in content:
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must reference scenario [PRE-02]"))
+                if "Zero Primary Session Pre-Execution Invariant" not in content and "Zero Primary Session Pre-Execution" not in content:
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must document 'Zero Primary Session Pre-Execution Invariant' in Step 1"))
+                if "Empirical Gate Pre-Flight" in content:
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must eliminate ambiguous 'Empirical Gate Pre-Flight' heading"))
+                if not re.search(r"(?i)strictly (?:barred|prohibited) from (?:calling|invoking|executing) `?run_command`? with (?:terminal )?test runners", content):
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must declare strict prohibition on primary session test runners"))
+                if not ("at most two files" in content.lower() or "maximum of two files" in content.lower()):
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must restrict pre-flight file reads to at most two files"))
+                if not ("turn 1" in content.lower() and "turn 2" in content.lower()):
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must mandate subagent dispatch on Turn 1 or Turn 2"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        orch_file = root_dir / "rules" / "subagent-orchestration.md"
+        if not orch_file.is_file():
+            errors.append(ValidationError(orch_file, "ZERO_PRE_EXECUTION_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                orch_content = orch_file.read_text(encoding="utf-8")
+                if "[PRE-01]" not in orch_content or "[PRE-02]" not in orch_content:
+                    errors.append(ValidationError(orch_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/subagent-orchestration.md must reference [PRE-01] and [PRE-02] under Sub-Trigger A2"))
+                if "Zero Primary Session Pre-Execution" not in orch_content:
+                    errors.append(ValidationError(orch_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/subagent-orchestration.md must document Zero Primary Session Pre-Execution under Sub-Trigger A2"))
+                if not re.search(r"(?i)strictly (?:barred|prohibited) from (?:calling|invoking|executing) `?run_command`? with (?:terminal )?test runners", orch_content):
+                    errors.append(ValidationError(orch_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/subagent-orchestration.md must declare prohibition on primary session test runners"))
+                if "at most two files" not in orch_content.lower():
+                    errors.append(ValidationError(orch_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/subagent-orchestration.md must restrict primary file reading to at most two files"))
+                if not ("turn 1" in orch_content.lower() and "turn 2" in orch_content.lower()):
+                    errors.append(ValidationError(orch_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/subagent-orchestration.md must mandate dispatch on Turn 1 or Turn 2"))
+            except Exception as exc:
+                errors.append(ValidationError(orch_file, "FILE_READ_ERROR", f"Could not read {orch_file.name}: {exc}"))
+
+        op_file = root_dir / "rules" / "operational-invariants.md"
+        if not op_file.is_file():
+            errors.append(ValidationError(op_file, "ZERO_PRE_EXECUTION_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                op_content = op_file.read_text(encoding="utf-8")
+                if "[PRE-01]" not in op_content or "[PRE-02]" not in op_content:
+                    errors.append(ValidationError(op_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/operational-invariants.md must reference [PRE-01] and [PRE-02]"))
+                if "Zero Primary Session Pre-Execution" not in op_content:
+                    errors.append(ValidationError(op_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/operational-invariants.md must document Zero Primary Session Pre-Execution Invariant"))
+                if not re.search(r"(?i)strictly (?:barred|prohibited) from calling test runners", op_content):
+                    errors.append(ValidationError(op_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/operational-invariants.md must declare prohibition on primary session test runners or compilers"))
+                if not ("at most two files" in op_content.lower() or "<= 2 files" in op_content.lower()):
+                    errors.append(ValidationError(op_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/operational-invariants.md must reference at most two files restriction"))
+                if not ("turn 1" in op_content.lower() and "turn 2" in op_content.lower()):
+                    errors.append(ValidationError(op_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/operational-invariants.md must reference Turn 1 or Turn 2 dispatch"))
+            except Exception as exc:
+                errors.append(ValidationError(op_file, "FILE_READ_ERROR", f"Could not read {op_file.name}: {exc}"))
+
+        agents_file = root_dir / "rules" / "AGENTS.md"
+        if not agents_file.is_file():
+            errors.append(ValidationError(agents_file, "ZERO_PRE_EXECUTION_VIOLATION", "Missing required rule 'rules/AGENTS.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                agents_content = agents_file.read_text(encoding="utf-8")
+                if "Zero Primary Session Pre-Execution" not in agents_content:
+                    errors.append(ValidationError(agents_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/AGENTS.md must summarize Zero Primary Session Pre-Execution Invariant"))
+            except Exception as exc:
+                errors.append(ValidationError(agents_file, "FILE_READ_ERROR", f"Could not read {agents_file.name}: {exc}"))
 
         return invariants_scanned, errors
 
@@ -3903,6 +4333,24 @@ def run_integrity_check(
     all_errors.extend(orch_errors)
     if verbose or not orch_errors:
         reporter.report_success("orchestration rules & phase boundary specification routing", orch_scanned)
+
+    # 3m. Upstream ticket generation standards & tracer-bullet slicing ceiling (Track 17 [UP-01], [UP-02])
+    up_scanned, up_errors = manifest_validator.validate_upstream_ticket_standards(root_dir)
+    all_errors.extend(up_errors)
+    if verbose or not up_errors:
+        reporter.report_success("upstream ticket generation standards & tracer-bullet slicing ceiling", up_scanned)
+
+    # 3n. Pre-flight ticket rejection gate & deterministic validation (Track 17 [REJ-01], [REJ-02])
+    pre_scanned, pre_errors = manifest_validator.validate_preflight_ticket_rejection_gate(root_dir)
+    all_errors.extend(pre_errors)
+    if verbose or not pre_errors:
+        reporter.report_success("pre-flight ticket rejection gate & deterministic validation", pre_scanned)
+
+    # 3o. Zero primary session pre-execution invariants (Track 17 [PRE-01], [PRE-02])
+    zero_pre_scanned, zero_pre_errors = manifest_validator.validate_zero_pre_execution_invariants(root_dir)
+    all_errors.extend(zero_pre_errors)
+    if verbose or not zero_pre_errors:
+        reporter.report_success("zero primary session pre-execution invariants", zero_pre_scanned)
 
 
     if check_collisions:

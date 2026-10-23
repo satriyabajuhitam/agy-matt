@@ -111,3 +111,49 @@ The `grill-with-docs` skill and router documentation MUST route post-grilling ou
 - WHEN presenting downstream recommendations
 - THEN the agent recommends running `/to-spec --delta <domain>`
 - AND the agent does NOT recommend jumping directly to `/implement` or `/to-tickets` without delta specification reconciliation
+
+### Requirement: Pre-Flight Ticket Rejection Gate
+The `/implement` execution engine SHALL validate ticket execution contracts deterministically upon ingestion, immediately halting with an actionable rejection diagnostic if the ticket is ambiguous or incomplete, and proceeding to dispatch only when all contracts are satisfied.
+
+#### Scenario: [REJ-01] Rejection of tickets with missing or incomplete execution contracts
+- GIVEN an implementation ticket file assigned to `/implement`
+- WHEN the ticket lacks exact line anchors in `Context`, specifies a directory rather than an export symbol in `Seam`, contains a broad non-targeted `Verification` command, or omits Given/When/Then scenarios
+- THEN the `/implement` orchestrator immediately halts execution with a structured rejection message
+- AND the orchestrator refuses to explore the codebase, run test commands, or spawn subagents
+- AND the rejection message instructs the operator to regenerate the ticket via `/to-tickets`
+
+#### Scenario: [REJ-02] Clean gate clearance for fully-formed execution contracts
+- GIVEN an implementation ticket with valid `Context` line anchors, a concrete `Seam` symbol, a targeted `Verification` command, and Given/When/Then scenarios
+- WHEN `/implement` evaluates the ticket metadata
+- THEN the pre-flight ticket validation clears with exit status 0
+- AND the orchestrator immediately transitions to silent subagent dispatch
+
+### Requirement: Zero Primary Session Pre-Execution Invariant
+The primary orchestrator in `/implement` SHALL be strictly barred from executing terminal test runners, compilers, linters, or build scripts, and restricted to reading at most two files before dispatching `spec-implementer` via `invoke_subagent`.
+
+#### Scenario: [PRE-01] Absolute prohibition of primary session test runners
+- GIVEN the primary orchestrator session in `/implement` prior to subagent dispatch
+- WHEN evaluating pre-flight steps
+- THEN the orchestrator is strictly prohibited from invoking `run_command` with test runners, compilers, or build scripts
+- AND all test execution across Red, Green, and Refactor phases is exclusively delegated to the background `spec-implementer` subagent
+
+#### Scenario: [PRE-02] Bounded pre-flight file reading and fast turn dispatch
+- GIVEN the primary orchestrator preparing subagent dispatch
+- WHEN inspecting files from the repository
+- THEN the orchestrator reads at most two files: the ticket Markdown file and the anchored specification section
+- AND the orchestrator executes `invoke_subagent` on Turn 1 or Turn 2 of the session
+
+### Requirement: Upstream Ticket Generation Standards
+The `/to-tickets` deconstruction engine SHALL enforce concrete seam anchors, targeted verification commands, and a strict tracer-bullet scenario budget on all generated ticket files.
+
+#### Scenario: [UP-01] Enforcement of concrete seams and targeted test commands
+- GIVEN a technical specification being deconstructed into tickets via `/to-tickets`
+- WHEN the ticket generator writes implementation ticket files
+- THEN each ticket's `Seam:` key MUST declare a concrete file path and target symbol or handler
+- AND each ticket's `Verification:` key MUST declare a targeted test command isolating the specific test file or scenario tag
+
+#### Scenario: [UP-02] Tracer-bullet slicing ceiling enforcement
+- GIVEN a feature specification containing multiple acceptance scenarios
+- WHEN `/to-tickets` deconstructs the specification into task tickets
+- THEN each ticket is strictly bounded to a maximum of 2 Given/When/Then scenarios
+- AND any logical slice exceeding 2 scenarios is automatically split into distinct sequential tickets

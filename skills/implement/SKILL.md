@@ -36,7 +36,10 @@ Instead of running implementation and code review sequentially within a degradin
 ```mermaid
 flowchart TD
     subgraph PreFlight["1. Pre-Flight & Seam Establishment"]
-        S1["Read Ticket / Spec & Establish Seam"] --> S_CHECK{"Direct Flag (--direct)?"}
+        S1["Read Ticket & Spec (<= 2 files)<br/>([PRE-02])"] --> S_GATE{"Pre-Flight Ticket Rejection Gate<br/>([REJ-01], [REJ-02])"}
+        S_GATE -- "Fail (Ambiguous/Incomplete)" --> S_REJ["🛑 HALT & REJECT<br/>Direct user to /to-tickets"]
+        S_GATE -- "Pass (Concrete Contracts)" --> S_ZERO["Zero Primary Session Pre-Execution<br/>([PRE-01], [PRE-02])"]
+        S_ZERO --> S_CHECK{"Direct Flag (--direct)?"}
         S_CHECK -- No --> CompCheck{"Complexity Assessment?<br/>(≥3 Given/When/Then scenarios, OR<br/>>2 architectural modules, OR<br/>--split flag)"}
     end
 
@@ -89,14 +92,32 @@ flowchart TD
      - `**Guardrails:**`: Engineering constraints (strict TDD, zero `any`, anti-lazy-truncation, host execution protocol).
    - Inspect the referenced spec section lines via `view_file` (or `read_file`) without asking the operator to provide or paste context strings.
    - State the ticket title, acceptance criteria, and target architectural seam explicitly before modifying or creating any files.
-3. **Verify Branch Alignment**: Verify that you are working on the intended branch (`git branch --show-current`).
-4. **Empirical Gate Pre-Flight**: Confirm that all technical, behavioral, and structural forks in the ticket are settled by runnable proof or verified specifications. Under the **Empirical Question Classification Invariant**, never interrupt the operator via `ask_question` for observable technical choices; resolve empirical ambiguities autonomously through spike tests, `/prototype`, or direct code inspection.
-5. **Dead-Code & Prune Verification (`[PRUNE]` / `[SUBTRACT]` Tickets)**: When executing a ticket designated with `[PRUNE]` or `[SUBTRACT]`:
+3. **Deterministic Pre-Flight Ticket Rejection Gate ([REJ-01], [REJ-02])**:
+   Immediately upon ticket ingestion and metadata extraction, `/implement` executes a mechanical pre-flight contract check before exploring the codebase, running test runners, or spawning subagents:
+   - **Context Anchor Check**: The `**Context:**` key must include exact line range anchors (e.g. `spec.md#Lxx-Lyy` or `.scratch/<feature-slug>/spec.md#Lxx-Lyy` or `docs/specs/<domain>/spec.md#Lxx-Lyy`). Bare specification files or tickets lacking line range anchors (`#L`) are strictly rejected.
+   - **Concrete Seam Anchor Check**: The `**Seam:**` key must point to an exact file and symbol (e.g. `path/to/file.ts#symbol_or_handler` or `skills/implement/SKILL.md#Step 1`). Broad directories (e.g. `src/auth/` or without `#symbol`) or ambiguous module paths are strictly prohibited.
+   - **Targeted Verification Command Check**: The `**Verification:**` key must specify a targeted test command (e.g. including targeted test runner flags `-t "<scenario-tag>"` or `-k "<filter>"` or targeting a specific test file like `tests/test_micro_swarm.py`). Broad repository test suites (`npm test`, `pytest`, `./scripts/verify-build.sh` alone) without targeted scope are strictly prohibited.
+   - **BDD Scenario Declaration Check**: The `## Acceptance Criteria` section must declare at least one Given/When/Then scenario or tagged BDD scenario (e.g. `[REJ-01]`, `[AUTH-01]`, `Given ... When ... Then`). Tickets lacking verifiable behavioral scenarios are strictly rejected.
+   - **Immediate Halt & Reject Protocol ([REJ-01])**:
+     If any of the 4 execution contracts are missing or ambiguous, `/implement` MUST immediately HALT with a structured rejection diagnostic. The primary orchestrator is strictly prohibited from exploring the codebase, guessing missing parameters, running test runners, or spawning subagents. The rejection diagnostic explicitly identifies the violated contracts and instructs the operator to regenerate the ticket via `/to-tickets`.
+   - **Clean Gate Clearance Protocol ([REJ-02])**:
+     If all 4 execution contracts are present and concrete, the Pre-Flight Ticket Rejection Gate clears with exit status 0, and execution immediately proceeds to subagent dispatch.
+4. **Verify Branch Alignment**: Verify that you are working on the intended branch (`git branch --show-current`).
+5. **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**:
+   Prior to dispatching background subagents, the primary orchestrator enforces strict pre-execution boundaries to preserve the primary context budget and prevent premature execution thrashing:
+   - **Absolute Prohibition on Primary Session Test Runners ([PRE-01])**: The primary orchestrator is strictly barred from calling `run_command` with terminal test runners (e.g. `npm test`, `pytest`, `unittest`, `cargo test`, `go test`), compilers (`tsc`, `rustc`), linters, or build scripts (`./scripts/verify-build.sh`, `./scripts/verify-plugin-integrity.sh`) before subagent dispatch. All behavior test execution across the Red, Green, and Refactor phases is exclusively delegated to the background `spec-implementer` subagent (`Workspace: "inherit"`). The primary orchestrator only executes verification during Step 4 (Stage 3 Double-Verification Gate) after worker subagents complete.
+   - **Bounded Pre-Flight File Reading ([PRE-02])**: File reading in the primary session prior to subagent dispatch is strictly restricted to at most two files:
+     1. The assigned ticket Markdown file (`.scratch/<feature-slug>/issues/<NN>-*.md` or configured tracker path).
+     2. The anchored specification section referenced in the ticket (`docs/specs/<domain>/spec.md#Lxx-Lyy` or `.scratch/<slug>/spec.md#Lxx-Lyy`).
+     Exploring, grepping, or reading unreferenced source files, extra specifications, or directory trees prior to dispatch is strictly prohibited to prevent context window bloat and conversational trajectory degradation.
+   - **Fast Turn Dispatch ([PRE-02])**: The primary orchestrator MUST execute `invoke_subagent` on Turn 1 (when ticket and spec are ingested immediately) or Turn 2 of the session. Speculative pre-flight probing, unprompted codebase scanning, or conversational preambles before dispatch are strictly banned.
+   - **Settled Technical Forks**: Confirm that all technical, behavioral, and structural forks in the ticket are settled by runnable proof or verified specifications in upstream planning. Under the **Empirical Question Classification Invariant**, never prompt the operator via `ask_question` for observable technical choices.
+6. **Dead-Code & Prune Verification (`[PRUNE]` / `[SUBTRACT]` Tickets)**: When executing a ticket designated with `[PRUNE]` or `[SUBTRACT]`:
    - Strictly scope changes to eliminating dead code, unreferenced exports, obsolete wrapper functions, and unused dependencies. Do NOT introduce new feature logic or speculative abstractions.
    - Verify dead code elimination: check that deleted exports, obsolete symbols, or pruned imports have zero active call sites across the codebase (`grep` or symbol references).
    - Prune obsolete or dead tests associated with deleted legacy wrappers, preserving test coverage for remaining active behavior.
-   - Enforce the **Reduced Baseline Invariant**: verify that `tsc --noEmit` reports 0 errors and the existing test suite passes with 100% green exit code on the cleaner, reduced baseline before concluding the ticket.
-6. **Autonomous Complexity Assessment & Execution Routing ([ORCH-01], [ORCH-02], [ORCH-03])**:
+   - Enforce the **Reduced Baseline Invariant**: verify that `tsc --noEmit` reports 0 errors and the existing test suite passes with 100% green exit code on the cleaner, reduced baseline before concluding the ticket (verified in the primary session strictly during Step 4 Double-Verification Gate; never execute compilers or test runners in the primary session prior to subagent dispatch).
+7. **Autonomous Complexity Assessment & Execution Routing ([ORCH-01], [ORCH-02], [ORCH-03])**:
    Before initiating implementation, evaluate ticket complexity across 3 empirical dimensions:
    - **Scenario Count**: Does the ticket specify $\ge 3$ Given/When/Then acceptance scenarios?
    - **Architectural Scope**: Does the ticket touch $> 2$ distinct architectural modules or packages?
@@ -400,6 +421,8 @@ When executing assigned tickets, models and agents frequently rationalize shortc
 | *"The subagent failed twice; I'll let it retry in a loop until it passes."* | **Circuit Breaker Protocol.** 2 consecutive failing cycles means the fundamental premise or seam is flawed. Halt, attack the premise, and report the diagnostic to the developer. |
 | *"This ticket has 5 scenarios, but I'll just run a single builder worker to save time."* | **Hybrid Adaptive Pipeline Invariant ([ORCH-03]).** Complex tickets with $\ge 3$ scenarios exhaust single worker context windows, leading to rolling truncation and hallucination. Decomposing into Stage 1A (Red Worker) and Stage 1B (Green Worker) guarantees a fresh context for implementation. |
 | *"I should announce that I'm dispatching the subagent before calling the tool, and then send an update once started."* | **Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md)).** Emitting pre-call chat announcements produces duplicate bubbles and UI stutter. Turn 1 executes silently, relying on Antigravity's native background task card, followed by strictly one verified milestone blockquote in Turn 2. Conversational preambles are strictly banned. |
+| *"I should run the tests or check the compiler in the primary session before dispatching the subagent to see if the baseline passes."* | **Zero Primary Session Pre-Execution Invariant ([PRE-01]).** Running test runners, compilers, or build scripts in the primary session before dispatch pollutes the context window with heavy terminal traces and wastes orchestrator budget. All test execution across Red, Green, and Refactor phases belongs strictly in the background subagent. |
+| *"I should inspect multiple source files and grep the codebase in the primary session to prepare a deeper prompt."* | **Bounded Pre-Flight File Reading & Fast Turn Dispatch ([PRE-02]).** The primary orchestrator is restricted to reading at most two files (the ticket Markdown and the anchored spec section) and must invoke `invoke_subagent` on Turn 1 or Turn 2. The background worker in `Workspace: "inherit"` performs deep code exploration. |
 
 ---
 
@@ -423,3 +446,5 @@ Halt implementation immediately if any of these red flags are detected:
 - Allowing subagent retry loops after 2 consecutive failing test cycles instead of tripping the circuit breaker.
 - Polling in a loop instead of relying on reactive wakeup via `send_message`.
 - Emitting pre-call chat chatter or speculative progress text before tool execution, or adding conversational preambles to milestone blockquotes for Stage 1A (`🔴`), Stage 1B (`🟢`), Stage 1 (`🚀`), Stage 2 (`🔍`), or Stage 3 (`🛡️`) (violates the Single-Notification Stream Invariant).
+- Calling `run_command` with terminal test runners, compilers, linters, or build scripts in the primary session prior to subagent dispatch (violates the Zero Primary Session Pre-Execution Invariant [PRE-01]).
+- Reading more than two files (the ticket Markdown file and the anchored specification section) in the primary session before subagent dispatch, or delaying subagent dispatch beyond Turn 2 (violates Bounded Pre-Flight File Reading and Fast Turn Dispatch [PRE-02]).

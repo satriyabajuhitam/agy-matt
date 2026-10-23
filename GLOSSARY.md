@@ -292,3 +292,19 @@ _Avoid_: Manual phase splitting, monolithic worker execution
 The execution guardrail requiring subagents to filter test runner and compiler commands (e.g. running targeted tests via `-t`, `--bail 1`, or piping output) and enforce bounded file reads (`StartLine`/`EndLine`), preventing terminal output dumps from flooding worker context trajectories.
 _Avoid_: Raw log dumping, verbose runner execution
 
+**Pre-Flight Ticket Rejection Gate**:
+The deterministic validation gate at the inception of `/implement` requiring tickets to strictly contain concrete execution contracts (`Context:` with line anchors, exact module `Seam:`, targeted `Verification:`, and at least 1 `Given/When/Then` scenario). Incomplete or ambiguous tickets are halted and rejected immediately before any codebase exploration or tool execution occurs.
+_Avoid_: Permissive ticket parsing, exploratory pre-flight, heuristic guessing
+
+**Zero Primary Session Pre-Execution Invariant**:
+The operational rule strictly prohibiting the primary orchestrator session from invoking terminal test runners, compilers, build scripts, or reading more than two files (the ticket and spec anchor) prior to dispatching `spec-implementer` via `invoke_subagent`. Turn 1 and Turn 2 are exclusively reserved for silent subagent dispatch.
+_Avoid_: Primary session testing, pre-flight exploratory test runner, orchestrator code simulation
+
+**Upstream Ticket Generation Standards**:
+The architectural mandate requiring `/to-tickets` to generate tickets with unambiguous, binding execution contracts: concrete seam anchors (`path/to/file.ts#symbol_or_handler`) and targeted verification test commands with scenario selectors (`-t` / `-k`), strictly prohibiting broad module directories or whole-suite test runners.
+_Avoid_: Ambiguous directory seams, global test runner commands, loose ticket templates
+
+**Tracer-Bullet Slicing Ceiling**:
+The ticket decomposition invariant bounding every generated implementation ticket to a maximum of 2 Given/When/Then acceptance scenarios. Requirement slices containing 3 or more scenarios are automatically partitioned into sequential, single-responsibility tracer-bullet tickets.
+_Avoid_: Multi-scenario bloated tickets, monolithic acceptance lists, untruncated feature tickets
+

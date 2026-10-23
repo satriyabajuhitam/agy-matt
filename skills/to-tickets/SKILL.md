@@ -45,6 +45,12 @@ Tickets produced by `/to-tickets` are already fully specified and tagged with `r
   - **Visual Task Dashboard Artifact [DASH-01]**: Dedicated exclusively to visual progress tracking (interactive Mermaid DAG and status progress table). Prohibit raw starter prompt code blocks in artifacts.
   - **Command Center Chat Stream [DASH-02]**: Delivers conversational context, frontier progress updates, and minimal, copy-pasteable 1-line execution commands (e.g., `/implement 01` or `/implement .scratch/<slug>/issues/01-<slug>.md`). Under **Multi-Frontier Handoff**, when the DAG yields multiple unblocked frontier tickets, Command Center MUST emit 1-line execution commands for ALL active frontier tickets simultaneously, enabling immediate parallel worker session execution. Prohibits multi-line prompt blocks with redundant Context, Seam, or Verification lines in chat.
 
+### 6. Upstream Ticket Generation Standards & Tracer-Bullet Slicing Ceiling ([UP-01], [UP-02])
+Every ticket produced by `/to-tickets` must declare unambiguous, binding execution contracts and strictly adhere to the tracer-bullet slicing ceiling to ensure downstream worker subagents in `/implement` execute immediately without exploratory hesitation:
+- **Concrete Seam Anchors ([UP-01])**: The `**Seam:**` metadata key MUST declare an exact, concrete file path and target symbol, class, or handler anchor (format: `path/to/file.ts#symbol_or_handler`). Specifying broad directories (e.g., `src/auth/` or `components/`) or ambiguous module paths is strictly prohibited.
+- **Targeted Verification Commands ([UP-01])**: The `**Verification:**` metadata key MUST declare a targeted test command isolating specific test files, test suites, or scenario tags (e.g., `npm test -- tests/auth.test.ts -t "valid session" --bail 1` or `pytest <file> -k "<tag>" --maxfail=1`). Specifying broad repository test suites, whole-workspace build checks, or global verification scripts (`npm test`, `./scripts/verify-build.sh`) in ticket execution contracts is strictly prohibited.
+- **Tracer-Bullet Slicing Ceiling ([UP-02])**: Every generated ticket is strictly bounded to a maximum of 2 Given/When/Then scenarios. Any requirement slice or feature specification containing 3 or more acceptance scenarios MUST be automatically partitioned and decomposed into multiple distinct sequential tracer-bullet tickets (e.g., Ticket N for scenarios 1–2, Ticket N+1 for scenarios 3–4, chained with `Blocked by: N`).
+
 ---
 
 ## Execution Runbook
@@ -60,8 +66,12 @@ Tickets produced by `/to-tickets` are already fully specified and tagged with `r
 ### Step 2: Establish the DAG & Blocking Edges
 1. Formulate tracer-bullet tickets numbered sequentially (`01`, `02`, ...).
    - If refactoring or replacing existing modules, or if the source Delta Specification defines `## REMOVED Requirements`, ensure Ticket `01` is designated `[PRUNE]` or `[SUBTRACT]`.
-2. Explicitly declare **`Blocked by`** dependencies for each ticket (downstream feature tickets are blocked by `[PRUNE]`).
-3. Identify **The Frontier**: Tickets with no blockers (or whose blockers are already resolved). These are immediately executable.
+2. **Apply Tracer-Bullet Slicing Ceiling ([UP-02])**:
+   - Audit the acceptance criteria of each candidate ticket.
+   - Strictly cap every ticket at a maximum of 2 Given/When/Then scenarios.
+   - If any requirement slice or user story contains 3 or more scenarios, split it into distinct sequential tickets with explicit blocking edges.
+3. Explicitly declare **`Blocked by`** dependencies for each ticket (downstream feature tickets are blocked by `[PRUNE]`).
+4. Identify **The Frontier**: Tickets with no blockers (or whose blockers are already resolved). These are immediately executable.
 
 ### Step 3: Interactive Validation via Antigravity Artifacts
 1. **Render Clean Visual Task Dashboard Artifact [DASH-01]**:
@@ -96,6 +106,12 @@ Consult `docs/agents/issue-tracker.md`:
 Write each ticket as a separate file under `.scratch/<feature-slug>/issues/<NN>-<slug>.md` (numbered from `01` in dependency order):
 - Follow [Local Ticket Template](./resources/ticket-template-local.md).
 - *Never combine tickets into a single monolithic file.*
+- **Enforce Execution Contract Metadata ([UP-01])**:
+  - `Context`: Anchored spec reference (`spec.md#Lxx-Lyy`).
+  - `Seam`: Concrete file path and exported symbol/handler (`path/to/file.ts#symbol_or_handler`). Broad directories strictly prohibited.
+  - `Verification`: Targeted test runner command isolating the test file or scenario tag (`npm test -- <file> -t "<tag>" --bail 1` or `pytest <file> -k "<tag>" --maxfail=1`). Broad repository test suites strictly prohibited.
+  - `Guardrails`: Core TDD, compiler, and behavioral invariants.
+- **Enforce Scenario Ceiling ([UP-02])**: Ensure the ticket contains at most 2 Given/When/Then scenarios under `## Acceptance Criteria`.
 
 #### B. GitHub Issues
 Publish each ticket as an issue using the `gh` CLI:
@@ -103,6 +119,7 @@ Publish each ticket as an issue using the `gh` CLI:
 - Link as a sub-issue of the parent spec issue (`gh issue create --parent <parent-number> ...`).
 - Set blocking dependencies (`gh api repos/<owner>/<repo>/issues/<child>/dependencies/blocked_by ...`).
 - Tag with `ready-for-agent`.
+- Enforce concrete seam anchors (`path/to/file.ts#symbol_or_handler`), targeted verification commands, and the maximum 2 scenarios ceiling ([UP-01], [UP-02]).
 
 ### Step 5: Handoff to Implementation & The Report-Back Loop
 Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by outputting minimal, copy-pasteable execution commands directly in chat at the end of your response:
@@ -122,4 +139,3 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
   Verification: <Deterministic Test / Typecheck Command>
   ```
   ````
-

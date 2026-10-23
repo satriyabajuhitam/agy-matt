@@ -79,6 +79,10 @@ The primary agent must evaluate user requests against these triggers and autonom
     - `Guardrails`: Core engineering constraints (strict TDD, zero `any`, no lazy truncation, host sandbox protocol).
   - Inspects referenced spec lines directly without prompting the operator to provide or paste context strings.
   - Autonomously constructs the canonical 6-field Structured Subagent Brief for `spec-implementer` without operator interrogation.
+- **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**:
+  - **Absolute Prohibition on Primary Session Test Runners ([PRE-01])**: The primary orchestrator is strictly barred from calling `run_command` with terminal test runners (`npm test`, `pytest`, `unittest`, `cargo test`, `go test`), compilers (`tsc`, `rustc`), linters, or build scripts (`./scripts/verify-build.sh`, `./scripts/verify-plugin-integrity.sh`) before subagent dispatch. All execution across Red, Green, and Refactor phases is exclusively delegated to the background `spec-implementer` subagent (`Workspace: "inherit"`). Primary session verification is strictly deferred until the Double-Verification Gate (Stage 3).
+  - **Bounded Pre-Flight File Reading ([PRE-02])**: File reading in the primary session prior to subagent dispatch is strictly bounded to at most two files: the ticket Markdown file and the anchored specification section.
+  - **Fast Turn Dispatch ([PRE-02])**: `invoke_subagent` must be executed on Turn 1 or Turn 2 of the primary session. Speculative pre-flight probing and conversational preambles before dispatch are strictly banned.
 - **Fast Workspace Mode**: `Workspace: "inherit"` (executes directly against the active repository workspace without the disk and setup overhead of `.worktrees/`, branch cloning, or dependency symlinking).
 - **Autonomous Complexity Assessment & Adaptive Pipeline Routing ([ORCH-01], [ORCH-02], [ORCH-03])**:
   Before dispatching subagents, the orchestrator evaluates ticket complexity across 3 empirical dimensions:
