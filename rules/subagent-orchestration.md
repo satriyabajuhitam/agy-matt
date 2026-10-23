@@ -146,6 +146,12 @@ The primary agent must evaluate user requests against these triggers and autonom
      - The orchestrator invokes `invoke_subagent` silently without pre-call chat announcements or speculative progress text (Turn 1).
      - Exactly one concise, single-line blockquote notification is emitted post-dispatch once the confirmed subagent ID is returned (Turn 2).
      - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have initiated Stage 1..."*, *"Here is the current status..."*) are strictly prohibited. The message consists exclusively of the single blockquote line.
+  5. **Single-Ticket Termination Invariant (Anti-Frontier-Draining Invariant) ([TERM-01], [TERM-02])**:
+     - Governed by [ADR 0020](../docs/adr/0020-decentralized-ticket-lifecycle-and-anti-frontier-draining.md).
+     - In `/implement <ticket-ref>` (Sub-Trigger A2), execution is strictly locked to the assigned ticket.
+     - Upon marking the ticket `Status: resolved` after Stage 3 Double-Verification clearance and commit creation, the primary orchestrator renders the completion artifact containing the handoff command for the next unblocked ticket, and immediately concludes its turn (**Recommend-and-Stop**).
+     - The orchestrator is **strictly barred from recalculating the DAG frontier or claiming downstream tickets in the same session**.
+     - **Sub-Trigger A1 Exclusivity ([TERM-02])**: Autonomous DAG frontier recalculation and multi-ticket worker dispatch is **exclusively reserved for `/implement-spec` (Sub-Trigger A1)**. Single-ticket execution under `/implement` categorically rejects draining the frontier.
 
 #### Sub-Trigger A3: Hierarchical Worker Delegation & Strict Level-2 Depth Limit
 - **Scope & Context**: Sub-delegation by a running `spec-implementer` (Worker Subagent at Level 1 of the orchestration tree) during implementation execution.
@@ -330,7 +336,9 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 3. **Integration Merge & Verification**:
    - When an implementer subagent reports `COMPLETED`, checkout the integration branch and merge with `--no-ff`.
    - Run `tsc --noEmit` and fast unit tests. If tests fail, send the error log back to the subagent to resolve before merging.
-4. **Frontier Recalculation**: Once merged, update the task graph DAG. Tickets whose prerequisites are now met enter the active **Frontier** and are immediately dispatched to available worker subagents.
+4. **Frontier Recalculation ([TERM-02])**:
+   - Once merged, update the task graph DAG. Tickets whose prerequisites are now met enter the active **Frontier** and are immediately dispatched to available worker subagents.
+   - **Sub-Trigger A1 Exclusivity**: Autonomous frontier recalculation and multi-ticket worker dispatch is exclusively permitted under `/implement-spec` (Sub-Trigger A1). In single-ticket execution under `/implement` (Sub-Trigger A2), frontier recalculation and autonomous dispatch of downstream tickets is strictly barred; execution must terminate immediately upon resolving the assigned ticket ([TERM-01], [TERM-02]).
 5. **Clean Teardown**: Upon completing the entire flow, prune all worktrees and delete temporary branches:
    ```bash
    git worktree prune
@@ -340,6 +348,7 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
    - In Sub-Trigger A2 (`Workspace: "inherit"`), execution is serial (Stage 1 Builder followed by Stage 2 Active Improvement Worker).
    - Because code modifications occur directly in the active working tree, no git worktree creation or branch merging is needed.
    - The primary orchestrator verifies exit code 0 via the Double-Verification Gate, formats the completion artifact, and commits directly to the branch.
+   - **Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**: Once the ticket is marked `Status: resolved` on disk, execution terminates immediately with Recommend-and-Stop. Draining the DAG frontier or claiming downstream tickets within the same session is categorically forbidden.
 7. **Single-Notification Stream Invariant ([ADR 0017](../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
    - **Silent Pre-Call Dispatch**: When invoking `invoke_subagent`, the primary orchestrator MUST execute the tool invocation silently without pre-call chat announcements or speculative progress text during Turn 1. Antigravity's native background task card provides immediate dispatch feedback in the UI.
    - **Post-Dispatch Single Milestone Blockquote**: Exactly one concise, single-line blockquote notification is emitted during Turn 2, immediately after `invoke_subagent` returns the confirmed subagent ID:

@@ -3725,6 +3725,96 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_single_ticket_termination_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Single-Ticket Termination Invariant and Anti-Frontier-Draining (Track 17 [TERM-01], [TERM-02]):
+        1. skills/implement/SKILL.md:
+           - Declares scenario tags [TERM-01] and [TERM-02]
+           - Step 5: Documents Single-Ticket Termination Invariant ([TERM-01]), concluding turn immediately
+             with Recommend-and-Stop upon ticket resolution and completion artifact rendering.
+           - Step 5: Strictly bars DAG frontier recalculation or claiming downstream tickets in the same session ([TERM-01]).
+           - Mentions Anti-Frontier-Draining and exclusivity of frontier draining for /implement-spec ([TERM-02]).
+           - Common Rationalizations & Red Flags reference Single-Ticket Termination / Anti-Frontier-Draining.
+        2. rules/subagent-orchestration.md:
+           - Declares scenario tags [TERM-01] and [TERM-02]
+           - Documents Single-Ticket Termination Invariant (Anti-Frontier-Draining) under Sub-Trigger A2.
+           - Documents that autonomous frontier recalculation is exclusively reserved for /implement-spec (Sub-Trigger A1).
+        3. rules/gemini-behavior-guardrails.md:
+           - Declares scenario tags [TERM-01] and [TERM-02]
+           - Section 4 (Phase Boundary & "Recommend-and-Stop" Enforcement) documents Single-Ticket Termination Invariant.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = implement_skill.read_text(encoding="utf-8")
+                if "[TERM-01]" not in content:
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md must reference scenario [TERM-01]"))
+                if "[TERM-02]" not in content:
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md must reference scenario [TERM-02]"))
+                if "Single-Ticket Termination Invariant" not in content:
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md must document Single-Ticket Termination Invariant"))
+                if "Anti-Frontier-Draining" not in content:
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md must document Anti-Frontier-Draining"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "[TERM-01]" not in s5:
+                        errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Step 5 must reference scenario [TERM-01]"))
+                    if "recommend-and-stop" not in s5.lower():
+                        errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Step 5 must document Recommend-and-Stop"))
+                    if not re.search(r"(?i)(?:conclude[s]?\s+(?:its\s+)?turn\s+immediately|immediately\s+conclude[s]?\s+(?:its\s+)?turn)", s5):
+                        errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Step 5 must specify concluding turn immediately"))
+                    if not re.search(r"(?i)(?:barred|prohibited|forbidden)\s+from\s+recalculating\s+(?:the\s+)?(?:DAG\s+)?frontier", s5):
+                        errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Step 5 must bar recalculating DAG frontier in the same session"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        subagent_rules = root_dir / "rules" / "subagent-orchestration.md"
+        if not subagent_rules.is_file():
+            errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                orch_content = subagent_rules.read_text(encoding="utf-8")
+                if "[TERM-01]" not in orch_content:
+                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must reference scenario [TERM-01]"))
+                if "[TERM-02]" not in orch_content:
+                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must reference scenario [TERM-02]"))
+                if "Single-Ticket Termination Invariant" not in orch_content:
+                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must document Single-Ticket Termination Invariant"))
+                if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?", orch_content):
+                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must specify frontier draining is exclusively reserved for /implement-spec"))
+            except Exception as exc:
+                errors.append(ValidationError(subagent_rules, "FILE_READ_ERROR", f"Could not read {subagent_rules.name}: {exc}"))
+
+        guard_rules = root_dir / "rules" / "gemini-behavior-guardrails.md"
+        if not guard_rules.is_file():
+            errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "Missing required rule 'rules/gemini-behavior-guardrails.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                guard_content = guard_rules.read_text(encoding="utf-8")
+                if "[TERM-01]" not in guard_content:
+                    errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md must reference scenario [TERM-01]"))
+                if "[TERM-02]" not in guard_content:
+                    errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md must reference scenario [TERM-02]"))
+                if "Single-Ticket Termination Invariant" not in guard_content:
+                    errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md must document Single-Ticket Termination Invariant"))
+            except Exception as exc:
+                errors.append(ValidationError(guard_rules, "FILE_READ_ERROR", f"Could not read {guard_rules.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -4488,6 +4578,12 @@ def run_integrity_check(
     all_errors.extend(life_errors)
     if verbose or not life_errors:
         reporter.report_success("decentralized ticket lifecycle claiming & resolution invariants", life_scanned)
+
+    # 3q. Single-ticket termination & anti-frontier-draining invariants (Track 17 [TERM-01], [TERM-02])
+    term_scanned, term_errors = manifest_validator.validate_single_ticket_termination_invariants(root_dir)
+    all_errors.extend(term_errors)
+    if verbose or not term_errors:
+        reporter.report_success("single-ticket termination & anti-frontier-draining invariants", term_scanned)
 
 
     if check_collisions:
