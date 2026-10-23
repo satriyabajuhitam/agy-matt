@@ -392,32 +392,32 @@ For complex tickets, the Pipeline Coordinator automatically decomposes Stage 1 i
    git commit -m "feat(<scope>): <concise description of verified slice>"
    ```
    *Note*: `.scratch/` is intentionally git-ignored for local issue tracking and scratch work; do not attempt to stage `.scratch/` files. Only stage tracked repository code, tests, and configurations.
-2. **Autonomous Ticket Resolution Protocol ([LIFE-02])**:
-   Immediately after the Stage 3 Double-Verification Gate exits with code 0 and the git commit is created, `/implement` MUST resolve the ticket before rendering the completion artifact. The primary orchestrator updates the ticket metadata to `Status: resolved` (e.g. `**Status:** resolved`) and immediately persists the update to the on-disk ticket file (`.scratch/<feature-slug>/issues/<NN>-*.md` or configured tracker path). Persisting this resolution on disk guarantees that the Command Center and subsequent sessions recognize the ticket as complete.
-3. **ConnectRPC Cross-Conversation Signal Dispatch ([SIG-01], [SIG-02])**:
-   Immediately after the slice git commit is created and the ticket is marked `Status: resolved` on disk, the worker session executes the autonomous completion report-back loop:
-   - **Session Anchor Resolution ([SIG-01])**: Read `.scratch/<feature-slug>/session.json` to extract `commandCenterConversationId`.
-   - **Autonomous Signal Dispatch ([SIG-01])**: Execute the asynchronous ConnectRPC completion notification via `agentapi_client.py send` to wake up the Command Center session:
+2. **Unified Ticket Resolution Mandate (`./scripts/resolve-ticket.sh`) ([RUN-01], [LIFE-02], [SUPP-01], [SIG-01])**:
+   Immediately after the Stage 3 Double-Verification Gate exits with code 0 and the slice git commit is created, `/implement` MUST resolve the ticket on disk by executing `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single command before rendering the completion artifact:
+   ```bash
+   ./scripts/resolve-ticket.sh <ticket-id> <commit-sha>
+   ```
+   - **Mandatory Single-Step Resolution Command ([RUN-01])**: The agent executes `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single unified command, and MUST NOT perform separate manual edits to ticket markdown files or manual `agentapi_client.py send` calls.
+   - **Autonomous On-Disk Resolution ([LIFE-02])**: The helper validates inputs, updates the ticket metadata to `Status: resolved` (e.g. `**Status:** resolved`), and atomically updates its on-disk status to `Status: resolved` on the ticket file (`.scratch/<feature-slug>/issues/<NN>-*.md`) before rendering the completion artifact.
+   - **Last-Ticket Signal Suppression Invariant ([SUPP-01])**: The helper evaluates DAG completion. If all tickets in the DAG reach `Status: resolved`, it updates `session.json` (`activePhase: "code-review"`, records the commit) and autonomously suppresses ConnectRPC signal dispatch, preserving the Command Center in a dormant state while directing the developer directly to `/code-review` or `/pr`.
+   - **ConnectRPC Cross-Conversation Signal Dispatch ([SIG-01])**: If uncompleted downstream tickets remain in the DAG, the helper reads `commandCenterConversationId` from `.scratch/<feature-slug>/session.json`, records the slice commit SHA, and dispatches the asynchronous completion notification via `agentapi_client.py send` to wake the Command Center autonomously:
      ```bash
      python3 /home/agyuser/.gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py send \
        <commandCenterConversationId> \
        "Ticket <NN> has been resolved and committed (commit: <commit-sha>). Status: resolved. Please re-scan disk, update the Task Dashboard, and emit the next frontier handoff command."
      ```
-     This dispatch injects an asynchronous `USER_INPUT` turn into the Command Center conversation, triggering the model planner autonomously without operator typing.
-   - **Graceful Degradation Fallback ([SIG-02])**: If `.scratch/<feature-slug>/session.json` is missing (e.g. ad-hoc single ticket execution without a parent `/to-tickets` DAG), or if the ConnectRPC call returns a non-zero exit code or encounters an unreachable language server daemon:
-     - The worker session catches the error without throwing an uncaught exception.
-     - The git commit and on-disk `Status: resolved` state remain intact.
-     - The worker outputs a fallback message in chat instructing the operator to report completion manually to the Command Center:
-       > *"⚠️ Cross-conversation signal dispatch skipped or unreachable. Ticket `<NN>` is safely committed (commit: `<commit-sha>`) and resolved on disk. Return to your Command Center session (`/to-tickets`) to proceed."*
-4. **Render Completion Artifact**:
+   - **Graceful Degradation Fallback ([SIG-02])**: If the session anchor is missing, or the ConnectRPC call encounters an unreachable language server, the helper catches the error, leaves on-disk resolution intact, and exits cleanly with instructions to report completion manually without crashing.
+3. **Render Completion Artifact**:
    Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user, detailing the verified criteria, 3-tier verification record, double-verification status, and signal dispatch status.
-5. **Phase Boundary Transition (Report-Back Hygiene) & Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**:
+4. **Phase Boundary Transition (Report-Back Hygiene) & Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**:
    - **Single-Ticket Termination Invariant & Anti-Frontier-Draining ([TERM-01], [TERM-02])**:
      - Execution under `/implement <ticket-ref>` is strictly bounded to the assigned ticket.
      - Upon rendering the completion artifact with the handoff command for the next unblocked ticket, the orchestrator MUST immediately conclude its turn (**Recommend-and-Stop**) without invoking further tools or subagents.
      - The orchestrator is **strictly barred from recalculating the DAG frontier or claiming downstream tickets in the same session**.
      - Autonomous DAG frontier recalculation and multi-ticket worker dispatch is exclusively permitted under `/implement-spec` ([TERM-02]); single-ticket execution under `/implement` categorically rejects draining the frontier.
    - **Report-Back Instruction**:
+     - **When all tickets in DAG are resolved ([SUPP-01])**: Direct the developer to downstream review phases:
+       > *"🎉 All tickets in the feature DAG are resolved (100% complete)! Return to your terminal or review workflow to run `/code-review` or `/pr`."*
      - **When signal dispatch succeeded ([SIG-01])**: Inform the developer that the completion signal was automatically dispatched to the Command Center:
        > *"✅ Ticket `<NN>` completed and verified. Cross-conversation completion signal dispatched to Command Center. Return to your Command Center session (`/to-tickets`) to inspect the updated Task Dashboard and receive the next frontier handoff."*
      - **When signal dispatch was skipped or degraded ([SIG-02])**: Instruct the developer to return to the **Command Center session** (the original `/to-tickets` conversation) and report completion manually:

@@ -21,9 +21,27 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+# Ensure repository root is on sys.path
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+try:
+    from scripts.internal.resolve_ticket import is_dag_completed, resolve_ticket_atomic
+    from scripts.internal.verify_integrity import ManifestValidator
+except ImportError:
+    try:
+        from resolve_ticket import is_dag_completed, resolve_ticket_atomic  # type: ignore[no-redef]
+        from verify_integrity import ManifestValidator  # type: ignore[no-redef]
+    except ImportError:
+        is_dag_completed = None  # type: ignore[assignment]
+        resolve_ticket_atomic = None  # type: ignore[assignment]
+        ManifestValidator = None  # type: ignore[assignment]
 
 DEFAULT_TIMEOUT = 180
+
 
 
 def is_monorepo(repo_dir: Path) -> bool:
@@ -123,7 +141,7 @@ def should_bypass(payload: Dict[str, Any]) -> bool:
     return reason != "NO_TOOL_CALL"
 
 
-def resolve_target_repo(repo_dir: Optional[Path], payload: Dict[str, Any]) -> Path:
+def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str, Any]) -> Path:
     """
     Resolve the authoritative target repository directory.
     Priority order (ADR 0011):
@@ -133,7 +151,7 @@ def resolve_target_repo(repo_dir: Optional[Path], payload: Dict[str, Any]) -> Pa
     4. Current working directory fallback.
     """
     if repo_dir is not None:
-        return repo_dir.resolve()
+        return Path(repo_dir).resolve()
 
     workspace_paths = payload.get("workspacePaths", [])
     if isinstance(workspace_paths, list) and workspace_paths:
@@ -414,6 +432,209 @@ def resolve_verification_runner(repo_dir: Path) -> Tuple[Optional[str], int]:
     return None, DEFAULT_TIMEOUT
 
 
+def handle_stop(
+    repo_dir: Optional[Union[Path, str]] = None,
+    payload: Optional[Dict[str, Any]] = None,
+    client_path: Optional[Union[Path, str]] = None,
+    timeout_seconds: float = 15.0,
+) -> Dict[str, Any]:
+    """
+    [HEAL-01] Auto-Healing Stop Gate Signal Fallback.
+    When a worker session concludes execution and git HEAD contains a slice commit
+    for an active ticket whose signal was skipped or interrupted:
+    1. Detects unsignaled commit in git HEAD.
+    2. Identifies the active ticket from commit message, branch name, or on-disk issues.
+    3. Checks whether unresolved downstream tickets remain in the DAG.
+    4. Dispatches agentapi_client.py send to the Command Center if downstream tickets remain,
+       or suppresses dispatch conforming to Last-Ticket Signal Suppression Invariant.
+    """
+    target_dir = resolve_target_repo(Path(repo_dir).resolve() if repo_dir else None, payload or {})
+
+    # 1. Inspect git HEAD
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(target_dir),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode != 0:
+            return {"healed": False, "reason": "No git repository or HEAD commit found"}
+        head_sha = proc.stdout.strip()
+    except Exception as exc:
+        return {"healed": False, "reason": f"Git rev-parse failed: {exc}"}
+
+    if not head_sha:
+        return {"healed": False, "reason": "Empty git HEAD SHA"}
+
+    # 2. Extract commit message and branch name
+    commit_msg = ""
+    try:
+        msg_proc = subprocess.run(
+            ["git", "log", "-1", "--format=%B"],
+            cwd=str(target_dir),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if msg_proc.returncode == 0:
+            commit_msg = msg_proc.stdout.strip()
+    except Exception:
+        pass
+
+    branch_name = ""
+    try:
+        branch_proc = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(target_dir),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if branch_proc.returncode == 0:
+            branch_name = branch_proc.stdout.strip()
+    except Exception:
+        pass
+
+    # 3. Locate .scratch/ and active feature directory
+    scratch_dir: Optional[Path] = None
+
+    if (target_dir / ".scratch").is_dir():
+        scratch_dir = target_dir / ".scratch"
+    elif target_dir.name == "issues" and target_dir.parent.parent.name == ".scratch":
+        scratch_dir = target_dir.parent.parent
+    elif (target_dir / "issues").is_dir() and target_dir.parent.name == ".scratch":
+        scratch_dir = target_dir.parent
+    elif (target_dir.parent / ".scratch").is_dir():
+        scratch_dir = target_dir.parent / ".scratch"
+
+    feature_dir: Optional[Path] = None
+    if scratch_dir and scratch_dir.is_dir():
+        candidate_dirs = [d for d in sorted(scratch_dir.iterdir()) if d.is_dir() and (d / "issues").is_dir()]
+        if len(candidate_dirs) == 1:
+            feature_dir = candidate_dirs[0]
+        elif len(candidate_dirs) > 1:
+            matched = [d for d in candidate_dirs if d.name in branch_name or branch_name.endswith(d.name)]
+            if len(matched) == 1:
+                feature_dir = matched[0]
+            else:
+                msg_matched = [d for d in candidate_dirs if d.name in commit_msg]
+                feature_dir = msg_matched[0] if len(msg_matched) == 1 else candidate_dirs[0]
+    elif (target_dir / "issues").is_dir():
+        feature_dir = target_dir
+
+    if not feature_dir or not (feature_dir / "issues").is_dir():
+        return {"healed": False, "reason": "No feature issue tracker found"}
+
+    issues_dir = feature_dir / "issues"
+
+    # 4. Check session anchor: if head_sha is already recorded, it is NOT unsignaled
+    anchor_file = feature_dir / "session.json"
+    anchor_data: Optional[Dict[str, Any]] = None
+    if anchor_file.is_file():
+        try:
+            anchor_data = json.loads(anchor_file.read_text(encoding="utf-8"))
+        except Exception:
+            anchor_data = None
+
+    if anchor_data and isinstance(anchor_data.get("reviewedCommits"), list):
+        reviewed_commits: List[str] = anchor_data.get("reviewedCommits", [])
+        if any(c == head_sha or (len(c) >= 7 and head_sha.startswith(c)) or (len(head_sha) >= 7 and c.startswith(head_sha)) for c in reviewed_commits):
+            return {
+                "healed": False,
+                "reason": f"Commit {head_sha} is already recorded in session anchor reviewedCommits",
+                "commit_sha": head_sha,
+            }
+
+    # 5. Detect active ticket ID corresponding to head_sha
+    ticket_id: Optional[str] = None
+
+    patterns = [
+        r"#([0-9]{1,3})\b",
+        r"(?i)\b(?:ticket|issue)[-:\s]+([0-9]{1,3})\b",
+        r"(?i)\b(?:feat|fix)\((?:[^)]*?)\):\s*.*?\(#([0-9]{1,3})\)",
+        r"(?i)\b(?:feat|fix)\((?:[^)]*?)\):\s*([0-9]{1,3})\b",
+        r"(?i)\b(?:feat|fix)\((?:[^)]*?)([0-9]{1,3})(?:[^)]*?)\)",
+    ]
+    for p in patterns:
+        m = re.search(p, commit_msg)
+        if m:
+            ticket_id = f"{int(m.group(1)):02d}"
+            break
+
+    if not ticket_id and branch_name:
+        branch_patterns = [
+            r"(?i)\b(?:ticket|issue)/([0-9]{1,3})\b",
+            r"(?i)\b(?:ticket|issue)-([0-9]{1,3})\b",
+        ]
+        for bp in branch_patterns:
+            bm = re.search(bp, branch_name)
+            if bm:
+                ticket_id = f"{int(bm.group(1)):02d}"
+                break
+
+    ticket_files = sorted(issues_dir.glob("*.md"))
+    if not ticket_id:
+        for tf in ticket_files:
+            tf_stem_m = re.match(r"^([0-9]{1,3})", tf.stem)
+            if tf_stem_m:
+                cand_id = f"{int(tf_stem_m.group(1)):02d}"
+                first_line = ""
+                try:
+                    first_line = tf.read_text(encoding="utf-8").splitlines()[0]
+                except Exception:
+                    pass
+                title_clean = re.sub(r"^#\s*(?:[0-9]{1,3}:?\s*)?", "", first_line).strip()
+                if title_clean and title_clean.lower() in commit_msg.lower():
+                    ticket_id = cand_id
+                    break
+
+    if not ticket_id:
+        in_progress_tickets: List[str] = []
+        for tf in ticket_files:
+            try:
+                txt = tf.read_text(encoding="utf-8")
+                if re.search(r"(?i)\*\*Status:\*\*\s*in-progress", txt):
+                    stem_m = re.match(r"^([0-9]{1,3})", tf.stem)
+                    if stem_m:
+                        in_progress_tickets.append(f"{int(stem_m.group(1)):02d}")
+            except Exception:
+                pass
+        if len(in_progress_tickets) == 1 and (commit_msg.startswith("feat") or commit_msg.startswith("fix")):
+            ticket_id = in_progress_tickets[0]
+
+    if not ticket_id:
+        return {"healed": False, "reason": "No matching active ticket detected for commit"}
+
+    # 6. Execute atomic resolution and signal fallback
+    if not resolve_ticket_atomic:
+        return {"healed": False, "reason": "resolve_ticket_atomic engine unavailable"}
+
+    effective_client_path = client_path or (Path(os.environ["AGENTAPI_CLIENT_PATH"]) if "AGENTAPI_CLIENT_PATH" in os.environ else None)
+
+    code, msg = resolve_ticket_atomic(
+        ticket_ref=ticket_id,
+        commit_sha=head_sha,
+        root_dir=target_dir,
+        tracker_dir=issues_dir,
+        client_path=effective_client_path,
+        timeout_seconds=timeout_seconds,
+    )
+
+    suppressed = "suppressed" in msg.lower() or "100%" in msg
+    dispatched = "successfully dispatched" in msg.lower()
+
+    return {
+        "healed": (code == 0),
+        "ticket_id": ticket_id,
+        "commit_sha": head_sha,
+        "dispatched": dispatched,
+        "suppressed": suppressed,
+        "message": msg,
+    }
+
+
 def format_gate_response(decision: Optional[str] = None, reason: Optional[str] = None) -> str:
     """Format standard protojson response for Antigravity Stop hooks."""
     if decision == "continue" and reason:
@@ -421,7 +642,7 @@ def format_gate_response(decision: Optional[str] = None, reason: Optional[str] =
     return "{}"
 
 
-def run_adaptive_gate(repo_dir: Optional[Path], stdin_text: str) -> Dict[str, Any]:
+def run_adaptive_gate(repo_dir: Optional[Union[Path, str]], stdin_text: str) -> Dict[str, Any]:
     """
     Execute the adaptive gate against the specified repository directory.
     Returns dictionary payload conforming to Stop hook schema:
@@ -453,6 +674,10 @@ def run_adaptive_gate(repo_dir: Optional[Path], stdin_text: str) -> Dict[str, An
 
     cmd, timeout = resolve_verification_runner(target_dir)
     if not cmd:
+        try:
+            handle_stop(repo_dir=target_dir, payload=payload)
+        except Exception:
+            pass
         return {}
 
     try:
@@ -465,6 +690,10 @@ def run_adaptive_gate(repo_dir: Optional[Path], stdin_text: str) -> Dict[str, An
             timeout=timeout,
         )
         if proc.returncode == 0:
+            try:
+                handle_stop(repo_dir=target_dir, payload=payload)
+            except Exception:
+                pass
             return {}
 
         output = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
@@ -492,9 +721,15 @@ def run_adaptive_gate(repo_dir: Optional[Path], stdin_text: str) -> Dict[str, An
 def main() -> None:
     parser = argparse.ArgumentParser(description="Antigravity Adaptive Quality Gate")
     parser.add_argument("--root", type=str, default=None, help="Repository root path")
+    parser.add_argument("--handle-stop", action="store_true", help="Execute handle_stop auto-healing directly")
     args, _ = parser.parse_known_args()
 
     explicit_root = Path(args.root).resolve() if args.root else None
+
+    if getattr(args, "handle_stop", False):
+        heal_res = handle_stop(explicit_root)
+        print(json.dumps(heal_res, indent=2))
+        sys.exit(0)
 
     stdin_text = ""
     try:

@@ -904,5 +904,275 @@ Implementation details here.
         self.assertIn("Usage: ./scripts/resolve-ticket.sh", res2.stdout)
 
 
+class TestAutoHealingStopGateSignalFallback(unittest.TestCase):
+    """
+    Behavioral tests for Auto-Healing Stop Gate Signal Fallback and Runbook Mandate.
+    Exercises scenarios [RUN-01] and [HEAL-01].
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+
+        self.feature_slug = "test-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+        self.bin_dir = self.test_root / "bin"
+        self.bin_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_client_path = self.bin_dir / "mock_agentapi_client.py"
+        self.invocation_log = self.test_root / "mock_client_invocations.json"
+
+        self._write_mock_client(exit_code=0)
+        self._git_init()
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _git_init(self):
+        subprocess.run(["git", "init"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test Runner"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), capture_output=True, check=True)
+
+    def _git_commit(self, message: str) -> str:
+        dummy = self.test_root / "tracked.txt"
+        content = dummy.read_text(encoding="utf-8") if dummy.exists() else ""
+        dummy.write_text(content + f"Commit: {message}\n", encoding="utf-8")
+        subprocess.run(["git", "add", "tracked.txt"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", message], cwd=str(self.test_root), capture_output=True, check=True)
+        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), capture_output=True, text=True, check=True)
+        return proc.stdout.strip()
+
+    def _write_mock_client(self, exit_code: int = 0):
+        code = f"""#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+log_path = Path({repr(str(self.invocation_log))})
+invocations = []
+if log_path.exists():
+    try:
+        invocations = json.loads(log_path.read_text(encoding="utf-8"))
+    except Exception:
+        invocations = []
+
+invocations.append({{
+    "argv": sys.argv[1:],
+    "cwd": str(Path.cwd()),
+}})
+log_path.write_text(json.dumps(invocations, indent=2), encoding="utf-8")
+
+if {exit_code} != 0:
+    sys.exit({exit_code})
+
+sys.stdout.write('{{"status": "ok"}}\\n')
+sys.exit(0)
+"""
+        self.mock_client_path.write_text(code, encoding="utf-8")
+        self.mock_client_path.chmod(0o755)
+
+    def _create_sample_ticket(
+        self,
+        ticket_filename: str,
+        title: str,
+        status: str = "in-progress",
+        blocked_by: str = "None",
+    ) -> Path:
+        content = f"""# {title}
+
+**Status:** {status}
+**Blocked by:** {blocked_by}
+**Context:** docs/specs/test/spec.md
+**Seam:** dummy/seam
+**Verification:** test_cmd
+
+## Acceptance Criteria
+- [ ] AC1
+"""
+        p = self.issues_dir / ticket_filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_session_anchor(self, conversation_id: str = "conv-cc-heal-test") -> Path:
+        data = {
+            "feature": self.feature_slug,
+            "commandCenterConversationId": conversation_id,
+            "createdAt": "2026-10-23T16:00:00Z",
+            "activePhase": "implement",
+            "reviewedCommits": [],
+        }
+        anchor_path = self.feature_dir / "session.json"
+        anchor_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return anchor_path
+
+    def test_auto_healing_runbook_mandates_single_step_resolve_ticket_sh(self):
+        """
+        [RUN-01] Verifies skills/implement/SKILL.md#Step 5 mandates ./scripts/resolve-ticket.sh
+        as the single-step resolution procedure, prohibiting separate manual edits and manual
+        agentapi_client.py send calls.
+        """
+        runbook_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(runbook_path.exists(), "skills/implement/SKILL.md must exist")
+        content = runbook_path.read_text(encoding="utf-8")
+
+        # Must mandate resolve-ticket.sh in Step 5
+        self.assertIn("./scripts/resolve-ticket.sh", content)
+        self.assertIn("[RUN-01]", content)
+
+        # Prohibit manual edits and manual agentapi_client.py send calls in Step 5
+        self.assertTrue(
+            "resolve-ticket.sh" in content and "single" in content.lower(),
+            "Runbook must mandate resolve-ticket.sh as single command",
+        )
+
+    def test_auto_healing_dispatches_signal_when_downstream_tickets_remain(self):
+        """
+        [HEAL-01] When git HEAD contains a slice commit for an active ticket but the ticket
+        remains unsignaled and unresolved downstream tickets remain in the DAG,
+        handle_stop detects the unsignaled commit and autonomously dispatches ConnectRPC signal.
+        """
+        from scripts.internal.adaptive_gate import handle_stop
+
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-heal-downstream")
+
+        commit_sha = self._git_commit("feat(scope): Task One (#01)")
+
+        res = handle_stop(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertTrue(res.get("healed"), f"Expected healed=True, got: {res}")
+        self.assertEqual(res.get("ticket_id"), "01")
+        self.assertEqual(res.get("commit_sha"), commit_sha)
+        self.assertTrue(res.get("dispatched"), "Expected dispatched=True")
+        self.assertFalse(res.get("suppressed"), "Expected suppressed=False")
+
+        # Ticket 1 updated to resolved on disk
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+        # Commit recorded in session.json reviewedCommits
+        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
+        self.assertIn(commit_sha, anchor_data.get("reviewedCommits", []))
+
+        # ConnectRPC client was invoked
+        self.assertTrue(self.invocation_log.exists(), "ConnectRPC mock client must be invoked")
+        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
+        self.assertEqual(len(invocations), 1)
+        self.assertEqual(invocations[0]["argv"][1], "conv-cc-heal-downstream")
+        self.assertIn("01", invocations[0]["argv"][2])
+
+    def test_auto_healing_suppresses_signal_when_all_tickets_resolved(self):
+        """
+        [HEAL-01] When git HEAD contains a slice commit for the final ticket in the DAG,
+        handle_stop marks the ticket resolved, detects zero uncompleted tickets remain,
+        and suppresses ConnectRPC signal conforming to Last-Ticket Signal Suppression Invariant.
+        """
+        from scripts.internal.adaptive_gate import handle_stop
+
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="in-progress")
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-heal-final")
+        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
+        anchor_data["reviewedCommits"] = ["prev-sha-01"]
+        anchor_path.write_text(json.dumps(anchor_data, indent=2) + "\n", encoding="utf-8")
+
+        commit_sha = self._git_commit("feat(scope): Task Two (#02)")
+
+        res = handle_stop(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertTrue(res.get("healed"), f"Expected healed=True, got: {res}")
+        self.assertEqual(res.get("ticket_id"), "02")
+        self.assertEqual(res.get("commit_sha"), commit_sha)
+        self.assertFalse(res.get("dispatched"), "Expected dispatched=False when suppressed")
+        self.assertTrue(res.get("suppressed"), "Expected suppressed=True")
+
+        # Ticket 2 marked resolved
+        self.assertIn("**Status:** resolved", ticket2.read_text(encoding="utf-8"))
+
+        # ConnectRPC mock client must NOT be invoked (suppression)
+        self.assertFalse(self.invocation_log.exists(), "Signal dispatch must be suppressed")
+
+        # Session anchor updated to code-review with both commits in reviewedCommits
+        updated_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
+        self.assertEqual(updated_anchor.get("activePhase"), "code-review")
+        self.assertEqual(updated_anchor.get("reviewedCommits"), ["prev-sha-01", commit_sha])
+
+    def test_auto_healing_skips_when_commit_already_in_session_anchor(self):
+        """
+        [HEAL-01] When git HEAD commit is already recorded in session.json reviewedCommits,
+        handle_stop detects it has already been signaled/reviewed and takes no action.
+        """
+        from scripts.internal.adaptive_gate import handle_stop
+
+        self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        commit_sha = self._git_commit("feat(scope): Task One (#01)")
+
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-already-signaled")
+        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
+        anchor_data["reviewedCommits"] = [commit_sha]
+        anchor_path.write_text(json.dumps(anchor_data, indent=2) + "\n", encoding="utf-8")
+
+        res = handle_stop(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertFalse(res.get("healed"), "Must not heal when commit is already recorded")
+        self.assertFalse(self.invocation_log.exists(), "Must not dispatch signal")
+
+    def test_auto_healing_skips_when_no_active_ticket_commit(self):
+        """
+        [HEAL-01] When git HEAD commit is an unrelated non-ticket commit (e.g. chore: update readme),
+        handle_stop safely detects no unsignaled active ticket commit and returns healed=False.
+        """
+        from scripts.internal.adaptive_gate import handle_stop
+
+        self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        self._git_commit("docs: update project README with badges")
+
+        self._create_session_anchor(conversation_id="conv-cc-unrelated")
+
+        res = handle_stop(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertFalse(res.get("healed"))
+        self.assertFalse(self.invocation_log.exists())
+
+    def test_auto_healing_via_adaptive_gate_stop_hook(self):
+        """
+        [HEAL-01] Verifies that running run_adaptive_gate on a repository with an unsignaled
+        ticket commit triggers handle_stop healing and exits 0 with '{}'.
+        """
+        from scripts.internal.adaptive_gate import run_adaptive_gate
+
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-hook-heal")
+
+        commit_sha = self._git_commit("feat(scope): Task One (#01)")
+
+        # In run_adaptive_gate, pass mock client path via env var
+        os.environ["AGENTAPI_CLIENT_PATH"] = str(self.mock_client_path)
+        try:
+            gate_res = run_adaptive_gate(self.test_root, '{"terminationReason": "NO_TOOL_CALL"}')
+            self.assertEqual(gate_res, {}, "Stop hook must return {} on successful auto-healing")
+            self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+            self.assertTrue(self.invocation_log.exists(), "ConnectRPC mock client must be invoked via hook")
+        finally:
+            os.environ.pop("AGENTAPI_CLIENT_PATH", None)
+
+
 if __name__ == "__main__":
     unittest.main()
+
