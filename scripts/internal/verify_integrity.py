@@ -2644,6 +2644,55 @@ class ManifestValidator:
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return target_file
 
+    def _resolve_session_anchor_path(
+        self,
+        tracker_dir_or_feature_dir: Path | str | None,
+        feature_slug: str | None = None,
+    ) -> Path | None:
+        """
+        Resolves target session.json file path from directory, ticket file, issues dir, or feature slug.
+        Returns the resolved Path (which may or may not exist on disk), or None if input is empty.
+        """
+        if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
+            return None
+
+        raw_path = Path(tracker_dir_or_feature_dir)
+        explicit_slug = (feature_slug or "").strip()
+
+        if raw_path.name == "session.json" and raw_path.is_file():
+            return raw_path
+
+        candidates: list[Path] = []
+        if explicit_slug:
+            candidates.extend([
+                raw_path / explicit_slug / "session.json",
+                raw_path / ".scratch" / explicit_slug / "session.json",
+            ])
+
+        curr = raw_path.parent if (raw_path.is_file() or raw_path.suffix in (".json", ".md")) else raw_path
+
+        if curr.name == "issues":
+            candidates.append(curr.parent / "session.json")
+        for ancestor in curr.parents:
+            if ancestor.name == "issues":
+                candidates.append(ancestor.parent / "session.json")
+                break
+
+        candidates.append(curr / "session.json")
+        if curr.parent.name == ".scratch":
+            candidates.append(curr / "session.json")
+
+        if curr.name == ".scratch" and curr.is_dir():
+            sub_anchors = sorted(curr.glob("*/session.json"))
+            if len(sub_anchors) == 1:
+                candidates.append(sub_anchors[0])
+
+        for cand in candidates:
+            if cand.is_file():
+                return cand
+
+        return (curr.parent / "session.json") if curr.name == "issues" else (curr / "session.json")
+
     def update_session_anchor(
         self,
         tracker_dir_or_feature_dir: Path | str,
@@ -2659,47 +2708,8 @@ class ManifestValidator:
         if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
             raise ValueError("A non-empty tracker_dir_or_feature_dir is required to update session anchor")
 
-        raw_path = Path(tracker_dir_or_feature_dir)
-        explicit_slug = (feature_slug or "").strip()
-
-        if raw_path.name == "session.json" and raw_path.is_file():
-            target_file = raw_path
-        else:
-            candidates: list[Path] = []
-            if explicit_slug:
-                candidates.extend([
-                    raw_path / explicit_slug / "session.json",
-                    raw_path / ".scratch" / explicit_slug / "session.json",
-                ])
-
-            curr = raw_path.parent if (raw_path.is_file() or raw_path.suffix in (".json", ".md")) else raw_path
-
-            if curr.name == "issues":
-                candidates.append(curr.parent / "session.json")
-            for ancestor in curr.parents:
-                if ancestor.name == "issues":
-                    candidates.append(ancestor.parent / "session.json")
-                    break
-
-            candidates.append(curr / "session.json")
-            if curr.parent.name == ".scratch":
-                candidates.append(curr / "session.json")
-
-            if curr.name == ".scratch" and curr.is_dir():
-                sub_anchors = sorted(curr.glob("*/session.json"))
-                if len(sub_anchors) == 1:
-                    candidates.append(sub_anchors[0])
-
-            target_file = None
-            for cand in candidates:
-                if cand.is_file():
-                    target_file = cand
-                    break
-
-            if target_file is None:
-                target_file = (curr.parent / "session.json") if curr.name == "issues" else (curr / "session.json")
-
-        if not target_file.is_file():
+        target_file = self._resolve_session_anchor_path(tracker_dir_or_feature_dir, feature_slug=feature_slug)
+        if not target_file or not target_file.is_file():
             raise FileNotFoundError(f"Session anchor not found at '{target_file}'")
 
         try:
@@ -2745,47 +2755,8 @@ class ManifestValidator:
         if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
             return None
 
-        p = Path(tracker_dir_or_feature_dir)
-        explicit_slug = (feature_slug or "").strip()
-
-        if p.name == "session.json" and p.is_file():
-            target_file = p
-        else:
-            candidates: list[Path] = []
-            if explicit_slug:
-                candidates.extend([
-                    p / explicit_slug / "session.json",
-                    p / ".scratch" / explicit_slug / "session.json",
-                ])
-
-            curr = p.parent if (p.is_file() or p.suffix in (".json", ".md")) else p
-
-            if curr.name == "issues":
-                candidates.append(curr.parent / "session.json")
-            for ancestor in curr.parents:
-                if ancestor.name == "issues":
-                    candidates.append(ancestor.parent / "session.json")
-                    break
-
-            candidates.append(curr / "session.json")
-            if curr.parent.name == ".scratch":
-                candidates.append(curr / "session.json")
-
-            if curr.name == ".scratch" and curr.is_dir():
-                sub_anchors = sorted(curr.glob("*/session.json"))
-                if len(sub_anchors) == 1:
-                    candidates.append(sub_anchors[0])
-
-            target_file = None
-            for cand in candidates:
-                if cand.is_file():
-                    target_file = cand
-                    break
-
-            if target_file is None:
-                target_file = (curr.parent / "session.json") if curr.name == "issues" else (curr / "session.json")
-
-        if not target_file.is_file():
+        target_file = self._resolve_session_anchor_path(tracker_dir_or_feature_dir, feature_slug=feature_slug)
+        if not target_file or not target_file.is_file():
             return None
 
         try:
@@ -3239,42 +3210,88 @@ class ManifestValidator:
 
         text = ""
         if isinstance(payload, dict):
-            parts = []
-            for k, v in payload.items():
-                parts.append(f"{k}: {v}")
+            v_direct = str(payload.get("verdict", "") or payload.get("status", "") or payload.get("result", "")).strip().upper()
+            if v_direct in ("PASS", "PASSED", "SUCCEEDED", "APPROVED"):
+                return "PASS"
+            if v_direct in ("FAIL", "FAILED", "REJECTED"):
+                return "FAIL"
+            parts = [f"{k}: {v}" for k, v in payload.items()]
             text = "\n".join(parts)
         else:
             text = str(payload)
 
-        # Standard check on explicit key-values first
+        m_confirm = re.search(r"(?i)\[Confirm\s+(PASS|FAIL)\]|\bconfirm(?:ed)?\s*[:=]?\s*[*`\"']*(PASS|FAIL)\b", text)
+        if m_confirm:
+            token = (m_confirm.group(1) or m_confirm.group(2)).upper()
+            return token
+
+        stripped = text.strip()
+        if (stripped.startswith("{") and stripped.endswith("}")) or ("```" in text):
+            cand_json = stripped if (stripped.startswith("{") and stripped.endswith("}")) else ""
+            if not cand_json:
+                m_fence = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", text)
+                if m_fence:
+                    cand_json = m_fence.group(1).strip()
+            if cand_json:
+                try:
+                    data = json.loads(cand_json)
+                    if isinstance(data, dict):
+                        j_verdict = str(data.get("verdict", "") or data.get("status", "") or data.get("result", "")).strip().upper()
+                        if j_verdict in ("PASS", "PASSED", "SUCCEEDED", "APPROVED"):
+                            return "PASS"
+                        if j_verdict in ("FAIL", "FAILED", "REJECTED"):
+                            return "FAIL"
+                except Exception:
+                    pass
+
+        m_alert = re.search(
+            r"(?im)^\s*>\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION|ALERT|CRITICAL)\]\s*[*`\"'\s]*(PASS(?:ED)?|FAIL(?:ED)?|SUCCEEDED|FAILED|APPROVED|REJECTED)\b",
+            text,
+        )
+        if m_alert:
+            tok = m_alert.group(1).upper()
+            return "PASS" if tok in ("PASS", "PASSED", "SUCCEEDED", "APPROVED") else "FAIL"
+
+        m_tbl = re.search(
+            r"(?im)^\|\s*[*`\"'\s]*(?:verdict|status|result|outcome|evaluation)[*`\"'\s]*\|\s*[*`\"'\s]*(PASS(?:ED)?|FAIL(?:ED)?|SUCCEEDED|FAILED|APPROVED|REJECTED)[*`\"'\s]*\|",
+            text,
+        )
+        if m_tbl:
+            tok = m_tbl.group(1).upper()
+            return "PASS" if tok in ("PASS", "PASSED", "SUCCEEDED", "APPROVED") else "FAIL"
+
         m_expl = re.search(
-            r"(?i)\b(?:verdict|status|result|outcome|evaluation)\s*[:=]\s*\*{0,2}(PASS(?:ED)?|FAIL(?:ED)?|SUCCEEDED|FAILED|APPROVED|REJECTED)\b",
+            r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*(?:verdict|status|result|outcome|evaluation|code_review_result|security_audit_result)[*`\"'\s]*[:=]\s*[*`\"'\s]*(PASS(?:ED)?|FAIL(?:ED)?|SUCCEEDED|FAILED|APPROVED|REJECTED)\b",
             text,
         )
         if m_expl:
             tok = m_expl.group(1).upper()
-            if tok in ("PASS", "PASSED", "SUCCEEDED", "APPROVED"):
-                return "PASS"
-            if tok in ("FAIL", "FAILED", "REJECTED"):
-                return "FAIL"
+            return "PASS" if tok in ("PASS", "PASSED", "SUCCEEDED", "APPROVED") else "FAIL"
 
-        # Regex token scanning
-        pass_matches = re.findall(r"(?i)\b(PASS(?:ED)?|SUCCEEDED|APPROVED)\b", text)
-        fail_matches = re.findall(r"(?i)\b(FAIL(?:ED)?|REJECTED)\b", text)
+        clean_text = text
+        if not (stripped.startswith("```") and stripped.endswith("```") and stripped.count("```") == 2):
+            clean_text = re.sub(r"```[\s\S]*?```", " ", text)
+            clean_text = re.sub(r"`[^`\n]+`", " ", clean_text)
 
-        has_pass = len(pass_matches) > 0
-        has_fail = len(fail_matches) > 0
+        neg_fail_matches = re.findall(
+            r"(?i)\b(?:0|zero|no|without|clean\s+of)\s+(?:failures?|fails?|failed|regressions?|defects?|errors?)\b",
+            clean_text,
+        )
+        neg_pass_matches = re.findall(
+            r"(?i)\b(?:0|zero|no|without)\s+(?:passes?|passed)\b",
+            clean_text,
+        )
 
-        if has_fail and not has_pass:
+        raw_fail_matches = re.findall(r"(?i)\b(FAIL(?:ED)?|REJECTED|failures?|fails?)\b", clean_text)
+        raw_pass_matches = re.findall(r"(?i)\b(PASS(?:ED)?|SUCCEEDED|APPROVED|passes?)\b", clean_text)
+
+        eff_fail = max(0, len(raw_fail_matches) - len(neg_fail_matches))
+        eff_pass = max(0, len(raw_pass_matches) - len(neg_pass_matches))
+
+        if eff_fail > 0 and eff_pass == 0:
             return "FAIL"
-        if has_pass and not has_fail:
+        if eff_pass > 0 and eff_fail == 0:
             return "PASS"
-        if has_fail and has_pass:
-            # Check if FAIL token is negated (e.g. '0 failures', 'no failures', 'without regressions')
-            neg_fail = re.search(r"(?i)\b(?:0|zero|no|without)\s+(?:failures?|fail(?:ed)?|regressions?)\b", text)
-            if neg_fail and len(fail_matches) == 1:
-                return "PASS"
-            return "FAIL"
 
         return "UNRESOLVED"
 
@@ -3307,76 +3324,116 @@ class ManifestValidator:
         if not payload:
             verdict = "UNRESOLVED"
             raw_str = ""
-        elif isinstance(payload, dict):
-            raw_str = json.dumps(payload, indent=2) if payload else "{}"
-            v_val = str(payload.get("verdict", "")).strip().upper()
-            if v_val in ("PASS", "FAIL"):
-                verdict = v_val
-
-            if "axis_standards" in payload:
-                axis_standards = str(payload["axis_standards"]).strip().upper() or None
-            if "axis_spec" in payload:
-                axis_spec = str(payload["axis_spec"]).strip().upper() or None
-
-            findings = payload.get("findings", "")
-
-            c_val = payload.get("commits_reviewed", [])
-            if isinstance(c_val, list):
-                commits_reviewed = [str(x).strip() for x in c_val if str(x).strip()]
-            elif isinstance(c_val, str):
-                commits_reviewed = [x.strip() for x in c_val.split() if x.strip()]
-
-            # Enforce two-axis review integrity
-            if verdict == "PASS" and (axis_standards == "FAIL" or axis_spec == "FAIL"):
-                verdict = "FAIL"
-
-            if not verdict and fallback:
-                fb = self.fallback_scan_verdict(payload)
-                if fb in ("PASS", "FAIL"):
-                    verdict = fb
-                    is_fallback = True
-                else:
-                    verdict = "UNRESOLVED"
-            elif not verdict:
-                verdict = "UNRESOLVED"
         else:
-            raw_str = str(payload)
-            m_verdict = re.search(r"(?i)\bverdict\s*:\s*(PASS|FAIL)\b", raw_str)
-            if m_verdict:
-                verdict = m_verdict.group(1).upper()
-            else:
-                m_token = re.search(r"(?i)\b(?:CODE_REVIEW_RESULT\s+|status\s*:\s*|result\s*:\s*)(PASS|FAIL)\b", raw_str)
-                if m_token:
-                    verdict = m_token.group(1).upper()
+            dict_payload: dict[str, Any] | None = None
+            if isinstance(payload, dict):
+                dict_payload = payload
+                raw_str = json.dumps(payload, indent=2)
+            elif isinstance(payload, str):
+                raw_str = payload
+                stripped = payload.strip()
+                if stripped.startswith("{") and stripped.endswith("}"):
+                    try:
+                        parsed_json = json.loads(stripped)
+                        if isinstance(parsed_json, dict):
+                            dict_payload = parsed_json
+                    except Exception:
+                        pass
+                if dict_payload is None and "```" in payload:
+                    m_fence = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", payload)
+                    if m_fence:
+                        try:
+                            parsed_fence = json.loads(m_fence.group(1))
+                            if isinstance(parsed_fence, dict):
+                                dict_payload = parsed_fence
+                        except Exception:
+                            pass
 
-            m_axis_std = re.search(r"(?i)\baxis_standards\s*:\s*(PASS|FAIL)\b", raw_str)
-            if m_axis_std:
-                axis_standards = m_axis_std.group(1).upper()
+            if dict_payload is not None:
+                v_val = str(dict_payload.get("verdict", "")).strip().upper()
+                if v_val in ("PASS", "FAIL"):
+                    verdict = v_val
 
-            m_axis_spec = re.search(r"(?i)\baxis_spec\s*:\s*(PASS|FAIL)\b", raw_str)
-            if m_axis_spec:
-                axis_spec = m_axis_spec.group(1).upper()
+                if "axis_standards" in dict_payload:
+                    axis_standards = str(dict_payload["axis_standards"]).strip().upper() or None
+                if "axis_spec" in dict_payload:
+                    axis_spec = str(dict_payload["axis_spec"]).strip().upper() or None
 
-            if verdict == "PASS" and (axis_standards == "FAIL" or axis_spec == "FAIL"):
-                verdict = "FAIL"
+                findings = dict_payload.get("findings", "")
 
-            m_findings = re.search(r"(?i)\bfindings\s*:\s*([^\n\r]+(?:\n\s*[-*].+)*)", raw_str)
-            if m_findings:
-                findings = m_findings.group(1).strip()
+                c_val = dict_payload.get("commits_reviewed", [])
+                if isinstance(c_val, list):
+                    commits_reviewed = [str(x).strip() for x in c_val if str(x).strip()]
+                elif isinstance(c_val, str):
+                    commits_reviewed = [x.strip() for x in c_val.split() if x.strip() and x.strip() != "<sha>"]
 
-            m_commits = re.search(r"(?i)\bcommits_reviewed\s*:\s*([^\n\r]+)", raw_str)
-            if m_commits:
-                commits_reviewed = [x.strip() for x in m_commits.group(1).split() if x.strip() and x.strip() != "<sha>"]
+                if verdict == "PASS" and (axis_standards == "FAIL" or axis_spec == "FAIL"):
+                    verdict = "FAIL"
 
-            if not verdict and fallback:
-                fb = self.fallback_scan_verdict(raw_str)
-                if fb in ("PASS", "FAIL"):
-                    verdict = fb
-                    is_fallback = True
-                else:
+                if not verdict and fallback:
+                    fb = self.fallback_scan_verdict(dict_payload)
+                    if fb in ("PASS", "FAIL"):
+                        verdict = fb
+                        is_fallback = True
+                    else:
+                        verdict = "UNRESOLVED"
+                elif not verdict:
                     verdict = "UNRESOLVED"
-            elif not verdict:
-                verdict = "UNRESOLVED"
+            else:
+                m_verdict = re.search(
+                    r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*(?:verdict|CODE_REVIEW_RESULT|SECURITY_AUDIT_RESULT)[*`\"'\s]*[:=]?\s*[*`\"'\s]*(PASS|FAIL)\b",
+                    raw_str,
+                )
+                if m_verdict:
+                    verdict = m_verdict.group(1).upper()
+                else:
+                    m_token = re.search(
+                        r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*(?:status|result|outcome|evaluation)[*`\"'\s]*[:=]\s*[*`\"'\s]*(PASS|FAIL)\b",
+                        raw_str,
+                    )
+                    if m_token:
+                        verdict = m_token.group(1).upper()
+
+                m_axis_std = re.search(
+                    r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*(?:axis_standards|axis\s*[aA]\s*(?:\(standards\))?)[*`\"'\s]*[:=]\s*[*`\"'\s]*(PASS|FAIL)\b",
+                    raw_str,
+                )
+                if m_axis_std:
+                    axis_standards = m_axis_std.group(1).upper()
+
+                m_axis_spec = re.search(
+                    r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*(?:axis_spec|axis\s*[bB]\s*(?:\(spec\))?)[*`\"'\s]*[:=]\s*[*`\"'\s]*(PASS|FAIL)\b",
+                    raw_str,
+                )
+                if m_axis_spec:
+                    axis_spec = m_axis_spec.group(1).upper()
+
+                if verdict == "PASS" and (axis_standards == "FAIL" or axis_spec == "FAIL"):
+                    verdict = "FAIL"
+
+                m_findings = re.search(
+                    r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*findings[*`\"'\s]*[:=]\s*([^\n\r]+(?:\n\s*[-*#0-9.)].+)*)",
+                    raw_str,
+                )
+                if m_findings:
+                    findings = m_findings.group(1).strip()
+
+                m_commits = re.search(
+                    r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*commits_reviewed[*`\"'\s]*[:=]\s*([^\n\r]+)",
+                    raw_str,
+                )
+                if m_commits:
+                    commits_reviewed = [x.strip() for x in m_commits.group(1).split() if x.strip() and x.strip() != "<sha>"]
+
+                if not verdict and fallback:
+                    fb = self.fallback_scan_verdict(raw_str)
+                    if fb in ("PASS", "FAIL"):
+                        verdict = fb
+                        is_fallback = True
+                    else:
+                        verdict = "UNRESOLVED"
+                elif not verdict:
+                    verdict = "UNRESOLVED"
 
         requires_operator_confirmation = (verdict == "UNRESOLVED")
         operator_prompt = ""
@@ -3406,12 +3463,12 @@ class ManifestValidator:
 
     def build_fix_brief(
         self,
-        findings: str | list[str],
+        findings: str | list[Any] | dict[str, Any] | None,
         failing_commits: list[str] | str = "",
         seam: str = "",
         spec_path: str = "",
         delta_spec_path: str = "",
-        ticket_id: str = "fix",
+        ticket_id: str | int = "fix",
         conversation_id: str = "",
         branch: str = "",
     ) -> str:
@@ -3437,26 +3494,46 @@ class ManifestValidator:
 
         findings_list: list[str] = []
         if isinstance(findings, list):
-            findings_list = [str(f).strip() for f in findings if str(f).strip()]
+            for f in findings:
+                if isinstance(f, dict):
+                    for v in f.values():
+                        vs = str(v).strip()
+                        if vs:
+                            findings_list.append(vs)
+                elif f is not None:
+                    fs = str(f).strip()
+                    if fs:
+                        findings_list.append(fs)
+        elif isinstance(findings, dict):
+            for k, v in findings.items():
+                vs = str(v).strip()
+                if vs:
+                    findings_list.append(f"{k}: {vs}" if not vs.startswith(str(k)) else vs)
         elif isinstance(findings, str):
             for line in findings.strip().splitlines():
                 clean_l = re.sub(r"^\s*[-*#0-9.)]+\s*", "", line).strip()
-                if clean_l and clean_l.lower() not in ("none", '<bulleted summary or "none">', "none."):
+                if clean_l and clean_l.lower() not in ("none", '<bulleted summary or "none">', "none.", '""', "''"):
                     findings_list.append(clean_l)
             if not findings_list and findings.strip():
                 clean_f = findings.strip()
-                if clean_f.lower() not in ("none", '<bulleted summary or "none">', "none."):
+                if clean_f.lower() not in ("none", '<bulleted summary or "none">', "none.", '""', "''"):
                     findings_list.append(clean_f)
 
-        if not findings_list:
-            findings_list = ["Address review failure findings and ensure verification suite passes."]
+        clean_findings: list[str] = []
+        for item in findings_list:
+            flat = " ".join(item.split())
+            if flat and flat not in clean_findings:
+                clean_findings.append(flat)
+
+        if not clean_findings:
+            clean_findings = ["Address review failure findings and ensure verification suite passes."]
 
         commit_ref = commits_str or "<sha>"
         target_seam = seam or "<target/seam>"
 
         criteria_lines: list[str] = []
-        for idx, item in enumerate(findings_list, start=1):
-            if "GIVEN" in item.upper() and "WHEN" in item.upper() and "THEN" in item.upper():
+        for idx, item in enumerate(clean_findings, start=1):
+            if re.search(r"\bGIVEN\b", item, re.IGNORECASE) and re.search(r"\bWHEN\b", item, re.IGNORECASE) and re.search(r"\bTHEN\b", item, re.IGNORECASE):
                 criteria_lines.append(f"- [ ] **[FIX-{idx:02d}]**: {item}")
             else:
                 criteria_lines.append(
@@ -3465,7 +3542,10 @@ class ManifestValidator:
                     f"THEN the issue is resolved and all verification tests pass."
                 )
 
-        cmd = f"/implement {ticket_id or 'fix'}"
+        tid_str = str(ticket_id).strip() if ticket_id is not None else ""
+        normalized_tid = f"{int(tid_str):02d}" if tid_str.isdigit() else (tid_str or "fix")
+
+        cmd = f"/implement {normalized_tid}"
         lines = [
             cmd,
             f"Spec:       {spec_path or 'docs/specs/<domain>/spec.md'}",
@@ -3531,7 +3611,7 @@ class ManifestValidator:
         seam: str = "",
         spec_path: str = "",
         delta_spec_path: str = "",
-        ticket_id: str = "fix",
+        ticket_id: str | int = "fix",
         conversation_id: str = "",
         branch: str = "",
     ) -> dict[str, Any]:
@@ -3551,9 +3631,12 @@ class ManifestValidator:
         resolved_spec = spec_path
         resolved_delta = delta_spec_path
         curr_count = 0
+        resolved_tid = ticket_id
 
+        target_file = None
         if tracker_dir_or_feature_dir:
             try:
+                target_file = self._resolve_session_anchor_path(tracker_dir_or_feature_dir)
                 anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
                 if anchor:
                     curr_count = int(anchor.get("fixLoopCount", 0))
@@ -3561,8 +3644,28 @@ class ManifestValidator:
                         cid = str(anchor.get("commandCenterConversationId", "")).strip()
                     if not effective_commits and anchor.get("reviewedCommits"):
                         effective_commits = list(anchor.get("reviewedCommits", []))
+                    if not resolved_tid or str(resolved_tid) == "fix":
+                        resolved_tid = anchor.get("activeTicket") or anchor.get("ticketId") or resolved_tid
             except Exception:
                 pass
+
+            if target_file and target_file.is_file() and not anchor:
+                try:
+                    raw_data = json.loads(target_file.read_text(encoding="utf-8"))
+                    if isinstance(raw_data, dict):
+                        raw_flc = raw_data.get("fixLoopCount", 0)
+                        try:
+                            curr_count = max(0, int(raw_flc))
+                        except (ValueError, TypeError):
+                            curr_count = 0
+                        if not cid:
+                            cid = str(raw_data.get("commandCenterConversationId", "")).strip()
+                        if not effective_commits and raw_data.get("reviewedCommits"):
+                            effective_commits = list(raw_data.get("reviewedCommits", []))
+                        if not resolved_tid or str(resolved_tid) == "fix":
+                            resolved_tid = raw_data.get("activeTicket") or raw_data.get("ticketId") or resolved_tid
+                except Exception:
+                    pass
 
             base_path = Path(tracker_dir_or_feature_dir)
             feature_dir = base_path.parent if base_path.name == "issues" else (base_path if base_path.is_dir() else base_path.parent)
@@ -3584,7 +3687,7 @@ class ManifestValidator:
                     resolved_spec = "; ".join(spec_anchors)
 
         new_count = curr_count + 1
-        if tracker_dir_or_feature_dir and anchor:
+        if tracker_dir_or_feature_dir:
             try:
                 self.update_session_anchor(
                     tracker_dir_or_feature_dir,
@@ -3593,7 +3696,17 @@ class ManifestValidator:
                     reviewed_commits=effective_commits if effective_commits else None,
                 )
             except Exception:
-                pass
+                if target_file and target_file.is_file():
+                    try:
+                        raw_data = json.loads(target_file.read_text(encoding="utf-8"))
+                        if isinstance(raw_data, dict):
+                            raw_data["activePhase"] = "fix"
+                            raw_data["fixLoopCount"] = new_count
+                            if effective_commits:
+                                raw_data["reviewedCommits"] = effective_commits
+                            target_file.write_text(json.dumps(raw_data, indent=2) + "\n", encoding="utf-8")
+                    except Exception:
+                        pass
 
         if not cid:
             cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
@@ -3604,17 +3717,20 @@ class ManifestValidator:
             seam=seam or "skills/to-tickets/SKILL.md#Step 5",
             spec_path=resolved_spec,
             delta_spec_path=resolved_delta,
-            ticket_id=ticket_id,
+            ticket_id=resolved_tid,
             conversation_id=cid,
             branch=branch,
         )
+
+        tid_str = str(resolved_tid).strip() if resolved_tid is not None else ""
+        normalized_cmd_tid = f"{int(tid_str):02d}" if tid_str.isdigit() else (tid_str or "fix")
 
         return {
             "next_phase": "fix",
             "active_phase": "fix",
             "fix_loop_count": new_count,
             "brief": brief,
-            "handoff_command": f"/implement {ticket_id or 'fix'}",
+            "handoff_command": f"/implement {normalized_cmd_tid}",
             "failing_phase": failing_phase,
             "failing_commits": effective_commits,
             "findings": findings,
@@ -3631,6 +3747,7 @@ class ManifestValidator:
         delta_spec_path: str = "",
         conversation_id: str = "",
         repo_path: Path | str | None = None,
+        ticket_id: str | int = "fix",
     ) -> dict[str, Any]:
         """
         [ROUTE-01] Phase Routing State Machine evaluation on code-review verdict:
@@ -3739,7 +3856,7 @@ class ManifestValidator:
                 seam="skills/to-tickets/SKILL.md#Step 5",
                 spec_path=resolved_spec,
                 delta_spec_path=resolved_delta,
-                ticket_id="fix",
+                ticket_id=ticket_id,
                 conversation_id=cid,
                 branch=branch,
             )
@@ -3747,7 +3864,7 @@ class ManifestValidator:
             active_phase = fix_res["active_phase"]
             brief = fix_res["brief"]
 
-        if tracker_dir_or_feature_dir and anchor:
+        if verdict == "PASS" and tracker_dir_or_feature_dir and anchor:
             try:
                 self.update_session_anchor(
                     tracker_dir_or_feature_dir,
@@ -3765,8 +3882,6 @@ class ManifestValidator:
             "trigger_h_matched": trigger_matched,
             "attack_surfaces": attack_surfaces,
         }
-
-
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
         cmd_clean = cmd.strip()

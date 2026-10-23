@@ -7,6 +7,7 @@ Asserts all 5 requirements and 7 BDD scenarios ([ORCH-01], [ORCH-02], [SKEP-01],
 and verifies ManifestValidator.validate_track_13_invariants across valid and invalid states.
 """
 
+import json
 import os
 import re
 import shutil
@@ -3108,7 +3109,6 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
 
     def test_fix_brief_01_fallback_verdict_scanner_identifies_pass_and_fail_tokens(self):
         """[ROUTE-02] fallback_scan_verdict identifies PASS and FAIL tokens in non-standard payloads."""
-        # Non-standard string formats
         self.assertEqual(
             self.validator.fallback_scan_verdict("Review finished: all tests PASSED without regressions"),
             "PASS",
@@ -3133,8 +3133,6 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
             self.validator.fallback_scan_verdict("Summary: Found 1 REJECTED change"),
             "FAIL",
         )
-
-        # Non-standard dictionary payloads
         self.assertEqual(
             self.validator.fallback_scan_verdict({"status": "PASSED", "summary": "All checks green"}),
             "PASS",
@@ -3146,7 +3144,6 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
 
     def test_fix_brief_02_unresolved_verdict_returns_operator_confirmation_without_crashing(self):
         """[ROUTE-02] parse_verdict_signal returns UNRESOLVED with operator prompt on ambiguous payloads without crashing."""
-        # Ambiguous or pending payload
         ambiguous_payload = "Review is still pending further team discussion. No decision yet."
         result = self.validator.parse_verdict_signal(ambiguous_payload)
 
@@ -3157,12 +3154,10 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
         self.assertIn("[Confirm PASS]", result["operator_prompt"])
         self.assertIn("[Confirm FAIL]", result["operator_prompt"])
 
-        # Empty payload returns UNRESOLVED without raising exception
         empty_res = self.validator.parse_verdict_signal("")
         self.assertEqual(empty_res["verdict"], "UNRESOLVED")
         self.assertTrue(empty_res["requires_operator_confirmation"])
 
-        # Dict with pending status
         dict_pending = self.validator.parse_verdict_signal({"status": "pending"})
         self.assertEqual(dict_pending["verdict"], "UNRESOLVED")
         self.assertTrue(dict_pending["requires_operator_confirmation"])
@@ -3191,14 +3186,12 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
         self.assertIn("Seam:       skills/to-tickets/SKILL.md#Step 5", brief)
         self.assertIn("Report-Back: agentapi_client.py send conv-cc-123 with payload format below", brief)
 
-        # Assert findings are formatted as Given/When/Then acceptance criteria
         self.assertIn("GIVEN", brief)
         self.assertIn("WHEN", brief)
         self.assertIn("THEN", brief)
         self.assertIn("Token expiration not verified in middleware", brief)
         self.assertIn("Missing unit tests for token refresh flow", brief)
 
-        # Validate with session brief content validator and fix brief invariants validator
         is_valid, errors = self.validator.validate_session_brief_content(brief)
         self.assertTrue(is_valid, f"Fix brief must satisfy session brief validator: {errors}")
 
@@ -3218,11 +3211,9 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
                 active_phase="code-review",
             )
 
-            # Initially fixLoopCount is 0
             anchor = self.validator.read_session_anchor(feature_dir)
             self.assertEqual(anchor.get("fixLoopCount", 0), 0)
 
-            # Process first failure
             payload_fail = (
                 "CODE_REVIEW_RESULT\n"
                 "verdict: FAIL\n"
@@ -3248,12 +3239,10 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
             self.assertIn("WHEN", res["brief"])
             self.assertIn("THEN", res["brief"])
 
-            # Verify session.json was updated on disk immediately
             updated_anchor = self.validator.read_session_anchor(feature_dir)
             self.assertEqual(updated_anchor.get("fixLoopCount"), 1)
             self.assertEqual(updated_anchor.get("activePhase"), "fix")
 
-            # Process second consecutive failure
             res2 = self.validator.route_review_failure(
                 payload=payload_fail,
                 tracker_dir_or_feature_dir=feature_dir,
@@ -3317,7 +3306,6 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
         is_valid, errors = self.validator.validate_fix_brief_invariants(valid_brief)
         self.assertTrue(is_valid, f"Valid fix brief should pass: {errors}")
 
-        # Missing Given/When/Then
         brief_no_gwt = (
             "/implement fix\n"
             "Spec: docs/specs/implement/spec.md\n"
@@ -3331,7 +3319,6 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
         self.assertFalse(is_valid)
         self.assertTrue(any("Given/When/Then" in e for e in errors))
 
-        # Missing /implement command
         brief_no_cmd = (
             "Spec: docs/specs/implement/spec.md\n"
             "Delta: .scratch/feat/spec.md\n"
@@ -3350,9 +3337,211 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
         self.assertEqual(len(errors), 0, f"Expected 0 errors: {errors}")
         self.assertGreaterEqual(scanned, 1)
 
+    def test_fix_brief_08_adversarial_fallback_parsing_formats(self):
+        """[ROUTE-02] Verifies fallback parser resilience across markdown tables, alerts, backticks, quotes, and operator actions."""
+        # Bold markdown headers
+        self.assertEqual(self.validator.fallback_scan_verdict("**Verdict**: PASS"), "PASS")
+        self.assertEqual(self.validator.fallback_scan_verdict("**Verdict:** PASS"), "PASS")
+        self.assertEqual(self.validator.fallback_scan_verdict("*Verdict*: FAIL"), "FAIL")
+        self.assertEqual(self.validator.fallback_scan_verdict("Verdict: **PASS**"), "PASS")
+
+        # Quoted and code-span tokens
+        self.assertEqual(self.validator.fallback_scan_verdict("Verdict: `PASS`"), "PASS")
+        self.assertEqual(self.validator.fallback_scan_verdict("Verdict: \"PASS\""), "PASS")
+        self.assertEqual(self.validator.fallback_scan_verdict("Verdict: 'FAIL'"), "FAIL")
+
+        # Markdown tables
+        self.assertEqual(self.validator.fallback_scan_verdict("| Verdict | PASS |\n|---|---|"), "PASS")
+        self.assertEqual(self.validator.fallback_scan_verdict("| **Verdict** | `FAIL` |"), "FAIL")
+
+        # Markdown alerts
+        self.assertEqual(self.validator.fallback_scan_verdict("> [!WARNING] FAIL\nClean comment smell detected"), "FAIL")
+        self.assertEqual(self.validator.fallback_scan_verdict("> [!NOTE] PASS\nAll verification suites green"), "PASS")
+        self.assertEqual(self.validator.fallback_scan_verdict("> [!ALERT] **FAIL**"), "FAIL")
+        self.assertEqual(self.validator.fallback_scan_verdict("### Verdict: FAIL\nRegression in parser"), "FAIL")
+
+        # Operator 1-click confirmation actions
+        self.assertEqual(self.validator.fallback_scan_verdict("[Confirm PASS]"), "PASS")
+        self.assertEqual(self.validator.fallback_scan_verdict("[Confirm FAIL]"), "FAIL")
+
+        # Code block containing old failure log while main verdict is PASS
+        payload_with_code = (
+            "Verdict: PASS\n\n"
+            "Previous run output:\n"
+            "```bash\n"
+            "FAILED tests/old_test.py\n"
+            "```\n\n"
+            "All checks passing cleanly now."
+        )
+        self.assertEqual(self.validator.fallback_scan_verdict(payload_with_code), "PASS")
+
+    def test_fix_brief_09_adversarial_ambiguous_and_negated_payloads(self):
+        """[ROUTE-02] Distinguishes negated failure counts from genuinely ambiguous multi-token payloads."""
+        # Unresolved ambiguous conversational prose without explicit verdict
+        self.assertEqual(
+            self.validator.fallback_scan_verdict("Previous attempt had 1 test fail, but now all pass"),
+            "UNRESOLVED",
+        )
+        self.assertEqual(
+            self.validator.fallback_scan_verdict("Review is pending: need to decide if we pass or fail this change"),
+            "UNRESOLVED",
+        )
+        self.assertEqual(
+            self.validator.fallback_scan_verdict("Could not determine whether tests pass or fail."),
+            "UNRESOLVED",
+        )
+
+        # Negated failures evaluate to PASS
+        self.assertEqual(
+            self.validator.fallback_scan_verdict("All checks passed cleanly. Zero failures."),
+            "PASS",
+        )
+        self.assertEqual(
+            self.validator.fallback_scan_verdict("0 failures, no failed checks, all passed"),
+            "PASS",
+        )
+
+        # Negated pass evaluates to FAIL
+        self.assertEqual(
+            self.validator.fallback_scan_verdict("Tests failed. 0 passed."),
+            "FAIL",
+        )
+
+        # JSON string with conflicting word in explanation
+        json_payload = '{"verdict": "PASS", "notes": "should fail on bad input, but now all pass"}'
+        self.assertEqual(self.validator.fallback_scan_verdict(json_payload), "PASS")
+
+    def test_fix_brief_10_json_payload_and_two_axis_integrity(self):
+        """[ROUTE-02] Robust JSON payload extraction and two-axis review integrity enforcement."""
+        # JSON string payload with structured findings array
+        json_fail = (
+            '{\n'
+            '  "verdict": "FAIL",\n'
+            '  "axis_standards": "FAIL",\n'
+            '  "axis_spec": "PASS",\n'
+            '  "findings": ["Clean comment discipline violation", "Blind type assertion in auth.ts"],\n'
+            '  "commits_reviewed": ["sha-json-101"]\n'
+            '}'
+        )
+        parsed = self.validator.parse_verdict_signal(json_fail)
+        self.assertEqual(parsed["verdict"], "FAIL")
+        self.assertEqual(parsed["axis_standards"], "FAIL")
+        self.assertEqual(parsed["axis_spec"], "PASS")
+        self.assertEqual(parsed["commits_reviewed"], ["sha-json-101"])
+        self.assertEqual(len(parsed["findings"]), 2)
+        self.assertIn("Clean comment discipline violation", parsed["findings"])
+
+        # Two-axis integrity enforcement: verdict PASS overridden to FAIL if any axis reports FAIL
+        json_pass_axis_fail = '{"verdict": "PASS", "axis_standards": "FAIL", "axis_spec": "PASS"}'
+        parsed_override = self.validator.parse_verdict_signal(json_pass_axis_fail)
+        self.assertEqual(parsed_override["verdict"], "FAIL")
+
+        # Fenced markdown code block containing JSON
+        fenced_json = (
+            "Here is the review result:\n"
+            "```json\n"
+            "{\n"
+            '  "verdict": "FAIL",\n'
+            '  "axis_standards": "PASS",\n'
+            '  "axis_spec": "FAIL",\n'
+            '  "findings": ["Spec scenario [AUTH-02] not tested"],\n'
+            '  "commits_reviewed": ["sha-fence-202"]\n'
+            "}\n"
+            "```\n"
+        )
+        parsed_fence = self.validator.parse_verdict_signal(fenced_json)
+        self.assertEqual(parsed_fence["verdict"], "FAIL")
+        self.assertEqual(parsed_fence["axis_spec"], "FAIL")
+        self.assertEqual(parsed_fence["commits_reviewed"], ["sha-fence-202"])
+        self.assertIn("Spec scenario [AUTH-02] not tested", parsed_fence["findings"])
+
+    def test_fix_brief_11_adversarial_fix_brief_synthesis(self):
+        """[FIX-01] Validates Fix Brief synthesis edge cases: dictionary findings, multiline flattening, and numeric ticket IDs."""
+        # Dictionary findings
+        dict_findings = {
+            "standards": "Obvious comment smell #13 in router",
+            "spec": "Missing error handling for rate limit",
+        }
+        brief_dict = self.validator.build_fix_brief(
+            findings=dict_findings,
+            failing_commits=["sha-dict-1"],
+            seam="src/router.ts",
+            ticket_id="03",
+        )
+        self.assertIn("/implement 03", brief_dict)
+        self.assertIn("Obvious comment smell #13 in router", brief_dict)
+        self.assertIn("Missing error handling for rate limit", brief_dict)
+        self.assertIn("GIVEN", brief_dict)
+        self.assertIn("WHEN", brief_dict)
+        self.assertIn("THEN", brief_dict)
+
+        # Multiline findings are flattened into single-line markdown list items
+        multiline_findings = ["First error\nwith multiline description\nand stack trace"]
+        brief_multi = self.validator.build_fix_brief(
+            findings=multiline_findings,
+            failing_commits=["sha-multi-1"],
+            seam="src/service.ts",
+            ticket_id=3,
+        )
+        self.assertIn("/implement 03", brief_multi)
+        # Checklist item must remain a single unbroken line
+        for line in brief_multi.splitlines():
+            if line.startswith("- [ ]"):
+                self.assertNotIn("\n", line)
+                self.assertIn("First error with multiline description and stack trace", line)
+
+        # Pre-existing Given/When/Then findings preserved without nested wrapping
+        preformatted_finding = ["GIVEN invalid credentials, WHEN login attempted, THEN return 401 Unauthorized."]
+        brief_preformatted = self.validator.build_fix_brief(
+            findings=preformatted_finding,
+            failing_commits=["sha-gwt-1"],
+            seam="src/auth.ts",
+        )
+        self.assertIn("- [ ] **[FIX-01]**: GIVEN invalid credentials, WHEN login attempted, THEN return 401 Unauthorized.", brief_preformatted)
+
+        # Empty/None findings defaults safely
+        brief_empty = self.validator.build_fix_brief(findings=None)
+        self.assertIn("/implement fix", brief_empty)
+        self.assertIn("GIVEN", brief_empty)
+        self.assertIn("WHEN", brief_empty)
+        self.assertIn("THEN", brief_empty)
+
+    def test_fix_brief_12_corrupted_session_anchor_resilient_recovery(self):
+        """[FIX-01] Resilient recovery and in-place repair when session.json contains string fixLoopCount."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "corrupted-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+            anchor_file = feature_dir / "session.json"
+
+            # Write session.json with fixLoopCount as string "1"
+            corrupted_data = {
+                "commandCenterConversationId": "conv-corrupt-salvage",
+                "feature": "corrupted-feature",
+                "createdAt": "2026-10-23T12:00:00Z",
+                "activePhase": "code-review",
+                "fixLoopCount": "1",
+                "reviewedCommits": ["sha-initial"],
+            }
+            anchor_file.write_text(json.dumps(corrupted_data, indent=2) + "\n", encoding="utf-8")
+
+            payload_fail = "verdict: FAIL\nfindings: Contract broken\ncommits_reviewed: sha-new"
+            res = self.validator.route_review_failure(
+                payload=payload_fail,
+                tracker_dir_or_feature_dir=feature_dir,
+                ticket_id=3,
+            )
+
+            self.assertEqual(res["next_phase"], "fix")
+            self.assertEqual(res["active_phase"], "fix")
+            # Incremented from recovered 1 to 2
+            self.assertEqual(res["fix_loop_count"], 2)
+            self.assertEqual(res["handoff_command"], "/implement 03")
+
+            # Check that session.json on disk was repaired to integer
+            repaired_data = json.loads(anchor_file.read_text(encoding="utf-8"))
+            self.assertEqual(repaired_data["fixLoopCount"], 2)
+            self.assertEqual(repaired_data["activePhase"], "fix")
+
 
 if __name__ == "__main__":
     unittest.main()
-
-
-
