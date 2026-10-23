@@ -56,10 +56,12 @@ check_dag_completion() {
 }
 
 main() {
-    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-        show_usage
-        exit 0
-    fi
+    for arg in "$@"; do
+        if [[ "$arg" == "-h" || "$arg" == "--help" ]]; then
+            show_usage
+            exit 0
+        fi
+    done
 
     # Forward default repository root if not explicitly provided by caller
     FORWARD_ARGS=("$@")

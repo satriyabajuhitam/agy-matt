@@ -757,6 +757,152 @@ Implementation details here.
         self.assertEqual(res2.returncode, 1)
         self.assertIn("DAG Status: unresolved_tickets_remain", res2.stdout)
 
+    def test_suppress_signal_preserves_existing_reviewed_commits_in_session_anchor(self):
+        """
+        [SUPP-01] When resolving the final ticket in a multi-ticket DAG, any previously
+        recorded commit SHAs in session.json reviewedCommits must be preserved, and the new
+        commit SHA must be appended without overwriting existing history.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-sample.md",
+            title="01: First Ticket",
+            status="resolved",
+        )
+        ticket2 = self._create_sample_ticket(
+            ticket_filename="02-final.md",
+            title="02: Final Ticket",
+            status="in-progress",
+            blocked_by="01: First Ticket",
+        )
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-supp-multi-preserve")
+        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
+        anchor_data["reviewedCommits"] = ["commit-01-hash", "commit-02-hash"]
+        anchor_path.write_text(json.dumps(anchor_data, indent=2) + "\n", encoding="utf-8")
+
+        new_sha = "commit-03-final"
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "02",
+                new_sha,
+                "--root",
+                str(self.test_root),
+                "--client-path",
+                str(self.mock_client_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC signal must be suppressed on DAG completion")
+
+        updated_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
+        self.assertEqual(updated_anchor.get("activePhase"), "code-review")
+        self.assertEqual(
+            updated_anchor.get("reviewedCommits"),
+            ["commit-01-hash", "commit-02-hash", new_sha],
+            "Previous reviewedCommits must not be overwritten when resolving final ticket",
+        )
+
+    def test_intermediate_ticket_resolution_records_commit_in_session_anchor(self):
+        """
+        [SIG-01] When resolving an intermediate ticket and uncompleted downstream tickets remain,
+        the slice commit SHA must be recorded into session.json reviewedCommits while leaving
+        activePhase intact and dispatching the ConnectRPC signal.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-sample.md",
+            title="01: First Ticket",
+            status="in-progress",
+        )
+        self._create_sample_ticket(
+            ticket_filename="02-downstream.md",
+            title="02: Downstream Ticket",
+            status="ready-for-agent",
+        )
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-sig01-anchor-accumulate")
+        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
+        anchor_data["activePhase"] = "implement"
+        anchor_data["reviewedCommits"] = ["base-commit-00"]
+        anchor_path.write_text(json.dumps(anchor_data, indent=2) + "\n", encoding="utf-8")
+
+        commit_sha = "intermediate-commit-01"
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "01",
+                commit_sha,
+                "--root",
+                str(self.test_root),
+                "--client-path",
+                str(self.mock_client_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertTrue(self.invocation_log.exists(), "ConnectRPC signal must be dispatched")
+
+        updated_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
+        self.assertEqual(updated_anchor.get("activePhase"), "implement", "activePhase must remain unchanged for intermediate tickets")
+        self.assertEqual(
+            updated_anchor.get("reviewedCommits"),
+            ["base-commit-00", commit_sha],
+            "intermediate commit must be accumulated into reviewedCommits",
+        )
+
+    def test_is_dag_completed_disambiguates_feature_by_active_git_branch(self):
+        """
+        [SUPP-01] When multiple feature directories exist under .scratch/, --check-dag-only
+        disambiguates using the active git branch to inspect only the target feature's DAG.
+        """
+        git_dir = self.test_root / ".git"
+        git_dir.mkdir(parents=True, exist_ok=True)
+        (git_dir / "HEAD").write_text("ref: refs/heads/feat/alpha-feature\n", encoding="utf-8")
+
+        feat_a_issues = self.test_root / ".scratch" / "alpha-feature" / "issues"
+        feat_a_issues.mkdir(parents=True, exist_ok=True)
+        (feat_a_issues / "01-task.md").write_text("# 01: Alpha Task\n**Status:** resolved\n", encoding="utf-8")
+
+        feat_b_issues = self.test_root / ".scratch" / "beta-feature" / "issues"
+        feat_b_issues.mkdir(parents=True, exist_ok=True)
+        (feat_b_issues / "01-task.md").write_text("# 01: Beta Task\n**Status:** in-progress\n", encoding="utf-8")
+
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "--check-dag-only",
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"Expected 0 (all_resolved) for active branch alpha-feature, got {res.returncode}: {res.stderr}\n{res.stdout}")
+        self.assertIn("DAG Status: all_resolved", res.stdout)
+
+    def test_help_flag_displays_usage_regardless_of_position(self):
+        """
+        [SUPP-01] Verifies scripts/resolve-ticket.sh displays usage and exits 0 when -h or --help
+        is supplied in any position.
+        """
+        res1 = subprocess.run(
+            [str(self.script_path), "--check-dag-only", "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res1.returncode, 0)
+        self.assertIn("Usage: ./scripts/resolve-ticket.sh", res1.stdout)
+
+        res2 = subprocess.run(
+            [str(self.script_path), "--root", str(self.test_root), "-h"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res2.returncode, 0)
+        self.assertIn("Usage: ./scripts/resolve-ticket.sh", res2.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

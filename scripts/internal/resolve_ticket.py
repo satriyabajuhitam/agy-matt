@@ -38,9 +38,16 @@ def is_dag_completed(
     base_path = Path(tracker_dir_or_feature_dir).resolve()
     tickets = v.scan_tickets_from_tracker(base_path)
 
-    if not tickets and (base_path / ".scratch").is_dir():
-        for feature_issues in sorted((base_path / ".scratch").glob("*/issues")):
-            if feature_issues.is_dir():
+    if not tickets:
+        scratch_dir = base_path / ".scratch" if (base_path / ".scratch").is_dir() else (base_path if base_path.name == ".scratch" else None)
+        if scratch_dir and scratch_dir.is_dir():
+            feature_issue_dirs = [p for p in sorted(scratch_dir.glob("*/issues")) if p.is_dir()]
+            active_branch = v._detect_active_branch(base_path)
+            if active_branch:
+                matched = [d for d in feature_issue_dirs if d.parent.name in active_branch]
+                if len(matched) == 1:
+                    feature_issue_dirs = matched
+            for feature_issues in feature_issue_dirs:
                 sub_tickets = v.scan_tickets_from_tracker(feature_issues)
                 if sub_tickets:
                     tickets.extend(sub_tickets)
@@ -121,10 +128,16 @@ def resolve_ticket_atomic(
         try:
             anchor_file = validator._resolve_session_anchor_path(feature_dir)
             if anchor_file and anchor_file.is_file():
+                existing_anchor = validator.read_session_anchor(feature_dir)
+                existing_commits: list[str] = []
+                if existing_anchor and isinstance(existing_anchor.get("reviewedCommits"), list):
+                    existing_commits = list(existing_anchor.get("reviewedCommits"))
+                if clean_sha and clean_sha not in existing_commits:
+                    existing_commits.append(clean_sha)
                 validator.update_session_anchor(
                     feature_dir,
                     active_phase="code-review",
-                    reviewed_commits=[clean_sha],
+                    reviewed_commits=existing_commits,
                 )
         except Exception:
             pass
@@ -148,6 +161,21 @@ def resolve_ticket_atomic(
     except Exception as exc:
         anchor_data = None
         anchor_err = str(exc)
+
+    # Accumulate verified commit SHA into session anchor for intermediate tickets
+    if anchor_exists and anchor_data:
+        try:
+            mid_commits: list[str] = []
+            if isinstance(anchor_data.get("reviewedCommits"), list):
+                mid_commits = list(anchor_data.get("reviewedCommits"))
+            if clean_sha and clean_sha not in mid_commits:
+                mid_commits.append(clean_sha)
+                validator.update_session_anchor(
+                    feature_dir,
+                    reviewed_commits=mid_commits,
+                )
+        except Exception:
+            pass
 
     # [RES-02] Graceful degradation: Missing or malformed session anchor
     if not anchor_data:
