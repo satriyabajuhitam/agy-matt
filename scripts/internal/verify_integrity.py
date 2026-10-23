@@ -16,7 +16,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 from urllib.parse import unquote
 
 try:
@@ -2542,13 +2542,11 @@ class ManifestValidator:
             cmd_clean,
         )
 
-        # Check for targeted test runner filter flags (-t, -k, --filter, --grep, -run, or pytest -m <marker>)
         has_filter_flag = bool(
             re.search(r"(?:^|\s)(?:-t\b|--testNamePattern\b|-k\b|--grep\b|--filter\b|-run\b)", cmd_no_py)
             or re.search(r"(?:^|\s)-m\s+['\"]?[a-zA-Z0-9_]+", cmd_no_py)
         )
 
-        # Check for targeted test files or python unittest module paths
         has_test_target = bool(
             re.search(
                 r"(\btests?/[\w./-]+\.(py|ts|js|tsx|jsx|sh)\b|\b[\w.-]+\.(test|spec)\.(ts|js|tsx|jsx)\b|\btest_\w+\.py\b|\b[\w_]+_test\.go\b|\btests\.[a-zA-Z0-9_.]+\b)",
@@ -2971,6 +2969,21 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             return val.strip("`* \t")
         return ""
 
+    def _lookup_ticket_status_in_tracker(self, tracker_dir: Path | str | None, ticket_id: str) -> str:
+        if not tracker_dir:
+            return ""
+        td = Path(tracker_dir)
+        if not td.is_dir():
+            return ""
+        for pattern in (f"{ticket_id}-*.md", f"*{ticket_id}*.md"):
+            matches = list(td.glob(pattern))
+            if matches:
+                try:
+                    return self._extract_ticket_status_from_text(matches[0].read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+        return ""
+
     def _resolve_ticket_target_and_status(
         self,
         item: str | int | dict | Path,
@@ -3012,33 +3025,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 clean_id = f"{int(clean_id):02d}"
 
             if not status and tracker_dir:
-                td = Path(tracker_dir)
-                if td.is_dir():
-                    for pattern in (f"{clean_id}-*.md", f"*{clean_id}*.md"):
-                        matches = list(td.glob(pattern))
-                        if matches:
-                            try:
-                                status = self._extract_ticket_status_from_text(matches[0].read_text(encoding="utf-8"))
-                                break
-                            except Exception:
-                                pass
+                status = self._lookup_ticket_status_in_tracker(tracker_dir, clean_id)
 
             return clean_id, status
 
         if isinstance(item, int):
             clean_id = f"{item:02d}"
-            status = ""
-            if tracker_dir:
-                td = Path(tracker_dir)
-                if td.is_dir():
-                    for pattern in (f"{clean_id}-*.md", f"*{clean_id}*.md"):
-                        matches = list(td.glob(pattern))
-                        if matches:
-                            try:
-                                status = self._extract_ticket_status_from_text(matches[0].read_text(encoding="utf-8"))
-                                break
-                            except Exception:
-                                pass
+            status = self._lookup_ticket_status_in_tracker(tracker_dir, clean_id)
             return clean_id, status
 
         if isinstance(item, Path):
@@ -3085,16 +3078,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         status = ""
         if tracker_dir and (raw_str.isdigit() or raw_str.startswith("#") or raw_str.lower().startswith("ticket-")):
-            td = Path(tracker_dir)
-            if td.is_dir():
-                for pattern in (f"{target}-*.md", f"*{target}*.md"):
-                    matches = list(td.glob(pattern))
-                    if matches:
-                        try:
-                            status = self._extract_ticket_status_from_text(matches[0].read_text(encoding="utf-8"))
-                            break
-                        except Exception:
-                            pass
+            status = self._lookup_ticket_status_in_tracker(tracker_dir, target)
 
         return target, status
 
@@ -3152,7 +3136,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def format_multi_chat_handoff(
         self,
-        frontier_tickets: list | tuple,
+        frontier_tickets: Sequence[dict[str, str] | Path | str | int] | list | tuple,
         tracker_dir: Path | str | None = None,
     ) -> str:
         """
