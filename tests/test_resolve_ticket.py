@@ -55,19 +55,16 @@ class TestAtomicTicketResolution(unittest.TestCase):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.test_root = Path(self.tmp_dir.name)
 
-        # Setup feature directory structure: .scratch/my-feature/issues/
         self.feature_slug = "my-feature"
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
 
-        # Create mock agentapi_client.py executable that logs invocations
         self.bin_dir = self.test_root / "bin"
         self.bin_dir.mkdir(parents=True, exist_ok=True)
         self.mock_client_path = self.bin_dir / "mock_agentapi_client.py"
         self.invocation_log = self.test_root / "mock_client_invocations.json"
 
-        # By default mock client returns exit code 0 and records args
         self._write_mock_client(exit_code=0)
 
     def tearDown(self):
@@ -151,8 +148,7 @@ Implementation details here.
             title="01: First Ticket",
             status="in-progress",
         )
-        # Create uncompleted downstream ticket
-        ticket2 = self._create_sample_ticket(
+        self._create_sample_ticket(
             ticket_filename="02-downstream.md",
             title="02: Downstream Ticket",
             status="ready-for-agent",
@@ -177,13 +173,11 @@ Implementation details here.
 
         self.assertEqual(res.returncode, 0, f"Script failed with stderr:\n{res.stderr}\nstdout:\n{res.stdout}")
 
-        # Verify on-disk ticket update
         updated_content = ticket1.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", updated_content)
         self.assertIn("**Blocked by:** None (Frontier - can start immediately)", updated_content)
         self.assertIn("**Context:** docs/specs/implement/spec.md#L10-L20", updated_content)
 
-        # Verify ConnectRPC client dispatch
         self.assertTrue(self.invocation_log.exists(), "ConnectRPC mock client was not invoked")
         invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
         self.assertEqual(len(invocations), 1)
@@ -196,7 +190,6 @@ Implementation details here.
         self.assertIn(commit_sha, payload)
         self.assertIn("Status: resolved", payload)
 
-        # Verify stdout confirmation
         self.assertIn("resolved", res.stdout.lower())
         self.assertIn("conv-cc-res01-alpha", res.stdout)
 
@@ -216,7 +209,6 @@ Implementation details here.
         )
         self._create_session_anchor(conversation_id="conv-cc-res01-beta")
 
-        # Use full ticket filename
         res = subprocess.run(
             [
                 str(self.script_path),
@@ -233,6 +225,42 @@ Implementation details here.
         self.assertEqual(res.returncode, 0)
         self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
 
+    def test_atomic_resolution_res01_summary_forwarding(self):
+        """
+        [RES-01] Verifies that --summary parameter is included in the ConnectRPC payload.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-sample.md",
+            title="01: First Ticket",
+            status="in-progress",
+        )
+        self._create_sample_ticket(
+            ticket_filename="02-downstream.md",
+            title="02: Downstream Ticket",
+            status="ready-for-agent",
+        )
+        self._create_session_anchor(conversation_id="conv-cc-res01-summary")
+
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "01",
+                "abcdef0123",
+                "--summary",
+                "Implemented atomic status updates and RPC dispatch",
+                "--root",
+                str(self.test_root),
+                "--client-path",
+                str(self.mock_client_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0)
+        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
+        payload = invocations[0]["argv"][2]
+        self.assertIn("Implemented atomic status updates and RPC dispatch", payload)
+
     def test_atomic_resolution_res02_missing_session_anchor_fallback(self):
         """
         [RES-02] Missing session.json updates disk cleanly and exits 0 with manual report instructions.
@@ -242,7 +270,6 @@ Implementation details here.
             title="01: First Ticket",
             status="in-progress",
         )
-        # Ensure session.json is NOT created
 
         res = subprocess.run(
             [
@@ -259,20 +286,52 @@ Implementation details here.
         )
 
         self.assertEqual(res.returncode, 0, f"Script must exit 0 on graceful degradation, got {res.returncode}")
-
-        # Ticket status must be persisted as resolved on disk
         updated_content = ticket1.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", updated_content)
-
-        # ConnectRPC client should NOT have been invoked
         self.assertFalse(self.invocation_log.exists())
 
-        # Terminal output must instruct manual report-back to Command Center
         combined_output = res.stdout + res.stderr
         self.assertIn("Command Center", combined_output)
         self.assertTrue(
             any(phrase in combined_output.lower() for phrase in ["report", "manual", "skipped", "fallback", "proceed"]),
             f"Expected fallback instructions in output, got: {combined_output}",
+        )
+
+    def test_atomic_resolution_res02_malformed_session_anchor_fallback(self):
+        """
+        [RES-02] Malformed session.json updates disk cleanly, notes parse error, and exits 0.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-sample.md",
+            title="01: First Ticket",
+            status="in-progress",
+        )
+        # Create malformed session.json with invalid JSON syntax
+        anchor_path = self.feature_dir / "session.json"
+        anchor_path.write_text("{ unclosed_json: true, ", encoding="utf-8")
+
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "01",
+                "beefbeef7890",
+                "--root",
+                str(self.test_root),
+                "--client-path",
+                str(self.mock_client_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Script must exit 0 on malformed session anchor, got {res.returncode}")
+        updated_content = ticket1.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", updated_content)
+        combined_output = res.stdout + res.stderr
+        self.assertIn("Command Center", combined_output)
+        self.assertTrue(
+            any(phrase in combined_output.lower() for phrase in ["malformed", "invalid", "skipped"]),
+            f"Expected malformed anchor indication in output, got: {combined_output}",
         )
 
     def test_atomic_resolution_res02_connectrpc_non_zero_exit_fallback(self):
@@ -291,7 +350,6 @@ Implementation details here.
         )
         self._create_session_anchor(conversation_id="conv-cc-res02-fail")
 
-        # Reconfigure mock client to fail with exit code 1
         self._write_mock_client(exit_code=1, stderr_msg="Language server socket closed")
 
         res = subprocess.run(
@@ -309,12 +367,9 @@ Implementation details here.
         )
 
         self.assertEqual(res.returncode, 0, f"Script must exit 0 on ConnectRPC failure, got {res.returncode}")
-
-        # Ticket status must still be persisted as resolved on disk
         updated_content = ticket1.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", updated_content)
 
-        # Output must contain clear manual report-back instructions
         combined_output = res.stdout + res.stderr
         self.assertIn("Command Center", combined_output)
         self.assertTrue(
@@ -361,15 +416,41 @@ Implementation details here.
 
     def test_atomic_resolution_missing_arguments_rejection(self):
         """Rejects invocation missing required ticket-id or commit-sha arguments with non-zero exit code."""
-        # Zero arguments
         res = subprocess.run([str(self.script_path)], capture_output=True, text=True)
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("Usage:", res.stdout + res.stderr)
 
-        # Only 1 argument
         res = subprocess.run([str(self.script_path), "01"], capture_output=True, text=True)
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("commit", (res.stdout + res.stderr).lower())
+
+    def test_atomic_resolution_invalid_commit_sha_rejection(self):
+        """Rejects placeholder or whitespace commit-sha values with non-zero exit code without mutating disk."""
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-sample.md",
+            title="01: First Ticket",
+            status="in-progress",
+        )
+
+        for invalid_sha in ["none", "None", "null", "undefined", "   ", "abc 123", "sha\nwithnewline"]:
+            res = subprocess.run(
+                [
+                    str(self.script_path),
+                    "01",
+                    invalid_sha,
+                    "--root",
+                    str(self.test_root),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res.returncode, 0, f"Invalid SHA '{invalid_sha}' must be rejected with non-zero exit")
+            self.assertIn("invalid commit-sha", (res.stdout + res.stderr).lower())
+
+            # Verify disk was NOT mutated
+            content = ticket1.read_text(encoding="utf-8")
+            self.assertIn("**Status:** in-progress", content)
+            self.assertNotIn("**Status:** resolved", content)
 
     def test_atomic_resolution_nonexistent_ticket_rejection(self):
         """Rejects invocation referencing nonexistent ticket with non-zero exit code."""
@@ -387,6 +468,61 @@ Implementation details here.
         )
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("not found", (res.stdout + res.stderr).lower())
+
+    def test_atomic_resolution_subdirectory_execution(self):
+        """Resolves ticket from an isolated subdirectory when --root is omitted."""
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-sample.md",
+            title="01: First Ticket",
+            status="in-progress",
+        )
+        self._create_sample_ticket(
+            ticket_filename="02-downstream.md",
+            title="02: Downstream Ticket",
+            status="ready-for-agent",
+        )
+        self._create_session_anchor(conversation_id="conv-cc-res01-subdir")
+
+        sub_dir = self.test_root / "nested" / "sub_folder"
+        sub_dir.mkdir(parents=True, exist_ok=True)
+
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "01",
+                "c0ffee987654",
+                "--root",
+                str(self.test_root),
+                "--client-path",
+                str(self.mock_client_path),
+            ],
+            cwd=str(sub_dir),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"Subdirectory invocation failed: {res.stderr}")
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+    def test_check_dag_only_seam_execution(self):
+        """Verifies --check-dag-only inspects DAG status cleanly without crashing on missing arguments."""
+        self._create_sample_ticket(
+            ticket_filename="01-sample.md",
+            title="01: First Ticket",
+            status="in-progress",
+        )
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"),
+                "--check-dag-only",
+                "--tracker-dir",
+                str(self.issues_dir),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("DAG Status: unresolved_tickets_remain", res.stdout)
+        self.assertEqual(res.returncode, 1)
 
 
 if __name__ == "__main__":

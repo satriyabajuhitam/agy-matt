@@ -13,14 +13,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || (cd "${SCRIPT_DIR}/.." && pwd))"
 
-# Verify Python 3 presence
 if ! command -v python3 >/dev/null 2>&1; then
     echo "Error: python3 is required for resolve-ticket.sh." >&2
     exit 1
 fi
 
 show_usage() {
-    cat << 'EOF'
+    cat << 'USAGE_EOF'
 Usage: ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> [OPTIONS]
 
 Atomic Ticket Resolution CLI Helper & Auto-Healing Signal Dispatch.
@@ -36,9 +35,10 @@ Options:
   --client-path <path>        Path to agentapi_client.py executable
   --timeout <seconds>         Timeout for ConnectRPC dispatch in seconds (default: 15.0)
   -h, --help                  Show this usage guide and exit
-EOF
+USAGE_EOF
 }
 
+# Seam for DAG completion evaluation implemented in Ticket 02 [SUPP-01]
 check_dag_completion() {
     python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" --check-dag-only "$@"
 }
@@ -55,7 +55,21 @@ main() {
         exit 1
     fi
 
-    exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "$@"
+    # Forward default repository root if not explicitly provided by caller
+    FORWARD_ARGS=("$@")
+    HAS_ROOT=false
+    for arg in "$@"; do
+        if [[ "$arg" == "--root" ]]; then
+            HAS_ROOT=true
+            break
+        fi
+    done
+
+    if [[ "$HAS_ROOT" == "false" ]]; then
+        FORWARD_ARGS+=(--root "${REPO_ROOT}")
+    fi
+
+    exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
 }
 
 main "$@"

@@ -42,26 +42,32 @@ def resolve_ticket_atomic(
     if not ticket_ref or not str(ticket_ref).strip():
         return 1, "Error: ticket-id must be a non-empty string."
 
-    if not commit_sha or not str(commit_sha).strip():
-        return 1, "Error: commit-sha must be a non-empty string."
-
     clean_ref = str(ticket_ref).strip()
     clean_sha = str(commit_sha).strip()
 
+    # Reject placeholder, undefined, empty, or whitespace-corrupted commit references before disk mutation
+    if not clean_sha or clean_sha.lower() in ("none", "null", "undefined") or re.search(r"\s", clean_sha):
+        return 1, f"Error: Invalid commit-sha '{commit_sha}'. A valid non-empty git commit SHA or reference is required."
+
     validator = ManifestValidator()
 
-    # Determine base search directory
     if tracker_dir and str(tracker_dir).strip():
         search_dir = Path(tracker_dir).resolve()
     elif root_dir and str(root_dir).strip():
         search_dir = Path(root_dir).resolve()
     else:
-        search_dir = Path.cwd().resolve()
+        # Fall back to REPO_ROOT when current directory does not house tracker artifacts
+        cwd = Path.cwd().resolve()
+        if (cwd / ".scratch").is_dir() or (cwd / "issues").is_dir() or cwd.name == "issues":
+            search_dir = cwd
+        elif (REPO_ROOT / ".scratch").is_dir() or (REPO_ROOT / "issues").is_dir():
+            search_dir = REPO_ROOT
+        else:
+            search_dir = cwd
 
     if not search_dir.exists():
         return 1, f"Error: Search directory does not exist: {search_dir}"
 
-    # 1. Resolve ticket file path on disk
     try:
         ticket_path = validator.resolve_ticket_shorthand(search_dir, clean_ref)
     except FileNotFoundError as fnf_err:
@@ -69,29 +75,35 @@ def resolve_ticket_atomic(
     except Exception as exc:
         return 1, f"Error resolving ticket shorthand '{clean_ref}': {exc}"
 
-    # Extract canonical 2-digit ticket id if numeric
     m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", ticket_path.stem)
     canonical_id = f"{int(m.group(1)):02d}" if m else ticket_path.stem
 
-    # 2. Persist Status: resolved on disk while preserving metadata formatting
     try:
         validator.update_ticket_status(ticket_path, "resolved")
     except Exception as exc:
         return 1, f"Error updating ticket status on disk for '{ticket_path}': {exc}"
 
-    # 3. Locate session anchor (.scratch/<feature-slug>/session.json)
     issues_dir = ticket_path.parent
     feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
 
+    anchor_file = validator._resolve_session_anchor_path(feature_dir)
+    anchor_exists = anchor_file is not None and anchor_file.is_file()
+    anchor_err: str | None = None
     try:
         anchor_data = validator.read_session_anchor(feature_dir)
     except Exception as exc:
         anchor_data = None
+        anchor_err = str(exc)
 
-    # [RES-02] Graceful degradation: Missing session anchor
+    # [RES-02] Graceful degradation: Missing or malformed session anchor
     if not anchor_data:
+        reason = (
+            f"Session anchor ({anchor_file}) is malformed or invalid: {anchor_err}"
+            if anchor_exists and anchor_err
+            else f"Session anchor (.scratch/{feature_dir.name}/session.json) not found"
+        )
         msg = (
-            f"⚠️ Cross-conversation signal dispatch skipped: Session anchor (.scratch/{feature_dir.name}/session.json) not found.\n"
+            f"⚠️ Cross-conversation signal dispatch skipped: {reason}.\n"
             f"Ticket '{canonical_id}' is safely committed (commit: '{clean_sha}') and resolved on disk.\n"
             f"Please return to your Command Center session (/to-tickets) and report completion manually:\n"
             f"  Ticket {canonical_id} completed"
@@ -108,7 +120,6 @@ def resolve_ticket_atomic(
         )
         return 0, msg
 
-    # 4. Dispatch ConnectRPC completion signal
     success, dispatch_msg = validator.dispatch_completion_signal(
         tracker_dir_or_feature_dir=feature_dir,
         ticket_ref=canonical_id,
@@ -152,14 +163,29 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
+    validator = ManifestValidator()
+    client_path_arg = Path(args.client_path) if args.client_path else None
+    root_arg = Path(args.root) if args.root else None
+    tracker_arg = Path(args.tracker_dir) if args.tracker_dir else None
+
+    if args.check_dag_only:
+        search_target = tracker_arg or root_arg or REPO_ROOT
+        try:
+            tickets = validator.scan_tickets_from_tracker(search_target)
+            all_resolved = len(tickets) > 0 and all(
+                validator._is_status_resolved(t.get("status", "")) for t in tickets
+            )
+            status_label = "all_resolved" if all_resolved else "unresolved_tickets_remain"
+            sys.stdout.write(f"DAG Status: {status_label}\n")
+            return 0 if all_resolved else 1
+        except Exception as exc:
+            sys.stderr.write(f"Error checking DAG completion: {exc}\n")
+            return 2
+
     if not args.ticket_id or not args.commit_sha:
         parser.print_usage(sys.stderr)
         sys.stderr.write("Error: Both <ticket-id> and <commit-sha> are required arguments.\n")
         return 1
-
-    client_path_arg = Path(args.client_path) if args.client_path else None
-    root_arg = Path(args.root) if args.root else None
-    tracker_arg = Path(args.tracker_dir) if args.tracker_dir else None
 
     exit_code, output_msg = resolve_ticket_atomic(
         ticket_ref=args.ticket_id,
