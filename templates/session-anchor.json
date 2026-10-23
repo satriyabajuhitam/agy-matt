@@ -1,0 +1,8 @@
+{
+  "feature": "<feature-slug>",
+  "commandCenterConversationId": "<command-center-conversation-id>",
+  "createdAt": "2026-10-23T00:00:00+00:00",
+  "activePhase": "implementation",
+  "fixLoopCount": 0,
+  "reviewedCommits": []
+}

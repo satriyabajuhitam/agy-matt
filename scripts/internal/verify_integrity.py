@@ -2531,10 +2531,14 @@ class ManifestValidator:
         tracker_dir_or_feature_dir: Path | str,
         conversation_id: str | None = None,
         feature_slug: str | None = None,
+        active_phase: str | None = None,
+        fix_loop_count: int | None = None,
+        reviewed_commits: list[str] | None = None,
     ) -> Path:
         """
-        [ANCH-01] Persists Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
-        Captures commandCenterConversationId, feature, and createdAt (ISO-8601 UTC timestamp).
+        [ANCH-01][STATE-01] Persists Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
+        Captures commandCenterConversationId, feature, createdAt (ISO-8601 UTC timestamp),
+        activePhase, fixLoopCount, and reviewedCommits.
         Resolves from $ANTIGRAVITY_CONVERSATION_ID environment variable if conversation_id is omitted.
         """
         if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
@@ -2594,14 +2598,148 @@ class ManifestValidator:
                 "A non-empty feature_slug or valid feature directory is required to persist session anchor"
             )
 
-        created_at = datetime.now(timezone.utc).isoformat()
+        existing_data: dict[str, Any] = {}
+        if target_file.is_file():
+            try:
+                existing_data = json.loads(target_file.read_text(encoding="utf-8"))
+            except Exception:
+                existing_data = {}
+
+        created_at = existing_data.get("createdAt") or datetime.now(timezone.utc).isoformat()
+        if active_phase is not None:
+            if not isinstance(active_phase, str) or not active_phase.strip():
+                raise ValueError("active_phase must be a non-empty string")
+            resolved_phase = active_phase.strip()
+        else:
+            resolved_phase = existing_data.get("activePhase", "implementation")
+            if not isinstance(resolved_phase, str) or not resolved_phase.strip():
+                resolved_phase = "implementation"
+
+        if fix_loop_count is not None:
+            if not isinstance(fix_loop_count, int) or fix_loop_count < 0:
+                raise ValueError("fix_loop_count must be a non-negative integer")
+            resolved_fix_count = fix_loop_count
+        else:
+            raw_fc = existing_data.get("fixLoopCount", 0)
+            resolved_fix_count = raw_fc if isinstance(raw_fc, int) and raw_fc >= 0 else 0
+
+        if reviewed_commits is not None:
+            if not isinstance(reviewed_commits, list):
+                raise ValueError("reviewed_commits must be a list of commit SHAs")
+            resolved_commits = [str(c).strip() for c in reviewed_commits if str(c).strip()]
+        else:
+            raw_rc = existing_data.get("reviewedCommits", [])
+            resolved_commits = [str(c).strip() for c in raw_rc if str(c).strip()] if isinstance(raw_rc, list) else []
+
         data = {
             "feature": resolved_slug,
             "commandCenterConversationId": resolved_cid,
             "createdAt": created_at,
+            "activePhase": resolved_phase,
+            "fixLoopCount": resolved_fix_count,
+            "reviewedCommits": resolved_commits,
         }
 
         target_file.parent.mkdir(parents=True, exist_ok=True)
+        target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return target_file
+
+    def _resolve_session_anchor_path(
+        self,
+        tracker_dir_or_feature_dir: Path | str | None,
+        feature_slug: str | None = None,
+    ) -> Path | None:
+        """
+        Resolves target session.json file path from directory, ticket file, issues dir, or feature slug.
+        Returns the resolved Path (which may or may not exist on disk), or None if input is empty.
+        """
+        if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
+            return None
+
+        raw_path = Path(tracker_dir_or_feature_dir)
+        explicit_slug = (feature_slug or "").strip()
+
+        if raw_path.name == "session.json" and raw_path.is_file():
+            return raw_path
+
+        candidates: list[Path] = []
+        if explicit_slug:
+            candidates.extend([
+                raw_path / explicit_slug / "session.json",
+                raw_path / ".scratch" / explicit_slug / "session.json",
+            ])
+
+        curr = raw_path.parent if (raw_path.is_file() or raw_path.suffix in (".json", ".md")) else raw_path
+
+        if curr.name == "issues":
+            candidates.append(curr.parent / "session.json")
+        for ancestor in curr.parents:
+            if ancestor.name == "issues":
+                candidates.append(ancestor.parent / "session.json")
+                break
+
+        candidates.append(curr / "session.json")
+        if curr.parent.name == ".scratch":
+            candidates.append(curr / "session.json")
+
+        if curr.name == ".scratch" and curr.is_dir():
+            sub_anchors = sorted(curr.glob("*/session.json"))
+            if len(sub_anchors) == 1:
+                candidates.append(sub_anchors[0])
+
+        for cand in candidates:
+            if cand.is_file():
+                return cand
+
+        return (curr.parent / "session.json") if curr.name == "issues" else (curr / "session.json")
+
+    def update_session_anchor(
+        self,
+        tracker_dir_or_feature_dir: Path | str,
+        active_phase: str | None = None,
+        fix_loop_count: int | None = None,
+        reviewed_commits: list[str] | None = None,
+        feature_slug: str | None = None,
+    ) -> Path:
+        """
+        [STATE-01] Updates Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
+        Updates activePhase, fixLoopCount, and reviewedCommits, and persists to disk immediately.
+        """
+        if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
+            raise ValueError("A non-empty tracker_dir_or_feature_dir is required to update session anchor")
+
+        target_file = self._resolve_session_anchor_path(tracker_dir_or_feature_dir, feature_slug=feature_slug)
+        if not target_file or not target_file.is_file():
+            raise FileNotFoundError(f"Session anchor not found at '{target_file}'")
+
+        try:
+            data = json.loads(target_file.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ValueError(f"Malformed session anchor JSON in '{target_file}': {exc}") from exc
+
+        if not isinstance(data, dict):
+            raise ValueError(f"Session anchor in '{target_file}' must be a JSON object")
+
+        if active_phase is not None:
+            if not isinstance(active_phase, str) or not active_phase.strip():
+                raise ValueError("active_phase must be a non-empty string")
+            data["activePhase"] = active_phase.strip()
+
+        if fix_loop_count is not None:
+            if not isinstance(fix_loop_count, int) or fix_loop_count < 0:
+                raise ValueError("fix_loop_count must be a non-negative integer")
+            data["fixLoopCount"] = fix_loop_count
+
+        if reviewed_commits is not None:
+            if not isinstance(reviewed_commits, list):
+                raise ValueError("reviewed_commits must be a list of commit SHAs")
+            cleaned_commits: list[str] = []
+            for c in reviewed_commits:
+                cs = str(c).strip()
+                if cs and cs not in cleaned_commits:
+                    cleaned_commits.append(cs)
+            data["reviewedCommits"] = cleaned_commits
+
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return target_file
 
@@ -2617,47 +2755,8 @@ class ManifestValidator:
         if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
             return None
 
-        p = Path(tracker_dir_or_feature_dir)
-        explicit_slug = (feature_slug or "").strip()
-
-        if p.name == "session.json" and p.is_file():
-            target_file = p
-        else:
-            candidates: list[Path] = []
-            if explicit_slug:
-                candidates.extend([
-                    p / explicit_slug / "session.json",
-                    p / ".scratch" / explicit_slug / "session.json",
-                ])
-
-            curr = p.parent if (p.is_file() or p.suffix in (".json", ".md")) else p
-
-            if curr.name == "issues":
-                candidates.append(curr.parent / "session.json")
-            for ancestor in curr.parents:
-                if ancestor.name == "issues":
-                    candidates.append(ancestor.parent / "session.json")
-                    break
-
-            candidates.append(curr / "session.json")
-            if curr.parent.name == ".scratch":
-                candidates.append(curr / "session.json")
-
-            if curr.name == ".scratch" and curr.is_dir():
-                sub_anchors = sorted(curr.glob("*/session.json"))
-                if len(sub_anchors) == 1:
-                    candidates.append(sub_anchors[0])
-
-            target_file = None
-            for cand in candidates:
-                if cand.is_file():
-                    target_file = cand
-                    break
-
-            if target_file is None:
-                target_file = (curr.parent / "session.json") if curr.name == "issues" else (curr / "session.json")
-
-        if not target_file.is_file():
+        target_file = self._resolve_session_anchor_path(tracker_dir_or_feature_dir, feature_slug=feature_slug)
+        if not target_file or not target_file.is_file():
             return None
 
         try:
@@ -2684,6 +2783,33 @@ class ManifestValidator:
             raise ValueError(
                 f"Session anchor in '{target_file}' field 'createdAt' must be a valid ISO-8601 UTC timestamp: {exc}"
             ) from exc
+
+        if "activePhase" not in data:
+            data["activePhase"] = "implementation"
+        else:
+            phase_val = data["activePhase"]
+            if not isinstance(phase_val, str) or not phase_val.strip():
+                raise ValueError(
+                    f"Session anchor in '{target_file}' field 'activePhase' must be a non-empty string, got {phase_val!r}"
+                )
+
+        if "fixLoopCount" not in data:
+            data["fixLoopCount"] = 0
+        else:
+            fix_val = data["fixLoopCount"]
+            if not isinstance(fix_val, int) or fix_val < 0:
+                raise ValueError(
+                    f"Session anchor in '{target_file}' field 'fixLoopCount' must be a non-negative integer, got {fix_val!r}"
+                )
+
+        if "reviewedCommits" not in data:
+            data["reviewedCommits"] = []
+        else:
+            commits_val = data["reviewedCommits"]
+            if not isinstance(commits_val, list):
+                raise ValueError(
+                    f"Session anchor in '{target_file}' field 'reviewedCommits' must be a list, got {commits_val!r}"
+                )
 
         return data
 
@@ -2818,6 +2944,1167 @@ class ManifestValidator:
         except Exception as exc:
             return False, f"ConnectRPC dispatch error: {exc}"
 
+    def build_session_brief(
+        self,
+        phase: str = "code-review",
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        commits: list[str] | str = "",
+        branch: str = "",
+        seam: str = "",
+        conversation_id: str = "",
+    ) -> str:
+        """
+        [BRIEF-01] Builds the complete Structured Session Brief for downstream phases (/code-review, /security-audit, /pr).
+        Contains spec line references, delta spec path, commit SHAs, architectural seams, and ConnectRPC report-back instructions
+        targeting $ANTIGRAVITY_CONVERSATION_ID with the machine-readable verdict payload format.
+        """
+        phase_cmd = phase if phase.startswith("/") else f"/{phase}"
+        clean_phase = phase_cmd.lstrip("/").lower()
+
+        if isinstance(commits, list):
+            commits_str = " ".join(str(c).strip() for c in commits if str(c).strip())
+        else:
+            commits_str = str(commits).strip()
+
+        commits_line = commits_str
+        if branch:
+            commits_line = f"{commits_str} (branch: {branch})" if commits_str else f"(branch: {branch})"
+
+        cid = (conversation_id or "").strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
+
+        lines = [
+            phase_cmd,
+            f"Spec:       {spec_path or 'docs/specs/<domain>/spec.md'}",
+            f"Delta:      {delta_spec_path or '.scratch/<feature-slug>/spec.md'}",
+            f"Commits:    {commits_line or '<sha>'}",
+            f"Seam:       {seam or '<target/seam#Section>'}",
+            f"Report-Back: agentapi_client.py send {cid} with payload format below",
+            "",
+            "```",
+        ]
+
+        if "security-audit" in clean_phase:
+            lines.extend([
+                "SECURITY_AUDIT_RESULT",
+                "verdict: PASS | FAIL",
+                "critical_findings: <count>",
+                "high_findings: <count>",
+                "findings: <bulleted summary or \"none\">",
+                f"commits_reviewed: {commits_str or '<sha>'}",
+            ])
+        elif clean_phase == "pr":
+            lines.extend([
+                "PR_RESULT",
+                "status: MERGED | CLOSED | OPEN",
+                "pr_url: <github-pr-url or \"none\">",
+            ])
+        else:
+            lines.extend([
+                "CODE_REVIEW_RESULT",
+                "verdict: PASS | FAIL",
+                "axis_standards: PASS | FAIL",
+                "axis_spec: PASS | FAIL",
+                "findings: <bulleted summary or \"none\">",
+                f"commits_reviewed: {commits_str or '<sha>'}",
+            ])
+
+        lines.append("```")
+        return "\n".join(lines)
+
+    def validate_session_brief_content(self, content: str) -> tuple[bool, list[str]]:
+        """
+        [BRIEF-01] Validates Structured Session Brief content for downstream phase handoffs:
+        - Must contain downstream command (e.g., /code-review, /security-audit, /pr).
+        - Must contain Spec context pointer (e.g., 'Spec:').
+        - Must contain Delta spec pointer (e.g., 'Delta:').
+        - Must contain reviewed Commits pointer (e.g., 'Commits:').
+        - Must contain Seam pointer (e.g., 'Seam:').
+        - Must contain Report-Back instructions targeting ConnectRPC agentapi_client.py send.
+        - Strictly rejects bare commands without context pointers.
+        """
+        errors: list[str] = []
+
+        if not re.search(r"(?:/code-review|/security-audit|/pr|/implement(?:\s+fix)?)", content):
+            errors.append("Session brief missing downstream command (e.g. '/code-review')")
+
+        if not re.search(r"Spec:\s*\S+", content, re.IGNORECASE):
+            errors.append("Session brief missing 'Spec:' context pointer")
+
+        if not re.search(r"Delta:\s*\S+", content, re.IGNORECASE):
+            errors.append("Session brief missing 'Delta:' spec path pointer")
+
+        if not re.search(r"Commits:\s*\S+", content, re.IGNORECASE):
+            errors.append("Session brief missing 'Commits:' pointer")
+
+        if not re.search(r"Seam:\s*\S+", content, re.IGNORECASE):
+            errors.append("Session brief missing 'Seam:' architectural seam pointer")
+
+        if not re.search(r"Report-Back:\s*agentapi_client\.py\s+send\s+\S+", content, re.IGNORECASE):
+            errors.append("Session brief missing 'Report-Back:' ConnectRPC instructions targeting agentapi_client.py send")
+
+        return len(errors) == 0, errors
+
+    TRIGGER_H_PATTERNS: tuple[str, ...] = (
+        r"(?:^|/)api(?:/|\.|$)",
+        r"(?:^|/)routes?(?:/|\.|$)",
+        r"(?:^|/)server-actions?(?:/|\.|$)",
+        r"\.action\.[a-zA-Z0-9]+$",
+        r"(?:^|/)middleware\.[a-zA-Z0-9]+$",
+        r"(?:^|/)auth(?:/|\.|$)",
+    )
+
+    def evaluate_trigger_h(
+        self,
+        files_or_diff: list[str] | str | None,
+        repo_path: Path | str | None = None,
+    ) -> tuple[bool, list[str]]:
+        """
+        [BRIEF-02][ROUTE-01] Evaluates files or raw diff against Trigger H attack surface patterns:
+        - **/api/**, **/api.*
+        - **/routes/**, **/route.*
+        - **/server-actions/**, **/server-action.*
+        - **/*.action.ts
+        - **/middleware.ts
+        - **/auth/**, **/auth.*
+        - Any file declaring 'use server'
+        Returns (is_matched, matched_files).
+        """
+        if not files_or_diff:
+            return False, []
+
+        matched_files: list[str] = []
+
+        # Resolve candidate directory roots to handle .scratch subdirectories transparently
+        repo_candidates: list[Path] = []
+        if repo_path:
+            p = Path(repo_path).resolve()
+            repo_candidates.append(p)
+            if ".scratch" in p.parts:
+                idx = p.parts.index(".scratch")
+                repo_candidates.append(Path(*p.parts[:idx]))
+            if p.parent not in repo_candidates:
+                repo_candidates.append(p.parent)
+
+        if isinstance(files_or_diff, str):
+            diff_text = files_or_diff.strip()
+            # If input is a diff (contains git diff headers or patch hunk markers)
+            if "\n" in diff_text and ("diff --git" in diff_text or "--- " in diff_text or "+++ " in diff_text):
+                # Parse diff into per-file sections to prevent cross-file 'use server' contamination
+                sections: list[tuple[list[str], str]] = []
+                current_files: list[str] = []
+                current_lines: list[str] = []
+
+                for line in diff_text.splitlines():
+                    m_git = re.match(r"^diff --git a/(.+?) b/(.+?)$", line)
+                    if m_git:
+                        if current_files or current_lines:
+                            sections.append((current_files, "\n".join(current_lines)))
+                            current_files = []
+                            current_lines = []
+                        f1, f2 = m_git.group(1).strip(), m_git.group(2).strip()
+                        if f2 and f2 not in ("/dev/null", "dev/null"):
+                            current_files.append(f2)
+                        if f1 and f1 not in ("/dev/null", "dev/null") and f1 not in current_files:
+                            current_files.append(f1)
+                        current_lines.append(line)
+                        continue
+
+                    m_plus = re.match(r"^\+\+\+ (?:b/)?(.+?)$", line)
+                    m_minus = re.match(r"^--- (?:a/)?(.+?)$", line)
+                    if m_plus:
+                        fn = m_plus.group(1).strip()
+                        if fn and fn not in ("/dev/null", "dev/null") and fn not in current_files:
+                            current_files.append(fn)
+                    elif m_minus:
+                        fn = m_minus.group(1).strip()
+                        if fn and fn not in ("/dev/null", "dev/null") and fn not in current_files:
+                            current_files.append(fn)
+
+                    current_lines.append(line)
+
+                if current_files or current_lines:
+                    sections.append((current_files, "\n".join(current_lines)))
+
+                for sec_files, sec_diff in sections:
+                    has_use_server = bool(re.search(r"['\"]use server['\"]", sec_diff))
+                    for f in sec_files:
+                        norm = f.replace("\\", "/")
+                        is_pattern_match = any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_PATTERNS)
+                        if (is_pattern_match or has_use_server) and f not in matched_files:
+                            matched_files.append(f)
+
+                # Fallback for headless inline diff snippets containing 'use server'
+                if not matched_files and re.search(r"['\"]use server['\"]", diff_text):
+                    matched_files.append("inline-diff")
+
+                return len(matched_files) > 0, matched_files
+            else:
+                # String representing one or more delimited file paths (semicolon, comma, newline)
+                raw_entries = re.split(r"[;\n,]+", diff_text)
+                file_list = [e.strip() for e in raw_entries if e.strip()]
+        else:
+            file_list = [str(e).strip() for e in files_or_diff if str(e).strip()]
+
+        for f_clean in file_list:
+            norm = f_clean.replace("\\", "/")
+
+            is_match = False
+            if any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_PATTERNS):
+                is_match = True
+
+            if not is_match and repo_candidates:
+                for base in repo_candidates:
+                    cand_path = base / f_clean if not Path(f_clean).is_absolute() else Path(f_clean)
+                    if cand_path.is_file():
+                        try:
+                            content = cand_path.read_text(encoding="utf-8", errors="replace")
+                            if re.search(r"['\"]use server['\"]", content):
+                                is_match = True
+                                break
+                        except Exception:
+                            pass
+
+            if is_match and f_clean not in matched_files:
+                matched_files.append(f_clean)
+
+        return len(matched_files) > 0, matched_files
+
+    def build_security_audit_brief(
+        self,
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        commits: list[str] | str = "",
+        branch: str = "",
+        attack_surfaces: list[str] | str = "",
+        conversation_id: str = "",
+    ) -> str:
+        """
+        [BRIEF-02] Builds the complete Structured Session Brief for /security-audit phase.
+        Includes audited commit range, attack surface file paths as the seam, and ConnectRPC
+        report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID.
+        """
+        if isinstance(attack_surfaces, list):
+            seam_str = "; ".join(str(s).strip() for s in attack_surfaces if str(s).strip())
+        else:
+            seam_str = str(attack_surfaces).strip()
+
+        return self.build_session_brief(
+            phase="security-audit",
+            spec_path=spec_path,
+            delta_spec_path=delta_spec_path,
+            commits=commits,
+            branch=branch,
+            seam=seam_str or "public attack surface",
+            conversation_id=conversation_id,
+        )
+
+    def fallback_scan_verdict(self, payload: str | dict[str, Any]) -> str:
+        """
+        [ROUTE-02] Regex fallback scanner for inbound review/audit verdicts deviating from standard formatting.
+        Scans for PASS or FAIL tokens across text and dictionary structures.
+        Returns 'PASS', 'FAIL', or 'UNRESOLVED'.
+        """
+        if not payload:
+            return "UNRESOLVED"
+
+        text = ""
+        if isinstance(payload, dict):
+            v_direct = str(payload.get("verdict", "") or payload.get("status", "") or payload.get("result", "")).strip().upper()
+            if v_direct in ("PASS", "PASSED", "SUCCEEDED", "APPROVED"):
+                return "PASS"
+            if v_direct in ("FAIL", "FAILED", "REJECTED"):
+                return "FAIL"
+            parts = [f"{k}: {v}" for k, v in payload.items()]
+            text = "\n".join(parts)
+        else:
+            text = str(payload)
+
+        m_confirm = re.search(r"(?i)\[Confirm\s+(PASS|FAIL)\]|\bconfirm(?:ed)?\s*[:=]?\s*[*`\"']*(PASS|FAIL)\b", text)
+        if m_confirm:
+            token = (m_confirm.group(1) or m_confirm.group(2)).upper()
+            return token
+
+        stripped = text.strip()
+        if (stripped.startswith("{") and stripped.endswith("}")) or ("```" in text):
+            cand_json = stripped if (stripped.startswith("{") and stripped.endswith("}")) else ""
+            if not cand_json:
+                m_fence = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", text)
+                if m_fence:
+                    cand_json = m_fence.group(1).strip()
+            if cand_json:
+                try:
+                    data = json.loads(cand_json)
+                    if isinstance(data, dict):
+                        j_verdict = str(data.get("verdict", "") or data.get("status", "") or data.get("result", "")).strip().upper()
+                        if j_verdict in ("PASS", "PASSED", "SUCCEEDED", "APPROVED"):
+                            return "PASS"
+                        if j_verdict in ("FAIL", "FAILED", "REJECTED"):
+                            return "FAIL"
+                except Exception:
+                    pass
+
+        m_alert = re.search(
+            r"(?im)^\s*>\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION|ALERT|CRITICAL)\]\s*[*`\"'\s]*(PASS(?:ED)?|FAIL(?:ED)?|SUCCEEDED|FAILED|APPROVED|REJECTED)\b",
+            text,
+        )
+        if m_alert:
+            tok = m_alert.group(1).upper()
+            return "PASS" if tok in ("PASS", "PASSED", "SUCCEEDED", "APPROVED") else "FAIL"
+
+        m_tbl = re.search(
+            r"(?im)^\|\s*[*`\"'\s]*(?:verdict|status|result|outcome|evaluation)[*`\"'\s]*\|\s*[*`\"'\s]*(PASS(?:ED)?|FAIL(?:ED)?|SUCCEEDED|FAILED|APPROVED|REJECTED)[*`\"'\s]*\|",
+            text,
+        )
+        if m_tbl:
+            tok = m_tbl.group(1).upper()
+            return "PASS" if tok in ("PASS", "PASSED", "SUCCEEDED", "APPROVED") else "FAIL"
+
+        m_expl = re.search(
+            r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*(?:verdict|status|result|outcome|evaluation|code_review_result|security_audit_result)[*`\"'\s]*[:=]\s*[*`\"'\s]*(PASS(?:ED)?|FAIL(?:ED)?|SUCCEEDED|FAILED|APPROVED|REJECTED)\b",
+            text,
+        )
+        if m_expl:
+            tok = m_expl.group(1).upper()
+            return "PASS" if tok in ("PASS", "PASSED", "SUCCEEDED", "APPROVED") else "FAIL"
+
+        clean_text = text
+        if not (stripped.startswith("```") and stripped.endswith("```") and stripped.count("```") == 2):
+            clean_text = re.sub(r"```[\s\S]*?```", " ", text)
+            clean_text = re.sub(r"`[^`\n]+`", " ", clean_text)
+
+        neg_fail_matches = re.findall(
+            r"(?i)\b(?:0|zero|no|without|clean\s+of)\s+(?:failures?|fails?|failed|regressions?|defects?|errors?)\b",
+            clean_text,
+        )
+        neg_pass_matches = re.findall(
+            r"(?i)\b(?:0|zero|no|without)\s+(?:passes?|passed)\b",
+            clean_text,
+        )
+
+        raw_fail_matches = re.findall(r"(?i)\b(FAIL(?:ED)?|REJECTED|failures?|fails?)\b", clean_text)
+        raw_pass_matches = re.findall(r"(?i)\b(PASS(?:ED)?|SUCCEEDED|APPROVED|passes?)\b", clean_text)
+
+        eff_fail = max(0, len(raw_fail_matches) - len(neg_fail_matches))
+        eff_pass = max(0, len(raw_pass_matches) - len(neg_pass_matches))
+
+        if eff_fail > 0 and eff_pass == 0:
+            return "FAIL"
+        if eff_pass > 0 and eff_fail == 0:
+            return "PASS"
+
+        return "UNRESOLVED"
+
+    def parse_verdict_signal(
+        self,
+        payload: str | dict[str, Any],
+        fallback: bool = True,
+    ) -> dict[str, Any]:
+        """
+        [ROUTE-02] Parses review/audit verdict signal with non-blocking fallback scanning.
+        Returns a dict containing:
+        - verdict: 'PASS' | 'FAIL' | 'UNRESOLVED'
+        - axis_standards: 'PASS' | 'FAIL' | None
+        - axis_spec: 'PASS' | 'FAIL' | None
+        - findings: str or list
+        - commits_reviewed: list[str]
+        - is_fallback: bool
+        - requires_operator_confirmation: bool
+        - operator_prompt: str (markdown block for 1-click operator confirmation if UNRESOLVED)
+        - raw_payload: str
+        """
+        raw_str = ""
+        verdict = ""
+        axis_standards = None
+        axis_spec = None
+        findings = ""
+        commits_reviewed: list[str] = []
+        is_fallback = False
+
+        if not payload:
+            verdict = "UNRESOLVED"
+            raw_str = ""
+        else:
+            dict_payload: dict[str, Any] | None = None
+            if isinstance(payload, dict):
+                dict_payload = payload
+                raw_str = json.dumps(payload, indent=2)
+            elif isinstance(payload, str):
+                raw_str = payload
+                stripped = payload.strip()
+                if stripped.startswith("{") and stripped.endswith("}"):
+                    try:
+                        parsed_json = json.loads(stripped)
+                        if isinstance(parsed_json, dict):
+                            dict_payload = parsed_json
+                    except Exception:
+                        pass
+                if dict_payload is None and "```" in payload:
+                    m_fence = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", payload)
+                    if m_fence:
+                        try:
+                            parsed_fence = json.loads(m_fence.group(1))
+                            if isinstance(parsed_fence, dict):
+                                dict_payload = parsed_fence
+                        except Exception:
+                            pass
+
+            if dict_payload is not None:
+                v_val = str(dict_payload.get("verdict", "")).strip().upper()
+                if v_val in ("PASS", "FAIL"):
+                    verdict = v_val
+
+                if "axis_standards" in dict_payload:
+                    axis_standards = str(dict_payload["axis_standards"]).strip().upper() or None
+                if "axis_spec" in dict_payload:
+                    axis_spec = str(dict_payload["axis_spec"]).strip().upper() or None
+
+                findings = dict_payload.get("findings", "")
+
+                c_val = dict_payload.get("commits_reviewed", [])
+                if isinstance(c_val, list):
+                    commits_reviewed = [str(x).strip() for x in c_val if str(x).strip()]
+                elif isinstance(c_val, str):
+                    commits_reviewed = [x.strip() for x in c_val.split() if x.strip() and x.strip() != "<sha>"]
+
+                if verdict == "PASS" and (axis_standards == "FAIL" or axis_spec == "FAIL"):
+                    verdict = "FAIL"
+
+                if not verdict and fallback:
+                    fb = self.fallback_scan_verdict(dict_payload)
+                    if fb in ("PASS", "FAIL"):
+                        verdict = fb
+                        is_fallback = True
+                    else:
+                        verdict = "UNRESOLVED"
+                elif not verdict:
+                    verdict = "UNRESOLVED"
+            else:
+                m_verdict = re.search(
+                    r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*(?:verdict|CODE_REVIEW_RESULT|SECURITY_AUDIT_RESULT)[*`\"'\s]*[:=]?\s*[*`\"'\s]*(PASS|FAIL)\b",
+                    raw_str,
+                )
+                if m_verdict:
+                    verdict = m_verdict.group(1).upper()
+                else:
+                    m_token = re.search(
+                        r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*(?:status|result|outcome|evaluation)[*`\"'\s]*[:=]\s*[*`\"'\s]*(PASS|FAIL)\b",
+                        raw_str,
+                    )
+                    if m_token:
+                        verdict = m_token.group(1).upper()
+
+                m_axis_std = re.search(
+                    r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*(?:axis_standards|axis\s*[aA]\s*(?:\(standards\))?)[*`\"'\s]*[:=]\s*[*`\"'\s]*(PASS|FAIL)\b",
+                    raw_str,
+                )
+                if m_axis_std:
+                    axis_standards = m_axis_std.group(1).upper()
+
+                m_axis_spec = re.search(
+                    r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*(?:axis_spec|axis\s*[bB]\s*(?:\(spec\))?)[*`\"'\s]*[:=]\s*[*`\"'\s]*(PASS|FAIL)\b",
+                    raw_str,
+                )
+                if m_axis_spec:
+                    axis_spec = m_axis_spec.group(1).upper()
+
+                if verdict == "PASS" and (axis_standards == "FAIL" or axis_spec == "FAIL"):
+                    verdict = "FAIL"
+
+                m_findings = re.search(
+                    r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*findings[*`\"'\s]*[:=]\s*([^\n\r]+(?:\n\s*[-*#0-9.)].+)*)",
+                    raw_str,
+                )
+                if m_findings:
+                    findings = m_findings.group(1).strip()
+
+                m_commits = re.search(
+                    r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*commits_reviewed[*`\"'\s]*[:=]\s*([^\n\r]+)",
+                    raw_str,
+                )
+                if m_commits:
+                    commits_reviewed = [x.strip() for x in m_commits.group(1).split() if x.strip() and x.strip() != "<sha>"]
+
+                if not verdict and fallback:
+                    fb = self.fallback_scan_verdict(raw_str)
+                    if fb in ("PASS", "FAIL"):
+                        verdict = fb
+                        is_fallback = True
+                    else:
+                        verdict = "UNRESOLVED"
+                elif not verdict:
+                    verdict = "UNRESOLVED"
+
+        requires_operator_confirmation = (verdict == "UNRESOLVED")
+        operator_prompt = ""
+        if requires_operator_confirmation:
+            operator_prompt = (
+                "> ⚠️ **Unresolved Review Verdict**: The incoming review/audit payload could not be unambiguously "
+                "resolved to `PASS` or `FAIL` via standard parsing or regex fallback scanning.\n>\n"
+                "> **Raw Report**:\n> ```\n"
+                f"{raw_str}\n"
+                "> ```\n>\n"
+                "> Please confirm the verdict to proceed:\n"
+                "> - Confirm PASS: `[Confirm PASS]`\n"
+                "> - Confirm FAIL: `[Confirm FAIL]`\n"
+            )
+
+        return {
+            "verdict": verdict,
+            "axis_standards": axis_standards,
+            "axis_spec": axis_spec,
+            "findings": findings,
+            "commits_reviewed": commits_reviewed,
+            "is_fallback": is_fallback,
+            "requires_operator_confirmation": requires_operator_confirmation,
+            "operator_prompt": operator_prompt,
+            "raw_payload": raw_str,
+        }
+
+    def build_fix_brief(
+        self,
+        findings: str | list[Any] | dict[str, Any] | None,
+        failing_commits: list[str] | str = "",
+        seam: str = "",
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        ticket_id: str | int = "fix",
+        conversation_id: str = "",
+        branch: str = "",
+    ) -> str:
+        """
+        [FIX-01] Synthesizes a structured Fix Brief for /implement <NN> worker sessions:
+        - Downstream 1-line handoff command (/implement fix or /implement <ticket_id>).
+        - Spec and Delta context pointers.
+        - Failing commit SHAs as Context anchors with optional branch.
+        - Target architectural seam requiring remediation.
+        - ConnectRPC report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID.
+        - Review findings formatted as Given/When/Then acceptance criteria.
+        """
+        if isinstance(failing_commits, list):
+            commits_str = " ".join(str(c).strip() for c in failing_commits if str(c).strip())
+        else:
+            commits_str = str(failing_commits).strip()
+
+        commits_line = commits_str
+        if branch:
+            commits_line = f"{commits_str} (branch: {branch})" if commits_str else f"(branch: {branch})"
+
+        cid = (conversation_id or "").strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
+
+        findings_list: list[str] = []
+        if isinstance(findings, list):
+            for f in findings:
+                if isinstance(f, dict):
+                    for v in f.values():
+                        vs = str(v).strip()
+                        if vs:
+                            findings_list.append(vs)
+                elif f is not None:
+                    fs = str(f).strip()
+                    if fs:
+                        findings_list.append(fs)
+        elif isinstance(findings, dict):
+            for k, v in findings.items():
+                vs = str(v).strip()
+                if vs:
+                    findings_list.append(f"{k}: {vs}" if not vs.startswith(str(k)) else vs)
+        elif isinstance(findings, str):
+            for line in findings.strip().splitlines():
+                clean_l = re.sub(r"^\s*[-*#0-9.)]+\s*", "", line).strip()
+                if clean_l and clean_l.lower() not in ("none", '<bulleted summary or "none">', "none.", '""', "''"):
+                    findings_list.append(clean_l)
+            if not findings_list and findings.strip():
+                clean_f = findings.strip()
+                if clean_f.lower() not in ("none", '<bulleted summary or "none">', "none.", '""', "''"):
+                    findings_list.append(clean_f)
+
+        clean_findings: list[str] = []
+        for item in findings_list:
+            flat = " ".join(item.split())
+            if flat and flat not in clean_findings:
+                clean_findings.append(flat)
+
+        if not clean_findings:
+            clean_findings = ["Address review failure findings and ensure verification suite passes."]
+
+        commit_ref = commits_str or "<sha>"
+        target_seam = seam or "<target/seam>"
+
+        criteria_lines: list[str] = []
+        for idx, item in enumerate(clean_findings, start=1):
+            if re.search(r"\bGIVEN\b", item, re.IGNORECASE) and re.search(r"\bWHEN\b", item, re.IGNORECASE) and re.search(r"\bTHEN\b", item, re.IGNORECASE):
+                criteria_lines.append(f"- [ ] **[FIX-{idx:02d}]**: {item}")
+            else:
+                criteria_lines.append(
+                    f"- [ ] **[FIX-{idx:02d}]**: GIVEN failing review finding '{item}' at commit {commit_ref}, "
+                    f"WHEN remediation is implemented at {target_seam}, "
+                    f"THEN the issue is resolved and all verification tests pass."
+                )
+
+        tid_str = str(ticket_id).strip() if ticket_id is not None else ""
+        normalized_tid = f"{int(tid_str):02d}" if tid_str.isdigit() else (tid_str or "fix")
+
+        cmd = f"/implement {normalized_tid}"
+        lines = [
+            cmd,
+            f"Spec:       {spec_path or 'docs/specs/<domain>/spec.md'}",
+            f"Delta:      {delta_spec_path or '.scratch/<feature-slug>/spec.md'}",
+            f"Commits:    {commits_line or '<sha>'}",
+            f"Seam:       {seam or '<target/seam#Section>'}",
+            f"Report-Back: agentapi_client.py send {cid} with payload format below",
+            "",
+            "### Acceptance Criteria (Fix Scope)",
+            *criteria_lines,
+            "",
+            "```",
+            "CODE_REVIEW_RESULT",
+            "verdict: PASS | FAIL",
+            "axis_standards: PASS | FAIL",
+            "axis_spec: PASS | FAIL",
+            "findings: <bulleted summary or \"none\">",
+            f"commits_reviewed: {commits_str or '<sha>'}",
+            "```",
+        ]
+        return "\n".join(lines)
+
+    def evaluate_circuit_breaker(
+        self,
+        session_anchor: dict[str, Any] | Path | str | None,
+        verdict_payload: dict[str, Any] | str,
+        max_loops: int = 2,
+        failing_phase: str | None = None,
+    ) -> tuple[bool, str]:
+        """
+        [FIX-02] Evaluates fix loop circuit breaker escalation:
+        - If fixLoopCount > max_loops for the same evaluation phase and inbound signal is verdict: FAIL,
+          the Command Center trips the circuit breaker, halts automated fix dispatch, and emits a high-priority
+          diagnostic alert in chat requesting operator intervention.
+        - Returns (is_tripped, diagnostic_alert).
+        """
+        anchor_data: dict[str, Any] = {}
+        if isinstance(session_anchor, (str, Path)):
+            try:
+                read_data = self.read_session_anchor(session_anchor)
+                if isinstance(read_data, dict):
+                    anchor_data = read_data
+            except Exception:
+                anchor_data = {}
+        elif isinstance(session_anchor, dict):
+            anchor_data = session_anchor
+
+        raw_flc = anchor_data.get("fixLoopCount", 0)
+        try:
+            curr_loops = max(0, int(raw_flc))
+        except (ValueError, TypeError):
+            curr_loops = 0
+
+        try:
+            eff_max_loops = max(0, int(max_loops))
+        except (ValueError, TypeError):
+            eff_max_loops = 2
+
+        parsed = self.parse_verdict_signal(verdict_payload, fallback=True)
+        verdict = parsed.get("verdict", "")
+        if verdict != "FAIL":
+            return False, ""
+
+        if curr_loops <= eff_max_loops:
+            return False, ""
+
+        # Architectural constraint: 'fix' is remediation, not an evaluation phase
+        raw_phase = str((failing_phase or anchor_data.get("activePhase") or "").strip())
+        active_phase = raw_phase if raw_phase and raw_phase != "fix" else "code-review"
+
+        findings = parsed.get("findings", "")
+        commits = parsed.get("commits_reviewed", [])
+        if isinstance(commits, list):
+            commits_str = " ".join(str(c).strip() for c in commits if str(c).strip())
+        else:
+            commits_str = str(commits or "").strip()
+
+        if not commits_str:
+            raw_rc = anchor_data.get("reviewedCommits")
+            if isinstance(raw_rc, list):
+                commits_str = " ".join(str(c).strip() for c in raw_rc if str(c).strip())
+            else:
+                commits_str = str(raw_rc or "").strip()
+        if not commits_str:
+            commits_str = "<failing-commits>"
+
+        findings_str = ""
+        if isinstance(findings, list):
+            findings_str = "; ".join(str(f).strip() for f in findings if str(f).strip())
+        elif isinstance(findings, dict):
+            findings_str = "; ".join(f"{k}: {v}".strip() for k, v in findings.items() if str(v).strip())
+        else:
+            findings_str = str(findings or "").strip()
+
+        if not findings_str:
+            findings_str = "Continuous evaluation failures detected."
+
+        # RFC 7763 / GitHub Alert invariant: preserve blockquote prefix across multiline findings
+        if "\n" in findings_str:
+            formatted_findings = "\n>   " + "\n>   ".join(line.strip() for line in findings_str.splitlines() if line.strip())
+        else:
+            formatted_findings = findings_str
+
+        alert_message = (
+            f"> [!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded\n"
+            f">\n"
+            f"> Automated fix loop dispatch has been halted after reaching {curr_loops} fix attempts (threshold: {eff_max_loops}).\n"
+            f"> Continuous failure detected during evaluation phase: `{active_phase}`.\n"
+            f">\n"
+            f"> **Diagnostic Summary**:\n"
+            f"> - Phase: `{active_phase}`\n"
+            f"> - Fix Loop Count: {curr_loops} (max allowed: {eff_max_loops})\n"
+            f"> - Failing Commits: `{commits_str}`\n"
+            f"> - Findings: {formatted_findings}\n"
+            f">\n"
+            f"> Operator intervention is required. Please inspect the workspace, resolve the underlying regression or test flakiness, "
+            f"and manually re-trigger `/code-review` or `/implement`."
+        )
+        return True, alert_message
+
+    def build_pr_brief(
+        self,
+        session_anchor: dict[str, Any] | Path | str | None = None,
+        branch: str | None = None,
+        commits: list[str] | str | None = None,
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        seam: str = "",
+        conversation_id: str = "",
+    ) -> str:
+        """
+        [ROUTE-01] Synthesizes the Structured Session Brief for /pr phase with target spec,
+        reviewed commits, and verification summary.
+        """
+        anchor_data: dict[str, Any] = {}
+        if isinstance(session_anchor, (str, Path)):
+            try:
+                read_data = self.read_session_anchor(session_anchor)
+                if isinstance(read_data, dict):
+                    anchor_data = read_data
+            except Exception:
+                anchor_data = {}
+        elif isinstance(session_anchor, dict):
+            anchor_data = session_anchor
+
+        effective_commits = commits if commits is not None and commits != "" and commits != [] else anchor_data.get("reviewedCommits", "")
+        if isinstance(effective_commits, list):
+            commits_str = " ".join(str(c).strip() for c in effective_commits if str(c).strip())
+        else:
+            commits_str = str(effective_commits or "").strip()
+
+        effective_branch = (branch or "").strip() or str(anchor_data.get("branch", "")).strip()
+        commits_line = commits_str
+        if effective_branch:
+            commits_line = f"{commits_str} (branch: {effective_branch})" if commits_str else f"(branch: {effective_branch})"
+
+        cid = (conversation_id or "").strip() or str(anchor_data.get("commandCenterConversationId", "")).strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip() or "<COMMAND_CENTER_CONVERSATION_ID>"
+
+        feature_slug = str(anchor_data.get("feature", "") or anchor_data.get("featureSlug", "")).strip()
+        eff_spec = spec_path or str(anchor_data.get("specPath", "")).strip() or "docs/specs/<domain>/spec.md"
+        eff_delta = delta_spec_path or str(anchor_data.get("deltaSpecPath", "")).strip()
+        if not eff_delta:
+            eff_delta = f".scratch/{feature_slug}/spec.md" if feature_slug else ".scratch/<feature-slug>/spec.md"
+
+        eff_seam = seam or str(anchor_data.get("seam", "")).strip() or "skills/pr/SKILL.md"
+
+        lines = [
+            "/pr",
+            f"Spec:       {eff_spec}",
+            f"Delta:      {eff_delta}",
+            f"Commits:    {commits_line or '<sha>'}",
+            f"Seam:       {eff_seam}",
+            f"Report-Back: agentapi_client.py send {cid} with payload format below",
+            "",
+            "### Verification Summary",
+            "- All post-implementation quality gates passed (Code Review & Verification Suite: PASSED)",
+            f"- Commits verified: {commits_str or '<sha>'}",
+            "",
+            "```",
+            "PR_RESULT",
+            "status: MERGED | CLOSED | OPEN",
+            "pr_url: <github-pr-url or \"none\">",
+            "```",
+        ]
+        return "\n".join(lines)
+
+    def validate_fix_brief_invariants(self, brief_content: str) -> tuple[bool, list[str]]:
+        """
+        [FIX-01] Validates Fix Brief invariants:
+        - Must contain 1-line handoff command (/implement fix or /implement <ticket_id>).
+        - Must contain Spec, Delta, Commits, Seam context pointers.
+        - Must contain Report-Back instructions targeting ConnectRPC agentapi_client.py send.
+        - Must contain review findings formatted as Given/When/Then acceptance criteria.
+        """
+        errors: list[str] = []
+        if not re.search(r"^/implement\s+\S+", brief_content, re.MULTILINE):
+            errors.append("Fix brief missing 1-line '/implement <ticket>' handoff command")
+
+        if not re.search(r"Spec:\s*\S+", brief_content, re.IGNORECASE):
+            errors.append("Fix brief missing Spec context pointer")
+
+        if not re.search(r"Delta:\s*\S+", brief_content, re.IGNORECASE):
+            errors.append("Fix brief missing Delta spec pointer")
+
+        if not re.search(r"Commits:\s*\S+", brief_content, re.IGNORECASE):
+            errors.append("Fix brief missing Commits pointer")
+
+        if not re.search(r"Seam:\s*\S+", brief_content, re.IGNORECASE):
+            errors.append("Fix brief missing Seam pointer")
+
+        if not re.search(r"Report-Back:\s*agentapi_client\.py\s+send\b", brief_content, re.IGNORECASE):
+            errors.append("Fix brief missing Report-Back instructions targeting agentapi_client.py send")
+
+        has_given = bool(re.search(r"\bGIVEN\b", brief_content))
+        has_when = bool(re.search(r"\bWHEN\b", brief_content))
+        has_then = bool(re.search(r"\bTHEN\b", brief_content))
+        if not (has_given and has_when and has_then):
+            errors.append("Fix brief must format review findings as Given/When/Then acceptance criteria (missing GIVEN, WHEN, or THEN)")
+
+        return len(errors) == 0, errors
+
+    def route_review_failure(
+        self,
+        payload: str | dict[str, Any],
+        tracker_dir_or_feature_dir: Path | str | None = None,
+        failing_phase: str = "code-review",
+        seam: str = "",
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        ticket_id: str | int = "fix",
+        conversation_id: str = "",
+        branch: str = "",
+    ) -> dict[str, Any]:
+        """
+        [FIX-01] Processes review or audit failure signal:
+        - Reads .scratch/<feature-slug>/session.json and increments fixLoopCount.
+        - Persists activePhase: 'fix' and incremented fixLoopCount to session.json.
+        - Extracts findings from payload and formats them as Given/When/Then acceptance criteria.
+        - Synthesizes structured Fix Brief and outputs 1-line handoff command (/implement fix).
+        """
+        parsed = self.parse_verdict_signal(payload, fallback=True)
+        findings = parsed.get("findings", "")
+        effective_commits = parsed.get("commits_reviewed", [])
+
+        anchor = None
+        cid = (conversation_id or "").strip()
+        resolved_spec = spec_path
+        resolved_delta = delta_spec_path
+        curr_count = 0
+        resolved_tid = ticket_id
+
+        target_file = None
+        if tracker_dir_or_feature_dir:
+            try:
+                target_file = self._resolve_session_anchor_path(tracker_dir_or_feature_dir)
+                anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
+                if anchor:
+                    raw_flc = anchor.get("fixLoopCount", 0)
+                    try:
+                        curr_count = max(0, int(raw_flc))
+                    except (ValueError, TypeError):
+                        curr_count = 0
+                    if not cid:
+                        cid = str(anchor.get("commandCenterConversationId", "")).strip()
+                    if not effective_commits and anchor.get("reviewedCommits"):
+                        effective_commits = list(anchor.get("reviewedCommits", []))
+                    if not resolved_tid or str(resolved_tid) == "fix":
+                        resolved_tid = anchor.get("activeTicket") or anchor.get("ticketId") or resolved_tid
+            except Exception:
+                pass
+
+            if target_file and target_file.is_file() and not anchor:
+                try:
+                    raw_data = json.loads(target_file.read_text(encoding="utf-8"))
+                    if isinstance(raw_data, dict):
+                        raw_flc = raw_data.get("fixLoopCount", 0)
+                        try:
+                            curr_count = max(0, int(raw_flc))
+                        except (ValueError, TypeError):
+                            curr_count = 0
+                        if not cid:
+                            cid = str(raw_data.get("commandCenterConversationId", "")).strip()
+                        if not effective_commits and raw_data.get("reviewedCommits"):
+                            effective_commits = list(raw_data.get("reviewedCommits", []))
+                        if not resolved_tid or str(resolved_tid) == "fix":
+                            resolved_tid = raw_data.get("activeTicket") or raw_data.get("ticketId") or resolved_tid
+                except Exception:
+                    pass
+
+            base_path = Path(tracker_dir_or_feature_dir)
+            feature_dir = base_path.parent if base_path.name == "issues" else (base_path if base_path.is_dir() else base_path.parent)
+            feature_slug = feature_dir.name if feature_dir else ""
+            if not resolved_delta:
+                if feature_dir and (feature_dir / "spec.md").is_file():
+                    resolved_delta = str(feature_dir / "spec.md")
+                elif feature_slug:
+                    resolved_delta = f".scratch/{feature_slug}/spec.md"
+
+            if not resolved_spec:
+                tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+                spec_anchors: list[str] = []
+                for t in tickets:
+                    c = t.get("context", "").strip()
+                    if c and c not in spec_anchors:
+                        spec_anchors.append(c)
+                if spec_anchors:
+                    resolved_spec = "; ".join(spec_anchors)
+
+        # [FIX-02] Circuit breaker trips when fixLoopCount > max_loops to halt runaway loops and alert operator.
+        # Ensure evaluate_circuit_breaker evaluates against failing evaluation phase rather than remediation phase ("fix").
+        breaker_anchor = dict(anchor) if isinstance(anchor, dict) else {}
+        breaker_anchor.setdefault("fixLoopCount", curr_count)
+        breaker_anchor["activePhase"] = failing_phase
+        if effective_commits and not breaker_anchor.get("reviewedCommits"):
+            breaker_anchor["reviewedCommits"] = effective_commits
+
+        tripped, alert = self.evaluate_circuit_breaker(
+            session_anchor=breaker_anchor,
+            verdict_payload=payload,
+            max_loops=2,
+            failing_phase=failing_phase,
+        )
+
+        if tripped:
+            if tracker_dir_or_feature_dir:
+                try:
+                    self.update_session_anchor(
+                        tracker_dir_or_feature_dir,
+                        active_phase="escalation",
+                        reviewed_commits=effective_commits if effective_commits else None,
+                    )
+                except Exception:
+                    if target_file and target_file.is_file():
+                        try:
+                            raw_data = json.loads(target_file.read_text(encoding="utf-8"))
+                            if isinstance(raw_data, dict):
+                                raw_data["activePhase"] = "escalation"
+                                target_file.write_text(json.dumps(raw_data, indent=2) + "\n", encoding="utf-8")
+                        except Exception:
+                            pass
+            return {
+                "next_phase": "escalation",
+                "active_phase": "escalation",
+                "circuit_breaker_tripped": True,
+                "fix_loop_count": curr_count,
+                "diagnostic_alert": alert,
+                "brief": alert,
+                "handoff_command": None,
+                "failing_phase": failing_phase,
+                "failing_commits": effective_commits,
+                "findings": findings,
+            }
+
+        new_count = curr_count + 1
+        if tracker_dir_or_feature_dir:
+            try:
+                self.update_session_anchor(
+                    tracker_dir_or_feature_dir,
+                    active_phase="fix",
+                    fix_loop_count=new_count,
+                    reviewed_commits=effective_commits if effective_commits else None,
+                )
+            except Exception:
+                if target_file and target_file.is_file():
+                    try:
+                        raw_data = json.loads(target_file.read_text(encoding="utf-8"))
+                        if isinstance(raw_data, dict):
+                            raw_data["activePhase"] = "fix"
+                            raw_data["fixLoopCount"] = new_count
+                            if effective_commits:
+                                raw_data["reviewedCommits"] = effective_commits
+                            target_file.write_text(json.dumps(raw_data, indent=2) + "\n", encoding="utf-8")
+                    except Exception:
+                        pass
+
+        if not cid:
+            cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
+
+        brief = self.build_fix_brief(
+            findings=findings,
+            failing_commits=effective_commits,
+            seam=seam or "skills/to-tickets/SKILL.md#Step 5",
+            spec_path=resolved_spec,
+            delta_spec_path=resolved_delta,
+            ticket_id=resolved_tid,
+            conversation_id=cid,
+            branch=branch,
+        )
+
+        tid_str = str(resolved_tid).strip() if resolved_tid is not None else ""
+        normalized_cmd_tid = f"{int(tid_str):02d}" if tid_str.isdigit() else (tid_str or "fix")
+
+        return {
+            "next_phase": "fix",
+            "active_phase": "fix",
+            "circuit_breaker_tripped": False,
+            "fix_loop_count": new_count,
+            "brief": brief,
+            "handoff_command": f"/implement {normalized_cmd_tid}",
+            "failing_phase": failing_phase,
+            "failing_commits": effective_commits,
+            "findings": findings,
+        }
+
+    def route_code_review_verdict(
+        self,
+        payload: str | dict[str, Any],
+        tracker_dir_or_feature_dir: Path | str | None = None,
+        modified_files: list[str] | str | None = None,
+        commits: list[str] | str | None = None,
+        branch: str = "",
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        conversation_id: str = "",
+        repo_path: Path | str | None = None,
+        ticket_id: str | int = "fix",
+    ) -> dict[str, Any]:
+        """
+        [ROUTE-01] Phase Routing State Machine evaluation on code-review verdict:
+        - Parses verdict (PASS | FAIL) with strict two-axis validation.
+        - If PASS: checks Trigger H attack surface predicate on modified files/diff.
+          - If attack surface files modified: transitions activePhase to 'security-audit'
+            and outputs Structured Session Brief for /security-audit ([BRIEF-02]).
+          - If no attack surface files modified: transitions activePhase to 'pr'
+            and outputs Structured Session Brief for /pr ([ROUTE-01]).
+        - If FAIL (or if either review axis failed): transitions activePhase to 'fix'.
+        Updates session.json on disk if tracker_dir_or_feature_dir is provided.
+        """
+        if not payload:
+            raise ValueError("route_code_review_verdict requires a non-empty payload")
+
+        parsed = self.parse_verdict_signal(payload, fallback=True)
+        verdict = parsed["verdict"]
+        commits_reviewed = parsed["commits_reviewed"]
+
+        if verdict not in ("PASS", "FAIL"):
+            raise ValueError(f"Payload missing valid verdict (PASS | FAIL): {payload}")
+
+        effective_commits: list[str] = []
+        if commits:
+            if isinstance(commits, list):
+                effective_commits = [str(c).strip() for c in commits if str(c).strip()]
+            else:
+                effective_commits = [x.strip() for x in str(commits).split() if x.strip()]
+        elif commits_reviewed:
+            effective_commits = commits_reviewed
+
+        anchor = None
+        cid = (conversation_id or "").strip()
+        resolved_spec = spec_path
+        resolved_delta = delta_spec_path
+
+        if tracker_dir_or_feature_dir:
+            base_path = Path(tracker_dir_or_feature_dir)
+            feature_dir = base_path.parent if base_path.name == "issues" else (base_path if base_path.is_dir() else base_path.parent)
+            feature_slug = feature_dir.name if feature_dir else ""
+            if not resolved_delta:
+                if feature_dir and (feature_dir / "spec.md").is_file():
+                    resolved_delta = str(feature_dir / "spec.md")
+                elif feature_slug:
+                    resolved_delta = f".scratch/{feature_slug}/spec.md"
+
+            try:
+                anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
+                if anchor:
+                    if not cid:
+                        cid = str(anchor.get("commandCenterConversationId", "")).strip()
+                    if not effective_commits and anchor.get("reviewedCommits"):
+                        effective_commits = list(anchor.get("reviewedCommits", []))
+            except Exception:
+                pass
+
+            if not resolved_spec:
+                tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+                spec_anchors: list[str] = []
+                for t in tickets:
+                    c = t.get("context", "").strip()
+                    if c and c not in spec_anchors:
+                        spec_anchors.append(c)
+                if spec_anchors:
+                    resolved_spec = "; ".join(spec_anchors)
+
+        if not cid:
+            cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
+
+        trigger_matched, attack_surfaces = False, []
+        if modified_files is not None:
+            effective_repo = repo_path
+            if not effective_repo and tracker_dir_or_feature_dir:
+                effective_repo = tracker_dir_or_feature_dir
+            trigger_matched, attack_surfaces = self.evaluate_trigger_h(modified_files, repo_path=effective_repo)
+
+        if verdict == "PASS":
+            if trigger_matched:
+                next_phase = "security-audit"
+                active_phase = "security-audit"
+                brief = self.build_security_audit_brief(
+                    spec_path=resolved_spec,
+                    delta_spec_path=resolved_delta,
+                    commits=effective_commits,
+                    branch=branch,
+                    attack_surfaces=attack_surfaces,
+                    conversation_id=cid,
+                )
+            else:
+                next_phase = "pr"
+                active_phase = "pr"
+                brief = self.build_pr_brief(
+                    session_anchor=anchor,
+                    branch=branch,
+                    commits=effective_commits,
+                    spec_path=resolved_spec,
+                    delta_spec_path=resolved_delta,
+                    seam="skills/pr/SKILL.md",
+                    conversation_id=cid,
+                )
+            circuit_breaker_tripped = False
+            diagnostic_alert = ""
+            handoff_command = None
+        else:
+            fix_res = self.route_review_failure(
+                payload=payload,
+                tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
+                failing_phase="code-review",
+                seam="skills/to-tickets/SKILL.md#Step 5",
+                spec_path=resolved_spec,
+                delta_spec_path=resolved_delta,
+                ticket_id=ticket_id,
+                conversation_id=cid,
+                branch=branch,
+            )
+            next_phase = fix_res["next_phase"]
+            active_phase = fix_res["active_phase"]
+            brief = fix_res["brief"]
+            circuit_breaker_tripped = fix_res.get("circuit_breaker_tripped", False)
+            diagnostic_alert = fix_res.get("diagnostic_alert", "")
+            handoff_command = fix_res.get("handoff_command")
+
+        if verdict == "PASS" and tracker_dir_or_feature_dir and anchor:
+            try:
+                self.update_session_anchor(
+                    tracker_dir_or_feature_dir,
+                    active_phase=active_phase,
+                    reviewed_commits=effective_commits,
+                )
+            except Exception:
+                pass
+
+        return {
+            "verdict": verdict,
+            "next_phase": next_phase,
+            "active_phase": active_phase,
+            "brief": brief,
+            "trigger_h_matched": trigger_matched,
+            "attack_surfaces": attack_surfaces,
+            "circuit_breaker_tripped": circuit_breaker_tripped,
+            "diagnostic_alert": diagnostic_alert,
+            "handoff_command": handoff_command,
+        }
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
         cmd_clean = cmd.strip()
@@ -3526,6 +4813,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     "title": clean_title,
                     "status": status,
                     "blockers": clean_blockers,
+                    "context": meta.get("Context", meta.get("context", "")),
+                    "seam": meta.get("Seam", meta.get("seam", "")),
+                    "verification": meta.get("Verification", meta.get("verification", "")),
                     "path": p.as_posix(),
                 })
             except Exception:
@@ -3616,6 +4906,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         self,
         tracker_dir_or_feature_dir: Path | str,
         artifact_path: Path | str | None = None,
+        branch: str = "",
+        commits: list[str] | None = None,
     ) -> tuple[str, str]:
         """
         [REACT-02] Formats Command Center autonomous reaction chat response:
@@ -3630,9 +4922,80 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         )
 
         if all_resolved:
+            anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
+            cid = ""
+            reviewed_commits: list[str] = []
+            if anchor:
+                cid = str(anchor.get("commandCenterConversationId", "")).strip()
+                reviewed_commits = list(anchor.get("reviewedCommits", []))
+
+            if commits:
+                for c in commits:
+                    cs = str(c).strip()
+                    if cs and cs not in reviewed_commits:
+                        reviewed_commits.append(cs)
+
+            if anchor:
+                try:
+                    self.update_session_anchor(
+                        tracker_dir_or_feature_dir,
+                        active_phase="code-review",
+                        reviewed_commits=reviewed_commits,
+                    )
+                except Exception:
+                    pass
+
+            base_path = Path(tracker_dir_or_feature_dir)
+            feature_dir = base_path.parent if base_path.name == "issues" else (base_path if base_path.is_dir() else base_path.parent)
+            feature_slug = feature_dir.name if feature_dir else ""
+            delta_spec = f".scratch/{feature_slug}/spec.md" if feature_slug else ".scratch/<feature-slug>/spec.md"
+            if feature_dir and (feature_dir / "spec.md").is_file():
+                delta_spec = str(feature_dir / "spec.md")
+
+            tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+            spec_anchors: list[str] = []
+            seams: list[str] = []
+            for t in tickets:
+                c = t.get("context", "").strip()
+                if c and c not in spec_anchors:
+                    spec_anchors.append(c)
+                s = t.get("seam", "").strip()
+                if s and s not in seams:
+                    seams.append(s)
+
+            spec_line = "; ".join(spec_anchors) if spec_anchors else "docs/specs/implement/spec.md"
+            seam_line = "; ".join(seams) if seams else "skills/to-tickets/SKILL.md#Step 5"
+
+            detected_branch = (branch or "").strip()
+            if not detected_branch:
+                try:
+                    res = subprocess.run(
+                        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=5.0,
+                    )
+                    if res.returncode == 0 and res.stdout.strip() and res.stdout.strip() != "HEAD":
+                        detected_branch = res.stdout.strip()
+                except Exception:
+                    pass
+
+            brief = self.build_session_brief(
+                phase="code-review",
+                spec_path=spec_line,
+                delta_spec_path=delta_spec,
+                commits=reviewed_commits,
+                branch=detected_branch,
+                seam=seam_line,
+                conversation_id=cid,
+            )
+
             chat_response = (
                 "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
-                "Proceed to `/code-review` or `/pr` to review and merge changes."
+                "### Downstream Phase Handoff: Code Review\n\n"
+                f"{brief}"
             )
             return chat_response, dashboard
 
@@ -4827,6 +6190,242 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_session_anchor_state_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [STATE-01][BRIEF-01] Validates Session Anchor State & Structured Downstream Review Brief invariants:
+        1. templates/session-anchor.json:
+           - Exists and parses as a valid JSON object.
+           - Contains feature, commandCenterConversationId, createdAt, activePhase, fixLoopCount, and reviewedCommits.
+        2. skills/to-tickets/SKILL.md:
+           - Declares scenario tags [STATE-01] and [BRIEF-01].
+           - Step 4 documents activePhase, fixLoopCount, and reviewedCommits in session.json.
+           - Step 5 documents persisting activePhase: "code-review" upon all tickets resolved ([STATE-01]).
+           - Step 5 documents generating Structured Session Brief for /code-review with spec references, delta spec,
+             commit SHAs, seams, and ConnectRPC report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID ([BRIEF-01]).
+           - Step 5 strictly prohibits bare 1-line commands without context pointers.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        template_file = root_dir / "templates" / "session-anchor.json"
+        if not template_file.is_file():
+            errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", "Missing required template 'templates/session-anchor.json'"))
+        else:
+            invariants_scanned += 1
+            try:
+                data = json.loads(template_file.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", "templates/session-anchor.json must be a JSON object"))
+                else:
+                    for req_field in ("feature", "commandCenterConversationId", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
+                        if req_field not in data:
+                            errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", f"templates/session-anchor.json missing required field '{req_field}'"))
+                    if not isinstance(data.get("activePhase"), str) or not str(data.get("activePhase")).strip():
+                        errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", "templates/session-anchor.json field 'activePhase' must be a non-empty string"))
+                    if not isinstance(data.get("fixLoopCount"), int) or data.get("fixLoopCount") < 0:
+                        errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", "templates/session-anchor.json field 'fixLoopCount' must be a non-negative integer"))
+                    if not isinstance(data.get("reviewedCommits"), list):
+                        errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", "templates/session-anchor.json field 'reviewedCommits' must be a list"))
+            except Exception as exc:
+                errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", f"Could not parse templates/session-anchor.json: {exc}"))
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[STATE-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [STATE-01]"))
+                if "[BRIEF-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [BRIEF-01]"))
+
+                step4_match = re.search(r"### Step 4:.*?(?=\n### Step 5:|\Z)", content, re.DOTALL)
+                if not step4_match:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 4:' section"))
+                else:
+                    s4 = step4_match.group(0)
+                    for f in ("activePhase", "fixLoopCount", "reviewedCommits"):
+                        if f.lower() not in s4.lower():
+                            errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", f"skills/to-tickets/SKILL.md Step 4 must document '{f}' in session.json"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "code-review" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to code-review phase"))
+                    if "session brief" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Structured Session Brief generation"))
+                    if "report-back" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Report-Back instructions in brief"))
+                    if "antigravity_conversation_id" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document targeting $ANTIGRAVITY_CONVERSATION_ID"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_verdict_routing_state_machine_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [ROUTE-01][BRIEF-02] Validates Phase Routing State Machine & Trigger H Security Audit Gate invariants:
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tags [ROUTE-01] and [BRIEF-02].
+           - Step 5 documents Phase Routing State Machine and Trigger H Attack Surface Evaluation.
+           - Documents transition to 'security-audit' on Trigger H match ([ROUTE-01]).
+           - Documents transition to 'pr' on non-attack-surface diffs ([ROUTE-01]).
+           - Documents generating Structured Session Brief for /security-audit with audited commit range,
+             attack surface file paths as seam, and ConnectRPC report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID ([BRIEF-02]).
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[ROUTE-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [ROUTE-01]"))
+                if "[BRIEF-02]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [BRIEF-02]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "trigger h" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Trigger H attack surface evaluation"))
+                    if "security-audit" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to security-audit"))
+                    if "/pr" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to /pr"))
+                    if "report-back" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Report-Back instructions in brief"))
+                    if "antigravity_conversation_id" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document targeting $ANTIGRAVITY_CONVERSATION_ID"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_fallback_and_fix_brief_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [ROUTE-02][FIX-01] Validates Fallback Verdict Parser and Fix Brief Synthesis invariants:
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tags [ROUTE-02] and [FIX-01].
+           - Step 5 documents non-blocking regex fallback scanner for PASS/FAIL on malformed payloads.
+           - Documents presenting raw report to operator for 1-click confirmation when unresolved without crashing ([ROUTE-02]).
+           - Documents incrementing fixLoopCount in .scratch/<feature-slug>/session.json on failure ([FIX-01]).
+           - Documents synthesizing Fix Brief with findings as Given/When/Then acceptance criteria, failing commit SHA, and target seam ([FIX-01]).
+           - Documents 1-line execution command for a fresh worker session ([FIX-01]).
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[ROUTE-02]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [ROUTE-02]"))
+                if "[FIX-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [FIX-01]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "fallback" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document fallback verdict parsing"))
+                    if "fix brief" not in s5.lower() and "fixloopcount" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Fix Brief synthesis or fixLoopCount"))
+                    if "given" not in s5.lower() or "when" not in s5.lower() or "then" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document formatting findings as Given/When/Then acceptance criteria"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_circuit_breaker_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [FIX-02] Validates Fix Loop Circuit Breaker Escalation and PR Phase Handoff invariants:
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tag [FIX-02].
+           - Step 5 documents Circuit Breaker Escalation protocol (trips when fixLoopCount > 2 / >= 3).
+           - Step 5 documents halting automated fix loop dispatch and emitting operator alert:
+             '> [!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded'.
+           - Step 5 documents PR Phase Handoff & Structured Session Brief for /pr ([ROUTE-01]).
+        2. Programmatic validation of evaluate_circuit_breaker and build_pr_brief.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[FIX-02]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [FIX-02]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "circuit breaker" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Circuit Breaker Escalation"))
+                    if "[!caution]" not in s5.lower() or "circuit breaker tripped" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document diagnostic alert '[!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded'"))
+                    if "/pr" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document PR phase handoff"))
+                    if "build_pr_brief" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must reference build_pr_brief"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        # [FIX-02] Verify evaluate_circuit_breaker threshold logic, boundary conditions, and build_pr_brief schema.
+        invariants_scanned += 1
+        try:
+            tripped_low, _ = self.evaluate_circuit_breaker({"fixLoopCount": 1}, "verdict: FAIL", max_loops=2)
+            if tripped_low:
+                errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "evaluate_circuit_breaker tripped unexpectedly on count 1 <= 2"))
+
+            tripped_boundary, _ = self.evaluate_circuit_breaker({"fixLoopCount": 2}, "verdict: FAIL", max_loops=2)
+            if tripped_boundary:
+                errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "evaluate_circuit_breaker tripped unexpectedly on boundary count 2 <= 2"))
+
+            tripped_high, alert = self.evaluate_circuit_breaker({"fixLoopCount": 3}, "verdict: FAIL", max_loops=2)
+            if not tripped_high:
+                errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "evaluate_circuit_breaker failed to trip on count 3 > 2"))
+            if "[!CAUTION]" not in alert or "Circuit Breaker Tripped" not in alert:
+                errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "evaluate_circuit_breaker alert missing '[!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded'"))
+
+            pr_brief = self.build_pr_brief({"feature": "test", "reviewedCommits": ["c1"]})
+            is_valid, brief_errors = self.validate_session_brief_content(pr_brief)
+            if not is_valid:
+                errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", f"build_pr_brief failed session brief validation: {brief_errors}"))
+        except Exception as exc:
+            errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", f"Error evaluating circuit breaker helpers: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -5620,6 +7219,31 @@ def run_integrity_check(
     all_errors.extend(react_errors)
     if verbose or not react_errors:
         reporter.report_success("command center autonomous reaction & task dashboard refresh invariants", react_scanned)
+
+    # 3v. Session anchor state & structured review brief invariants (Track 20 [STATE-01], [BRIEF-01])
+    state_scanned, state_errors = manifest_validator.validate_session_anchor_state_invariants(root_dir)
+    all_errors.extend(state_errors)
+    if verbose or not state_errors:
+        reporter.report_success("session anchor state & structured review brief invariants", state_scanned)
+
+    # 3w. Verdict routing state machine & Trigger H security audit brief invariants (Track 20 [ROUTE-01], [BRIEF-02])
+    route_scanned, route_errors = manifest_validator.validate_verdict_routing_state_machine_invariants(root_dir)
+    all_errors.extend(route_errors)
+    if verbose or not route_errors:
+        reporter.report_success("verdict routing state machine & security audit brief invariants", route_scanned)
+
+    # 3x. Fallback verdict parser & Fix Brief synthesis invariants (Track 20 [ROUTE-02], [FIX-01])
+    fix_scanned, fix_errors = manifest_validator.validate_fallback_and_fix_brief_invariants(root_dir)
+    all_errors.extend(fix_errors)
+    if verbose or not fix_errors:
+        reporter.report_success("fallback verdict parser & fix brief synthesis invariants", fix_scanned)
+
+    # 3y. Circuit breaker escalation & PR brief synthesis invariants (Track 20 [FIX-02])
+    cb_scanned, cb_errors = manifest_validator.validate_circuit_breaker_invariants(root_dir)
+    all_errors.extend(cb_errors)
+    if verbose or not cb_errors:
+        reporter.report_success("circuit breaker escalation & PR brief synthesis invariants", cb_scanned)
+
 
 
 

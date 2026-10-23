@@ -111,6 +111,9 @@ Write each ticket as a separate file under `.scratch/<feature-slug>/issues/<NN>-
   - `commandCenterConversationId`: Set to the active conversation ID (resolvable via `$ANTIGRAVITY_CONVERSATION_ID`, conversation context, or environment variable).
   - `feature`: Set to `<feature-slug>`.
   - `createdAt`: ISO-8601 UTC timestamp.
+  - `activePhase`: Set to `"implementation"` initially, updated to `"code-review"`, `"security-audit"`, or `"pr"` across phase transitions ([STATE-01]).
+  - `fixLoopCount`: Initialized to `0`, tracking fix loops per phase ([STATE-01]).
+  - `reviewedCommits`: Initialized to `[]`, tracking reviewed commit SHAs ([STATE-01]).
   *Individual ticket markdown files must remain clean domain specifications without hardcoded conversation identifiers.*
 - **Enforce Execution Contract Metadata ([UP-01])**:
   - `Context`: Anchored spec reference (`spec.md#Lxx-Lyy`).
@@ -140,17 +143,141 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
   - **Multi-Frontier Handoff [DASH-02]**: Format the Command Center chat handoff recommendations as minimal, copy-pasteable 1-line execution commands for ALL unblocked frontier tickets (e.g., `/implement 01` and `/implement 02`). If multiple frontier tickets are unblocked, emit the 1-line command for each active frontier ticket simultaneously so the developer can launch parallel worker sessions immediately.
   - **Strict Prohibition on Multi-Line Prompt Blocks in Chat**: Explicitly prohibit printing multi-line prompt blocks with redundant Context, Seam, Verification, or Guardrails lines in chat. Downstream `/implement` autonomously ingests all execution metadata from ticket key-values.
   - Instruct the developer to open a fresh conversation tab (Worker Session) for isolated TDD execution of any frontier ticket.
-  - **The Report-Back Loop & Session Anchor Resolution ([ANCH-01])**: Worker sessions read `.scratch/<feature-slug>/session.json` to resolve `commandCenterConversationId` for cross-conversation completion signaling, keeping individual ticket definitions completely decoupled from ephemeral session IDs. Explicitly instruct the developer that they may also return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or `/code-review` when all tickets are finished).
-  - **Command Center Autonomous Reaction and Task Dashboard Refresh Loop ([REACT-01], [REACT-02])**:
+  - **The Report-Back Loop & Session Anchor Resolution ([ANCH-01], [STATE-01])**: Worker sessions read `.scratch/<feature-slug>/session.json` to resolve `commandCenterConversationId` for cross-conversation completion signaling, keeping individual ticket definitions completely decoupled from ephemeral session IDs. When transitioning between SDLC phases, the Command Center updates `activePhase`, `fixLoopCount`, and `reviewedCommits` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]). Explicitly instruct the developer that they may also return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or the Structured Session Brief for `/code-review` when all tickets are finished).
+  - **Command Center Autonomous Reaction and Task Dashboard Refresh Loop ([REACT-01], [REACT-02], [BRIEF-01])**:
     - **Autonomous Disk Re-Scan ([REACT-01])**: When the Command Center receives an injected `USER_INPUT` completion signal turn from a worker session (dispatched via `agentapi_client.py send`), the Command Center model planner automatically re-scans `.scratch/<feature-slug>/issues/` on disk to inspect updated ticket frontmatter (`Status: resolved`).
     - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard artifact (`task-graph.md`) in place:
       - Marks the completed ticket as `✅ resolved` in the status progress table.
       - Updates the interactive Mermaid DAG (`graph TD`) to reflect resolved states and highlight newly unblocked frontier tickets.
       - Recalculates the active unblocked frontier tickets based on resolved blockers.
-    - **Dynamic Frontier Handoff & Completion Celebration ([REACT-02])**:
+    - **Dynamic Frontier Handoff & Structured Downstream Brief ([REACT-02], [BRIEF-01])**:
       - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (`/implement <NN>`) for all active frontier tickets simultaneously ([DASH-02]).
       - If all active frontier tickets are currently in-progress, emits the standby notification ([DASH-03]).
-      - If all tickets in the task DAG have `Status: resolved`, updates the Task Dashboard artifact to reflect `100% complete`, renders a completion milestone celebration, and directs the operator to execute `/code-review` or `/pr` to review and merge changes ([REACT-02]).
+      - If all tickets in the task DAG have `Status: resolved`, updates the Task Dashboard artifact to reflect `100% complete`, transitions `activePhase: "code-review"` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]), renders a completion milestone celebration, and generates a complete Structured Session Brief for `/code-review` ([BRIEF-01]):
+        - Includes target spec line references (`Spec: docs/specs/...#Lxx-Lyy`), delta spec path (`Delta: .scratch/<feature-slug>/spec.md`), reviewed commit SHAs with branch name (`Commits: <sha1> <sha2> (branch: <branch>)`), architectural seams (`Seam: <seam>`), and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID` (`Report-Back: agentapi_client.py send <commandCenterConversationId> with payload format below`).
+        - Strictly prohibits emitting a bare 1-line command without context pointers ([BRIEF-01]).
+        - Example Structured Session Brief block rendered in chat:
+          ````markdown
+          /code-review
+          Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
+          Delta:      .scratch/<feature-slug>/spec.md
+          Commits:    <sha1> <sha2> (branch: <branch-name>)
+          Seam:       <path/to/seam.md#Section>
+          Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+
+          ```
+          CODE_REVIEW_RESULT
+          verdict: PASS | FAIL
+          axis_standards: PASS | FAIL
+          axis_spec: PASS | FAIL
+          findings: <bulleted summary or "none">
+          commits_reviewed: <sha1> <sha2>
+          ```
+          ````
+
+  - **Phase Routing State Machine & Trigger H Security Audit Gate ([ROUTE-01], [BRIEF-02])**:
+    - **Inbound Verdict Signal Ingestion**:
+      When the Command Center receives an injected `CODE_REVIEW_RESULT` signal via ConnectRPC (`agentapi_client.py send`), the Command Center parses the `verdict:` field (`PASS` or `FAIL`).
+    - **Trigger H Attack Surface Evaluation**:
+      On `verdict: PASS`, the Command Center evaluates the committed diff against Trigger H attack surface file patterns:
+      `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or files declaring `'use server'`.
+    - **Deterministic Phase Routing ([ROUTE-01])**:
+      - **Attack Surface Modified $\to$ Security Audit**: If any modified files match the Trigger H predicate, the Command Center transitions `activePhase: "security-audit"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/security-audit` ([BRIEF-02]).
+      - **No Attack Surface Modified $\to$ PR**: If no modified files match the Trigger H predicate (e.g. documentation, styling, unit tests), the Command Center transitions `activePhase: "pr"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/pr` ([ROUTE-01]).
+    - **Structured Security Audit Brief Generation ([BRIEF-02])**:
+      The generated `/security-audit` brief contains target spec line references, delta spec path, reviewed commit SHAs with branch name, attack surface file paths as the seam, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`:
+      ````markdown
+      /security-audit
+      Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
+      Delta:      .scratch/<feature-slug>/spec.md
+      Commits:    <sha1> <sha2> (branch: <branch-name>)
+      Seam:       <attack-surface-file-paths>
+      Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+
+      ```
+      SECURITY_AUDIT_RESULT
+      verdict: PASS | FAIL
+      critical_findings: <count>
+      high_findings: <count>
+      findings: <bulleted summary or "none">
+      commits_reviewed: <sha1> <sha2>
+      ```
+      ````
+
+  - **Automated Fix Loop & Fallback Verdict Parser ([ROUTE-02], [FIX-01])**:
+    - **Fallback Verdict Signal Parsing ([ROUTE-02])**:
+      - When an inbound review or audit signal deviates from standard key-value formatting (e.g. non-standard markdown or dictionary keys), the Command Center executes a regex fallback scanner to identify `PASS` or `FAIL` tokens.
+      - If the verdict remains unresolved after fallback scanning (e.g. pending status or ambiguous text), the Command Center presents the raw report to the human operator for 1-click confirmation (`[Confirm PASS]` or `[Confirm FAIL]`) without crashing the session.
+    - **Automated Fix Brief Synthesis on Failure ([FIX-01])**:
+      - When an inbound review or audit signal reports `verdict: FAIL` (or if either review axis reports `FAIL`), the Command Center increments `fixLoopCount` in `.scratch/<feature-slug>/session.json` and updates `activePhase: "fix"` immediately on disk.
+      - Synthesizes a structured Fix Brief containing review findings formatted as Given/When/Then acceptance criteria, the failing commit SHA, the target architectural seam, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`.
+      - Emits a minimal 1-line handoff command for a fresh worker session (e.g. `/implement fix` or `/implement <NN>`).
+      - Example Fix Brief block rendered in chat:
+        ````markdown
+        /implement fix
+        Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
+        Delta:      .scratch/<feature-slug>/spec.md
+        Commits:    <failing-sha> (branch: <branch-name>)
+        Seam:       <path/to/seam#Section>
+        Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+
+        ### Acceptance Criteria (Fix Scope)
+        - [ ] **[FIX-01]**: GIVEN failing review finding '<finding>', WHEN remediation is implemented at <seam>, THEN the issue is resolved and all verification tests pass.
+
+        ```
+        CODE_REVIEW_RESULT
+        verdict: PASS | FAIL
+        axis_standards: PASS | FAIL
+        axis_spec: PASS | FAIL
+        findings: <bulleted summary or "none">
+        commits_reviewed: <failing-sha>
+  - **Fix Loop Circuit Breaker Escalation ([FIX-02])**:
+    - **Threshold Evaluation**:
+      - The Command Center tracks `fixLoopCount` per evaluation phase in `.scratch/<feature-slug>/session.json`.
+      - When an inbound review or audit signal reports `verdict: FAIL`, the Command Center evaluates the circuit breaker threshold (`max_loops = 2`).
+      - If `fixLoopCount <= 2`, automated fix loop dispatch proceeds normally, generating a targeted Fix Brief and 1-line `/implement fix` handoff command ([FIX-01]).
+      - If `fixLoopCount > 2` (i.e. 3 or more attempts) for the same evaluation phase, the Command Center trips the circuit breaker:
+        - Halts automated fix loop dispatch, strictly prohibiting emitting `/implement fix` or `/implement <NN>` commands.
+        - Transitions `activePhase: "escalation"` in `.scratch/<feature-slug>/session.json` immediately on disk.
+        - Emits a high-priority diagnostic alert in chat requesting operator intervention:
+          ```markdown
+          > [!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded
+          > 
+          > Automated fix loop dispatch has been halted after reaching <count> fix attempts (threshold: 2).
+          > Continuous failure detected during evaluation phase: `<failing-phase>`.
+          > 
+          > **Diagnostic Summary**:
+          > - Phase: `<failing-phase>`
+          > - Fix Loop Count: <count> (max allowed: 2)
+          > - Failing Commits: `<failing-commits>`
+          > - Findings: <findings>
+          > 
+          > Operator intervention is required. Please inspect the workspace, resolve the underlying regression or test flakiness, and manually re-trigger `/code-review` or `/implement`.
+          ```
+
+  - **PR Phase Handoff & Structured Session Brief ([ROUTE-01])**:
+    - **Final Quality Gate Resolution**:
+      - When all post-implementation quality gates pass (either code review PASS without attack surface modifications, or security audit PASS), the Command Center transitions `activePhase: "pr"` in `.scratch/<feature-slug>/session.json` immediately on disk.
+    - **Structured Session Brief for /pr (`build_pr_brief`)**:
+      - Generates the complete Structured Session Brief for `/pr` with target spec, delta spec, reviewed commits with branch name, seam pointer, ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`, and a verification summary:
+        ````markdown
+        /pr
+        Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
+        Delta:      .scratch/<feature-slug>/spec.md
+        Commits:    <sha1> <sha2> (branch: <branch-name>)
+        Seam:       skills/pr/SKILL.md
+        Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+
+        ### Verification Summary
+        - All post-implementation quality gates passed (Code Review & Verification Suite: PASSED)
+        - Commits verified: <sha1> <sha2>
+
+        ```
+        PR_RESULT
+        status: MERGED | CLOSED | OPEN
+        pr_url: <github-pr-url or "none">
+        ```
+        ````
 
 - **Parallel multi-agent execution (Swarm)** $\rightarrow$ Output the fenced starter command for [`/implement-spec`](../implement-spec/SKILL.md):
   ````markdown
@@ -161,3 +288,4 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
   Verification: <Deterministic Test / Typecheck Command>
   ```
   ````
+

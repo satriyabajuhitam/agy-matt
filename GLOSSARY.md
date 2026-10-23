@@ -336,3 +336,15 @@ _Avoid_: Manual completion reporting, polling loop, silent finish
 The decentralized orchestration cycle where single-ticket worker sessions physically claim and resolve tickets on disk, notify the Command Center asynchronously via ConnectRPC, and reactively awaken the Command Center to progress the multi-ticket task graph without operator copy-pasting.
 _Avoid_: Human courier reporting, manual turn progression, centralized lockstep loop
 
+**Single-Hop Subagent Builder**:
+The execution pattern in `/implement` where a single `spec-implementer` subagent performs the complete vertical slice TDD loop (Red $\rightarrow$ Green $\rightarrow$ Refactor $\rightarrow$ typecheck) within one isolated subagent session, preserving main session context shielding against Antigravity auto-compaction while eliminating multi-worker cold start latency.
+_Avoid_: Multi-stage split, single-agent monolithic execution
+
+**Adaptive Review Gate**:
+The autonomous heuristic evaluated by the Pipeline Coordinator post-builder to determine whether Stage 2 (`code-reviewer`) is strictly required based on security attack surfaces, architectural blast radius, or subagent skeptical report signals, automatically skipping Stage 2 for clean, isolated leaf tickets to achieve rapid turnaround.
+_Avoid_: Mandatory review on every ticket, manual review flag
+
+**Targeted Seam Verification**:
+The practice of scoping the primary session Double-Verification Gate strictly to the ticket's tested architectural seam and compiler check (`tsc --noEmit` and focused test command) rather than executing the entire project-wide test suite on individual ticket commits.
+_Avoid_: Full regression run on every ticket, blind skip
+
