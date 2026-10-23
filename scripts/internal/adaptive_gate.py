@@ -432,6 +432,97 @@ def resolve_verification_runner(repo_dir: Path) -> Tuple[Optional[str], int]:
     return None, DEFAULT_TIMEOUT
 
 
+def _find_active_ticket(
+    candidate_dirs: List[Path],
+    commit_msg: str,
+    branch_name: str,
+) -> Tuple[Optional[Path], Optional[str]]:
+    """
+    Identifies target feature directory and ticket identifier for a slice commit.
+    Matches against verified tickets on disk to prevent false positives from external
+    issue references or conventional commit scopes containing digits (e.g. http2, oauth2).
+    """
+    def _ticket_exists_in_feature(feature_dir: Path, cand_id: str) -> bool:
+        issues_dir = feature_dir / "issues" if (feature_dir / "issues").is_dir() else feature_dir
+        num = int(cand_id)
+        for tf in issues_dir.glob("*.md"):
+            m = re.match(r"^(?:ticket-|issue-|#)?0*([0-9]{1,3})\b", tf.stem)
+            if m and int(m.group(1)) == num:
+                return True
+        return False
+
+    commit_patterns = [
+        r"(?i)\b(?:feat|fix)\((?:[^)]*?)\):\s*.*?\(#([0-9]{1,3})\)",
+        r"\(#([0-9]{1,3})\)",
+        r"(?i)\b(?:feat|fix)\((?:(?:ticket|issue|t)[-_ /]?)?#?([0-9]{1,3})\):",
+        r"(?i)\b(?:feat|fix)\((?:[^)]*?)\):\s*(?:(?:ticket|issue|t)[-_ /]?)?#?([0-9]{1,3})\b",
+        r"(?i)\b(?:ticket|issue)[-:\s#]+([0-9]{1,3})\b",
+        r"(?<!\w)#([0-9]{1,3})\b",
+    ]
+
+    for pattern in commit_patterns:
+        for match in re.finditer(pattern, commit_msg):
+            cand_id = f"{int(match.group(1)):02d}"
+            for fdir in candidate_dirs:
+                if _ticket_exists_in_feature(fdir, cand_id):
+                    return fdir, cand_id
+
+    if branch_name:
+        branch_patterns = [
+            r"(?i)\b(?:ticket|issue)/([0-9]{1,3})\b",
+            r"(?i)\b(?:ticket|issue)-([0-9]{1,3})\b",
+            r"(?i)\b(?:feat|fix)/(?:ticket|issue)-([0-9]{1,3})\b",
+            r"(?i)\b(?:feat|fix)/#?([0-9]{1,3})\b",
+        ]
+        for bp in branch_patterns:
+            bm = re.search(bp, branch_name)
+            if bm:
+                cand_id = f"{int(bm.group(1)):02d}"
+                for fdir in candidate_dirs:
+                    if _ticket_exists_in_feature(fdir, cand_id):
+                        return fdir, cand_id
+
+    for fdir in candidate_dirs:
+        issues_dir = fdir / "issues" if (fdir / "issues").is_dir() else fdir
+        for tf in sorted(issues_dir.glob("*.md")):
+            tf_stem_m = re.match(r"^(?:ticket-|issue-|#)?0*([0-9]{1,3})\b", tf.stem)
+            if not tf_stem_m:
+                continue
+            cand_id = f"{int(tf_stem_m.group(1)):02d}"
+            first_line = ""
+            try:
+                first_line = tf.read_text(encoding="utf-8").splitlines()[0]
+            except Exception:
+                continue
+            title_clean = re.sub(r"^#\s*(?:(?:ticket|issue)?[-:\s]*)?(?:[0-9]{1,3}:?\s*)?", "", first_line).strip()
+            if len(title_clean) >= 6 and title_clean.lower() in commit_msg.lower():
+                return fdir, cand_id
+
+    if commit_msg.startswith(("feat", "fix")):
+        in_progress_candidates: List[Tuple[Path, str]] = []
+        for fdir in candidate_dirs:
+            issues_dir = fdir / "issues" if (fdir / "issues").is_dir() else fdir
+            for tf in sorted(issues_dir.glob("*.md")):
+                try:
+                    txt = tf.read_text(encoding="utf-8")
+                    if re.search(r"(?i)\*\*Status:\*\*\s*in-progress", txt):
+                        stem_m = re.match(r"^(?:ticket-|issue-|#)?0*([0-9]{1,3})\b", tf.stem)
+                        if stem_m:
+                            # Require topical keyword affinity between commit/branch and in-progress ticket
+                            first_line = txt.splitlines()[0] if txt else ""
+                            title_clean = re.sub(r"^#\s*(?:(?:ticket|issue)?[-:\s]*)?(?:[0-9]{1,3}:?\s*)?", "", first_line).strip()
+                            words = [w.lower() for w in re.findall(r"\b[a-zA-Z]{4,}\b", title_clean + " " + tf.stem)]
+                            haystack = (commit_msg + " " + branch_name).lower()
+                            if any(w in haystack for w in words):
+                                in_progress_candidates.append((fdir, f"{int(stem_m.group(1)):02d}"))
+                except Exception:
+                    continue
+        if len(in_progress_candidates) == 1:
+            return in_progress_candidates[0]
+
+    return None, None
+
+
 def handle_stop(
     repo_dir: Optional[Union[Path, str]] = None,
     payload: Optional[Dict[str, Any]] = None,
@@ -450,7 +541,6 @@ def handle_stop(
     """
     target_dir = resolve_target_repo(Path(repo_dir).resolve() if repo_dir else None, payload or {})
 
-    # 1. Inspect git HEAD
     try:
         proc = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -468,7 +558,6 @@ def handle_stop(
     if not head_sha:
         return {"healed": False, "reason": "Empty git HEAD SHA"}
 
-    # 2. Extract commit message and branch name
     commit_msg = ""
     try:
         msg_proc = subprocess.run(
@@ -497,39 +586,33 @@ def handle_stop(
     except Exception:
         pass
 
-    # 3. Locate .scratch/ and active feature directory
+    # Walk up parent hierarchy to locate .scratch directory across nested directories or worktrees
     scratch_dir: Optional[Path] = None
+    curr: Path = target_dir
+    while True:
+        if (curr / ".scratch").is_dir():
+            scratch_dir = curr / ".scratch"
+            break
+        if curr.parent == curr:
+            break
+        curr = curr.parent
 
-    if (target_dir / ".scratch").is_dir():
-        scratch_dir = target_dir / ".scratch"
-    elif target_dir.name == "issues" and target_dir.parent.parent.name == ".scratch":
-        scratch_dir = target_dir.parent.parent
-    elif (target_dir / "issues").is_dir() and target_dir.parent.name == ".scratch":
-        scratch_dir = target_dir.parent
-    elif (target_dir.parent / ".scratch").is_dir():
-        scratch_dir = target_dir.parent / ".scratch"
-
-    feature_dir: Optional[Path] = None
+    candidate_dirs: List[Path] = []
     if scratch_dir and scratch_dir.is_dir():
         candidate_dirs = [d for d in sorted(scratch_dir.iterdir()) if d.is_dir() and (d / "issues").is_dir()]
-        if len(candidate_dirs) == 1:
-            feature_dir = candidate_dirs[0]
-        elif len(candidate_dirs) > 1:
-            matched = [d for d in candidate_dirs if d.name in branch_name or branch_name.endswith(d.name)]
-            if len(matched) == 1:
-                feature_dir = matched[0]
-            else:
-                msg_matched = [d for d in candidate_dirs if d.name in commit_msg]
-                feature_dir = msg_matched[0] if len(msg_matched) == 1 else candidate_dirs[0]
     elif (target_dir / "issues").is_dir():
-        feature_dir = target_dir
+        candidate_dirs = [target_dir]
 
-    if not feature_dir or not (feature_dir / "issues").is_dir():
+    if not candidate_dirs:
         return {"healed": False, "reason": "No feature issue tracker found"}
 
-    issues_dir = feature_dir / "issues"
+    feature_dir, ticket_id = _find_active_ticket(candidate_dirs, commit_msg, branch_name)
+    if not feature_dir or not ticket_id:
+        return {"healed": False, "reason": "No matching active ticket detected for commit"}
 
-    # 4. Check session anchor: if head_sha is already recorded, it is NOT unsignaled
+    issues_dir = feature_dir / "issues" if (feature_dir / "issues").is_dir() else feature_dir
+
+    # Idempotency check: prevent duplicate signal dispatch if this slice commit was already signaled
     anchor_file = feature_dir / "session.json"
     anchor_data: Optional[Dict[str, Any]] = None
     if anchor_file.is_file():
@@ -539,75 +622,19 @@ def handle_stop(
             anchor_data = None
 
     if anchor_data and isinstance(anchor_data.get("reviewedCommits"), list):
-        reviewed_commits: List[str] = anchor_data.get("reviewedCommits", [])
-        if any(c == head_sha or (len(c) >= 7 and head_sha.startswith(c)) or (len(head_sha) >= 7 and c.startswith(head_sha)) for c in reviewed_commits):
+        reviewed_commits: List[Any] = anchor_data.get("reviewedCommits", [])
+        if any(
+            str(c) == head_sha
+            or (len(str(c)) >= 7 and head_sha.startswith(str(c)))
+            or (len(head_sha) >= 7 and str(c).startswith(head_sha))
+            for c in reviewed_commits
+        ):
             return {
                 "healed": False,
                 "reason": f"Commit {head_sha} is already recorded in session anchor reviewedCommits",
                 "commit_sha": head_sha,
             }
 
-    # 5. Detect active ticket ID corresponding to head_sha
-    ticket_id: Optional[str] = None
-
-    patterns = [
-        r"#([0-9]{1,3})\b",
-        r"(?i)\b(?:ticket|issue)[-:\s]+([0-9]{1,3})\b",
-        r"(?i)\b(?:feat|fix)\((?:[^)]*?)\):\s*.*?\(#([0-9]{1,3})\)",
-        r"(?i)\b(?:feat|fix)\((?:[^)]*?)\):\s*([0-9]{1,3})\b",
-        r"(?i)\b(?:feat|fix)\((?:[^)]*?)([0-9]{1,3})(?:[^)]*?)\)",
-    ]
-    for p in patterns:
-        m = re.search(p, commit_msg)
-        if m:
-            ticket_id = f"{int(m.group(1)):02d}"
-            break
-
-    if not ticket_id and branch_name:
-        branch_patterns = [
-            r"(?i)\b(?:ticket|issue)/([0-9]{1,3})\b",
-            r"(?i)\b(?:ticket|issue)-([0-9]{1,3})\b",
-        ]
-        for bp in branch_patterns:
-            bm = re.search(bp, branch_name)
-            if bm:
-                ticket_id = f"{int(bm.group(1)):02d}"
-                break
-
-    ticket_files = sorted(issues_dir.glob("*.md"))
-    if not ticket_id:
-        for tf in ticket_files:
-            tf_stem_m = re.match(r"^([0-9]{1,3})", tf.stem)
-            if tf_stem_m:
-                cand_id = f"{int(tf_stem_m.group(1)):02d}"
-                first_line = ""
-                try:
-                    first_line = tf.read_text(encoding="utf-8").splitlines()[0]
-                except Exception:
-                    pass
-                title_clean = re.sub(r"^#\s*(?:[0-9]{1,3}:?\s*)?", "", first_line).strip()
-                if title_clean and title_clean.lower() in commit_msg.lower():
-                    ticket_id = cand_id
-                    break
-
-    if not ticket_id:
-        in_progress_tickets: List[str] = []
-        for tf in ticket_files:
-            try:
-                txt = tf.read_text(encoding="utf-8")
-                if re.search(r"(?i)\*\*Status:\*\*\s*in-progress", txt):
-                    stem_m = re.match(r"^([0-9]{1,3})", tf.stem)
-                    if stem_m:
-                        in_progress_tickets.append(f"{int(stem_m.group(1)):02d}")
-            except Exception:
-                pass
-        if len(in_progress_tickets) == 1 and (commit_msg.startswith("feat") or commit_msg.startswith("fix")):
-            ticket_id = in_progress_tickets[0]
-
-    if not ticket_id:
-        return {"healed": False, "reason": "No matching active ticket detected for commit"}
-
-    # 6. Execute atomic resolution and signal fallback
     if not resolve_ticket_atomic:
         return {"healed": False, "reason": "resolve_ticket_atomic engine unavailable"}
 
@@ -622,8 +649,8 @@ def handle_stop(
         timeout_seconds=timeout_seconds,
     )
 
-    suppressed = "suppressed" in msg.lower() or "100%" in msg
-    dispatched = "successfully dispatched" in msg.lower()
+    suppressed = (code == 0) and ("suppressed" in msg.lower() or "100%" in msg)
+    dispatched = (code == 0) and ("successfully dispatched" in msg.lower())
 
     return {
         "healed": (code == 0),

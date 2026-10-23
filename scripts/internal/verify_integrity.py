@@ -2333,6 +2333,12 @@ class ManifestValidator:
                     f"{num_val:02d}.md",
                     f"{num_val:03d}.md",
                     f"{num_val}.md",
+                    f"ticket-{num_val:02d}*.md",
+                    f"ticket-{num_val:03d}*.md",
+                    f"ticket-{num_val}*.md",
+                    f"issue-{num_val:02d}*.md",
+                    f"issue-{num_val:03d}*.md",
+                    f"issue-{num_val}*.md",
                 ]
                 for pat in pats:
                     for match in sorted(sdir.glob(pat)):

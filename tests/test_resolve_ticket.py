@@ -916,6 +916,7 @@ class TestAutoHealingStopGateSignalFallback(unittest.TestCase):
         self.test_root = Path(self.tmp_dir.name)
 
         self.feature_slug = "test-feature"
+        self.scratch_dir = self.test_root / ".scratch"
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
@@ -1018,11 +1019,8 @@ sys.exit(0)
         self.assertTrue(runbook_path.exists(), "skills/implement/SKILL.md must exist")
         content = runbook_path.read_text(encoding="utf-8")
 
-        # Must mandate resolve-ticket.sh in Step 5
         self.assertIn("./scripts/resolve-ticket.sh", content)
         self.assertIn("[RUN-01]", content)
-
-        # Prohibit manual edits and manual agentapi_client.py send calls in Step 5
         self.assertTrue(
             "resolve-ticket.sh" in content and "single" in content.lower(),
             "Runbook must mandate resolve-ticket.sh as single command",
@@ -1053,14 +1051,11 @@ sys.exit(0)
         self.assertTrue(res.get("dispatched"), "Expected dispatched=True")
         self.assertFalse(res.get("suppressed"), "Expected suppressed=False")
 
-        # Ticket 1 updated to resolved on disk
         self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
 
-        # Commit recorded in session.json reviewedCommits
         anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
         self.assertIn(commit_sha, anchor_data.get("reviewedCommits", []))
 
-        # ConnectRPC client was invoked
         self.assertTrue(self.invocation_log.exists(), "ConnectRPC mock client must be invoked")
         invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
         self.assertEqual(len(invocations), 1)
@@ -1095,13 +1090,9 @@ sys.exit(0)
         self.assertFalse(res.get("dispatched"), "Expected dispatched=False when suppressed")
         self.assertTrue(res.get("suppressed"), "Expected suppressed=True")
 
-        # Ticket 2 marked resolved
         self.assertIn("**Status:** resolved", ticket2.read_text(encoding="utf-8"))
-
-        # ConnectRPC mock client must NOT be invoked (suppression)
         self.assertFalse(self.invocation_log.exists(), "Signal dispatch must be suppressed")
 
-        # Session anchor updated to code-review with both commits in reviewedCommits
         updated_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
         self.assertEqual(updated_anchor.get("activePhase"), "code-review")
         self.assertEqual(updated_anchor.get("reviewedCommits"), ["prev-sha-01", commit_sha])
@@ -1162,7 +1153,6 @@ sys.exit(0)
 
         commit_sha = self._git_commit("feat(scope): Task One (#01)")
 
-        # In run_adaptive_gate, pass mock client path via env var
         os.environ["AGENTAPI_CLIENT_PATH"] = str(self.mock_client_path)
         try:
             gate_res = run_adaptive_gate(self.test_root, '{"terminationReason": "NO_TOOL_CALL"}')
@@ -1171,6 +1161,137 @@ sys.exit(0)
             self.assertTrue(self.invocation_log.exists(), "ConnectRPC mock client must be invoked via hook")
         finally:
             os.environ.pop("AGENTAPI_CLIENT_PATH", None)
+
+    def test_auto_healing_ignores_conventional_scope_with_digits(self):
+        """
+        [HEAL-01] Conventional commit scopes containing digits (e.g. http2, oauth2, sha256)
+        must NOT be misclassified as active ticket identifiers.
+        """
+        from scripts.internal.adaptive_gate import handle_stop
+
+        ticket2 = self._create_sample_ticket("02-task.md", "02: Database Seeder", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-heal-scope-digits")
+
+        self._git_commit("feat(http2): enable connection multiplexing")
+
+        res = handle_stop(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertFalse(res.get("healed"), "Commit with scope http2 must not match ticket 02")
+        self.assertIn("**Status:** in-progress", ticket2.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists(), "Signal dispatch must not occur")
+
+    def test_auto_healing_prefers_canonical_ticket_over_external_issue_reference(self):
+        """
+        [HEAL-01] When commit message mentions an external issue (e.g. #42) alongside the canonical
+        ticket tag (#01), handle_stop correctly resolves against the existing ticket 01.
+        """
+        from scripts.internal.adaptive_gate import handle_stop
+
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-heal-external-issue")
+
+        commit_sha = self._git_commit("feat(implement): fix bug from issue #42 for ticket 01 (#01)")
+
+        res = handle_stop(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertTrue(res.get("healed"))
+        self.assertEqual(res.get("ticket_id"), "01")
+        self.assertEqual(res.get("commit_sha"), commit_sha)
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+    def test_auto_healing_locates_scratch_from_nested_subdirectory(self):
+        """
+        [HEAL-01] When invoked with repo_dir pointing to a nested subdirectory inside the repo,
+        handle_stop walks up parent hierarchy, locates .scratch, and resolves the ticket.
+        """
+        from scripts.internal.adaptive_gate import handle_stop
+
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        self._create_session_anchor(conversation_id="conv-cc-heal-nested")
+
+        commit_sha = self._git_commit("feat(scope): Task One (#01)")
+
+        nested_subdir = self.test_root / "src" / "deep" / "nested"
+        nested_subdir.mkdir(parents=True, exist_ok=True)
+
+        res = handle_stop(
+            repo_dir=nested_subdir,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertTrue(res.get("healed"), f"Expected healed=True from subdirectory, got: {res}")
+        self.assertEqual(res.get("ticket_id"), "01")
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+    def test_auto_healing_disambiguates_multiple_candidate_features(self):
+        """
+        [HEAL-01] When multiple feature directories exist in .scratch, handle_stop resolves
+        the ticket from the feature directory that contains the ticket matching the commit.
+        """
+        from scripts.internal.adaptive_gate import handle_stop
+
+        # Feature A: ticket 01 resolved
+        feature_a = self.scratch_dir / "feature-alpha"
+        (feature_a / "issues").mkdir(parents=True, exist_ok=True)
+        (feature_a / "issues" / "01-alpha.md").write_text("# 01: Alpha\n\n**Status:** resolved\n", encoding="utf-8")
+
+        # Feature B: ticket 02 in-progress with session anchor
+        feature_b = self.scratch_dir / "feature-beta"
+        (feature_b / "issues").mkdir(parents=True, exist_ok=True)
+        ticket_b = feature_b / "issues" / "02-beta.md"
+        ticket_b.write_text("# 02: Beta\n\n**Status:** in-progress\n", encoding="utf-8")
+        downstream_b = feature_b / "issues" / "03-gamma.md"
+        downstream_b.write_text("# 03: Gamma\n\n**Status:** ready-for-agent\n", encoding="utf-8")
+
+        anchor_b = feature_b / "session.json"
+        anchor_b.write_text(json.dumps({
+            "feature": "feature-beta",
+            "commandCenterConversationId": "conv-cc-heal-multi-feature",
+            "activePhase": "implement",
+            "reviewedCommits": [],
+        }, indent=2), encoding="utf-8")
+
+        commit_sha = self._git_commit("feat(beta): Beta Feature Slice (#02)")
+
+        res = handle_stop(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertTrue(res.get("healed"))
+        self.assertEqual(res.get("ticket_id"), "02")
+        self.assertIn("**Status:** resolved", ticket_b.read_text(encoding="utf-8"))
+
+    def test_auto_healing_handles_ticket_stem_prefixes(self):
+        """
+        [HEAL-01] When ticket file stem uses prefixes like ticket-01.md or #01.md,
+        handle_stop correctly extracts canonical ID and resolves the ticket.
+        """
+        from scripts.internal.adaptive_gate import handle_stop
+
+        ticket1 = self.issues_dir / "ticket-01.md"
+        ticket1.write_text("# 01: Prefixed Ticket\n\n**Status:** in-progress\n", encoding="utf-8")
+        self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        self._create_session_anchor(conversation_id="conv-cc-heal-prefixes")
+
+        commit_sha = self._git_commit("feat(task): Prefixed Ticket (#01)")
+
+        res = handle_stop(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertTrue(res.get("healed"))
+        self.assertEqual(res.get("ticket_id"), "01")
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
