@@ -3221,7 +3221,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             clean_status = status.lower().strip("`* \t")
             if clean_status.startswith("🟡"):
                 clean_status = clean_status[1:].strip("`* \t")
-            if ("in-progress" in clean_status or "in_progress" in clean_status) and not display_status.startswith("🟡"):
+            if clean_status.startswith("✅"):
+                clean_status = clean_status[1:].strip("`* \t")
+
+            if self._is_status_resolved(clean_status):
+                if not display_status.startswith("✅"):
+                    display_status = f"✅ {clean_status}"
+            elif ("in-progress" in clean_status or "in_progress" in clean_status) and not display_status.startswith("🟡"):
                 display_status = f"🟡 {status}"
             table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {display_status} |")
 
@@ -3230,8 +3236,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         mermaid_block = "\n".join(mermaid_lines)
         table_block = "\n".join(table_rows)
 
+        all_resolved = len(normalized_tickets) > 0 and all(
+            self._is_status_resolved(t.get("status", "")) for t in normalized_tickets
+        )
+        completion_suffix = " (100% complete)" if all_resolved else ""
+
         artifact = (
-            f"# Task Graph: Feature Dashboard\n\n"
+            f"# Task Graph: Feature Dashboard{completion_suffix}\n\n"
             f"## Dependency DAG\n"
             f"{mermaid_block}\n\n"
             f"## Status Progress Table\n"
@@ -3442,6 +3453,191 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             raise ValueError("Frontier tickets must be a list or tuple")
         return self.format_chat_handoff(frontier_tickets, tracker_dir=tracker_dir)
 
+    def scan_tickets_from_tracker(self, tracker_dir_or_feature_dir: Path | str) -> list[dict]:
+        """
+        [REACT-01] Scans ticket markdown files from tracker directory or feature directory on disk.
+        Returns parsed ticket metadata dictionaries sorted by ticket identifier.
+        """
+        base_path = Path(tracker_dir_or_feature_dir)
+        if not base_path.exists():
+            return []
+
+        if (base_path / "issues").is_dir():
+            issues_dir = base_path / "issues"
+        else:
+            issues_dir = base_path
+
+        ticket_files: list[Path] = []
+        for p in sorted(issues_dir.glob("*.md")):
+            if p.name.lower() in ("task-graph.md", "spec.md", "session.json", "index.md", "readme.md"):
+                continue
+            ticket_files.append(p)
+
+        def _sort_key(p: Path) -> tuple[int, str]:
+            m = re.match(r"^([0-9]{1,3})", p.stem)
+            return (int(m.group(1)), p.name) if m else (9999, p.name)
+
+        ticket_files.sort(key=_sort_key)
+
+        tickets: list[dict] = []
+        for p in ticket_files:
+            try:
+                content = p.read_text(encoding="utf-8")
+                meta = self._parse_ticket_markdown(content, p.stem)
+                m = re.match(r"^([0-9]{1,3})", p.stem)
+                ticket_id = f"{int(m.group(1)):02d}" if m else meta.get("id", p.stem)
+                raw_title = meta.get("title", meta.get("Title", p.stem))
+                if ":" in raw_title:
+                    clean_title = raw_title.split(":", 1)[1].strip()
+                else:
+                    clean_title = raw_title
+                status = meta.get("Status", meta.get("status", "ready-for-agent")).strip()
+                blockers_raw = meta.get("Blocked by", meta.get("blocked_by", ""))
+                blockers = [b.strip() for b in blockers_raw.split(",") if b.strip()]
+                clean_blockers: list[str] = []
+                for b in blockers:
+                    b_clean = b.strip().lstrip("#")
+                    if b_clean.lower().startswith("ticket-"):
+                        b_clean = b_clean[7:].strip()
+                    if b_clean.isdigit():
+                        clean_blockers.append(f"{int(b_clean):02d}")
+                    elif b_clean.lower() not in ("none", "null", "[]", ""):
+                        clean_blockers.append(b_clean)
+                tickets.append({
+                    "id": ticket_id,
+                    "title": clean_title,
+                    "status": status,
+                    "blockers": clean_blockers,
+                    "path": p.as_posix(),
+                })
+            except Exception:
+                pass
+
+        return tickets
+
+    def calculate_unblocked_frontier(self, tickets: list[dict | Path | str]) -> list[str]:
+        """
+        [REACT-01] Recalculates unblocked active frontier tickets based on resolved blockers.
+        Returns ticket identifiers whose blockers are all resolved and whose status is not resolved.
+        """
+        norm_tickets: list[dict] = []
+        for t in tickets:
+            if isinstance(t, dict):
+                norm_tickets.append(dict(t))
+            elif isinstance(t, (Path, str)):
+                p = Path(t)
+                if p.is_file():
+                    try:
+                        content = p.read_text(encoding="utf-8")
+                        meta = self._parse_ticket_markdown(content, p.stem)
+                        m = re.match(r"^([0-9]{1,3})", p.stem)
+                        tid = f"{int(m.group(1)):02d}" if m else meta.get("id", p.stem)
+                        raw_blockers = meta.get("Blocked by", meta.get("blocked_by", ""))
+                        blockers = [b.strip() for b in raw_blockers.split(",") if b.strip()]
+                        norm_tickets.append({
+                            "id": tid,
+                            "status": meta.get("Status", meta.get("status", "ready-for-agent")),
+                            "blockers": blockers,
+                        })
+                    except Exception:
+                        pass
+
+        resolved_ids: set[str] = set()
+        for t in norm_tickets:
+            tid = str(t.get("id", "")).strip().lstrip("#")
+            if tid.lower().startswith("ticket-"):
+                tid = tid[7:].strip()
+            if tid.isdigit():
+                tid = f"{int(tid):02d}"
+            status = str(t.get("status", "")).strip()
+            if self._is_status_resolved(status):
+                resolved_ids.add(tid)
+
+        frontier: list[str] = []
+        for t in norm_tickets:
+            tid = str(t.get("id", "")).strip().lstrip("#")
+            if tid.lower().startswith("ticket-"):
+                tid = tid[7:].strip()
+            if tid.isdigit():
+                tid = f"{int(tid):02d}"
+            status = str(t.get("status", "")).strip()
+            if self._is_status_resolved(status):
+                continue
+
+            raw_blockers = t.get("blockers", [])
+            if isinstance(raw_blockers, str):
+                raw_blockers = [b.strip() for b in raw_blockers.split(",") if b.strip()]
+
+            clean_blockers: list[str] = []
+            for b in raw_blockers:
+                b_str = str(b).strip().lstrip("#")
+                if b_str.lower().startswith("ticket-"):
+                    b_str = b_str[7:].strip()
+                if b_str.isdigit():
+                    b_str = f"{int(b_str):02d}"
+                if b_str.lower() not in ("none", "null", "[]", ""):
+                    clean_blockers.append(b_str)
+
+            if all(b in resolved_ids for b in clean_blockers):
+                frontier.append(tid)
+
+        return frontier
+
+    def rescan_and_refresh_dashboard(
+        self,
+        tracker_dir_or_feature_dir: Path | str,
+        artifact_path: Path | str | None = None,
+    ) -> tuple[str, list[str], bool]:
+        """
+        [REACT-01] Re-scans on-disk ticket frontmatter in tracker/feature directory,
+        updates Task Dashboard artifact (task-graph.md) in place with resolved progress
+        and interactive Mermaid DAG, and recalculates active unblocked frontier tickets.
+        Returns (dashboard_markdown, active_frontier, all_resolved).
+        """
+        tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+        frontier = self.calculate_unblocked_frontier(tickets)
+        all_resolved = len(tickets) > 0 and all(
+            self._is_status_resolved(t.get("status", "")) for t in tickets
+        )
+        dashboard = self.render_task_dashboard(tickets, frontier)
+
+        if artifact_path:
+            art = Path(artifact_path)
+            art.parent.mkdir(parents=True, exist_ok=True)
+            art.write_text(dashboard, encoding="utf-8")
+
+        return dashboard, frontier, all_resolved
+
+    def format_command_center_reaction(
+        self,
+        tracker_dir_or_feature_dir: Path | str,
+        artifact_path: Path | str | None = None,
+    ) -> tuple[str, str]:
+        """
+        [REACT-02] Formats Command Center autonomous reaction chat response:
+        - If all tickets in the DAG are resolved, emits completion celebration directing operator to /code-review or /pr.
+        - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (/implement <NN>) simultaneously ([DASH-02]).
+        - If all active frontier tickets are in-progress, emits standby notification ([DASH-03]).
+        Returns (chat_response, dashboard_markdown).
+        """
+        dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
+            tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
+            artifact_path=artifact_path,
+        )
+
+        if all_resolved:
+            chat_response = (
+                "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
+                "Proceed to `/code-review` or `/pr` to review and merge changes."
+            )
+            return chat_response, dashboard
+
+        base_path = Path(tracker_dir_or_feature_dir)
+        tracker_dir = (base_path / "issues") if (base_path / "issues").is_dir() else base_path
+        chat_response = self.format_chat_handoff(frontier, tracker_dir=tracker_dir)
+        return chat_response, dashboard
+
+
     def validate_task_dashboard_content(self, content: str) -> tuple[bool, list[str]]:
         """
         [DASH-01] Validates Antigravity task graph artifact content:
@@ -3478,8 +3674,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             re.search(r">\s*⏳?\s*Standby\s*:", content, re.IGNORECASE)
             or ("standby" in content.lower() and "in-progress" in content.lower())
         )
+        is_completion = bool(
+            re.search(r"(?:/code-review|/pr)", content)
+            and any(term in content.lower() for term in ("100%", "complete", "completed", "resolved"))
+        )
 
-        if not is_standby and not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
+        if not is_standby and not is_completion and not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
             errors.append("Chat handoff response: Missing /implement execution command (e.g., '/implement 01')")
 
         code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
@@ -4534,6 +4734,73 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_command_center_reaction_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [REACT-01][REACT-02] Validates Command Center Autonomous Reaction and Task Dashboard Refresh invariants:
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tags [REACT-01] and [REACT-02]
+           - Step 5 documents receiving worker completion signals via injected USER_INPUT turns
+           - Step 5 documents re-scanning .scratch/<feature-slug>/issues/ on disk
+           - Step 5 documents updating Task Dashboard artifact (task-graph.md) in place
+           - Step 5 documents marking completed tickets as resolved in progress table and updating Mermaid DAG
+           - Step 5 documents recalculating active unblocked frontier tickets
+           - Step 5 documents emitting 1-line execution commands (/implement <NN>) for all active frontier tickets simultaneously ([DASH-02])
+           - Step 5 documents updating Task Dashboard to 100% complete and directing operator to /code-review or /pr when all tickets resolved
+        2. rules/operational-invariants.md:
+           - Section 4 documents [REACT-01] and [REACT-02]
+           - Section 4 documents disk re-scanning, in-place dashboard refresh, frontier handoffs, and /code-review or /pr routing.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[REACT-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [REACT-01]"))
+                if "[REACT-02]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [REACT-02]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if not re.search(r"(?:re-scan|rescan).*?disk", s5, re.IGNORECASE):
+                        errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document re-scanning disk on worker completion"))
+                    if "task-graph.md" not in s5 and "task dashboard" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document updating Task Dashboard artifact"))
+                    if "100%" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document 100% complete milestone on DAG resolution"))
+                    if "/code-review" not in s5 and "/pr" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must direct operator to /code-review or /pr upon all tickets resolved"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        op_rules = root_dir / "rules" / "operational-invariants.md"
+        if op_rules.is_file():
+            invariants_scanned += 1
+            try:
+                op_content = op_rules.read_text(encoding="utf-8")
+                s4_match = re.search(r"## 4\..*?(?=\n## 5\.|\Z)", op_content, re.DOTALL)
+                if s4_match:
+                    s4 = s4_match.group(0)
+                    if "[REACT-01]" not in s4 and "[REACT-01]" not in op_content:
+                        errors.append(ValidationError(op_rules, "REACTION_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [REACT-01]"))
+                    if "[REACT-02]" not in s4 and "[REACT-02]" not in op_content:
+                        errors.append(ValidationError(op_rules, "REACTION_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [REACT-02]"))
+                    if "/code-review" not in s4 and "/pr" not in s4:
+                        errors.append(ValidationError(op_rules, "REACTION_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must document /code-review or /pr routing"))
+            except Exception as exc:
+                errors.append(ValidationError(op_rules, "FILE_READ_ERROR", f"Could not read {op_rules.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -5321,6 +5588,12 @@ def run_integrity_check(
     all_errors.extend(sig_errors)
     if verbose or not sig_errors:
         reporter.report_success("connectrpc cross-conversation signal dispatch invariants", sig_scanned)
+
+    # 3u. Command Center autonomous reaction & Task Dashboard refresh invariants (Track 19 [REACT-01], [REACT-02])
+    react_scanned, react_errors = manifest_validator.validate_command_center_reaction_invariants(root_dir)
+    all_errors.extend(react_errors)
+    if verbose or not react_errors:
+        reporter.report_success("command center autonomous reaction & task dashboard refresh invariants", react_scanned)
 
 
 

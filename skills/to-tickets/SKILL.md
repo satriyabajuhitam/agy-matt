@@ -141,6 +141,16 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
   - **Strict Prohibition on Multi-Line Prompt Blocks in Chat**: Explicitly prohibit printing multi-line prompt blocks with redundant Context, Seam, Verification, or Guardrails lines in chat. Downstream `/implement` autonomously ingests all execution metadata from ticket key-values.
   - Instruct the developer to open a fresh conversation tab (Worker Session) for isolated TDD execution of any frontier ticket.
   - **The Report-Back Loop & Session Anchor Resolution ([ANCH-01])**: Worker sessions read `.scratch/<feature-slug>/session.json` to resolve `commandCenterConversationId` for cross-conversation completion signaling, keeping individual ticket definitions completely decoupled from ephemeral session IDs. Explicitly instruct the developer that they may also return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or `/code-review` when all tickets are finished).
+  - **Command Center Autonomous Reaction and Task Dashboard Refresh Loop ([REACT-01], [REACT-02])**:
+    - **Autonomous Disk Re-Scan ([REACT-01])**: When the Command Center receives an injected `USER_INPUT` completion signal turn from a worker session (dispatched via `agentapi_client.py send`), the Command Center model planner automatically re-scans `.scratch/<feature-slug>/issues/` on disk to inspect updated ticket frontmatter (`Status: resolved`).
+    - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard artifact (`task-graph.md`) in place:
+      - Marks the completed ticket as `✅ resolved` in the status progress table.
+      - Updates the interactive Mermaid DAG (`graph TD`) to reflect resolved states and highlight newly unblocked frontier tickets.
+      - Recalculates the active unblocked frontier tickets based on resolved blockers.
+    - **Dynamic Frontier Handoff & Completion Celebration ([REACT-02])**:
+      - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (`/implement <NN>`) for all active frontier tickets simultaneously ([DASH-02]).
+      - If all active frontier tickets are currently in-progress, emits the standby notification ([DASH-03]).
+      - If all tickets in the task DAG have `Status: resolved`, updates the Task Dashboard artifact to reflect `100% complete`, renders a completion milestone celebration, and directs the operator to execute `/code-review` or `/pr` to review and merge changes ([REACT-02]).
 
 - **Parallel multi-agent execution (Swarm)** $\rightarrow$ Output the fenced starter command for [`/implement-spec`](../implement-spec/SKILL.md):
   ````markdown

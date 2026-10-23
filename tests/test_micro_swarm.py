@@ -2190,7 +2190,206 @@ class TestConnectRPCCrossConversationSignalDispatch(unittest.TestCase):
             _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
             self.assertTrue(any("graceful degradation" in e.message.lower() for e in errors))
 
+
+class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
+    """Verifies Command Center Autonomous Reaction and Task Dashboard Refresh ([REACT-01], [REACT-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_react_01_autonomous_rescan_and_dashboard_refresh(self):
+        """[REACT-01] Re-scans on-disk tickets, updates task-graph.md with ✅ resolved, and recalculates frontier."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            artifact_file = feature_dir / "task-graph.md"
+
+            t1 = issues_dir / "01-core.md"
+            t1.write_text(
+                "# 01: Core Architecture\n\n"
+                "**Status:** resolved\n"
+                "**Blocked by:** none\n"
+                "**Context:** spec.md#L1-10\n"
+                "**Seam:** core.py\n"
+                "**Verification:** pytest\n"
+                "**Guardrails:** strict\n",
+                encoding="utf-8",
+            )
+            t2 = issues_dir / "02-pipeline.md"
+            t2.write_text(
+                "# 02: Pipeline Engine\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** 01\n"
+                "**Context:** spec.md#L11-20\n"
+                "**Seam:** pipeline.py\n"
+                "**Verification:** pytest\n"
+                "**Guardrails:** strict\n",
+                encoding="utf-8",
+            )
+            t3 = issues_dir / "03-ui.md"
+            t3.write_text(
+                "# 03: Web Interface\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** 02\n"
+                "**Context:** spec.md#L21-30\n"
+                "**Seam:** ui.py\n"
+                "**Verification:** pytest\n"
+                "**Guardrails:** strict\n",
+                encoding="utf-8",
+            )
+
+            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+                tracker_dir_or_feature_dir=feature_dir,
+                artifact_path=artifact_file,
+            )
+
+            self.assertFalse(all_resolved)
+            self.assertEqual(frontier, ["02"])
+            self.assertTrue(artifact_file.is_file(), "task-graph.md must be written to disk")
+            artifact_content = artifact_file.read_text(encoding="utf-8")
+            self.assertEqual(dashboard, artifact_content)
+
+            # Ticket 01 marked as ✅ resolved in table
+            self.assertIn("| 01 | Core Architecture | None | ✅ resolved |", dashboard)
+            # Ticket 02 marked as active frontier
+            self.assertIn('T02["02: Pipeline Engine (Frontier)"]', dashboard)
+            self.assertIn("| 02 | Pipeline Engine | 01 | ready-for-agent |", dashboard)
+            # Ticket 03 remains blocked by 02
+            self.assertIn("| 03 | Web Interface | 02 | ready-for-agent |", dashboard)
+
+            is_valid, errors = self.validator.validate_task_dashboard_content(dashboard)
+            self.assertTrue(is_valid, f"Task dashboard content must be valid: {errors}")
+
+    def test_react_01_multi_frontier_recalculation(self):
+        """[REACT-01] Recalculates multiple parallel unblocked frontier tickets when a shared blocker resolves."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "multi-frontier-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            artifact_file = feature_dir / "task-graph.md"
+
+            (issues_dir / "01-root.md").write_text(
+                "# 01: Root Foundation\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-branch-a.md").write_text(
+                "# 02: Branch A\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "03-branch-b.md").write_text(
+                "# 03: Branch B\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "04-join.md").write_text(
+                "# 04: Final Join\n\n**Status:** ready-for-agent\n**Blocked by:** 02, 03\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+
+            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+                tracker_dir_or_feature_dir=issues_dir,
+                artifact_path=artifact_file,
+            )
+
+            self.assertFalse(all_resolved)
+            self.assertEqual(sorted(frontier), ["02", "03"])
+            self.assertIn('T02["02: Branch A (Frontier)"]', dashboard)
+            self.assertIn('T03["03: Branch B (Frontier)"]', dashboard)
+            self.assertNotIn("(Frontier)", dashboard.split("T04")[1].split("\n")[0])
+
+    def test_react_02_dynamic_frontier_handoff_commands(self):
+        """[REACT-02] Emits 1-line execution commands for all active unblocked frontier tickets simultaneously."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "handoff-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            (issues_dir / "01-step.md").write_text(
+                "# 01: Setup\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-alpha.md").write_text(
+                "# 02: Alpha Feature\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "03-beta.md").write_text(
+                "# 03: Beta Feature\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+
+            chat_response, dashboard = self.validator.format_command_center_reaction(
+                tracker_dir_or_feature_dir=issues_dir
+            )
+
+            self.assertIn("/implement 02", chat_response)
+            self.assertIn("/implement 03", chat_response)
+            is_valid, errors = self.validator.validate_chat_handoff_content(chat_response)
+            self.assertTrue(is_valid, f"Chat response must pass handoff validation: {errors}")
+
+    def test_react_02_completion_celebration_and_code_review_pr_routing(self):
+        """[REACT-02] Updates Task Dashboard to 100% complete and directs operator to /code-review or /pr when all tickets resolved."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "complete-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            artifact_file = feature_dir / "task-graph.md"
+
+            (issues_dir / "01-first.md").write_text(
+                "# 01: First\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-second.md").write_text(
+                "# 02: Second\n\n**Status:** resolved\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+
+            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+                tracker_dir_or_feature_dir=feature_dir,
+                artifact_path=artifact_file,
+            )
+
+            self.assertTrue(all_resolved)
+            self.assertEqual(frontier, [])
+            self.assertIn("100% complete", dashboard)
+            self.assertIn("| 01 | First | None | ✅ resolved |", dashboard)
+            self.assertIn("| 02 | Second | 01 | ✅ resolved |", dashboard)
+
+            chat_response, _ = self.validator.format_command_center_reaction(
+                tracker_dir_or_feature_dir=issues_dir
+            )
+
+            self.assertTrue(
+                "/code-review" in chat_response or "/pr" in chat_response,
+                "Completion response must direct operator to /code-review or /pr",
+            )
+            self.assertIn("100%", chat_response)
+            is_valid, errors = self.validator.validate_chat_handoff_content(chat_response)
+            self.assertTrue(is_valid, f"Completion chat response must pass validation: {errors}")
+
+    def test_react_03_validate_reaction_invariants_repo_conformance(self):
+        """[REACT-01][REACT-02] validate_command_center_reaction_invariants verifies repository documentation."""
+        self.assertTrue(hasattr(self.validator, "validate_command_center_reaction_invariants"))
+        scanned, errors = self.validator.validate_command_center_reaction_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [], f"Expected 0 errors on repo, got: {errors}")
+
+    def test_react_04_validate_reaction_invariants_failure_detection(self):
+        """[REACT-01][REACT-02] validate_command_center_reaction_invariants catches missing reaction documentation."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill = tmp_root / "skills" / "to-tickets" / "SKILL.md"
+            mock_skill.parent.mkdir(parents=True, exist_ok=True)
+            mock_skill.write_text(
+                "# /to-tickets\n### Step 5: Handoff\nMissing reaction tags and dashboard refresh docs\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_command_center_reaction_invariants(tmp_root)
+            self.assertTrue(any("REACT-01" in e.message for e in errors))
+            self.assertTrue(any("REACT-02" in e.message for e in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
