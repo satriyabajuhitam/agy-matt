@@ -394,9 +394,24 @@ For complex tickets, the Pipeline Coordinator automatically decomposes Stage 1 i
    *Note*: `.scratch/` is intentionally git-ignored for local issue tracking and scratch work; do not attempt to stage `.scratch/` files. Only stage tracked repository code, tests, and configurations.
 2. **Autonomous Ticket Resolution Protocol ([LIFE-02])**:
    Immediately after the Stage 3 Double-Verification Gate exits with code 0 and the git commit is created, `/implement` MUST resolve the ticket before rendering the completion artifact. The primary orchestrator updates the ticket metadata to `Status: resolved` (e.g. `**Status:** resolved`) and immediately persists the update to the on-disk ticket file (`.scratch/<feature-slug>/issues/<NN>-*.md` or configured tracker path). Persisting this resolution on disk guarantees that the Command Center and subsequent sessions recognize the ticket as complete.
-3. **Render Completion Artifact**:
-   Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user, detailing the verified criteria, 3-tier verification record, and double-verification status.
-4. **Phase Boundary Transition (Report-Back Hygiene) & Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**:
+3. **ConnectRPC Cross-Conversation Signal Dispatch ([SIG-01], [SIG-02])**:
+   Immediately after the slice git commit is created and the ticket is marked `Status: resolved` on disk, the worker session executes the autonomous completion report-back loop:
+   - **Session Anchor Resolution ([SIG-01])**: Read `.scratch/<feature-slug>/session.json` to extract `commandCenterConversationId`.
+   - **Autonomous Signal Dispatch ([SIG-01])**: Execute the asynchronous ConnectRPC completion notification via `agentapi_client.py send` to wake up the Command Center session:
+     ```bash
+     python3 /home/agyuser/.gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py send \
+       <commandCenterConversationId> \
+       "Ticket <NN> has been resolved and committed (commit: <commit-sha>). Status: resolved. Please re-scan disk, update the Task Dashboard, and emit the next frontier handoff command."
+     ```
+     This dispatch injects an asynchronous `USER_INPUT` turn into the Command Center conversation, triggering the model planner autonomously without operator typing.
+   - **Graceful Degradation Fallback ([SIG-02])**: If `.scratch/<feature-slug>/session.json` is missing (e.g. ad-hoc single ticket execution without a parent `/to-tickets` DAG), or if the ConnectRPC call returns a non-zero exit code or encounters an unreachable language server daemon:
+     - The worker session catches the error without throwing an uncaught exception.
+     - The git commit and on-disk `Status: resolved` state remain intact.
+     - The worker outputs a fallback message in chat instructing the operator to report completion manually to the Command Center:
+       > *"⚠️ Cross-conversation signal dispatch skipped or unreachable. Ticket `<NN>` is safely committed (commit: `<commit-sha>`) and resolved on disk. Return to your Command Center session (`/to-tickets`) to proceed."*
+4. **Render Completion Artifact**:
+   Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user, detailing the verified criteria, 3-tier verification record, double-verification status, and signal dispatch status.
+5. **Phase Boundary Transition (Report-Back Hygiene) & Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**:
    - **Single-Ticket Termination Invariant & Anti-Frontier-Draining ([TERM-01], [TERM-02])**:
      - Execution under `/implement <ticket-ref>` is strictly bounded to the assigned ticket.
      - Upon rendering the completion artifact with the handoff command for the next unblocked ticket, the orchestrator MUST immediately conclude its turn (**Recommend-and-Stop**) without invoking further tools or subagents.

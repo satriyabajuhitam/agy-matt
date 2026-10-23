@@ -2687,6 +2687,91 @@ class ManifestValidator:
 
         return data
 
+    def build_completion_signal(
+        self,
+        ticket_ref: str,
+        commit_sha: str,
+        summary: str = "",
+        status: str = "resolved",
+    ) -> str:
+        """
+        [SIG-01] Builds the structured completion payload dispatched to the Command Center conversation.
+        """
+        ref_clean = str(ticket_ref).strip()
+        commit_clean = str(commit_sha).strip()
+        status_clean = str(status).strip() or "resolved"
+        if not ref_clean:
+            raise ValueError("A non-empty ticket_ref is required to construct completion signal")
+        if not commit_clean:
+            raise ValueError("A non-empty commit_sha is required to construct completion signal")
+
+        msg = f"Ticket {ref_clean} has been resolved and committed (commit: {commit_clean}). Status: {status_clean}."
+        if summary and summary.strip():
+            msg += f" Summary: {summary.strip()}."
+        msg += " Please re-scan disk, update the Task Dashboard, and emit the next frontier handoff command."
+        return msg
+
+    def dispatch_completion_signal(
+        self,
+        tracker_dir_or_feature_dir: Path | str | None,
+        ticket_ref: str,
+        commit_sha: str,
+        summary: str = "",
+        status: str = "resolved",
+        feature_slug: str | None = None,
+        client_path: Path | str | None = None,
+        timeout_seconds: float = 15.0,
+    ) -> tuple[bool, str]:
+        """
+        [SIG-01][SIG-02] Dispatches asynchronous completion notification via ConnectRPC to the Command Center.
+        Gracefully degrades if session.json is missing or the language server returns a non-zero exit code.
+        """
+        try:
+            anchor_data = self.read_session_anchor(tracker_dir_or_feature_dir, feature_slug=feature_slug)
+        except Exception as exc:
+            return False, f"Failed to read session anchor: {exc}"
+
+        if not anchor_data:
+            return False, "Session anchor (.scratch/<feature-slug>/session.json) not found; skipped signal dispatch."
+
+        target_cid = anchor_data.get("commandCenterConversationId", "").strip()
+        if not target_cid:
+            return False, "Session anchor missing valid commandCenterConversationId; skipped signal dispatch."
+
+        try:
+            payload = self.build_completion_signal(
+                ticket_ref=ticket_ref,
+                commit_sha=commit_sha,
+                summary=summary,
+                status=status,
+            )
+        except Exception as exc:
+            return False, f"Failed to build completion signal payload: {exc}"
+
+        resolved_client = (
+            Path(client_path)
+            if client_path
+            else Path(os.environ.get("AGENTAPI_CLIENT_PATH", "/home/agyuser/.gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py"))
+        )
+
+        cmd = [sys.executable, str(resolved_client), "send", target_cid, payload]
+
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+            )
+            if proc.returncode == 0:
+                return True, f"Completion signal successfully dispatched to Command Center ({target_cid})."
+            err_msg = (proc.stderr or proc.stdout or "").strip()
+            return False, f"ConnectRPC dispatch failed with exit code {proc.returncode}: {err_msg}"
+        except subprocess.TimeoutExpired:
+            return False, f"ConnectRPC dispatch timed out after {timeout_seconds} seconds."
+        except Exception as exc:
+            return False, f"ConnectRPC dispatch error: {exc}"
+
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
         cmd_clean = cmd.strip()
@@ -4346,6 +4431,51 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_signal_dispatch_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [SIG-01][SIG-02] Validates ConnectRPC Cross-Conversation Signal Dispatch invariants:
+        1. skills/implement/SKILL.md:
+           - Declares scenario tags [SIG-01] and [SIG-02]
+           - Step 5 documents session anchor resolution from session.json
+           - Step 5 documents commandCenterConversationId extraction
+           - Step 5 documents ConnectRPC signal dispatch via agentapi_client.py send
+           - Step 5 documents graceful degradation fallback on missing anchor or dispatch failure
+           - Step 5 enforces Single-Ticket Termination Invariant (Recommend-and-Stop)
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = implement_skill.read_text(encoding="utf-8")
+                if "[SIG-01]" not in content:
+                    errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must reference scenario tag [SIG-01]"))
+                if "[SIG-02]" not in content:
+                    errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must reference scenario tag [SIG-02]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "session.json" not in s5:
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document session.json resolution"))
+                    if "commandcenterconversationid" not in s5.lower():
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document commandCenterConversationId extraction"))
+                    if "agentapi_client.py" not in s5:
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must mandate agentapi_client.py send dispatch"))
+                    if "recommend-and-stop" not in s5.lower():
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must mandate Recommend-and-Stop termination"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -5127,6 +5257,13 @@ def run_integrity_check(
     all_errors.extend(anchor_errors)
     if verbose or not anchor_errors:
         reporter.report_success("command center session anchor persistence invariants", anchor_scanned)
+
+    # 3t. ConnectRPC cross-conversation signal dispatch invariants (Track 19 [SIG-01], [SIG-02])
+    sig_scanned, sig_errors = manifest_validator.validate_signal_dispatch_invariants(root_dir)
+    all_errors.extend(sig_errors)
+    if verbose or not sig_errors:
+        reporter.report_success("connectrpc cross-conversation signal dispatch invariants", sig_scanned)
+
 
 
     if check_collisions:

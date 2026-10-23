@@ -1895,6 +1895,170 @@ class TestSessionAnchorPersistence(unittest.TestCase):
                 )
 
 
+class TestConnectRPCCrossConversationSignalDispatch(unittest.TestCase):
+    """Verifies ConnectRPC Cross-Conversation Signal Dispatch ([SIG-01], [SIG-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_signal_01_payload_construction(self):
+        """[SIG-01] Builds structured completion payload containing ticket number, commit SHA, and resolution status."""
+        self.assertTrue(hasattr(self.validator, "build_completion_signal"))
+        payload = self.validator.build_completion_signal(
+            ticket_ref="02",
+            commit_sha="a1b2c3d4",
+            summary="ConnectRPC signal dispatch implemented",
+            status="resolved",
+        )
+        self.assertIn("Ticket 02", payload)
+        self.assertIn("a1b2c3d4", payload)
+        self.assertIn("Status: resolved", payload)
+        self.assertIn("ConnectRPC signal dispatch implemented", payload)
+        self.assertIn("re-scan disk", payload)
+        self.assertIn("Task Dashboard", payload)
+        self.assertIn("frontier handoff command", payload)
+
+        # Rejects empty ticket ref or commit sha
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="", commit_sha="a1b2c3d4")
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="02", commit_sha="")
+
+    def test_signal_01_successful_dispatch_with_session_anchor(self):
+        """[SIG-01] Reads session anchor to extract commandCenterConversationId and dispatches agentapi_client.py send."""
+        from unittest.mock import patch, MagicMock
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-98765",
+                feature_slug="test-feature",
+            )
+
+            mock_proc = MagicMock()
+            mock_proc.returncode = 0
+            mock_proc.stdout = '{"status": "ok"}'
+            mock_proc.stderr = ""
+
+            with patch("subprocess.run", return_value=mock_proc) as mock_run:
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=issues_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                    summary="Completed Ticket 02",
+                )
+
+                self.assertTrue(success)
+                self.assertIn("successfully dispatched", message.lower())
+                mock_run.assert_called_once()
+                call_args = mock_run.call_args[0][0]
+                self.assertIn("send", call_args)
+                self.assertIn("conv-cc-98765", call_args)
+                payload_arg = call_args[-1]
+                self.assertIn("Ticket 02", payload_arg)
+                self.assertIn("a1b2c3d4", payload_arg)
+
+    def test_signal_02_graceful_degradation_missing_session_anchor(self):
+        """[SIG-02] Catches missing session.json without raising uncaught exception and returns fallback info."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            empty_feature_dir = Path(tmp_dir) / "isolated-feature"
+            empty_feature_dir.mkdir(parents=True, exist_ok=True)
+
+            from unittest.mock import patch
+            with patch("subprocess.run") as mock_run:
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=empty_feature_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                )
+                self.assertFalse(success)
+                self.assertIn("session anchor", message.lower())
+                mock_run.assert_not_called()
+
+    def test_signal_02_graceful_degradation_connectrpc_failure(self):
+        """[SIG-02] Catches non-zero ConnectRPC exit codes without raising uncaught exception."""
+        from unittest.mock import patch, MagicMock
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-fail-001",
+                feature_slug="test-feature",
+            )
+
+            mock_proc = MagicMock()
+            mock_proc.returncode = 1
+            mock_proc.stdout = ""
+            mock_proc.stderr = "Language Server daemon unreachable at /tmp/antigravity.sock"
+
+            with patch("subprocess.run", return_value=mock_proc):
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                )
+                self.assertFalse(success)
+                self.assertIn("failed with exit code 1", message)
+                self.assertIn("unreachable", message)
+
+    def test_signal_02_graceful_degradation_process_error_or_timeout(self):
+        """[SIG-02] Catches OSError and TimeoutExpired gracefully without crashing."""
+        from unittest.mock import patch
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-timeout-002",
+                feature_slug="test-feature",
+            )
+
+            with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="agentapi_client.py send", timeout=15)):
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                )
+                self.assertFalse(success)
+                self.assertIn("timed out", message.lower())
+
+            with patch("subprocess.run", side_effect=FileNotFoundError("Executable not found")):
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                )
+                self.assertFalse(success)
+                self.assertIn("not found", message.lower())
+
+    def test_signal_03_validate_signal_dispatch_invariants(self):
+        """[SIG-01][SIG-02] ManifestValidator.validate_signal_dispatch_invariants verifies documentation & code contracts."""
+        self.assertTrue(hasattr(self.validator, "validate_signal_dispatch_invariants"))
+        scanned, errors = self.validator.validate_signal_dispatch_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            scanned, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertTrue(any("Missing required skill" in e.message for e in errors))
+
+            mock_skill = tmp_root / "skills" / "implement" / "SKILL.md"
+            mock_skill.parent.mkdir(parents=True, exist_ok=True)
+            mock_skill.write_text("# /implement\nStep 5:\n", encoding="utf-8")
+            _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertTrue(any("[SIG-01]" in e.message for e in errors))
+            self.assertTrue(any("[SIG-02]" in e.message for e in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
