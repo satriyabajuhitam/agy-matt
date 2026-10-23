@@ -166,38 +166,10 @@ def resolve_ticket_atomic(
     issues_dir = ticket_path.parent
     feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
 
-    # [SUPP-01] Last-Ticket Signal Suppression Invariant:
-    # Inspect DAG completion immediately after updating ticket status on disk.
-    # When zero uncompleted tickets remain in the DAG, autonomously suppress
-    # ConnectRPC signal dispatch without waking the dormant Command Center.
-    if is_dag_completed(issues_dir, validator=validator):
-        try:
-            anchor_file = validator._resolve_session_anchor_path(feature_dir)
-            if anchor_file and anchor_file.is_file():
-                existing_anchor = validator.read_session_anchor(feature_dir)
-                existing_commits: list[str] = []
-                if existing_anchor and isinstance(existing_anchor.get("reviewedCommits"), list):
-                    existing_commits = list(existing_anchor.get("reviewedCommits"))
-                if clean_sha and clean_sha not in existing_commits:
-                    existing_commits.append(clean_sha)
-                validator.update_session_anchor(
-                    feature_dir,
-                    active_phase="code-review",
-                    reviewed_commits=existing_commits,
-                )
-        except Exception:
-            pass
-
-        summary_msg = (
-            f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').\n"
-            f"🎉 All tickets in the feature DAG are resolved (100% complete)!\n"
-            f"ConnectRPC signal dispatch suppressed (Command Center preserved in dormant state).\n\n"
-            f"Next Steps:\n"
-            f"Proceed directly to downstream review phases:\n"
-            f"  /code-review\n"
-            f"  /pr"
-        )
-        return 0, summary_msg
+    # [SIG-01] Command Center Phase Notification:
+    # Every resolved ticket (intermediate or final in DAG) always dispatches a completion
+    # signal to the Command Center to awaken dashboard refresh and phase orchestration.
+    dag_complete = is_dag_completed(issues_dir, validator=validator)
 
     anchor_file = validator._resolve_session_anchor_path(feature_dir)
     anchor_exists = anchor_file is not None and anchor_file.is_file()
@@ -208,18 +180,20 @@ def resolve_ticket_atomic(
         anchor_data = None
         anchor_err = str(exc)
 
-    # Record verified slice commit in session anchor so downstream tools can trace ticket commits without reading git log directly.
+    # Record verified slice commit in session anchor and synchronize phase when DAG completes
     if anchor_exists and anchor_data:
         try:
-            mid_commits: list[str] = []
+            commits: list[str] = []
             if isinstance(anchor_data.get("reviewedCommits"), list):
-                mid_commits = list(anchor_data.get("reviewedCommits"))
-            if clean_sha and clean_sha not in mid_commits:
-                mid_commits.append(clean_sha)
-                validator.update_session_anchor(
-                    feature_dir,
-                    reviewed_commits=mid_commits,
-                )
+                commits = list(anchor_data.get("reviewedCommits"))
+            if clean_sha and clean_sha not in commits:
+                commits.append(clean_sha)
+            target_phase = "code-review" if dag_complete else None
+            validator.update_session_anchor(
+                feature_dir,
+                active_phase=target_phase,
+                reviewed_commits=commits,
+            )
         except Exception:
             pass
 
@@ -248,20 +222,27 @@ def resolve_ticket_atomic(
         )
         return 0, msg
 
+    # Formulate completion signal payload, noting DAG completion to awaken Command Center phase orchestration
+    completion_note = " All tickets in feature DAG are resolved." if dag_complete else ""
+    signal_summary = summary or (f"Ticket {canonical_id} has been resolved and committed (commit: {clean_sha}). Status: resolved.{completion_note}")
+
     success, dispatch_msg = validator.dispatch_completion_signal(
         tracker_dir_or_feature_dir=feature_dir,
         ticket_ref=canonical_id,
         commit_sha=clean_sha,
-        summary=summary,
+        summary=signal_summary,
         client_path=client_path,
         timeout_seconds=timeout_seconds,
     )
 
     if success:
-        # [RES-01] Successful dispatch
+        # [SIG-01] Successful dispatch to Command Center
+        completion_banner = "\n🎉 All tickets in the feature DAG are resolved (100% complete)!" if dag_complete else ""
         confirm_msg = (
-            f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').\n"
-            f"Completion signal successfully dispatched to Command Center ({target_cid})."
+            f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').{completion_banner}\n"
+            f"Completion signal successfully dispatched to Command Center ({target_cid}).\n\n"
+            f"Next Steps:\n"
+            f"Return to your Command Center session (/to-tickets) to inspect the updated Task Dashboard and receive the next phase brief."
         )
         return 0, confirm_msg
     else:

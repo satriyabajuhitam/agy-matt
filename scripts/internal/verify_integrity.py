@@ -1619,6 +1619,10 @@ class ManifestValidator:
                     errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/gemini-behavior-guardrails.md must classify Observable Empirical Facts vs Subjective Preferences"))
                 if "/prototype" not in g_content and "prototype-builder" not in g_content:
                     errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/gemini-behavior-guardrails.md must reference autonomous prototype escalation"))
+                if not re.search(r"(?m)^##\s+9\.\s+Nested Code Block Fencing Invariant", g_content):
+                    errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/gemini-behavior-guardrails.md missing Section 9 'Nested Code Block Fencing Invariant'"))
+                if "4-backtick" not in g_content.lower() and "4 backtick" not in g_content.lower():
+                    errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/gemini-behavior-guardrails.md must mandate 4-backtick enclosing for nested code blocks"))
             except Exception as exc:
                 errors.append(ValidationError(guardrails_path, "FILE_READ_ERROR", f"Could not read {guardrails_path.name}: {exc}"))
 
@@ -1628,6 +1632,8 @@ class ManifestValidator:
                 a_content = agents_rule.read_text(encoding="utf-8")
                 if "Empirical Question Classification Invariant" not in a_content:
                     errors.append(ValidationError(agents_rule, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/AGENTS.md must summarize Empirical Question Classification Invariant"))
+                if "Nested Code Block Fencing Invariant" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/AGENTS.md must summarize Nested Code Block Fencing Invariant"))
             except Exception as exc:
                 errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
 
@@ -2959,6 +2965,7 @@ class ManifestValidator:
         branch: str = "",
         seam: str = "",
         conversation_id: str = "",
+        as_fenced_block: bool = False,
     ) -> str:
         """
         [BRIEF-01] Builds the complete Structured Session Brief for downstream phases (/code-review, /security-audit, /pr).
@@ -3016,7 +3023,10 @@ class ManifestValidator:
             ])
 
         lines.append("```")
-        return "\n".join(lines)
+        body = "\n".join(lines)
+        if as_fenced_block:
+            return f"````markdown\n{body}\n````"
+        return body
 
     def validate_session_brief_content(self, content: str) -> tuple[bool, list[str]]:
         """

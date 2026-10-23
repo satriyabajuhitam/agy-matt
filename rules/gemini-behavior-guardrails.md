@@ -58,3 +58,10 @@ Operational guardrails countering negative behavioral tendencies in foundation m
 - **Scenario Omission Trap**: Editing requirements often focuses only on modified scenarios, deleting baselines.
 - **Additive Scenario Discipline**: Never omit, truncate, or overwrite baseline scenarios in `## MODIFIED Requirements`. Modifications must be additive; unmentioned Given/When/Then scenarios and scenario tags (e.g. `[AUTH-01]`) are preserved. Behavioral removals must be declared under `## REMOVED Requirements`.
 - **Mechanical Reconciliation**: Always use `scripts/verify-spec.sh --reconcile` (Additive Scenario Merging via `SpecReconciler`) to merge delta specifications into living specifications (`docs/specs/<domain>/spec.md`). Never perform manual lossy block replacements.
+
+---
+
+## 9. Nested Code Block Fencing Invariant (4-Backtick Enclosing Invariant)
+
+- **The Premature Fence Termination Trap**: Opening an outer fenced code block with 3 backticks (` ``` `) that contains inner code blocks (e.g. ```CODE_REVIEW_RESULT, ```json, ```bash) causes the parser to prematurely close the outer block at the inner fence, spilling subsequent lines out into raw, unformatted chat text.
+- **Mandatory 4-Backtick Fencing**: Whenever outputting markdown code blocks that enclose nested code blocks or structured briefs, the outer fence **MUST** use at least 4 backticks (` ````markdown ` at opening and ` ```` ` at closing). Never output nested code blocks using matching backtick counts.

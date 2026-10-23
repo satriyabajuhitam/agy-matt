@@ -649,7 +649,7 @@ def handle_stop(
         timeout_seconds=timeout_seconds,
     )
 
-    suppressed = (code == 0) and ("suppressed" in msg.lower() or "100%" in msg)
+    suppressed = (code == 0) and ("suppressed" in msg.lower())
     dispatched = (code == 0) and ("successfully dispatched" in msg.lower())
 
     return {
