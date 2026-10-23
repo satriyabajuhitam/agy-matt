@@ -2693,22 +2693,53 @@ class ManifestValidator:
         commit_sha: str,
         summary: str = "",
         status: str = "resolved",
+        as_json: bool = False,
     ) -> str:
         """
         [SIG-01] Builds the structured completion payload dispatched to the Command Center conversation.
+        Supports both plain-text instruction and JSON-serialized signal structures.
         """
-        ref_clean = str(ticket_ref).strip()
-        commit_clean = str(commit_sha).strip()
-        status_clean = str(status).strip() or "resolved"
-        if not ref_clean:
+        if ticket_ref is None:
             raise ValueError("A non-empty ticket_ref is required to construct completion signal")
-        if not commit_clean:
+        ref_raw = str(ticket_ref).strip()
+        if not ref_raw or ref_raw.lower() == "none":
+            raise ValueError("A non-empty ticket_ref is required to construct completion signal")
+
+        if commit_sha is None:
+            raise ValueError("A non-empty commit_sha is required to construct completion signal")
+        commit_clean = str(commit_sha).strip()
+        if not commit_clean or commit_clean.lower() == "none":
             raise ValueError("A non-empty commit_sha is required to construct completion signal")
 
+        # Strip user-facing shorthand markers (# or ticket-) to guarantee uniform DAG ticket correlation
+        if ref_raw.startswith("#"):
+            ref_clean = ref_raw[1:].strip()
+        elif ref_raw.lower().startswith("ticket-"):
+            ref_clean = ref_raw[7:].strip()
+        elif ref_raw.lower().startswith("issue-"):
+            ref_clean = ref_raw[6:].strip()
+        else:
+            ref_clean = ref_raw
+
+        status_clean = (str(status).strip() if status is not None else "") or "resolved"
+        summary_clean = " ".join(str(summary).strip().split()) if summary is not None else ""
+
         msg = f"Ticket {ref_clean} has been resolved and committed (commit: {commit_clean}). Status: {status_clean}."
-        if summary and summary.strip():
-            msg += f" Summary: {summary.strip()}."
+        if summary_clean:
+            msg += f" Summary: {summary_clean}."
         msg += " Please re-scan disk, update the Task Dashboard, and emit the next frontier handoff command."
+
+        if as_json:
+            return json.dumps(
+                {
+                    "ticket": ref_clean,
+                    "commitSha": commit_clean,
+                    "status": status_clean,
+                    "summary": summary_clean,
+                    "message": msg,
+                },
+                sort_keys=True,
+            )
         return msg
 
     def dispatch_completion_signal(
@@ -2721,6 +2752,7 @@ class ManifestValidator:
         feature_slug: str | None = None,
         client_path: Path | str | None = None,
         timeout_seconds: float = 15.0,
+        as_json: bool = False,
     ) -> tuple[bool, str]:
         """
         [SIG-01][SIG-02] Dispatches asynchronous completion notification via ConnectRPC to the Command Center.
@@ -2734,9 +2766,13 @@ class ManifestValidator:
         if not anchor_data:
             return False, "Session anchor (.scratch/<feature-slug>/session.json) not found; skipped signal dispatch."
 
-        target_cid = anchor_data.get("commandCenterConversationId", "").strip()
+        target_cid = str(anchor_data.get("commandCenterConversationId") or "").strip()
         if not target_cid:
             return False, "Session anchor missing valid commandCenterConversationId; skipped signal dispatch."
+
+        # Prevent malformed conversation identifiers with newlines or spaces from corrupting CLI argument bounds
+        if any(c.isspace() for c in target_cid):
+            return False, f"Session anchor contains invalid commandCenterConversationId with whitespace: {target_cid!r}"
 
         try:
             payload = self.build_completion_signal(
@@ -2744,6 +2780,7 @@ class ManifestValidator:
                 commit_sha=commit_sha,
                 summary=summary,
                 status=status,
+                as_json=as_json,
             )
         except Exception as exc:
             return False, f"Failed to build completion signal payload: {exc}"
@@ -2756,19 +2793,28 @@ class ManifestValidator:
 
         cmd = [sys.executable, str(resolved_client), "send", target_cid, payload]
 
+        # Guard against invalid or negative timeout values that cause subprocess to raise an immediate TimeoutExpired
+        effective_timeout = timeout_seconds if (timeout_seconds is not None and timeout_seconds > 0) else 15.0
+
         try:
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=timeout_seconds,
+                encoding="utf-8",
+                errors="replace",
+                timeout=effective_timeout,
             )
             if proc.returncode == 0:
                 return True, f"Completion signal successfully dispatched to Command Center ({target_cid})."
-            err_msg = (proc.stderr or proc.stdout or "").strip()
+            err_msg = (proc.stderr or proc.stdout or "(no output recorded)").strip()
             return False, f"ConnectRPC dispatch failed with exit code {proc.returncode}: {err_msg}"
         except subprocess.TimeoutExpired:
-            return False, f"ConnectRPC dispatch timed out after {timeout_seconds} seconds."
+            return False, f"ConnectRPC dispatch timed out after {effective_timeout} seconds."
+        except (FileNotFoundError, PermissionError) as exc:
+            return False, f"ConnectRPC client execution error: {exc}"
+        except OSError as exc:
+            return False, f"ConnectRPC OS error: {exc}"
         except Exception as exc:
             return False, f"ConnectRPC dispatch error: {exc}"
 
@@ -4469,10 +4515,22 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document commandCenterConversationId extraction"))
                     if "agentapi_client.py" not in s5:
                         errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must mandate agentapi_client.py send dispatch"))
+                    if "graceful degradation" not in s5.lower() and "fallback" not in s5.lower():
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document graceful degradation fallback"))
                     if "recommend-and-stop" not in s5.lower():
                         errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must mandate Recommend-and-Stop termination"))
             except Exception as exc:
                 errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        adr_doc = root_dir / "docs" / "adr" / "0021-autonomous-cross-conversation-signal-and-session-anchor.md"
+        if adr_doc.is_file():
+            invariants_scanned += 1
+            try:
+                adr_content = adr_doc.read_text(encoding="utf-8")
+                if "agentapi_client.py" not in adr_content:
+                    errors.append(ValidationError(adr_doc, "SIGNAL_DISPATCH_VIOLATION", "docs/adr/0021-autonomous-cross-conversation-signal-and-session-anchor.md must document agentapi_client.py send"))
+            except Exception as exc:
+                errors.append(ValidationError(adr_doc, "FILE_READ_ERROR", f"Could not read {adr_doc.name}: {exc}"))
 
         return invariants_scanned, errors
 

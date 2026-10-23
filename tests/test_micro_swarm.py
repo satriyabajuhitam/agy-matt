@@ -1918,7 +1918,7 @@ class TestConnectRPCCrossConversationSignalDispatch(unittest.TestCase):
         self.assertIn("Task Dashboard", payload)
         self.assertIn("frontier handoff command", payload)
 
-        # Rejects empty ticket ref or commit sha
+        # Command Center DAG re-scanner requires non-empty identifiers to correlate slice commits on disk
         with self.assertRaises(ValueError):
             self.validator.build_completion_signal(ticket_ref="", commit_sha="a1b2c3d4")
         with self.assertRaises(ValueError):
@@ -2057,6 +2057,138 @@ class TestConnectRPCCrossConversationSignalDispatch(unittest.TestCase):
             self.assertTrue(any("[SIG-01]" in e.message for e in errors))
             self.assertTrue(any("[SIG-02]" in e.message for e in errors))
 
+
+    def test_signal_01_payload_parameter_validation_and_sanitization(self):
+        """[SIG-01] Validates None/empty rejections, status fallback, and shorthand stripping in payload construction."""
+        # Hard invariants: None or string literals of None must never be treated as valid identifiers
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref=None, commit_sha="a1b2c3d4")
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="02", commit_sha=None)
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="None", commit_sha="a1b2c3d4")
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="02", commit_sha="None")
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="   ", commit_sha="a1b2c3d4")
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="02", commit_sha="   ")
+
+        # When status is None, it defaults cleanly to "resolved" instead of outputting literal "None"
+        payload_none_status = self.validator.build_completion_signal(
+            ticket_ref="02", commit_sha="a1b2c3d4", status=None
+        )
+        self.assertIn("Status: resolved.", payload_none_status)
+        self.assertNotIn("Status: None", payload_none_status)
+
+        # Ticket shorthands (# or ticket-) are normalized so downstream ticket regex matches cleanly
+        payload_hash = self.validator.build_completion_signal(ticket_ref="#02", commit_sha="a1b2c3d4")
+        self.assertIn("Ticket 02 has been resolved", payload_hash)
+
+        payload_prefix = self.validator.build_completion_signal(ticket_ref="ticket-02", commit_sha="a1b2c3d4")
+        self.assertIn("Ticket 02 has been resolved", payload_prefix)
+
+        # Multiline summary is collapsed to single line to prevent chat prompt layout corruption
+        payload_multiline = self.validator.build_completion_signal(
+            ticket_ref="02",
+            commit_sha="a1b2c3d4",
+            summary="First line\nSecond line with   spaces",
+        )
+        self.assertIn("Summary: First line Second line with spaces.", payload_multiline)
+
+    def test_signal_01_payload_json_mode(self):
+        """[SIG-01] Supports as_json=True to serialize signal into structured JSON payload."""
+        import json
+        raw_json = self.validator.build_completion_signal(
+            ticket_ref="#02",
+            commit_sha="a1b2c3d4",
+            summary="ConnectRPC signal dispatch hardened",
+            status="resolved",
+            as_json=True,
+        )
+        data = json.loads(raw_json)
+        self.assertEqual(data["ticket"], "02")
+        self.assertEqual(data["commitSha"], "a1b2c3d4")
+        self.assertEqual(data["status"], "resolved")
+        self.assertEqual(data["summary"], "ConnectRPC signal dispatch hardened")
+        self.assertIn("Ticket 02 has been resolved", data["message"])
+
+    def test_signal_02_graceful_degradation_malformed_anchor(self):
+        """[SIG-02] Catches malformed or unparseable session.json without raising uncaught exception."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "broken-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+            anchor_file = feature_dir / "session.json"
+            anchor_file.write_text("{broken json syntax", encoding="utf-8")
+
+            success, message = self.validator.dispatch_completion_signal(
+                tracker_dir_or_feature_dir=feature_dir,
+                ticket_ref="02",
+                commit_sha="a1b2c3d4",
+            )
+            self.assertFalse(success)
+            self.assertIn("failed to read session anchor", message.lower())
+
+    def test_signal_02_graceful_degradation_invalid_cid_whitespace(self):
+        """[SIG-02] Rejects session anchor containing conversationId with whitespace or newline injection."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "injection-feature"
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-12345\ninjection",
+                feature_slug="injection-feature",
+            )
+
+            success, message = self.validator.dispatch_completion_signal(
+                tracker_dir_or_feature_dir=feature_dir,
+                ticket_ref="02",
+                commit_sha="a1b2c3d4",
+            )
+            self.assertFalse(success)
+            self.assertIn("whitespace", message.lower())
+
+    def test_signal_02_graceful_degradation_permission_and_os_error(self):
+        """[SIG-02] Gracefully handles PermissionError, general OSError, and invalid timeout."""
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-perm-001",
+                feature_slug="test-feature",
+            )
+
+            with patch("subprocess.run", side_effect=PermissionError("Permission denied")):
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                )
+                self.assertFalse(success)
+                self.assertIn("permission denied", message.lower())
+
+            with patch("subprocess.run", side_effect=OSError("Disk I/O failure")):
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                )
+                self.assertFalse(success)
+                self.assertIn("i/o failure", message.lower())
+
+    def test_signal_03_validate_signal_dispatch_invariants_fallback_detection(self):
+        """[SIG-01][SIG-02] validate_signal_dispatch_invariants catches missing graceful degradation documentation."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill = tmp_root / "skills" / "implement" / "SKILL.md"
+            mock_skill.parent.mkdir(parents=True, exist_ok=True)
+            mock_skill.write_text(
+                "# /implement\n[SIG-01] [SIG-02]\n### Step 5: Completion Artifact\nsession.json\ncommandCenterConversationId\nagentapi_client.py\nRecommend-and-Stop\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertTrue(any("graceful degradation" in e.message.lower() for e in errors))
 
 if __name__ == "__main__":
     unittest.main()

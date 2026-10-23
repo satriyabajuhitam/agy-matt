@@ -417,8 +417,11 @@ For complex tickets, the Pipeline Coordinator automatically decomposes Stage 1 i
      - Upon rendering the completion artifact with the handoff command for the next unblocked ticket, the orchestrator MUST immediately conclude its turn (**Recommend-and-Stop**) without invoking further tools or subagents.
      - The orchestrator is **strictly barred from recalculating the DAG frontier or claiming downstream tickets in the same session**.
      - Autonomous DAG frontier recalculation and multi-ticket worker dispatch is exclusively permitted under `/implement-spec` ([TERM-02]); single-ticket execution under `/implement` categorically rejects draining the frontier.
-   - **Report-Back Instruction**: Advise the developer to return to the **Command Center session** (the original `/to-tickets` conversation) to report completion and receive the next unblocked ticket prompt or next action:
-     > *"✅ Ticket `<NN>` completed and verified. Return to your Command Center session (`/to-tickets`) and report: `Ticket <NN> completed` to proceed."*
+   - **Report-Back Instruction**:
+     - **When signal dispatch succeeded ([SIG-01])**: Inform the developer that the completion signal was automatically dispatched to the Command Center:
+       > *"✅ Ticket `<NN>` completed and verified. Cross-conversation completion signal dispatched to Command Center. Return to your Command Center session (`/to-tickets`) to inspect the updated Task Dashboard and receive the next frontier handoff."*
+     - **When signal dispatch was skipped or degraded ([SIG-02])**: Instruct the developer to return to the **Command Center session** (the original `/to-tickets` conversation) and report completion manually:
+       > *"⚠️ Ticket `<NN>` completed and verified on disk, but signal dispatch was skipped or unreachable. Return to your Command Center session (`/to-tickets`) and report: `Ticket <NN> completed` manually to proceed."*
    - **No Downstream Prompt Generation**: Do NOT attempt to generate downstream ticket prompts or `/code-review` prompts from within this session. This preserves context window hygiene and ensures all subsequent prompts are synthesized by the Command Center agent holding complete architectural inception context.
 
 ---
