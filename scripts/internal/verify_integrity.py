@@ -3437,7 +3437,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
-    def validate_preflight_ticket_rejection_gate(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+    def validate_preflight_ticket_rejection_gate(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
         Validates Pre-Flight Ticket Rejection Gate Invariants ([REJ-01], [REJ-02]):
         1. skills/implement/SKILL.md:
@@ -3450,6 +3450,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
            - Mandates immediate HALT with structured rejection diagnostic directing to /to-tickets upon rejection
            - Mandates gate clearance with status 0 and proceeding to subagent dispatch upon valid execution contracts
         """
+        root_dir = Path(root_dir)
         errors: list[ValidationError] = []
         invariants_scanned = 0
 
@@ -3488,7 +3489,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
-    def validate_zero_pre_execution_invariants(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+    def validate_zero_pre_execution_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
         Validates Zero Primary Session Pre-Execution Invariants ([PRE-01], [PRE-02]):
         1. skills/implement/SKILL.md:
@@ -3500,44 +3501,45 @@ Upon completing TDD and compiler verification, report back via send_message adhe
            - Mandates invoke_subagent dispatch on Turn 1 or Turn 2 ([PRE-02])
         2. rules/subagent-orchestration.md:
            - Sub-Trigger A2 documents Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])
-           - Prohibits primary session test runners before subagent dispatch
-           - Restricts file reading to at most two files
-           - Mandates dispatch on Turn 1 or Turn 2
+           - Prohibits primary session test runners before subagent dispatch ([PRE-01])
+           - Restricts file reading to at most two files ([PRE-02])
+           - Mandates dispatch on Turn 1 or Turn 2 ([PRE-02])
         3. rules/operational-invariants.md:
            - Documents Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])
+           - Prohibits primary session test runners or compilers before dispatch ([PRE-01])
+           - Restricts file reading to at most two files ([PRE-02])
+           - Mandates dispatch on Turn 1 or Turn 2 ([PRE-02])
         4. rules/AGENTS.md:
            - Summarizes Zero Primary Session Pre-Execution Invariant
         """
+        root_dir = Path(root_dir)
         errors: list[ValidationError] = []
         invariants_scanned = 0
 
-        # 1. skills/implement/SKILL.md
         implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
         if not implement_skill.is_file():
             errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
-            return 0, errors
+        else:
+            invariants_scanned += 1
+            try:
+                content = implement_skill.read_text(encoding="utf-8")
+                if "[PRE-01]" not in content:
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must reference scenario [PRE-01]"))
+                if "[PRE-02]" not in content:
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must reference scenario [PRE-02]"))
+                if "Zero Primary Session Pre-Execution Invariant" not in content and "Zero Primary Session Pre-Execution" not in content:
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must document 'Zero Primary Session Pre-Execution Invariant' in Step 1"))
+                if "Empirical Gate Pre-Flight" in content:
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must eliminate ambiguous 'Empirical Gate Pre-Flight' heading"))
+                if not re.search(r"(?i)strictly (?:barred|prohibited) from (?:calling|invoking|executing) `?run_command`? with (?:terminal )?test runners", content):
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must declare strict prohibition on primary session test runners"))
+                if not ("at most two files" in content.lower() or "maximum of two files" in content.lower()):
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must restrict pre-flight file reads to at most two files"))
+                if not ("turn 1" in content.lower() and "turn 2" in content.lower()):
+                    errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must mandate subagent dispatch on Turn 1 or Turn 2"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
 
-        invariants_scanned += 1
-        try:
-            content = implement_skill.read_text(encoding="utf-8")
-            if "[PRE-01]" not in content:
-                errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must reference scenario [PRE-01]"))
-            if "[PRE-02]" not in content:
-                errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must reference scenario [PRE-02]"))
-            if "Zero Primary Session Pre-Execution Invariant" not in content and "Zero Primary Session Pre-Execution" not in content:
-                errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must document 'Zero Primary Session Pre-Execution Invariant' in Step 1"))
-            if "Empirical Gate Pre-Flight" in content:
-                errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must eliminate ambiguous 'Empirical Gate Pre-Flight' heading"))
-            if not ("strictly barred" in content.lower() or "strictly prohibited" in content.lower()):
-                errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must declare strict prohibition on primary session test runners"))
-            if not ("at most two files" in content.lower() or "maximum of two files" in content.lower()):
-                errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must restrict pre-flight file reads to at most two files"))
-            if not ("turn 1" in content.lower() and "turn 2" in content.lower()):
-                errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must mandate subagent dispatch on Turn 1 or Turn 2"))
-        except Exception as exc:
-            errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
-
-        # 2. rules/subagent-orchestration.md
         orch_file = root_dir / "rules" / "subagent-orchestration.md"
         if not orch_file.is_file():
             errors.append(ValidationError(orch_file, "ZERO_PRE_EXECUTION_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
@@ -3549,6 +3551,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(orch_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/subagent-orchestration.md must reference [PRE-01] and [PRE-02] under Sub-Trigger A2"))
                 if "Zero Primary Session Pre-Execution" not in orch_content:
                     errors.append(ValidationError(orch_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/subagent-orchestration.md must document Zero Primary Session Pre-Execution under Sub-Trigger A2"))
+                if not re.search(r"(?i)strictly (?:barred|prohibited) from (?:calling|invoking|executing) `?run_command`? with (?:terminal )?test runners", orch_content):
+                    errors.append(ValidationError(orch_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/subagent-orchestration.md must declare prohibition on primary session test runners"))
                 if "at most two files" not in orch_content.lower():
                     errors.append(ValidationError(orch_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/subagent-orchestration.md must restrict primary file reading to at most two files"))
                 if not ("turn 1" in orch_content.lower() and "turn 2" in orch_content.lower()):
@@ -3556,7 +3560,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             except Exception as exc:
                 errors.append(ValidationError(orch_file, "FILE_READ_ERROR", f"Could not read {orch_file.name}: {exc}"))
 
-        # 3. rules/operational-invariants.md
         op_file = root_dir / "rules" / "operational-invariants.md"
         if not op_file.is_file():
             errors.append(ValidationError(op_file, "ZERO_PRE_EXECUTION_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
@@ -3568,10 +3571,15 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(op_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/operational-invariants.md must reference [PRE-01] and [PRE-02]"))
                 if "Zero Primary Session Pre-Execution" not in op_content:
                     errors.append(ValidationError(op_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/operational-invariants.md must document Zero Primary Session Pre-Execution Invariant"))
+                if not re.search(r"(?i)strictly (?:barred|prohibited) from calling test runners", op_content):
+                    errors.append(ValidationError(op_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/operational-invariants.md must declare prohibition on primary session test runners or compilers"))
+                if not ("at most two files" in op_content.lower() or "<= 2 files" in op_content.lower()):
+                    errors.append(ValidationError(op_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/operational-invariants.md must reference at most two files restriction"))
+                if not ("turn 1" in op_content.lower() and "turn 2" in op_content.lower()):
+                    errors.append(ValidationError(op_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/operational-invariants.md must reference Turn 1 or Turn 2 dispatch"))
             except Exception as exc:
                 errors.append(ValidationError(op_file, "FILE_READ_ERROR", f"Could not read {op_file.name}: {exc}"))
 
-        # 4. rules/AGENTS.md
         agents_file = root_dir / "rules" / "AGENTS.md"
         if not agents_file.is_file():
             errors.append(ValidationError(agents_file, "ZERO_PRE_EXECUTION_VIOLATION", "Missing required rule 'rules/AGENTS.md'"))
