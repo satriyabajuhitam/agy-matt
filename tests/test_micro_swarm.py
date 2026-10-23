@@ -2466,6 +2466,147 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
             self.assertTrue(is_valid, f"Deadlocked reaction chat response must pass validation: {errors}")
 
 
+class TestSessionAnchorStateAndReviewBriefGeneration(unittest.TestCase):
+    """Verifies Session Anchor State and Structured Review Brief Generation ([STATE-01], [BRIEF-01])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_state_01_session_anchor_state_persistence_and_update(self):
+        """[STATE-01] Persists and updates activePhase, fixLoopCount, and reviewedCommits in session.json."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            anchor_path = self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-state-001",
+                feature_slug="test-feature",
+            )
+            self.assertTrue(anchor_path.is_file())
+
+            initial = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(initial["activePhase"], "implementation")
+            self.assertEqual(initial["fixLoopCount"], 0)
+            self.assertEqual(initial["reviewedCommits"], [])
+
+            self.validator.update_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                active_phase="code-review",
+                reviewed_commits=["c1a2b3d4", "e5f6g7h8"],
+            )
+
+            updated = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(updated["activePhase"], "code-review")
+            self.assertEqual(updated["fixLoopCount"], 0)
+            self.assertEqual(updated["reviewedCommits"], ["c1a2b3d4", "e5f6g7h8"])
+
+            self.validator.update_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                active_phase="implementation",
+                fix_loop_count=1,
+            )
+
+            updated2 = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(updated2["activePhase"], "implementation")
+            self.assertEqual(updated2["fixLoopCount"], 1)
+            self.assertEqual(updated2["reviewedCommits"], ["c1a2b3d4", "e5f6g7h8"])
+
+    def test_brief_01_structured_code_review_session_brief_generation(self):
+        """[BRIEF-01] Generates Structured Session Brief for /code-review with all context pointers and Report-Back instructions."""
+        brief = self.validator.build_session_brief(
+            phase="code-review",
+            spec_path="docs/specs/implement/spec.md#L24-L32",
+            delta_spec_path=".scratch/test-feature/spec.md",
+            commits=["a1b2c3d4", "e5f6g7h8"],
+            branch="feat/test-branch",
+            seam="skills/to-tickets/SKILL.md#Step 5: Handoff to Implementation",
+            conversation_id="conv-cc-brief-999",
+        )
+
+        self.assertIn("/code-review", brief)
+        self.assertIn("docs/specs/implement/spec.md#L24-L32", brief)
+        self.assertIn(".scratch/test-feature/spec.md", brief)
+        self.assertIn("a1b2c3d4 e5f6g7h8 (branch: feat/test-branch)", brief)
+        self.assertIn("skills/to-tickets/SKILL.md#Step 5: Handoff to Implementation", brief)
+        self.assertIn("agentapi_client.py send conv-cc-brief-999", brief)
+        self.assertIn("CODE_REVIEW_RESULT", brief)
+        self.assertIn("verdict: PASS | FAIL", brief)
+
+        is_valid, errors = self.validator.validate_session_brief_content(brief)
+        self.assertTrue(is_valid, f"Generated brief must be valid: {errors}")
+
+    def test_brief_02_format_reaction_on_all_resolved_generates_brief(self):
+        """[BRIEF-01][STATE-01] format_command_center_reaction transitions session anchor and emits Structured Brief on 100% resolved."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-react-100",
+                feature_slug="test-feature",
+            )
+
+            spec_file = feature_dir / "spec.md"
+            spec_file.write_text(
+                "# Test Delta Spec\n\n## ADDED Requirements\n\n### Requirement: Test\n#### Scenario: [TEST-01] Test\n",
+                encoding="utf-8",
+            )
+
+            (issues_dir / "01-alpha.md").write_text(
+                "# 01: Alpha\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** docs/specs/test/spec.md#L10-L20\n**Seam:** skills/test/SKILL.md#Step 1\n**Verification:** test\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-beta.md").write_text(
+                "# 02: Beta\n\n**Status:** resolved\n**Blocked by:** 01\n**Context:** docs/specs/test/spec.md#L30-L40\n**Seam:** skills/test/SKILL.md#Step 2\n**Verification:** test\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+
+            chat_response, dashboard = self.validator.format_command_center_reaction(
+                tracker_dir_or_feature_dir=issues_dir,
+            )
+
+            anchor = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(anchor["activePhase"], "code-review")
+
+            self.assertIn("100% complete", chat_response)
+            self.assertIn("/code-review", chat_response)
+            self.assertIn("Delta:", chat_response)
+            self.assertIn("Seam:", chat_response)
+            self.assertIn("Report-Back:", chat_response)
+            self.assertIn("agentapi_client.py send conv-cc-react-100", chat_response)
+
+            is_valid, errors = self.validator.validate_session_brief_content(chat_response)
+            self.assertTrue(is_valid, f"Reaction on 100% resolved must contain valid structured brief: {errors}")
+
+    def test_brief_03_validate_session_brief_content_detects_missing_pointers(self):
+        """[BRIEF-01] validate_session_brief_content rejects bare commands or missing context pointers."""
+        bare = "🎉 All tickets resolved! Proceed to `/code-review`."
+        is_valid, errors = self.validator.validate_session_brief_content(bare)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("missing" in e.lower() for e in errors))
+
+        missing_report = (
+            "/code-review\n"
+            "Spec: docs/specs/test/spec.md#L1-L10\n"
+            "Delta: .scratch/test/spec.md\n"
+            "Commits: a1b2c3d4\n"
+            "Seam: skills/test/SKILL.md#Step 1\n"
+        )
+        is_valid, errors = self.validator.validate_session_brief_content(missing_report)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("report-back" in e.lower() for e in errors))
+
+    def test_brief_04_validate_session_anchor_state_invariants(self):
+        """[STATE-01][BRIEF-01] validate_session_anchor_state_invariants checks skills, rules, and template synchronization."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _, errors = self.validator.validate_session_anchor_state_invariants(root)
+            self.assertTrue(len(errors) > 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -2531,10 +2531,14 @@ class ManifestValidator:
         tracker_dir_or_feature_dir: Path | str,
         conversation_id: str | None = None,
         feature_slug: str | None = None,
+        active_phase: str | None = None,
+        fix_loop_count: int | None = None,
+        reviewed_commits: list[str] | None = None,
     ) -> Path:
         """
-        [ANCH-01] Persists Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
-        Captures commandCenterConversationId, feature, and createdAt (ISO-8601 UTC timestamp).
+        [ANCH-01][STATE-01] Persists Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
+        Captures commandCenterConversationId, feature, createdAt (ISO-8601 UTC timestamp),
+        activePhase, fixLoopCount, and reviewedCommits.
         Resolves from $ANTIGRAVITY_CONVERSATION_ID environment variable if conversation_id is omitted.
         """
         if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
@@ -2594,14 +2598,115 @@ class ManifestValidator:
                 "A non-empty feature_slug or valid feature directory is required to persist session anchor"
             )
 
-        created_at = datetime.now(timezone.utc).isoformat()
+        existing_data: dict[str, Any] = {}
+        if target_file.is_file():
+            try:
+                existing_data = json.loads(target_file.read_text(encoding="utf-8"))
+            except Exception:
+                existing_data = {}
+
+        created_at = existing_data.get("createdAt") or datetime.now(timezone.utc).isoformat()
+        resolved_phase = active_phase if active_phase is not None else existing_data.get("activePhase", "implementation")
+        resolved_fix_count = fix_loop_count if fix_loop_count is not None else existing_data.get("fixLoopCount", 0)
+        resolved_commits = (
+            reviewed_commits if reviewed_commits is not None
+            else existing_data.get("reviewedCommits", [])
+        )
+
         data = {
             "feature": resolved_slug,
             "commandCenterConversationId": resolved_cid,
             "createdAt": created_at,
+            "activePhase": resolved_phase,
+            "fixLoopCount": resolved_fix_count,
+            "reviewedCommits": resolved_commits,
         }
 
         target_file.parent.mkdir(parents=True, exist_ok=True)
+        target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return target_file
+
+    def update_session_anchor(
+        self,
+        tracker_dir_or_feature_dir: Path | str,
+        active_phase: str | None = None,
+        fix_loop_count: int | None = None,
+        reviewed_commits: list[str] | None = None,
+        feature_slug: str | None = None,
+    ) -> Path:
+        """
+        [STATE-01] Updates Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
+        Updates activePhase, fixLoopCount, and reviewedCommits, and persists to disk immediately.
+        """
+        if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
+            raise ValueError("A non-empty tracker_dir_or_feature_dir is required to update session anchor")
+
+        raw_path = Path(tracker_dir_or_feature_dir)
+        explicit_slug = (feature_slug or "").strip()
+
+        if raw_path.name == "session.json" and raw_path.is_file():
+            target_file = raw_path
+        else:
+            candidates: list[Path] = []
+            if explicit_slug:
+                candidates.extend([
+                    raw_path / explicit_slug / "session.json",
+                    raw_path / ".scratch" / explicit_slug / "session.json",
+                ])
+
+            curr = raw_path.parent if (raw_path.is_file() or raw_path.suffix in (".json", ".md")) else raw_path
+
+            if curr.name == "issues":
+                candidates.append(curr.parent / "session.json")
+            for ancestor in curr.parents:
+                if ancestor.name == "issues":
+                    candidates.append(ancestor.parent / "session.json")
+                    break
+
+            candidates.append(curr / "session.json")
+            if curr.parent.name == ".scratch":
+                candidates.append(curr / "session.json")
+
+            if curr.name == ".scratch" and curr.is_dir():
+                sub_anchors = sorted(curr.glob("*/session.json"))
+                if len(sub_anchors) == 1:
+                    candidates.append(sub_anchors[0])
+
+            target_file = None
+            for cand in candidates:
+                if cand.is_file():
+                    target_file = cand
+                    break
+
+            if target_file is None:
+                target_file = (curr.parent / "session.json") if curr.name == "issues" else (curr / "session.json")
+
+        if not target_file.is_file():
+            raise FileNotFoundError(f"Session anchor not found at '{target_file}'")
+
+        try:
+            data = json.loads(target_file.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ValueError(f"Malformed session anchor JSON in '{target_file}': {exc}") from exc
+
+        if not isinstance(data, dict):
+            raise ValueError(f"Session anchor in '{target_file}' must be a JSON object")
+
+        if active_phase is not None:
+            if not isinstance(active_phase, str) or not active_phase.strip():
+                raise ValueError("active_phase must be a non-empty string")
+            data["activePhase"] = active_phase.strip()
+
+        if fix_loop_count is not None:
+            if not isinstance(fix_loop_count, int) or fix_loop_count < 0:
+                raise ValueError("fix_loop_count must be a non-negative integer")
+            data["fixLoopCount"] = fix_loop_count
+
+        if reviewed_commits is not None:
+            if not isinstance(reviewed_commits, list):
+                raise ValueError("reviewed_commits must be a list of commit SHAs")
+            data["reviewedCommits"] = [str(c).strip() for c in reviewed_commits if str(c).strip()]
+
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return target_file
 
@@ -2684,6 +2789,13 @@ class ManifestValidator:
             raise ValueError(
                 f"Session anchor in '{target_file}' field 'createdAt' must be a valid ISO-8601 UTC timestamp: {exc}"
             ) from exc
+
+        if "activePhase" not in data:
+            data["activePhase"] = "implementation"
+        if "fixLoopCount" not in data:
+            data["fixLoopCount"] = 0
+        if "reviewedCommits" not in data:
+            data["reviewedCommits"] = []
 
         return data
 
@@ -2817,6 +2929,86 @@ class ManifestValidator:
             return False, f"ConnectRPC OS error: {exc}"
         except Exception as exc:
             return False, f"ConnectRPC dispatch error: {exc}"
+
+    def build_session_brief(
+        self,
+        phase: str = "code-review",
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        commits: list[str] | str = "",
+        branch: str = "",
+        seam: str = "",
+        conversation_id: str = "",
+    ) -> str:
+        """
+        [BRIEF-01] Builds the complete Structured Session Brief for downstream phases (/code-review, /security-audit, /pr).
+        Contains spec line references, delta spec path, commit SHAs, architectural seams, and ConnectRPC report-back instructions
+        targeting $ANTIGRAVITY_CONVERSATION_ID with the machine-readable verdict payload format.
+        """
+        phase_cmd = phase if phase.startswith("/") else f"/{phase}"
+
+        if isinstance(commits, list):
+            commits_str = " ".join(str(c).strip() for c in commits if str(c).strip())
+        else:
+            commits_str = str(commits).strip()
+
+        commits_line = commits_str
+        if branch:
+            commits_line = f"{commits_str} (branch: {branch})" if commits_str else f"(branch: {branch})"
+
+        cid = (conversation_id or "").strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
+
+        lines = [
+            phase_cmd,
+            f"Spec:       {spec_path or 'docs/specs/<domain>/spec.md'}",
+            f"Delta:      {delta_spec_path or '.scratch/<feature-slug>/spec.md'}",
+            f"Commits:    {commits_line or '<sha>'}",
+            f"Seam:       {seam or '<target/seam#Section>'}",
+            f"Report-Back: agentapi_client.py send {cid} with payload format below",
+            "",
+            "```",
+            "CODE_REVIEW_RESULT",
+            "verdict: PASS | FAIL",
+            "axis_standards: PASS | FAIL",
+            "axis_spec: PASS | FAIL",
+            "findings: <bulleted summary or \"none\">",
+            f"commits_reviewed: {commits_str or '<sha>'}",
+            "```",
+        ]
+        return "\n".join(lines)
+
+    def validate_session_brief_content(self, content: str) -> tuple[bool, list[str]]:
+        """
+        [BRIEF-01] Validates Structured Session Brief content for downstream phase handoffs:
+        - Must contain downstream command (e.g., /code-review, /security-audit, /pr).
+        - Must contain Spec context pointer (e.g., 'Spec:').
+        - Must contain Delta spec pointer (e.g., 'Delta:').
+        - Must contain reviewed Commits pointer (e.g., 'Commits:').
+        - Must contain Seam pointer (e.g., 'Seam:').
+        - Must contain Report-Back instructions targeting ConnectRPC agentapi_client.py send.
+        - Strictly rejects bare commands without context pointers.
+        """
+        errors: list[str] = []
+
+        if not re.search(r"(?:/code-review|/security-audit|/pr)", content):
+            errors.append("Session brief missing downstream command (e.g. '/code-review')")
+
+        if not re.search(r"Spec:\s*\S+", content, re.IGNORECASE):
+            errors.append("Session brief missing 'Spec:' context pointer")
+
+        if not re.search(r"Delta:\s*\S+", content, re.IGNORECASE):
+            errors.append("Session brief missing 'Delta:' spec path pointer")
+
+        if not re.search(r"Commits:\s*\S+", content, re.IGNORECASE):
+            errors.append("Session brief missing 'Commits:' pointer")
+
+        if not re.search(r"Seam:\s*\S+", content, re.IGNORECASE):
+            errors.append("Session brief missing 'Seam:' architectural seam pointer")
+
+        if not re.search(r"Report-Back:\s*agentapi_client\.py\s+send\s+\S+", content, re.IGNORECASE):
+            errors.append("Session brief missing 'Report-Back:' ConnectRPC instructions targeting agentapi_client.py send")
+
+        return len(errors) == 0, errors
 
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
@@ -3526,6 +3718,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     "title": clean_title,
                     "status": status,
                     "blockers": clean_blockers,
+                    "context": meta.get("Context", meta.get("context", "")),
+                    "seam": meta.get("Seam", meta.get("seam", "")),
+                    "verification": meta.get("Verification", meta.get("verification", "")),
                     "path": p.as_posix(),
                 })
             except Exception:
@@ -3630,9 +3825,51 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         )
 
         if all_resolved:
+            anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
+            cid = ""
+            reviewed_commits: list[str] = []
+            if anchor:
+                cid = str(anchor.get("commandCenterConversationId", "")).strip()
+                reviewed_commits = anchor.get("reviewedCommits", [])
+                try:
+                    self.update_session_anchor(tracker_dir_or_feature_dir, active_phase="code-review")
+                except Exception:
+                    pass
+
+            base_path = Path(tracker_dir_or_feature_dir)
+            feature_dir = base_path.parent if base_path.name == "issues" else (base_path if base_path.is_dir() else base_path.parent)
+            feature_slug = feature_dir.name if feature_dir else ""
+            delta_spec = f".scratch/{feature_slug}/spec.md" if feature_slug else ".scratch/<feature-slug>/spec.md"
+            if feature_dir and (feature_dir / "spec.md").is_file():
+                delta_spec = str(feature_dir / "spec.md")
+
+            tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+            spec_anchors: list[str] = []
+            seams: list[str] = []
+            for t in tickets:
+                c = t.get("context", "").strip()
+                if c and c not in spec_anchors:
+                    spec_anchors.append(c)
+                s = t.get("seam", "").strip()
+                if s and s not in seams:
+                    seams.append(s)
+
+            spec_line = "; ".join(spec_anchors) if spec_anchors else "docs/specs/implement/spec.md"
+            seam_line = "; ".join(seams) if seams else "skills/to-tickets/SKILL.md#Step 5"
+
+            brief = self.build_session_brief(
+                phase="code-review",
+                spec_path=spec_line,
+                delta_spec_path=delta_spec,
+                commits=reviewed_commits,
+                seam=seam_line,
+                conversation_id=cid,
+            )
+
             chat_response = (
                 "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
-                "Proceed to `/code-review` or `/pr` to review and merge changes."
+                "### Downstream Phase Handoff: Code Review\n\n"
+                f"{brief}"
             )
             return chat_response, dashboard
 
@@ -4827,6 +5064,79 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_session_anchor_state_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [STATE-01][BRIEF-01] Validates Session Anchor State & Structured Downstream Review Brief invariants:
+        1. templates/session-anchor.json:
+           - Exists and parses as a valid JSON object.
+           - Contains feature, commandCenterConversationId, createdAt, activePhase, fixLoopCount, and reviewedCommits.
+        2. skills/to-tickets/SKILL.md:
+           - Declares scenario tags [STATE-01] and [BRIEF-01].
+           - Step 4 documents activePhase, fixLoopCount, and reviewedCommits in session.json.
+           - Step 5 documents persisting activePhase: "code-review" upon all tickets resolved ([STATE-01]).
+           - Step 5 documents generating Structured Session Brief for /code-review with spec references, delta spec,
+             commit SHAs, seams, and ConnectRPC report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID ([BRIEF-01]).
+           - Step 5 strictly prohibits bare 1-line commands without context pointers.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        template_file = root_dir / "templates" / "session-anchor.json"
+        if not template_file.is_file():
+            errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", "Missing required template 'templates/session-anchor.json'"))
+        else:
+            invariants_scanned += 1
+            try:
+                data = json.loads(template_file.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", "templates/session-anchor.json must be a JSON object"))
+                else:
+                    for req_field in ("feature", "commandCenterConversationId", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
+                        if req_field not in data:
+                            errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", f"templates/session-anchor.json missing required field '{req_field}'"))
+            except Exception as exc:
+                errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", f"Could not parse templates/session-anchor.json: {exc}"))
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[STATE-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [STATE-01]"))
+                if "[BRIEF-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [BRIEF-01]"))
+
+                step4_match = re.search(r"### Step 4:.*?(?=\n### Step 5:|\Z)", content, re.DOTALL)
+                if not step4_match:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 4:' section"))
+                else:
+                    s4 = step4_match.group(0)
+                    for f in ("activePhase", "fixLoopCount", "reviewedCommits"):
+                        if f.lower() not in s4.lower():
+                            errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", f"skills/to-tickets/SKILL.md Step 4 must document '{f}' in session.json"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "code-review" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to code-review phase"))
+                    if "session brief" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Structured Session Brief generation"))
+                    if "report-back" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Report-Back instructions in brief"))
+                    if "antigravity_conversation_id" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document targeting $ANTIGRAVITY_CONVERSATION_ID"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -5620,6 +5930,12 @@ def run_integrity_check(
     all_errors.extend(react_errors)
     if verbose or not react_errors:
         reporter.report_success("command center autonomous reaction & task dashboard refresh invariants", react_scanned)
+
+    # 3v. Session anchor state & structured review brief invariants (Track 20 [STATE-01], [BRIEF-01])
+    state_scanned, state_errors = manifest_validator.validate_session_anchor_state_invariants(root_dir)
+    all_errors.extend(state_errors)
+    if verbose or not state_errors:
+        reporter.report_success("session anchor state & structured review brief invariants", state_scanned)
 
 
 

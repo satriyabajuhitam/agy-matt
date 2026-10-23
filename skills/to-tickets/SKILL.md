@@ -111,6 +111,9 @@ Write each ticket as a separate file under `.scratch/<feature-slug>/issues/<NN>-
   - `commandCenterConversationId`: Set to the active conversation ID (resolvable via `$ANTIGRAVITY_CONVERSATION_ID`, conversation context, or environment variable).
   - `feature`: Set to `<feature-slug>`.
   - `createdAt`: ISO-8601 UTC timestamp.
+  - `activePhase`: Set to `"implementation"` initially, updated to `"code-review"`, `"security-audit"`, or `"pr"` across phase transitions ([STATE-01]).
+  - `fixLoopCount`: Initialized to `0`, tracking fix loops per phase ([STATE-01]).
+  - `reviewedCommits`: Initialized to `[]`, tracking reviewed commit SHAs ([STATE-01]).
   *Individual ticket markdown files must remain clean domain specifications without hardcoded conversation identifiers.*
 - **Enforce Execution Contract Metadata ([UP-01])**:
   - `Context`: Anchored spec reference (`spec.md#Lxx-Lyy`).
@@ -140,17 +143,19 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
   - **Multi-Frontier Handoff [DASH-02]**: Format the Command Center chat handoff recommendations as minimal, copy-pasteable 1-line execution commands for ALL unblocked frontier tickets (e.g., `/implement 01` and `/implement 02`). If multiple frontier tickets are unblocked, emit the 1-line command for each active frontier ticket simultaneously so the developer can launch parallel worker sessions immediately.
   - **Strict Prohibition on Multi-Line Prompt Blocks in Chat**: Explicitly prohibit printing multi-line prompt blocks with redundant Context, Seam, Verification, or Guardrails lines in chat. Downstream `/implement` autonomously ingests all execution metadata from ticket key-values.
   - Instruct the developer to open a fresh conversation tab (Worker Session) for isolated TDD execution of any frontier ticket.
-  - **The Report-Back Loop & Session Anchor Resolution ([ANCH-01])**: Worker sessions read `.scratch/<feature-slug>/session.json` to resolve `commandCenterConversationId` for cross-conversation completion signaling, keeping individual ticket definitions completely decoupled from ephemeral session IDs. Explicitly instruct the developer that they may also return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or `/code-review` when all tickets are finished).
-  - **Command Center Autonomous Reaction and Task Dashboard Refresh Loop ([REACT-01], [REACT-02])**:
+  - **The Report-Back Loop & Session Anchor Resolution ([ANCH-01], [STATE-01])**: Worker sessions read `.scratch/<feature-slug>/session.json` to resolve `commandCenterConversationId` for cross-conversation completion signaling, keeping individual ticket definitions completely decoupled from ephemeral session IDs. When transitioning between SDLC phases, the Command Center updates `activePhase`, `fixLoopCount`, and `reviewedCommits` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]). Explicitly instruct the developer that they may also return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or the Structured Session Brief for `/code-review` when all tickets are finished).
+  - **Command Center Autonomous Reaction and Task Dashboard Refresh Loop ([REACT-01], [REACT-02], [BRIEF-01])**:
     - **Autonomous Disk Re-Scan ([REACT-01])**: When the Command Center receives an injected `USER_INPUT` completion signal turn from a worker session (dispatched via `agentapi_client.py send`), the Command Center model planner automatically re-scans `.scratch/<feature-slug>/issues/` on disk to inspect updated ticket frontmatter (`Status: resolved`).
     - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard artifact (`task-graph.md`) in place:
       - Marks the completed ticket as `✅ resolved` in the status progress table.
       - Updates the interactive Mermaid DAG (`graph TD`) to reflect resolved states and highlight newly unblocked frontier tickets.
       - Recalculates the active unblocked frontier tickets based on resolved blockers.
-    - **Dynamic Frontier Handoff & Completion Celebration ([REACT-02])**:
+    - **Dynamic Frontier Handoff & Structured Downstream Brief ([REACT-02], [BRIEF-01])**:
       - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (`/implement <NN>`) for all active frontier tickets simultaneously ([DASH-02]).
       - If all active frontier tickets are currently in-progress, emits the standby notification ([DASH-03]).
-      - If all tickets in the task DAG have `Status: resolved`, updates the Task Dashboard artifact to reflect `100% complete`, renders a completion milestone celebration, and directs the operator to execute `/code-review` or `/pr` to review and merge changes ([REACT-02]).
+      - If all tickets in the task DAG have `Status: resolved`, updates the Task Dashboard artifact to reflect `100% complete`, transitions `activePhase: "code-review"` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]), renders a completion milestone celebration, and generates a complete Structured Session Brief for `/code-review` ([BRIEF-01]):
+        - Includes target spec line references (`Spec: docs/specs/...#Lxx-Lyy`), delta spec path (`Delta: .scratch/<feature-slug>/spec.md`), reviewed commit SHAs with branch name (`Commits: <sha1> <sha2> (branch: <branch>)`), architectural seams (`Seam: <seam>`), and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID` (`Report-Back: agentapi_client.py send <commandCenterConversationId> with payload format below`).
+        - Strictly prohibits emitting a bare 1-line command without context pointers ([BRIEF-01]).
 
 - **Parallel multi-agent execution (Swarm)** $\rightarrow$ Output the fenced starter command for [`/implement-spec`](../implement-spec/SKILL.md):
   ````markdown
