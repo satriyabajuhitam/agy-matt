@@ -259,77 +259,56 @@ class TestUpstreamTicketStandards(unittest.TestCase):
             scanned, errors = self.validator.validate_upstream_ticket_standards(tmppath)
             self.assertTrue(any(e.category == "UPSTREAM_TICKET_STANDARDS_VIOLATION" and "ticket-template-github.md" in e.message for e in errors))
 
-    def test_validator_catches_local_template_missing_symbol(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            invalid_local = (
-                "# Ticket\n"
-                "**Seam:** src/auth/ (broad directories prohibited)\n"
-                "**Verification:** -t foo (broad test suite prohibited)\n"
-                "Max 2 scenarios\n"
-            )
-            tmppath = _setup_mock_repo(Path(tmpdir), local_template=invalid_local)
-            scanned, errors = self.validator.validate_upstream_ticket_standards(tmppath)
-            self.assertTrue(any(e.category == "UPSTREAM_TICKET_STANDARDS_VIOLATION" and "ticket-template-local.md Seam key must specify concrete file#symbol anchor" in e.message for e in errors))
-
-    def test_validator_catches_local_template_missing_runner_flags(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            invalid_local = (
-                "# Ticket\n"
-                "**Seam:** path/to/file.ts#symbol (broad directories prohibited)\n"
-                "**Verification:** npm test (broad test suite prohibited)\n"
-                "Max 2 scenarios\n"
-            )
-            tmppath = _setup_mock_repo(Path(tmpdir), local_template=invalid_local)
-            scanned, errors = self.validator.validate_upstream_ticket_standards(tmppath)
-            self.assertTrue(any(e.category == "UPSTREAM_TICKET_STANDARDS_VIOLATION" and "runner flags" in e.message for e in errors))
-
-    def test_validator_catches_local_template_missing_scenario_ceiling(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            invalid_local = (
-                "# Ticket\n"
-                "**Seam:** path/to/file.ts#symbol (broad directories prohibited)\n"
-                "**Verification:** npm test -t foo (broad test suite prohibited)\n"
-                "Unbounded scenarios\n"
-            )
-            tmppath = _setup_mock_repo(Path(tmpdir), local_template=invalid_local)
-            scanned, errors = self.validator.validate_upstream_ticket_standards(tmppath)
-            self.assertTrue(any(e.category == "UPSTREAM_TICKET_STANDARDS_VIOLATION" and "<= 2 scenarios ceiling" in e.message for e in errors))
-
-    def test_validator_catches_github_template_missing_symbol(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            invalid_github = (
-                "# Ticket\n"
-                "**Seam:** src/auth/ (broad directories prohibited)\n"
-                "**Verification:** -t foo (broad test suite prohibited)\n"
-                "Max 2 scenarios\n"
-            )
-            tmppath = _setup_mock_repo(Path(tmpdir), github_template=invalid_github)
-            scanned, errors = self.validator.validate_upstream_ticket_standards(tmppath)
-            self.assertTrue(any(e.category == "UPSTREAM_TICKET_STANDARDS_VIOLATION" and "ticket-template-github.md Seam key must specify concrete file#symbol anchor" in e.message for e in errors))
-
-    def test_validator_catches_github_template_missing_runner_flags(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            invalid_github = (
-                "# Ticket\n"
-                "**Seam:** path/to/file.ts#symbol (broad directories prohibited)\n"
-                "**Verification:** npm test (broad test suite prohibited)\n"
-                "Max 2 scenarios\n"
-            )
-            tmppath = _setup_mock_repo(Path(tmpdir), github_template=invalid_github)
-            scanned, errors = self.validator.validate_upstream_ticket_standards(tmppath)
-            self.assertTrue(any(e.category == "UPSTREAM_TICKET_STANDARDS_VIOLATION" and "runner flags" in e.message for e in errors))
-
-    def test_validator_catches_github_template_missing_scenario_ceiling(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            invalid_github = (
-                "# Ticket\n"
-                "**Seam:** path/to/file.ts#symbol (broad directories prohibited)\n"
-                "**Verification:** npm test -t foo (broad test suite prohibited)\n"
-                "Unbounded scenarios\n"
-            )
-            tmppath = _setup_mock_repo(Path(tmpdir), github_template=invalid_github)
-            scanned, errors = self.validator.validate_upstream_ticket_standards(tmppath)
-            self.assertTrue(any(e.category == "UPSTREAM_TICKET_STANDARDS_VIOLATION" and "<= 2 scenarios ceiling" in e.message for e in errors))
+    def test_validator_catches_template_defect_variations(self):
+        defect_cases = [
+            (
+                "missing_symbol",
+                (
+                    "# Ticket\n"
+                    "**Seam:** src/auth/ (broad directories prohibited)\n"
+                    "**Verification:** -t foo (broad test suite prohibited)\n"
+                    "Max 2 scenarios\n"
+                ),
+                "Seam key must specify concrete file#symbol anchor",
+            ),
+            (
+                "missing_runner_flags",
+                (
+                    "# Ticket\n"
+                    "**Seam:** path/to/file.ts#symbol (broad directories prohibited)\n"
+                    "**Verification:** npm test (broad test suite prohibited)\n"
+                    "Max 2 scenarios\n"
+                ),
+                "runner flags",
+            ),
+            (
+                "missing_scenario_ceiling",
+                (
+                    "# Ticket\n"
+                    "**Seam:** path/to/file.ts#symbol (broad directories prohibited)\n"
+                    "**Verification:** npm test -t foo (broad test suite prohibited)\n"
+                    "Unbounded scenarios\n"
+                ),
+                "<= 2 scenarios ceiling",
+            ),
+        ]
+        for template_kind in ("local", "github"):
+            for defect_name, content, expected_msg in defect_cases:
+                with self.subTest(template_kind=template_kind, defect=defect_name):
+                    with tempfile.TemporaryDirectory() as tmpdir:
+                        kwargs = {f"{template_kind}_template": content}
+                        tmppath = _setup_mock_repo(Path(tmpdir), **kwargs)
+                        scanned, errors = self.validator.validate_upstream_ticket_standards(tmppath)
+                        template_file = f"ticket-template-{template_kind}.md"
+                        self.assertTrue(
+                            any(
+                                e.category == "UPSTREAM_TICKET_STANDARDS_VIOLATION"
+                                and template_file in e.message
+                                and expected_msg in e.message
+                                for e in errors
+                            ),
+                            f"Expected error matching '{expected_msg}' for {template_file}, got: {[e.message for e in errors]}",
+                        )
 
 
 if __name__ == "__main__":
