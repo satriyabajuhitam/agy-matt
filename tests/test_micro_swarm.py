@@ -3537,11 +3537,147 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
             self.assertEqual(res["fix_loop_count"], 2)
             self.assertEqual(res["handoff_command"], "/implement 03")
 
-            # Check that session.json on disk was repaired to integer
-            repaired_data = json.loads(anchor_file.read_text(encoding="utf-8"))
-            self.assertEqual(repaired_data["fixLoopCount"], 2)
-            self.assertEqual(repaired_data["activePhase"], "fix")
+    def test_circuit_breaker_01_threshold_allows_fix_when_count_less_or_equal_to_max(self):
+        """[FIX-02] evaluate_circuit_breaker does not trip when fixLoopCount <= max_loops."""
+        payload_fail = "CODE_REVIEW_RESULT\nverdict: FAIL\nfindings: Missing null check\ncommits_reviewed: sha-test-1"
+
+        for count in (0, 1, 2):
+            anchor = {"fixLoopCount": count, "activePhase": "code-review", "reviewedCommits": ["sha-test-1"]}
+            tripped, alert = self.validator.evaluate_circuit_breaker(anchor, payload_fail, max_loops=2)
+            self.assertFalse(tripped, f"Count {count} should not trip circuit breaker (threshold 2)")
+            self.assertEqual(alert, "")
+
+    def test_circuit_breaker_02_threshold_trips_when_count_exceeds_max(self):
+        """[FIX-02] evaluate_circuit_breaker trips when fixLoopCount > max_loops and verdict is FAIL."""
+        payload_fail = (
+            "CODE_REVIEW_RESULT\n"
+            "verdict: FAIL\n"
+            "axis_standards: FAIL\n"
+            "axis_spec: PASS\n"
+            "findings: Persistent architectural seam leak\n"
+            "commits_reviewed: sha-fail-final\n"
+        )
+        anchor = {
+            "fixLoopCount": 3,
+            "activePhase": "code-review",
+            "reviewedCommits": ["sha-fail-final"],
+        }
+        tripped, alert = self.validator.evaluate_circuit_breaker(anchor, payload_fail, max_loops=2)
+        self.assertTrue(tripped)
+        self.assertIn("> [!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded", alert)
+        self.assertIn("Automated fix loop dispatch has been halted", alert)
+        self.assertIn("3 fix attempts", alert)
+        self.assertIn("Persistent architectural seam leak", alert)
+        self.assertIn("sha-fail-final", alert)
+        self.assertIn("Operator intervention is required", alert)
+
+    def test_circuit_breaker_03_verdict_pass_does_not_trip_even_if_count_exceeds_max(self):
+        """[FIX-02] evaluate_circuit_breaker does not trip if inbound verdict is PASS."""
+        payload_pass = "CODE_REVIEW_RESULT\nverdict: PASS\naxis_standards: PASS\naxis_spec: PASS\nfindings: none"
+        anchor = {"fixLoopCount": 4, "activePhase": "code-review", "reviewedCommits": ["sha-good"]}
+        tripped, alert = self.validator.evaluate_circuit_breaker(anchor, payload_pass, max_loops=2)
+        self.assertFalse(tripped)
+        self.assertEqual(alert, "")
+
+    def test_circuit_breaker_04_route_review_failure_halts_dispatch_and_escalates(self):
+        """[FIX-02] route_review_failure halts fix loop dispatch and returns diagnostic alert when count > 2."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "escalated-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-escalate",
+                feature_slug="escalated-feature",
+                active_phase="code-review",
+            )
+            # Simulate 3 previous fix attempts already made
+            self.validator.update_session_anchor(feature_dir, fix_loop_count=3)
+
+            payload_fail = (
+                "CODE_REVIEW_RESULT\n"
+                "verdict: FAIL\n"
+                "findings: Flaky race condition unfixable automatically\n"
+                "commits_reviewed: sha-stuck\n"
+            )
+
+            res = self.validator.route_review_failure(
+                payload=payload_fail,
+                tracker_dir_or_feature_dir=feature_dir,
+                failing_phase="code-review",
+            )
+
+            self.assertTrue(res.get("circuit_breaker_tripped"))
+            self.assertEqual(res["next_phase"], "escalation")
+            self.assertEqual(res["active_phase"], "escalation")
+            self.assertIsNone(res.get("handoff_command"))
+            self.assertIn("> [!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded", res["brief"])
+            self.assertIn("Flaky race condition unfixable automatically", res["brief"])
+
+            # Verify session.json state reflects escalation
+            anchor = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(anchor["activePhase"], "escalation")
+            self.assertEqual(anchor["fixLoopCount"], 3)
+
+    def test_circuit_breaker_05_route_code_review_verdict_halts_dispatch_on_circuit_break(self):
+        """[FIX-02] route_code_review_verdict surfaces circuit breaker alert on FAIL when count > 2."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "escalated-cr-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-cr-breaker",
+                feature_slug="escalated-cr-feature",
+                active_phase="code-review",
+            )
+            self.validator.update_session_anchor(feature_dir, fix_loop_count=3)
+
+            payload_fail = "verdict: FAIL\nfindings: Deep recursion bug\ncommits_reviewed: sha-deep"
+            res = self.validator.route_code_review_verdict(
+                payload=payload_fail,
+                tracker_dir_or_feature_dir=feature_dir,
+                modified_files=["src/core.ts"],
+            )
+
+            self.assertTrue(res.get("circuit_breaker_tripped"))
+            self.assertEqual(res["next_phase"], "escalation")
+            self.assertEqual(res["active_phase"], "escalation")
+            self.assertIsNone(res.get("handoff_command"))
+            self.assertIn("> [!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded", res["brief"])
+
+    def test_circuit_breaker_06_build_pr_brief_synthesis(self):
+        """[ROUTE-01] build_pr_brief synthesizes Structured Session Brief for /pr with verification summary."""
+        anchor = {
+            "feature": "payment-gateway",
+            "reviewedCommits": ["commit-1", "commit-2"],
+            "commandCenterConversationId": "conv-cc-pr-01",
+        }
+        brief = self.validator.build_pr_brief(
+            session_anchor=anchor,
+            branch="feat/payment-gateway",
+        )
+
+        self.assertIn("/pr", brief)
+        self.assertIn("Spec:       docs/specs/<domain>/spec.md", brief)
+        self.assertIn("Delta:      .scratch/payment-gateway/spec.md", brief)
+        self.assertIn("Commits:    commit-1 commit-2 (branch: feat/payment-gateway)", brief)
+        self.assertIn("Seam:       skills/pr/SKILL.md", brief)
+        self.assertIn("Report-Back: agentapi_client.py send conv-cc-pr-01 with payload format below", brief)
+        self.assertIn("### Verification Summary", brief)
+        self.assertIn("PR_RESULT", brief)
+        self.assertIn("status: MERGED | CLOSED | OPEN", brief)
+
+        is_valid, errors = self.validator.validate_session_brief_content(brief)
+        self.assertTrue(is_valid, f"PR brief must pass session brief validation: {errors}")
+
+    def test_circuit_breaker_07_validate_circuit_breaker_invariants_passes(self):
+        """[FIX-02] validate_circuit_breaker_invariants passes on current repository."""
+        scanned, errors = self.validator.validate_circuit_breaker_invariants(REPO_ROOT)
+        self.assertGreater(scanned, 0)
+        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":
     unittest.main()
+

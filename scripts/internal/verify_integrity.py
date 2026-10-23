@@ -3568,6 +3568,145 @@ class ManifestValidator:
         ]
         return "\n".join(lines)
 
+    def evaluate_circuit_breaker(
+        self,
+        session_anchor: dict[str, Any] | Path | str | None,
+        verdict_payload: dict[str, Any] | str,
+        max_loops: int = 2,
+    ) -> tuple[bool, str]:
+        """
+        [FIX-02] Evaluates fix loop circuit breaker escalation:
+        - If fixLoopCount > max_loops for the same evaluation phase and inbound signal is verdict: FAIL,
+          the Command Center trips the circuit breaker, halts automated fix dispatch, and emits a high-priority
+          diagnostic alert in chat requesting operator intervention.
+        - Returns (is_tripped, diagnostic_alert).
+        """
+        anchor_data: dict[str, Any] = {}
+        if isinstance(session_anchor, (str, Path)):
+            try:
+                read_data = self.read_session_anchor(session_anchor)
+                if isinstance(read_data, dict):
+                    anchor_data = read_data
+            except Exception:
+                pass
+        elif isinstance(session_anchor, dict):
+            anchor_data = session_anchor
+
+        raw_flc = anchor_data.get("fixLoopCount", 0)
+        try:
+            curr_loops = int(raw_flc)
+        except (ValueError, TypeError):
+            curr_loops = 0
+
+        parsed = self.parse_verdict_signal(verdict_payload, fallback=True)
+        verdict = parsed.get("verdict", "")
+        if verdict != "FAIL":
+            return False, ""
+
+        if curr_loops <= max_loops:
+            return False, ""
+
+        active_phase = anchor_data.get("activePhase", "code-review")
+        findings = parsed.get("findings", "")
+        commits = parsed.get("commits_reviewed", [])
+        commits_str = " ".join(commits) if isinstance(commits, list) else str(commits)
+        if not commits_str:
+            commits_str = str(anchor_data.get("reviewedCommits", "") or "<failing-commits>")
+
+        findings_str = ""
+        if isinstance(findings, list):
+            findings_str = "; ".join(str(f) for f in findings if str(f).strip())
+        elif isinstance(findings, dict):
+            findings_str = "; ".join(f"{k}: {v}" for k, v in findings.items() if str(v).strip())
+        else:
+            findings_str = str(findings).strip()
+
+        if not findings_str:
+            findings_str = "Continuous evaluation failures detected."
+
+        alert_message = (
+            f"> [!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded\n"
+            f">\n"
+            f"> Automated fix loop dispatch has been halted after reaching {curr_loops} fix attempts (threshold: {max_loops}).\n"
+            f"> Continuous failure detected during evaluation phase: `{active_phase}`.\n"
+            f">\n"
+            f"> **Diagnostic Summary**:\n"
+            f"> - Phase: `{active_phase}`\n"
+            f"> - Fix Loop Count: {curr_loops} (max allowed: {max_loops})\n"
+            f"> - Failing Commits: `{commits_str}`\n"
+            f"> - Findings: {findings_str}\n"
+            f">\n"
+            f"> Operator intervention is required. Please inspect the workspace, resolve the underlying regression or test flakiness, "
+            f"and manually re-trigger `/code-review` or `/implement`."
+        )
+        return True, alert_message
+
+    def build_pr_brief(
+        self,
+        session_anchor: dict[str, Any] | Path | str | None = None,
+        branch: str | None = None,
+        commits: list[str] | str | None = None,
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        seam: str = "",
+        conversation_id: str = "",
+    ) -> str:
+        """
+        [ROUTE-01] Synthesizes the Structured Session Brief for /pr phase with target spec,
+        reviewed commits, and verification summary.
+        """
+        anchor_data: dict[str, Any] = {}
+        if isinstance(session_anchor, (str, Path)):
+            try:
+                read_data = self.read_session_anchor(session_anchor)
+                if isinstance(read_data, dict):
+                    anchor_data = read_data
+            except Exception:
+                pass
+        elif isinstance(session_anchor, dict):
+            anchor_data = session_anchor
+
+        effective_commits = commits if commits is not None else anchor_data.get("reviewedCommits", "")
+        if isinstance(effective_commits, list):
+            commits_str = " ".join(str(c).strip() for c in effective_commits if str(c).strip())
+        else:
+            commits_str = str(effective_commits).strip()
+
+        effective_branch = branch if branch is not None else anchor_data.get("branch", "")
+        commits_line = commits_str
+        if effective_branch:
+            commits_line = f"{commits_str} (branch: {effective_branch})" if commits_str else f"(branch: {effective_branch})"
+
+        cid = (conversation_id or "").strip() or str(anchor_data.get("commandCenterConversationId", "")).strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
+
+        feature_slug = str(anchor_data.get("feature", "") or anchor_data.get("featureSlug", "")).strip()
+        eff_spec = spec_path or str(anchor_data.get("specPath", "")).strip() or "docs/specs/<domain>/spec.md"
+        eff_delta = delta_spec_path or str(anchor_data.get("deltaSpecPath", "")).strip()
+        if not eff_delta:
+            eff_delta = f".scratch/{feature_slug}/spec.md" if feature_slug else ".scratch/<feature-slug>/spec.md"
+
+        eff_seam = seam or str(anchor_data.get("seam", "")).strip() or "skills/pr/SKILL.md"
+
+        lines = [
+            "/pr",
+            f"Spec:       {eff_spec}",
+            f"Delta:      {eff_delta}",
+            f"Commits:    {commits_line or '<sha>'}",
+            f"Seam:       {eff_seam}",
+            f"Report-Back: agentapi_client.py send {cid} with payload format below",
+            "",
+            "### Verification Summary",
+            "- All post-implementation quality gates passed (Code Review & Verification Suite: PASSED)",
+            f"- Commits verified: {commits_str or '<sha>'}",
+            "",
+            "```",
+            "PR_RESULT",
+            "status: MERGED | CLOSED | OPEN",
+            "pr_url: <github-pr-url or \"none\">",
+            "```",
+        ]
+        return "\n".join(lines)
+
     def validate_fix_brief_invariants(self, brief_content: str) -> tuple[bool, list[str]]:
         """
         [FIX-01] Validates Fix Brief invariants:
@@ -3686,6 +3825,47 @@ class ManifestValidator:
                 if spec_anchors:
                     resolved_spec = "; ".join(spec_anchors)
 
+        # Check circuit breaker before incrementing and dispatching fix
+        tripped, alert = self.evaluate_circuit_breaker(
+            session_anchor=anchor or {
+                "fixLoopCount": curr_count,
+                "activePhase": failing_phase,
+                "reviewedCommits": effective_commits,
+            },
+            verdict_payload=payload,
+            max_loops=2,
+        )
+
+        if tripped:
+            if tracker_dir_or_feature_dir:
+                try:
+                    self.update_session_anchor(
+                        tracker_dir_or_feature_dir,
+                        active_phase="escalation",
+                        reviewed_commits=effective_commits if effective_commits else None,
+                    )
+                except Exception:
+                    if target_file and target_file.is_file():
+                        try:
+                            raw_data = json.loads(target_file.read_text(encoding="utf-8"))
+                            if isinstance(raw_data, dict):
+                                raw_data["activePhase"] = "escalation"
+                                target_file.write_text(json.dumps(raw_data, indent=2) + "\n", encoding="utf-8")
+                        except Exception:
+                            pass
+            return {
+                "next_phase": "escalation",
+                "active_phase": "escalation",
+                "circuit_breaker_tripped": True,
+                "fix_loop_count": curr_count,
+                "diagnostic_alert": alert,
+                "brief": alert,
+                "handoff_command": None,
+                "failing_phase": failing_phase,
+                "failing_commits": effective_commits,
+                "findings": findings,
+            }
+
         new_count = curr_count + 1
         if tracker_dir_or_feature_dir:
             try:
@@ -3728,6 +3908,7 @@ class ManifestValidator:
         return {
             "next_phase": "fix",
             "active_phase": "fix",
+            "circuit_breaker_tripped": False,
             "fix_loop_count": new_count,
             "brief": brief,
             "handoff_command": f"/implement {normalized_cmd_tid}",
@@ -3839,15 +4020,18 @@ class ManifestValidator:
             else:
                 next_phase = "pr"
                 active_phase = "pr"
-                brief = self.build_session_brief(
-                    phase="pr",
+                brief = self.build_pr_brief(
+                    session_anchor=anchor,
+                    branch=branch,
+                    commits=effective_commits,
                     spec_path=resolved_spec,
                     delta_spec_path=resolved_delta,
-                    commits=effective_commits,
-                    branch=branch,
                     seam="skills/pr/SKILL.md",
                     conversation_id=cid,
                 )
+            circuit_breaker_tripped = False
+            diagnostic_alert = ""
+            handoff_command = None
         else:
             fix_res = self.route_review_failure(
                 payload=payload,
@@ -3863,6 +4047,9 @@ class ManifestValidator:
             next_phase = fix_res["next_phase"]
             active_phase = fix_res["active_phase"]
             brief = fix_res["brief"]
+            circuit_breaker_tripped = fix_res.get("circuit_breaker_tripped", False)
+            diagnostic_alert = fix_res.get("diagnostic_alert", "")
+            handoff_command = fix_res.get("handoff_command")
 
         if verdict == "PASS" and tracker_dir_or_feature_dir and anchor:
             try:
@@ -3881,6 +4068,9 @@ class ManifestValidator:
             "brief": brief,
             "trigger_h_matched": trigger_matched,
             "attack_surfaces": attack_surfaces,
+            "circuit_breaker_tripped": circuit_breaker_tripped,
+            "diagnostic_alert": diagnostic_alert,
+            "handoff_command": handoff_command,
         }
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
@@ -6136,6 +6326,69 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_circuit_breaker_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [FIX-02] Validates Fix Loop Circuit Breaker Escalation and PR Phase Handoff invariants:
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tag [FIX-02].
+           - Step 5 documents Circuit Breaker Escalation protocol (trips when fixLoopCount > 2 / >= 3).
+           - Step 5 documents halting automated fix loop dispatch and emitting operator alert:
+             '> [!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded'.
+           - Step 5 documents PR Phase Handoff & Structured Session Brief for /pr ([ROUTE-01]).
+        2. Programmatic validation of evaluate_circuit_breaker and build_pr_brief.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[FIX-02]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [FIX-02]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "circuit breaker" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Circuit Breaker Escalation"))
+                    if "[!caution]" not in s5.lower() or "circuit breaker tripped" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document diagnostic alert '[!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded'"))
+                    if "/pr" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document PR phase handoff"))
+                    if "build_pr_brief" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must reference build_pr_brief"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        # Programmatic helper checks
+        invariants_scanned += 1
+        try:
+            tripped_low, _ = self.evaluate_circuit_breaker({"fixLoopCount": 1}, "verdict: FAIL", max_loops=2)
+            if tripped_low:
+                errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "evaluate_circuit_breaker tripped unexpectedly on count 1 <= 2"))
+
+            tripped_high, alert = self.evaluate_circuit_breaker({"fixLoopCount": 3}, "verdict: FAIL", max_loops=2)
+            if not tripped_high:
+                errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "evaluate_circuit_breaker failed to trip on count 3 > 2"))
+            if "[!CAUTION]" not in alert or "Circuit Breaker Tripped" not in alert:
+                errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", "evaluate_circuit_breaker alert missing '[!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded'"))
+
+            pr_brief = self.build_pr_brief({"feature": "test", "reviewedCommits": ["c1"]})
+            is_valid, brief_errors = self.validate_session_brief_content(pr_brief)
+            if not is_valid:
+                errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", f"build_pr_brief failed session brief validation: {brief_errors}"))
+        except Exception as exc:
+            errors.append(ValidationError(to_tickets_skill, "CIRCUIT_BREAKER_VIOLATION", f"Error evaluating circuit breaker helpers: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -6947,6 +7200,12 @@ def run_integrity_check(
     all_errors.extend(fix_errors)
     if verbose or not fix_errors:
         reporter.report_success("fallback verdict parser & fix brief synthesis invariants", fix_scanned)
+
+    # 3y. Circuit breaker escalation & PR brief synthesis invariants (Track 20 [FIX-02])
+    cb_scanned, cb_errors = manifest_validator.validate_circuit_breaker_invariants(root_dir)
+    all_errors.extend(cb_errors)
+    if verbose or not cb_errors:
+        reporter.report_success("circuit breaker escalation & PR brief synthesis invariants", cb_scanned)
 
 
 

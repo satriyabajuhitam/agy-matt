@@ -231,6 +231,51 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
         axis_spec: PASS | FAIL
         findings: <bulleted summary or "none">
         commits_reviewed: <failing-sha>
+  - **Fix Loop Circuit Breaker Escalation ([FIX-02])**:
+    - **Threshold Evaluation**:
+      - The Command Center tracks `fixLoopCount` per evaluation phase in `.scratch/<feature-slug>/session.json`.
+      - When an inbound review or audit signal reports `verdict: FAIL`, the Command Center evaluates the circuit breaker threshold (`max_loops = 2`).
+      - If `fixLoopCount <= 2`, automated fix loop dispatch proceeds normally, generating a targeted Fix Brief and 1-line `/implement fix` handoff command ([FIX-01]).
+      - If `fixLoopCount > 2` (i.e. 3 or more attempts) for the same evaluation phase, the Command Center trips the circuit breaker:
+        - Halts automated fix loop dispatch, strictly prohibiting emitting `/implement fix` or `/implement <NN>` commands.
+        - Transitions `activePhase: "escalation"` in `.scratch/<feature-slug>/session.json` immediately on disk.
+        - Emits a high-priority diagnostic alert in chat requesting operator intervention:
+          ```markdown
+          > [!CAUTION] Circuit Breaker Tripped: Maximum Fix Loops Exceeded
+          > 
+          > Automated fix loop dispatch has been halted after reaching <count> fix attempts (threshold: 2).
+          > Continuous failure detected during evaluation phase: `<failing-phase>`.
+          > 
+          > **Diagnostic Summary**:
+          > - Phase: `<failing-phase>`
+          > - Fix Loop Count: <count> (max allowed: 2)
+          > - Failing Commits: `<failing-commits>`
+          > - Findings: <findings>
+          > 
+          > Operator intervention is required. Please inspect the workspace, resolve the underlying regression or test flakiness, and manually re-trigger `/code-review` or `/implement`.
+          ```
+
+  - **PR Phase Handoff & Structured Session Brief ([ROUTE-01])**:
+    - **Final Quality Gate Resolution**:
+      - When all post-implementation quality gates pass (either code review PASS without attack surface modifications, or security audit PASS), the Command Center transitions `activePhase: "pr"` in `.scratch/<feature-slug>/session.json` immediately on disk.
+    - **Structured Session Brief for /pr (`build_pr_brief`)**:
+      - Generates the complete Structured Session Brief for `/pr` with target spec, delta spec, reviewed commits with branch name, seam pointer, ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`, and a verification summary:
+        ````markdown
+        /pr
+        Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
+        Delta:      .scratch/<feature-slug>/spec.md
+        Commits:    <sha1> <sha2> (branch: <branch-name>)
+        Seam:       skills/pr/SKILL.md
+        Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+
+        ### Verification Summary
+        - All post-implementation quality gates passed (Code Review & Verification Suite: PASSED)
+        - Commits verified: <sha1> <sha2>
+
+        ```
+        PR_RESULT
+        status: MERGED | CLOSED | OPEN
+        pr_url: <github-pr-url or "none">
         ```
         ````
 
