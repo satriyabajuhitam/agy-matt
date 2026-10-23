@@ -3075,9 +3075,9 @@ class ManifestValidator:
         return len(errors) == 0, errors
 
     TRIGGER_H_PATTERNS: tuple[str, ...] = (
-        r"(?:^|/)api(?:/|$)",
-        r"(?:^|/)routes(?:/|$)",
-        r"(?:^|/)server-actions(?:/|$)",
+        r"(?:^|/)api(?:/|\.|$)",
+        r"(?:^|/)routes?(?:/|\.|$)",
+        r"(?:^|/)server-actions?(?:/|\.|$)",
         r"\.action\.[a-zA-Z0-9]+$",
         r"(?:^|/)middleware\.[a-zA-Z0-9]+$",
         r"(?:^|/)auth(?:/|\.|$)",
@@ -3085,81 +3085,114 @@ class ManifestValidator:
 
     def evaluate_trigger_h(
         self,
-        files_or_diff: list[str] | str,
+        files_or_diff: list[str] | str | None,
         repo_path: Path | str | None = None,
     ) -> tuple[bool, list[str]]:
         """
         [BRIEF-02][ROUTE-01] Evaluates files or raw diff against Trigger H attack surface patterns:
-        - **/api/**
-        - **/routes/**
-        - **/server-actions/**
+        - **/api/**, **/api.*
+        - **/routes/**, **/route.*
+        - **/server-actions/**, **/server-action.*
         - **/*.action.ts
         - **/middleware.ts
-        - **/auth/**
+        - **/auth/**, **/auth.*
         - Any file declaring 'use server'
         Returns (is_matched, matched_files).
         """
+        if not files_or_diff:
+            return False, []
+
         matched_files: list[str] = []
-        repo = Path(repo_path) if repo_path else None
+
+        # Resolve candidate directory roots to handle .scratch subdirectories transparently
+        repo_candidates: list[Path] = []
+        if repo_path:
+            p = Path(repo_path).resolve()
+            repo_candidates.append(p)
+            if ".scratch" in p.parts:
+                idx = p.parts.index(".scratch")
+                repo_candidates.append(Path(*p.parts[:idx]))
+            if p.parent not in repo_candidates:
+                repo_candidates.append(p.parent)
 
         if isinstance(files_or_diff, str):
-            if "\n" in files_or_diff or files_or_diff.startswith("diff --git"):
-                diff_text = files_or_diff
-                extracted_files: list[str] = []
+            diff_text = files_or_diff.strip()
+            # If input is a diff (contains git diff headers or patch hunk markers)
+            if "\n" in diff_text and ("diff --git" in diff_text or "--- " in diff_text or "+++ " in diff_text):
+                # Parse diff into per-file sections to prevent cross-file 'use server' contamination
+                sections: list[tuple[list[str], str]] = []
+                current_files: list[str] = []
+                current_lines: list[str] = []
+
                 for line in diff_text.splitlines():
-                    m = re.match(r"^diff --git a/(.+?) b/(.+?)$", line)
-                    if m:
-                        extracted_files.append(m.group(2))
-                    elif line.startswith("+++ b/"):
-                        fn = line[6:].strip()
-                        if fn != "/dev/null":
-                            extracted_files.append(fn)
+                    m_git = re.match(r"^diff --git a/(.+?) b/(.+?)$", line)
+                    if m_git:
+                        if current_files or current_lines:
+                            sections.append((current_files, "\n".join(current_lines)))
+                            current_files = []
+                            current_lines = []
+                        f1, f2 = m_git.group(1).strip(), m_git.group(2).strip()
+                        if f2 and f2 not in ("/dev/null", "dev/null"):
+                            current_files.append(f2)
+                        if f1 and f1 not in ("/dev/null", "dev/null") and f1 not in current_files:
+                            current_files.append(f1)
+                        current_lines.append(line)
+                        continue
 
-                seen: set[str] = set()
-                candidates: list[str] = []
-                for f in extracted_files:
-                    if f not in seen:
-                        seen.add(f)
-                        candidates.append(f)
+                    m_plus = re.match(r"^\+\+\+ (?:b/)?(.+?)$", line)
+                    m_minus = re.match(r"^--- (?:a/)?(.+?)$", line)
+                    if m_plus:
+                        fn = m_plus.group(1).strip()
+                        if fn and fn not in ("/dev/null", "dev/null") and fn not in current_files:
+                            current_files.append(fn)
+                    elif m_minus:
+                        fn = m_minus.group(1).strip()
+                        if fn and fn not in ("/dev/null", "dev/null") and fn not in current_files:
+                            current_files.append(fn)
 
-                for f in candidates:
-                    norm = f.replace("\\", "/")
-                    if any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_PATTERNS):
-                        if f not in matched_files:
+                    current_lines.append(line)
+
+                if current_files or current_lines:
+                    sections.append((current_files, "\n".join(current_lines)))
+
+                for sec_files, sec_diff in sections:
+                    has_use_server = bool(re.search(r"['\"]use server['\"]", sec_diff))
+                    for f in sec_files:
+                        norm = f.replace("\\", "/")
+                        is_pattern_match = any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_PATTERNS)
+                        if (is_pattern_match or has_use_server) and f not in matched_files:
                             matched_files.append(f)
 
-                if re.search(r"['\"]use server['\"]", diff_text):
-                    for f in candidates:
-                        if f not in matched_files:
-                            matched_files.append(f)
-                    if not matched_files and not candidates:
-                        matched_files.append("inline-diff")
+                # Fallback for headless inline diff snippets containing 'use server'
+                if not matched_files and re.search(r"['\"]use server['\"]", diff_text):
+                    matched_files.append("inline-diff")
 
                 return len(matched_files) > 0, matched_files
             else:
-                file_list = [files_or_diff.strip()]
+                # String representing one or more delimited file paths (semicolon, comma, newline)
+                raw_entries = re.split(r"[;\n,]+", diff_text)
+                file_list = [e.strip() for e in raw_entries if e.strip()]
         else:
-            file_list = list(files_or_diff)
+            file_list = [str(e).strip() for e in files_or_diff if str(e).strip()]
 
-        for f in file_list:
-            if not f or not isinstance(f, str):
-                continue
-            f_clean = f.strip()
+        for f_clean in file_list:
             norm = f_clean.replace("\\", "/")
 
             is_match = False
             if any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_PATTERNS):
                 is_match = True
 
-            if not is_match and repo is not None:
-                cand_path = repo / f_clean if not Path(f_clean).is_absolute() else Path(f_clean)
-                if cand_path.is_file():
-                    try:
-                        content = cand_path.read_text(encoding="utf-8", errors="replace")
-                        if re.search(r"['\"]use server['\"]", content):
-                            is_match = True
-                    except Exception:
-                        pass
+            if not is_match and repo_candidates:
+                for base in repo_candidates:
+                    cand_path = base / f_clean if not Path(f_clean).is_absolute() else Path(f_clean)
+                    if cand_path.is_file():
+                        try:
+                            content = cand_path.read_text(encoding="utf-8", errors="replace")
+                            if re.search(r"['\"]use server['\"]", content):
+                                is_match = True
+                                break
+                        except Exception:
+                            pass
 
             if is_match and f_clean not in matched_files:
                 matched_files.append(f_clean)
@@ -3205,18 +3238,22 @@ class ManifestValidator:
         spec_path: str = "",
         delta_spec_path: str = "",
         conversation_id: str = "",
+        repo_path: Path | str | None = None,
     ) -> dict[str, Any]:
         """
         [ROUTE-01] Phase Routing State Machine evaluation on code-review verdict:
-        - Parses verdict (PASS | FAIL).
+        - Parses verdict (PASS | FAIL) with strict two-axis validation.
         - If PASS: checks Trigger H attack surface predicate on modified files/diff.
           - If attack surface files modified: transitions activePhase to 'security-audit'
             and outputs Structured Session Brief for /security-audit ([BRIEF-02]).
           - If no attack surface files modified: transitions activePhase to 'pr'
             and outputs Structured Session Brief for /pr ([ROUTE-01]).
-        - If FAIL: transitions activePhase to 'fix' (handled by downstream fix loop).
+        - If FAIL (or if either review axis failed): transitions activePhase to 'fix'.
         Updates session.json on disk if tracker_dir_or_feature_dir is provided.
         """
+        if not payload:
+            raise ValueError("route_code_review_verdict requires a non-empty payload")
+
         verdict = ""
         commits_reviewed: list[str] = []
         if isinstance(payload, dict):
@@ -3227,19 +3264,35 @@ class ManifestValidator:
                     commits_reviewed = [str(x).strip() for x in c_val if str(x).strip()]
                 elif isinstance(c_val, str):
                     commits_reviewed = [x.strip() for x in c_val.split() if x.strip()]
+
+            # Enforce two-axis review integrity: both axes must pass for an overall pass
+            if verdict == "PASS":
+                if str(payload.get("axis_standards", "")).strip().upper() == "FAIL" or \
+                   str(payload.get("axis_spec", "")).strip().upper() == "FAIL":
+                    verdict = "FAIL"
         else:
             payload_str = str(payload)
             m_verdict = re.search(r"(?i)\bverdict\s*:\s*(PASS|FAIL)\b", payload_str)
             if m_verdict:
                 verdict = m_verdict.group(1).upper()
             else:
-                m_token = re.search(r"\b(PASS|FAIL)\b", payload_str, re.IGNORECASE)
+                m_token = re.search(r"(?i)\b(?:CODE_REVIEW_RESULT\s+|status\s*:\s*|result\s*:\s*)(PASS|FAIL)\b", payload_str)
                 if m_token:
                     verdict = m_token.group(1).upper()
+
+            # Enforce two-axis review integrity in raw payload string
+            if verdict == "PASS":
+                m_axis_std = re.search(r"(?i)\baxis_standards\s*:\s*(FAIL)\b", payload_str)
+                m_axis_spec = re.search(r"(?i)\baxis_spec\s*:\s*(FAIL)\b", payload_str)
+                if m_axis_std or m_axis_spec:
+                    verdict = "FAIL"
 
             m_commits = re.search(r"(?i)\bcommits_reviewed\s*:\s*([^\n\r]+)", payload_str)
             if m_commits:
                 commits_reviewed = [x.strip() for x in m_commits.group(1).split() if x.strip() and x.strip() != "<sha>"]
+
+        if verdict not in ("PASS", "FAIL"):
+            raise ValueError(f"Payload missing valid verdict (PASS | FAIL): {payload}")
 
         effective_commits: list[str] = []
         if commits:
@@ -3290,8 +3343,10 @@ class ManifestValidator:
 
         trigger_matched, attack_surfaces = False, []
         if modified_files is not None:
-            repo_lookup = tracker_dir_or_feature_dir if tracker_dir_or_feature_dir else None
-            trigger_matched, attack_surfaces = self.evaluate_trigger_h(modified_files, repo_path=repo_lookup)
+            effective_repo = repo_path
+            if not effective_repo and tracker_dir_or_feature_dir:
+                effective_repo = tracker_dir_or_feature_dir
+            trigger_matched, attack_surfaces = self.evaluate_trigger_h(modified_files, repo_path=effective_repo)
 
         if verdict == "PASS":
             if trigger_matched:
@@ -3348,6 +3403,7 @@ class ManifestValidator:
             "trigger_h_matched": trigger_matched,
             "attack_surfaces": attack_surfaces,
         }
+
 
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:

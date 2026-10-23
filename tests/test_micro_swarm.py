@@ -2776,7 +2776,6 @@ class TestSecurityAuditBriefAndVerdictRoutingStateMachine(unittest.TestCase):
 
     def test_route_01_evaluate_trigger_h_attack_surface_detection(self):
         """[BRIEF-02][ROUTE-01] evaluate_trigger_h identifies attack surface patterns and declares 'use server'."""
-        # Test file patterns
         matched, files = self.validator.evaluate_trigger_h(["src/api/auth.ts"])
         self.assertTrue(matched)
         self.assertEqual(files, ["src/api/auth.ts"])
@@ -2801,12 +2800,12 @@ class TestSecurityAuditBriefAndVerdictRoutingStateMachine(unittest.TestCase):
         self.assertTrue(matched)
         self.assertEqual(files, ["src/auth/provider.ts"])
 
-        # Non-attack surface files
+        # UI components, styling, and unit test files bypass Trigger H with zero overhead (ADR 0006)
         matched, files = self.validator.evaluate_trigger_h(["docs/readme.md", "src/styles.css", "tests/test_unit.py"])
         self.assertFalse(matched)
         self.assertEqual(files, [])
 
-        # File declaring 'use server' on disk
+        # Non-attack-surface file paths are inspected on disk when repo context is provided
         with tempfile.TemporaryDirectory() as tmp_dir:
             server_file = Path(tmp_dir) / "custom_action.ts"
             server_file.write_text("'use server';\nexport async function doAction() {}\n", encoding="utf-8")
@@ -2815,7 +2814,6 @@ class TestSecurityAuditBriefAndVerdictRoutingStateMachine(unittest.TestCase):
             self.assertTrue(matched)
             self.assertEqual(files, ["custom_action.ts"])
 
-        # Raw diff containing 'use server'
         raw_diff = (
             "diff --git a/components/form.tsx b/components/form.tsx\n"
             "--- a/components/form.tsx\n"
@@ -2893,11 +2891,9 @@ class TestSecurityAuditBriefAndVerdictRoutingStateMachine(unittest.TestCase):
             self.assertTrue(res["trigger_h_matched"])
             self.assertEqual(res["attack_surfaces"], ["src/api/auth.ts"])
 
-            # Verify session.json was updated on disk
             anchor = self.validator.read_session_anchor(feature_dir)
             self.assertEqual(anchor["activePhase"], "security-audit")
 
-            # Verify generated brief
             brief = res["brief"]
             self.assertIn("/security-audit", brief)
             self.assertIn("src/api/auth.ts", brief)
@@ -2947,11 +2943,9 @@ class TestSecurityAuditBriefAndVerdictRoutingStateMachine(unittest.TestCase):
             self.assertFalse(res["trigger_h_matched"])
             self.assertEqual(res["attack_surfaces"], [])
 
-            # Verify session.json was updated on disk
             anchor = self.validator.read_session_anchor(feature_dir)
             self.assertEqual(anchor["activePhase"], "pr")
 
-            # Verify generated brief
             brief = res["brief"]
             self.assertIn("/pr", brief)
             self.assertIn("PR_RESULT", brief)
@@ -2963,6 +2957,148 @@ class TestSecurityAuditBriefAndVerdictRoutingStateMachine(unittest.TestCase):
         scanned, errors = self.validator.validate_verdict_routing_state_machine_invariants(REPO_ROOT)
         self.assertEqual(len(errors), 0, f"Invariants must pass with 0 errors: {errors}")
         self.assertGreater(scanned, 0)
+
+    def test_route_06_diff_per_file_isolation_prevents_use_server_contamination(self):
+        """[BRIEF-02][ROUTE-01] Hunk isolation prevents non-attack-surface files from inheriting 'use server' tag in multi-file diffs."""
+        multi_diff = (
+            "diff --git a/docs/readme.md b/docs/readme.md\n"
+            "--- a/docs/readme.md\n"
+            "+++ b/docs/readme.md\n"
+            "@@ -1,3 +1,3 @@\n"
+            "-Welcome to project\n"
+            "+Welcome to the project overview\n"
+            "diff --git a/components/action.ts b/components/action.ts\n"
+            "--- a/components/action.ts\n"
+            "+++ b/components/action.ts\n"
+            "@@ -1,3 +1,4 @@\n"
+            "+'use server';\n"
+            " export async function performMutation() {}\n"
+        )
+        matched, attack_files = self.validator.evaluate_trigger_h(multi_diff)
+        self.assertTrue(matched)
+        self.assertIn("components/action.ts", attack_files)
+        self.assertNotIn("docs/readme.md", attack_files, "Docs file must never be contaminated as an attack surface seam")
+
+    def test_route_07_deleted_and_renamed_attack_surface_files_in_diff(self):
+        """[ROUTE-01] Deleting or renaming an API/auth endpoint modifies the attack surface and must trigger security audit."""
+        deletion_diff = (
+            "diff --git a/src/api/legacy_auth.ts b/dev/null\n"
+            "--- a/src/api/legacy_auth.ts\n"
+            "+++ /dev/null\n"
+            "@@ -1,5 +0,0 @@\n"
+            "-export async function handler() {}\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(deletion_diff)
+        self.assertTrue(matched, "Deleting an API endpoint must trigger Trigger H")
+        self.assertEqual(files, ["src/api/legacy_auth.ts"])
+
+        rename_diff = (
+            "diff --git a/src/api/v1.ts b/src/api/v2.ts\n"
+            "--- a/src/api/v1.ts\n"
+            "+++ b/src/api/v2.ts\n"
+            "@@ -1,3 +1,3 @@\n"
+            "-export const version = 1;\n"
+            "+export const version = 2;\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(rename_diff)
+        self.assertTrue(matched)
+        self.assertTrue(any("src/api" in f for f in files))
+
+    def test_route_08_nextjs_route_handler_and_root_api_detection(self):
+        """[BRIEF-02] Matches Next.js App Router route handlers (app/users/route.ts) and root api files (src/api.ts)."""
+        matched, files = self.validator.evaluate_trigger_h(["app/users/route.ts", "src/api.ts", "src/routes.ts"])
+        self.assertTrue(matched)
+        self.assertIn("app/users/route.ts", files)
+        self.assertIn("src/api.ts", files)
+        self.assertIn("src/routes.ts", files)
+
+    def test_route_09_two_axis_review_failure_routes_to_fix(self):
+        """[ROUTE-01] Composite review integrity: if either axis fails, overall verdict is treated as FAIL and routes to fix."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-axis-fail",
+                feature_slug="test-feature",
+                active_phase="code-review",
+            )
+
+            # Standards passed, but spec conformance failed
+            payload_spec_fail = (
+                "CODE_REVIEW_RESULT\n"
+                "verdict: PASS\n"
+                "axis_standards: PASS\n"
+                "axis_spec: FAIL\n"
+                "findings: Missing scenario tag coverage\n"
+            )
+
+            res = self.validator.route_code_review_verdict(
+                payload=payload_spec_fail,
+                tracker_dir_or_feature_dir=feature_dir,
+                modified_files=["src/api/auth.ts"],
+            )
+
+            self.assertEqual(res["next_phase"], "fix")
+            self.assertEqual(res["active_phase"], "fix")
+            self.assertIn("/implement fix", res["brief"])
+
+            # Dict payload with standards failure
+            payload_dict_fail = {
+                "verdict": "PASS",
+                "axis_standards": "FAIL",
+                "axis_spec": "PASS",
+            }
+            res_dict = self.validator.route_code_review_verdict(
+                payload=payload_dict_fail,
+                tracker_dir_or_feature_dir=feature_dir,
+                modified_files=["src/api/auth.ts"],
+            )
+            self.assertEqual(res_dict["next_phase"], "fix")
+            self.assertEqual(res_dict["active_phase"], "fix")
+
+    def test_route_10_missing_or_malformed_verdict_raises_value_error(self):
+        """[ROUTE-01] Rejects empty, missing, or unparseable verdicts with ValueError to prevent false transitions."""
+        with self.assertRaises(ValueError):
+            self.validator.route_code_review_verdict(payload="")
+
+        with self.assertRaises(ValueError):
+            self.validator.route_code_review_verdict(payload={"status": "in-progress"})
+
+        with self.assertRaises(ValueError):
+            self.validator.route_code_review_verdict(payload="CODE_REVIEW_RESULT\nstatus: pending")
+
+    def test_route_11_use_server_disk_detection_resolves_workspace_root_from_scratch(self):
+        """[ROUTE-01] Resolves repository workspace root above .scratch when inspecting disk for 'use server'."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo_root = Path(tmp_dir)
+            src_dir = repo_root / "src"
+            src_dir.mkdir(parents=True, exist_ok=True)
+            server_action = src_dir / "user_action.ts"
+            server_action.write_text("'use server';\nexport async function updateProfile() {}\n", encoding="utf-8")
+
+            feature_dir = repo_root / ".scratch" / "feature-auth"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-root-detect",
+                feature_slug="feature-auth",
+                active_phase="code-review",
+            )
+
+            payload = "CODE_REVIEW_RESULT\nverdict: PASS\naxis_standards: PASS\naxis_spec: PASS\n"
+            res = self.validator.route_code_review_verdict(
+                payload=payload,
+                tracker_dir_or_feature_dir=feature_dir,
+                modified_files=["src/user_action.ts"],
+            )
+
+            self.assertEqual(res["next_phase"], "security-audit")
+            self.assertTrue(res["trigger_h_matched"])
+            self.assertEqual(res["attack_surfaces"], ["src/user_action.ts"])
+
 
 
 if __name__ == "__main__":
