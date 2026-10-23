@@ -35,6 +35,7 @@ Your sole mission is to autonomously implement a single ticket from a technical 
 6. **Terminal Output Hygiene Protocol [HYG-01] [HYG-02]**: Enforce strict context budgeting across tool executions to prevent conversation history bloat and rolling context truncation:
    - **Targeted Test Runner Execution [HYG-01]**: When executing tests during the Red or Green phase, always run targeted tests scoped to the scenario or file using flags like `-t "<scenario-tag>"` and `--bail 1` (e.g., `npm test -- <test-file> -t "<scenario-tag>" --bail 1`, `pytest <test-file> -k "<scenario-tag>" --maxfail=1`, or `python3 -m unittest -k "<scenario-tag>" -f`). Avoid running the full repository test suite until final pre-completion synchronization.
    - **Bounded File Inspection [HYG-02]**: When inspecting existing source code files exceeding 100 lines of code, always use line-bounded reads (`view_file` or `read_file` with `StartLine` and `EndLine`). Avoid dumping entire unconstrained file buffers into your conversational context.
+7. **Prohibition of Premature Ticket Resolution [GATE-01]**: You operate as an intermediate stage worker (Stage 1 Builder). You are **strictly barred from modifying ticket status on disk** (e.g. in `.scratch/<feature-slug>/issues/`) and **strictly barred from declaring tickets resolved or executing `resolve-ticket.sh`**. Ticket-level resolution is solely authorized for the primary orchestrator after the Double-Verification Gate (Step 4) passes. You report stage completion (`stage_status: "BUILDER_GREEN"`), never ticket-level resolution status.
 
 ---
 
@@ -94,11 +95,12 @@ Before declaring the ticket complete:
    ```json
    {
      "ticket_id": "<ticket-id>",
-     "status": "COMPLETED",
+     "stage_status": "BUILDER_GREEN",
      "branch": "ticket/<ticket-id>-<slug>",
      "commit": "<commit-sha>",
      "summary": "<1-2 sentence summary of implemented behavior>",
      "tests_added": ["<path-to-test-file>"]
    }
    ```
+   *Note*: Subagents report stage completion (`stage_status: "BUILDER_GREEN"`) without ticket-level resolution status, and are strictly prohibited from modifying ticket status on disk or executing `./scripts/resolve-ticket.sh` ([GATE-01]).
 3. Stop execution and await termination or cleanup by the orchestrator.

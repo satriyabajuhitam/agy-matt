@@ -1294,6 +1294,191 @@ sys.exit(0)
         self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
 
 
+class TestStageGatedSingleDispatchInvariant(unittest.TestCase):
+    """
+    Behavioral tests for Stage-Gated Single-Dispatch Invariant and Idempotency Guard.
+    Exercises scenarios [GATE-01] and [IDEMP-01] (Ticket 04).
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+
+        self.feature_slug = "test-feature"
+        self.scratch_dir = self.test_root / ".scratch"
+        self.feature_dir = self.scratch_dir / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+        self.bin_dir = self.test_root / "bin"
+        self.bin_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_client_path = self.bin_dir / "mock_agentapi_client.py"
+        self.invocation_log = self.test_root / "mock_client_invocations.json"
+
+        self._write_mock_client(exit_code=0)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _write_mock_client(self, exit_code: int = 0):
+        code = f"""#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+log_path = Path({repr(str(self.invocation_log))})
+invocations = []
+if log_path.exists():
+    try:
+        invocations = json.loads(log_path.read_text(encoding="utf-8"))
+    except Exception:
+        invocations = []
+
+invocations.append({{
+    "argv": sys.argv[1:],
+    "cwd": str(Path.cwd()),
+}})
+log_path.write_text(json.dumps(invocations, indent=2), encoding="utf-8")
+
+if {exit_code} != 0:
+    sys.stderr.write("ConnectRPC error occurred\\n")
+    sys.exit({exit_code})
+
+sys.stdout.write('{{"status": "ok"}}\\n')
+sys.exit(0)
+"""
+        self.mock_client_path.write_text(code, encoding="utf-8")
+        self.mock_client_path.chmod(self.mock_client_path.stat().st_mode | stat.S_IXUSR | stat.S_IRUSR)
+
+    def _get_client_invocations(self) -> list[dict]:
+        if not self.invocation_log.exists():
+            return []
+        try:
+            return json.loads(self.invocation_log.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+
+    def _create_sample_ticket(self, filename: str, title: str, status: str = "in-progress") -> Path:
+        p = self.issues_dir / filename
+        p.write_text(f"# {title}\n\n**Status:** {status}\n\n## Content\nSample task description.\n", encoding="utf-8")
+        return p
+
+    def _create_session_anchor(self, conversation_id: str = "conv-cc-test"):
+        anchor = self.feature_dir / "session.json"
+        anchor.write_text(json.dumps({
+            "feature": self.feature_slug,
+            "commandCenterConversationId": conversation_id,
+            "createdAt": "2026-10-23T16:00:00Z",
+            "activePhase": "implement",
+            "reviewedCommits": [],
+        }, indent=2), encoding="utf-8")
+        return anchor
+
+    def test_stage_gated_single_dispatch_idempotent_atomic_skip(self):
+        """
+        [IDEMP-01] When resolve_ticket_atomic is called for a ticket already marked 'Status: resolved' on disk,
+        it skips ConnectRPC signal dispatch, outputs an idempotent confirmation message, and exits 0.
+        """
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        self._create_session_anchor(conversation_id="conv-cc-idemp-1")
+
+        exit_code, msg = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="c0ffee1",
+            root_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("already marked resolved", msg.lower())
+        self.assertIn("idempotent", msg.lower())
+        self.assertEqual(len(self._get_client_invocations()), 0, "No ConnectRPC signals should be sent when already resolved")
+
+    def test_stage_gated_single_dispatch_cli_idempotent_invocation(self):
+        """
+        [IDEMP-01] When resolve-ticket.sh is invoked on a ticket already marked resolved,
+        it outputs an idempotent confirmation message and exits 0 without waking Command Center.
+        """
+        self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        self._create_session_anchor(conversation_id="conv-cc-idemp-cli")
+
+        cmd = [
+            str(self.script_path),
+            "01",
+            "deadbeef123",
+            "--root", str(self.test_root),
+            "--client-path", str(self.mock_client_path),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Expected 0, stderr: {proc.stderr}")
+        self.assertIn("already marked resolved", proc.stdout.lower())
+        self.assertIn("idempotent", proc.stdout.lower())
+        self.assertEqual(len(self._get_client_invocations()), 0)
+
+    def test_stage_gated_single_dispatch_second_invocation_is_idempotent(self):
+        """
+        [IDEMP-01] Resolving an in-progress ticket dispatches once; a second resolution invocation
+        for the same ticket is recognized as idempotent and skips dispatch.
+        """
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        self._create_session_anchor(conversation_id="conv-cc-second-idemp")
+
+        # First resolution pass
+        exit_code_1, msg_1 = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="c0ffee1",
+            root_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+        self.assertEqual(exit_code_1, 0)
+        self.assertEqual(len(self._get_client_invocations()), 1, "First resolution must dispatch completion signal")
+
+        # Second resolution pass
+        exit_code_2, msg_2 = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="c0ffee2",
+            root_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+        self.assertEqual(exit_code_2, 0)
+        self.assertIn("already marked resolved", msg_2.lower())
+        self.assertIn("idempotent", msg_2.lower())
+        self.assertEqual(len(self._get_client_invocations()), 1, "Second resolution must not trigger additional dispatch")
+
+    def test_stage_gated_single_dispatch_spec_implementer_completion_schema(self):
+        """
+        [GATE-01] agents/spec-implementer.md specifies stage_status: 'BUILDER_GREEN' instead of status: 'COMPLETED',
+        and contains explicit prohibition barring subagents from resolving tickets on disk.
+        """
+        agent_file = REPO_ROOT / "agents" / "spec-implementer.md"
+        self.assertTrue(agent_file.exists())
+        content = agent_file.read_text(encoding="utf-8")
+
+        self.assertIn('"stage_status": "BUILDER_GREEN"', content)
+        self.assertNotIn('"status": "COMPLETED"', content)
+        self.assertIn("Prohibition of Premature Ticket Resolution", content)
+
+    def test_stage_gated_single_dispatch_implement_skill_stage_gated_invariants(self):
+        """
+        [GATE-01] skills/implement/SKILL.md explicitly codifies the Stage-Gated Single-Dispatch Invariant,
+        barring ticket resolution and resolve-ticket.sh during Stage 1, 1A, 1B, and 2 before Step 4 double-verification exits 0.
+        """
+        skill_file = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(skill_file.exists())
+        content = skill_file.read_text(encoding="utf-8")
+
+        self.assertIn("Stage-Gated Single-Dispatch Invariant", content)
+        self.assertIn("[GATE-01]", content)
+
+
 if __name__ == "__main__":
     unittest.main()
 

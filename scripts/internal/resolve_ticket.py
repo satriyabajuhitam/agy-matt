@@ -112,6 +112,40 @@ def resolve_ticket_atomic(
     m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", ticket_path.stem)
     canonical_id = f"{int(m.group(1)):02d}" if m else ticket_path.stem
 
+    # [IDEMP-01] Stage-Gated Single-Dispatch Idempotency Guard:
+    # Inspect current on-disk ticket status before modifying ticket or dispatching signals.
+    # If the ticket is already marked with 'Status: resolved' on disk, skip ConnectRPC
+    # completion signal dispatch, output an idempotent confirmation message, and exit with code 0.
+    try:
+        current_content = ticket_path.read_text(encoding="utf-8")
+        current_status = validator._extract_ticket_status_from_text(current_content)
+        if validator._is_status_resolved(current_status):
+            issues_dir = ticket_path.parent
+            feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+            try:
+                anchor_file = validator._resolve_session_anchor_path(feature_dir)
+                if anchor_file and anchor_file.is_file():
+                    existing_anchor = validator.read_session_anchor(feature_dir)
+                    existing_commits: list[str] = []
+                    if existing_anchor and isinstance(existing_anchor.get("reviewedCommits"), list):
+                        existing_commits = list(existing_anchor.get("reviewedCommits"))
+                    if clean_sha and clean_sha not in existing_commits:
+                        existing_commits.append(clean_sha)
+                        validator.update_session_anchor(
+                            feature_dir,
+                            reviewed_commits=existing_commits,
+                        )
+            except Exception:
+                pass
+
+            idemp_msg = (
+                f"ℹ️ Ticket '{canonical_id}' is already marked resolved on disk (commit: '{clean_sha}').\n"
+                f"ConnectRPC completion signal dispatch skipped (idempotent)."
+            )
+            return 0, idemp_msg
+    except Exception:
+        pass
+
     try:
         validator.update_ticket_status(ticket_path, "resolved")
     except Exception as exc:
