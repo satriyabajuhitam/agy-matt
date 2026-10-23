@@ -1027,5 +1027,125 @@ class TestPreFlightTicketRejectionGate(unittest.TestCase):
             self.assertTrue(any("line range anchor" in e.message for e in errors_m))
 
 
+class TestZeroPreExecutionInvariant(unittest.TestCase):
+    """Verifies Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_pre_01_prohibition_of_primary_session_test_runners(self):
+        """[PRE-01] Primary orchestrator is strictly barred from calling run_command with test runners prior to subagent dispatch."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(implement_path.is_file())
+        imp_content = implement_path.read_text(encoding="utf-8")
+
+        self.assertIn("[PRE-01]", imp_content)
+        self.assertIn("Zero Primary Session Pre-Execution Invariant", imp_content)
+        # Ambiguous Empirical Gate Pre-Flight in Step 1 must be eliminated
+        self.assertNotIn("Empirical Gate Pre-Flight", imp_content)
+        self.assertRegex(
+            imp_content,
+            r"(?i)strictly (?:barred|prohibited) from (?:calling|invoking|executing) `?run_command`? with (?:terminal )?test runners",
+        )
+
+        orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(orch_path.is_file())
+        orch_content = orch_path.read_text(encoding="utf-8")
+        self.assertIn("[PRE-01]", orch_content)
+        self.assertIn("Zero Primary Session Pre-Execution Invariant", orch_content)
+
+        op_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.assertTrue(op_path.is_file())
+        op_content = op_path.read_text(encoding="utf-8")
+        self.assertIn("[PRE-01]", op_content)
+        self.assertIn("Zero Primary Session Pre-Execution Invariant", op_content)
+
+    def test_pre_02_bounded_file_reading_and_fast_turn_dispatch(self):
+        """[PRE-02] Primary session file reading bounded to <= 2 files and invoke_subagent called on Turn 1 or Turn 2."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        imp_content = implement_path.read_text(encoding="utf-8")
+
+        self.assertIn("[PRE-02]", imp_content)
+        self.assertRegex(imp_content, r"(?i)at most two files")
+        self.assertRegex(imp_content, r"(?i)Turn 1 or Turn 2")
+
+        orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        orch_content = orch_path.read_text(encoding="utf-8")
+        self.assertIn("[PRE-02]", orch_content)
+        self.assertRegex(orch_content, r"(?i)at most two files")
+        self.assertRegex(orch_content, r"(?i)Turn 1 or Turn 2")
+
+        op_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        op_content = op_path.read_text(encoding="utf-8")
+        self.assertIn("[PRE-02]", op_content)
+        self.assertRegex(op_content, r"(?i)at most two files")
+        self.assertRegex(op_content, r"(?i)Turn 1 or Turn 2")
+
+    def test_pre_01_and_pre_02_manifest_validator_integrity_check(self):
+        """[PRE-01] [PRE-02] ManifestValidator mechanical check for Zero Pre-Execution Invariants."""
+        # Method must exist on ManifestValidator
+        self.assertTrue(hasattr(self.validator, "validate_zero_pre_execution_invariants"))
+        scanned, errors = self.validator.validate_zero_pre_execution_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [], f"Expected 0 errors on repo, got: {[e.format(REPO_ROOT) for e in errors]}")
+
+        # Negative mutation tests on mock repo
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill_dir = tmp_root / "skills" / "implement"
+            mock_skill_dir.mkdir(parents=True, exist_ok=True)
+            mock_rules_dir = tmp_root / "rules"
+            mock_rules_dir.mkdir(parents=True, exist_ok=True)
+
+            real_skill = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+            real_orch = (REPO_ROOT / "rules" / "subagent-orchestration.md").read_text(encoding="utf-8")
+            real_op = (REPO_ROOT / "rules" / "operational-invariants.md").read_text(encoding="utf-8")
+            real_agents = (REPO_ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+
+            (mock_rules_dir / "subagent-orchestration.md").write_text(real_orch, encoding="utf-8")
+            (mock_rules_dir / "operational-invariants.md").write_text(real_op, encoding="utf-8")
+            (mock_rules_dir / "AGENTS.md").write_text(real_agents, encoding="utf-8")
+
+            # Mutation 1: Missing [PRE-01] in SKILL.md
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("[PRE-01]", "[MUTATED-01]"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("[PRE-01]" in e.message for e in errors_m))
+
+            # Mutation 2: Retaining ambiguous Empirical Gate Pre-Flight in SKILL.md
+            (mock_skill_dir / "SKILL.md").write_text(real_skill + "\n### Empirical Gate Pre-Flight\n", encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("Empirical Gate Pre-Flight" in e.message for e in errors_m))
+
+            # Mutation 3: Missing at most two files restriction
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("at most two files", "unlimited files"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("two files" in e.message for e in errors_m))
+
+            # Mutation 4: Missing Turn 1 or Turn 2 fast dispatch
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("Turn 1", "Turn 5").replace("Turn 2", "Turn 6"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("Turn 1 or Turn 2" in e.message for e in errors_m))
+
+            # Reset valid SKILL.md
+            (mock_skill_dir / "SKILL.md").write_text(real_skill, encoding="utf-8")
+
+            # Mutation 5: Missing [PRE-01] in subagent-orchestration.md
+            (mock_rules_dir / "subagent-orchestration.md").write_text(real_orch.replace("[PRE-01]", "[MUTATED]"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("[PRE-01]" in e.message for e in errors_m))
+
+            # Mutation 6: Missing [PRE-02] in operational-invariants.md
+            (mock_rules_dir / "subagent-orchestration.md").write_text(real_orch, encoding="utf-8")
+            (mock_rules_dir / "operational-invariants.md").write_text(real_op.replace("[PRE-02]", "[MUTATED]"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("[PRE-02]" in e.message for e in errors_m))
+
+            # Mutation 7: Missing in rules/AGENTS.md
+            (mock_rules_dir / "operational-invariants.md").write_text(real_op, encoding="utf-8")
+            (mock_rules_dir / "AGENTS.md").write_text(real_agents.replace("Zero Primary Session Pre-Execution", "Mutated"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_zero_pre_execution_invariants(tmp_root)
+            self.assertTrue(any("rules/AGENTS.md" in e.message for e in errors_m))
+
+
 if __name__ == "__main__":
     unittest.main()
