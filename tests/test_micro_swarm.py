@@ -798,50 +798,88 @@ class TestPreFlightTicketRejectionGate(unittest.TestCase):
         self.validator = ManifestValidator()
 
     def test_rej_01_rejection_of_tickets_lacking_line_anchors(self):
-        """[REJ-01] Rejects tickets lacking line anchors (#Lxx-Lyy) in Context."""
-        ticket_content = (
-            "# 02: Build Feature\n\n"
-            "**Status:** ready-for-agent\n"
-            "**Blocked by:** None\n"
-            "**Context:** docs/specs/auth/spec.md\n"
-            "**Seam:** src/auth/token.ts#validateToken\n"
-            "**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
-            "**Guardrails:** Zero any\n\n"
-            "## Acceptance Criteria\n"
-            "- [ ] **[AUTH-01]**: Given a valid token When validated Then returns true\n"
-        )
-        status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
-        self.assertNotEqual(status, 0, "Ticket lacking line anchor in Context must fail pre-flight gate")
-        self.assertTrue(
-            any("Context" in err and ("line anchor" in err.lower() or "#L" in err) for err in errors),
-            f"Expected error regarding Context line anchor, got: {errors}",
-        )
-        self.assertIn("/to-tickets", diagnostic, "Rejection diagnostic must instruct operator to regenerate via /to-tickets")
+        """[REJ-01] Rejects tickets lacking line anchors (#Lxx-Lyy) in Context or lacking spec file."""
+        for invalid_ctx in (
+            "docs/specs/auth/spec.md",
+            "#L10-L25",
+            "docs/specs/auth/#L10-L25",
+            "",
+        ):
+            ticket_content = (
+                f"# 02: Build Feature\n\n"
+                f"**Status:** ready-for-agent\n"
+                f"**Blocked by:** None\n"
+                f"**Context:** {invalid_ctx}\n"
+                f"**Seam:** src/auth/token.ts#validateToken\n"
+                f"**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
+                f"**Guardrails:** Zero any\n\n"
+                f"## Acceptance Criteria\n"
+                f"- [ ] **[AUTH-01]**: Given a valid token When validated Then returns true\n"
+            )
+            status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
+            self.assertNotEqual(status, 0, f"Ticket with invalid Context '{invalid_ctx}' must fail pre-flight gate")
+            self.assertTrue(
+                any("Context" in err for err in errors),
+                f"Expected error regarding Context line anchor for '{invalid_ctx}', got: {errors}",
+            )
+            self.assertIn("/to-tickets", diagnostic, "Rejection diagnostic must instruct operator to regenerate via /to-tickets")
 
     def test_rej_01_rejection_of_tickets_with_broad_directory_seams(self):
-        """[REJ-01] Rejects tickets specifying broad directory instead of concrete file#symbol."""
-        ticket_content = (
-            "# 02: Build Feature\n\n"
-            "**Status:** ready-for-agent\n"
-            "**Blocked by:** None\n"
-            "**Context:** docs/specs/auth/spec.md#L10-L25\n"
-            "**Seam:** src/auth/\n"
-            "**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
-            "**Guardrails:** Zero any\n\n"
-            "## Acceptance Criteria\n"
-            "- [ ] **[AUTH-01]**: Given a valid token When validated Then returns true\n"
-        )
-        status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
-        self.assertNotEqual(status, 0, "Ticket specifying broad directory seam must fail pre-flight gate")
-        self.assertTrue(
-            any("Seam" in err and ("broad director" in err.lower() or "symbol" in err.lower() or "#" in err) for err in errors),
-            f"Expected error regarding broad directory seam, got: {errors}",
-        )
-        self.assertIn("/to-tickets", diagnostic, "Rejection diagnostic must instruct operator to regenerate via /to-tickets")
+        """[REJ-01] Rejects tickets specifying broad directory, missing file, or missing symbol anchor."""
+        for invalid_seam in (
+            "src/auth/",
+            "src/auth",
+            "#validateToken",
+            "src/auth/#validateToken",
+            "src/auth/token.ts#",
+            "",
+        ):
+            ticket_content = (
+                f"# 02: Build Feature\n\n"
+                f"**Status:** ready-for-agent\n"
+                f"**Blocked by:** None\n"
+                f"**Context:** docs/specs/auth/spec.md#L10-L25\n"
+                f"**Seam:** {invalid_seam}\n"
+                f"**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
+                f"**Guardrails:** Zero any\n\n"
+                f"## Acceptance Criteria\n"
+                f"- [ ] **[AUTH-01]**: Given a valid token When validated Then returns true\n"
+            )
+            status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
+            self.assertNotEqual(status, 0, f"Ticket specifying invalid seam '{invalid_seam}' must fail pre-flight gate")
+            self.assertTrue(
+                any("Seam" in err for err in errors),
+                f"Expected error regarding Seam for '{invalid_seam}', got: {errors}",
+            )
+            self.assertIn("/to-tickets", diagnostic, "Rejection diagnostic must instruct operator to regenerate via /to-tickets")
 
     def test_rej_01_rejection_of_tickets_with_broad_verification_commands(self):
         """[REJ-01] Rejects tickets specifying broad repository test suites without targeted flags/files."""
-        for broad_cmd in ("npm test", "pytest", "python3 -m unittest", "./scripts/verify-build.sh"):
+        broad_commands = (
+            "npm test",
+            "npm test --",
+            "npm run test",
+            "pytest",
+            "pytest -v",
+            "py.test",
+            "python -m unittest",
+            "python3 -m unittest",
+            "python3 -m unittest discover",
+            "python3 -m unittest -v",
+            "python3  -m unittest",
+            "python -m pytest",
+            "python3 -m pytest",
+            "python3 -m pytest -v",
+            "cargo test",
+            "cargo test --all",
+            "go test",
+            "go test ./...",
+            "vitest run",
+            "jest",
+            "./scripts/verify-build.sh",
+            "./scripts/verify-plugin-integrity.sh",
+        )
+        for broad_cmd in broad_commands:
             ticket_content = (
                 f"# 02: Build Feature\n\n"
                 f"**Status:** ready-for-agent\n"
@@ -862,25 +900,33 @@ class TestPreFlightTicketRejectionGate(unittest.TestCase):
             self.assertIn("/to-tickets", diagnostic)
 
     def test_rej_01_rejection_of_tickets_lacking_scenarios(self):
-        """[REJ-01] Rejects tickets lacking Given/When/Then or tagged BDD scenarios."""
-        ticket_content = (
-            "# 02: Build Feature\n\n"
-            "**Status:** ready-for-agent\n"
-            "**Blocked by:** None\n"
-            "**Context:** docs/specs/auth/spec.md#L10-L25\n"
-            "**Seam:** src/auth/token.ts#validateToken\n"
-            "**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
-            "**Guardrails:** Zero any\n\n"
-            "## Acceptance Criteria\n"
-            "- [ ] Implement auth helper\n"
+        """[REJ-01] Rejects tickets lacking Given/When/Then or tagged BDD scenarios (preventing checkboxes from acting as false tags)."""
+        invalid_ac_cases = (
+            "- [ ] Implement auth helper\n",
+            "- [X] Implement auth helper without scenario\n",
+            "- [x] Fix token bug\n",
+            "- [ ] Fix bug without any tags or GWT\n",
+            "",
         )
-        status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
-        self.assertNotEqual(status, 0, "Ticket lacking Given/When/Then scenarios must fail pre-flight gate")
-        self.assertTrue(
-            any("Acceptance Criteria" in err or "scenario" in err.lower() for err in errors),
-            f"Expected error regarding Acceptance Criteria scenarios, got: {errors}",
-        )
-        self.assertIn("/to-tickets", diagnostic)
+        for invalid_ac in invalid_ac_cases:
+            ticket_content = (
+                f"# 02: Build Feature\n\n"
+                f"**Status:** ready-for-agent\n"
+                f"**Blocked by:** None\n"
+                f"**Context:** docs/specs/auth/spec.md#L10-L25\n"
+                f"**Seam:** src/auth/token.ts#validateToken\n"
+                f"**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
+                f"**Guardrails:** Zero any\n\n"
+                f"## Acceptance Criteria\n"
+                f"{invalid_ac}"
+            )
+            status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
+            self.assertNotEqual(status, 0, f"Ticket lacking scenarios '{invalid_ac}' must fail pre-flight gate")
+            self.assertTrue(
+                any("Acceptance Criteria" in err or "scenario" in err.lower() for err in errors),
+                f"Expected error regarding Acceptance Criteria scenarios for '{invalid_ac}', got: {errors}",
+            )
+            self.assertIn("/to-tickets", diagnostic)
 
     def test_rej_01_structured_rejection_diagnostic_and_halt_mandate(self):
         """[REJ-01] Rejection diagnostic mandates immediate HALT and refusal to explore codebase."""
@@ -897,7 +943,7 @@ class TestPreFlightTicketRejectionGate(unittest.TestCase):
         self.assertNotEqual(status, 0)
         self.assertIn("HALT", diagnostic.upper())
         self.assertIn("/to-tickets", diagnostic)
-        # Also verify skills/implement/SKILL.md documents immediate halt and refusal to explore
+        # Verify skills/implement/SKILL.md documents immediate halt and refusal to explore
         imp_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
         imp_content = imp_path.read_text(encoding="utf-8")
         self.assertIn("[REJ-01]", imp_content)
@@ -905,28 +951,50 @@ class TestPreFlightTicketRejectionGate(unittest.TestCase):
         self.assertIn("/to-tickets", imp_content)
 
     def test_rej_02_clean_gate_clearance_for_fully_formed_contracts(self):
-        """[REJ-02] Fully-formed ticket clears Pre-Flight Ticket Rejection Gate with status 0."""
-        ticket_content = (
-            "# 02: Pre-Flight Ticket Rejection Gate\n\n"
-            "**Status:** ready-for-agent\n"
-            "**Blocked by:** 01-upstream-ticket-standards.md\n"
-            "**Context:** .scratch/ticket-gate/spec.md#L16-L31\n"
-            "**Seam:** skills/implement/SKILL.md#Step 1\n"
-            "**Verification:** python3 -m unittest tests/test_micro_swarm.py\n"
-            "**Guardrails:** Deterministic validation, immediate Halt & Reject on ambiguous or missing execution contracts, no exploratory codebase reads.\n\n"
-            "## Acceptance Criteria\n"
-            "- [ ] **[REJ-01]**: /implement deterministically rejects tickets lacking line anchors, concrete seams, targeted verification commands, or scenarios, immediately halting execution with instructions to regenerate via /to-tickets.\n"
-            "- [ ] **[REJ-02]**: Valid tickets with complete execution contracts clear the Pre-Flight Ticket Rejection Gate cleanly and proceed to subagent dispatch.\n"
+        """[REJ-02] Fully-formed tickets across test frameworks clear Pre-Flight Ticket Rejection Gate with status 0."""
+        valid_verification_cmds = (
+            "python3 -m unittest tests/test_micro_swarm.py",
+            "python3 -m unittest tests.test_micro_swarm",
+            "npm test -- tests/auth.test.ts -t \"valid token\" --bail 1",
+            "pytest -k \"test_token\"",
+            "pytest -k=\"test_token\"",
+            "pytest -m smoke",
+            "cargo test --filter auth",
+            "go test -run TestAuth",
         )
-        status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
-        self.assertEqual(status, 0, f"Valid ticket must pass pre-flight validation, got errors: {errors}")
-        self.assertEqual(errors, [])
-        self.assertEqual(diagnostic, "")
+        for valid_cmd in valid_verification_cmds:
+            ticket_content = (
+                f"# 02: Pre-Flight Ticket Rejection Gate\n\n"
+                f"**Status:** ready-for-agent\n"
+                f"**Blocked by:** 01-upstream-ticket-standards.md\n"
+                f"**Context:** .scratch/ticket-gate/spec.md#L16-L31\n"
+                f"**Seam:** skills/implement/SKILL.md#Step 1\n"
+                f"**Verification:** {valid_cmd}\n"
+                f"**Guardrails:** Deterministic validation, immediate Halt & Reject on ambiguous or missing execution contracts, no exploratory codebase reads.\n\n"
+                f"## Acceptance Criteria\n"
+                f"- [ ] **[REJ-01]**: /implement deterministically rejects tickets lacking line anchors, concrete seams, targeted verification commands, or scenarios, immediately halting execution with instructions to regenerate via /to-tickets.\n"
+                f"- [ ] **[REJ-02]**: Valid tickets with complete execution contracts clear the Pre-Flight Ticket Rejection Gate cleanly and proceed to subagent dispatch.\n"
+            )
+            status, errors, diagnostic = self.validator.validate_ticket_preflight(ticket_content)
+            self.assertEqual(status, 0, f"Valid ticket with command '{valid_cmd}' must pass pre-flight validation, got errors: {errors}")
+            self.assertEqual(errors, [])
+            self.assertEqual(diagnostic, "")
 
         # Test from file path as well
+        ticket_file_content = (
+            "# 02: File Based Ticket\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n"
+            "**Context:** docs/specs/auth/spec.md#L10-L25\n"
+            "**Seam:** src/auth/token.ts#validateToken\n"
+            "**Verification:** npm test -- tests/auth.test.ts -t \"auth\"\n"
+            "**Guardrails:** Zero any\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[AUTH-01]**: Given valid token When validated Then return true\n"
+        )
         with tempfile.TemporaryDirectory() as tmpdir:
             ticket_file = Path(tmpdir) / "02-test-ticket.md"
-            ticket_file.write_text(ticket_content, encoding="utf-8")
+            ticket_file.write_text(ticket_file_content, encoding="utf-8")
             status_f, errors_f, _ = self.validator.validate_ticket_preflight(ticket_file)
             self.assertEqual(status_f, 0)
             self.assertEqual(errors_f, [])
@@ -949,16 +1017,15 @@ class TestPreFlightTicketRejectionGate(unittest.TestCase):
             # Mutation 1: Missing [REJ-01]
             skill_file.write_text(real_skill.replace("[REJ-01]", "[MUTATED-01]"), encoding="utf-8")
             scanned_m, errors_m = self.validator.validate_preflight_ticket_rejection_gate(tmp_root)
-            self.assertEqual(scanned_m, 1)
+            self.assertGreaterEqual(scanned_m, 1)
             self.assertTrue(any("[REJ-01]" in e.message for e in errors_m))
 
             # Mutation 2: Missing line range anchor mandate
             skill_file.write_text(real_skill.replace("line range anchors", "arbitrary text"), encoding="utf-8")
             scanned_m, errors_m = self.validator.validate_preflight_ticket_rejection_gate(tmp_root)
-            self.assertEqual(scanned_m, 1)
+            self.assertGreaterEqual(scanned_m, 1)
             self.assertTrue(any("line range anchor" in e.message for e in errors_m))
 
 
 if __name__ == "__main__":
     unittest.main()
-

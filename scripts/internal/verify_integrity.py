@@ -2453,34 +2453,48 @@ class ManifestValidator:
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
         cmd_clean = cmd.strip()
-        bare_broad = {
-            "npm test",
-            "npm test --",
-            "npm run test",
-            "npm run check",
-            "npm check",
-            "pytest",
-            "py.test",
-            "python -m unittest",
-            "python3 -m unittest",
-            "cargo test",
-            "go test",
-            "go test ./...",
-            "./scripts/verify-build.sh",
-            "scripts/verify-build.sh",
-            "./scripts/verify-plugin-integrity.sh",
-            "scripts/verify-plugin-integrity.sh",
-        }
-        if cmd_clean in bare_broad:
+        if not cmd_clean:
             return False
 
-        has_filter_flag = any(flag in cmd_clean for flag in ("-t ", "-k ", "--grep", "--filter", "-m "))
+        # Whole-repository build and plugin integrity scripts are never targeted test commands
+        if re.search(r"\b(?:verify-build\.sh|verify-plugin-integrity\.sh)\b", cmd_clean):
+            return False
+
+        # Strip python interpreter invocation so interpreter -m switch is not confused with test runner filter flags
+        cmd_no_py = re.sub(
+            r"^\s*python[0-9.]*\s+(?:-[a-zA-Z0-9]+\s+)*-m\s+(?:unittest|pytest)\b",
+            "",
+            cmd_clean,
+        )
+
+        # Check for targeted test runner filter flags (-t, -k, --filter, --grep, -run, or pytest -m <marker>)
+        has_filter_flag = bool(
+            re.search(r"(?:^|\s)(?:-t\b|--testNamePattern\b|-k\b|--grep\b|--filter\b|-run\b)", cmd_no_py)
+            or re.search(r"(?:^|\s)-m\s+['\"]?[a-zA-Z0-9_]+", cmd_no_py)
+        )
+
+        # Check for targeted test files or python unittest module paths
         has_test_target = bool(
             re.search(
-                r"(\btests?/[\w./-]+\.(py|ts|js|tsx|jsx|sh)\b|\b[\w.-]+\.test\.(ts|js|tsx|jsx)\b|\b[\w.-]+\.spec\.(ts|js|tsx|jsx)\b|\btest_\w+\.py\b)",
+                r"(\btests?/[\w./-]+\.(py|ts|js|tsx|jsx|sh)\b|\b[\w.-]+\.(test|spec)\.(ts|js|tsx|jsx)\b|\btest_\w+\.py\b|\b[\w_]+_test\.go\b|\btests\.[a-zA-Z0-9_.]+\b)",
                 cmd_clean,
             )
         )
+
+        # Explicitly ban bare broad runner invocations without target files or selectors
+        bare_broad_patterns = [
+            r"^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|check)(?:\s+--)?$",
+            r"^(?:npx\s+)?(?:vitest|jest)(?:\s+run)?$",
+            r"^(?:pytest|py\.test)(?:\s+-[a-zA-Z0-9]+)*$",
+            r"^(?:python[0-9.]*\s+)?-m\s+pytest(?:\s+-[a-zA-Z0-9]+)*$",
+            r"^(?:python[0-9.]*\s+)?-m\s+unittest(?:\s+(?:discover|-[a-zA-Z0-9]+))*$",
+            r"^cargo\s+test(?:\s+--(?:all|workspace))?$",
+            r"^go\s+test(?:\s+\./\.\.\.)?$",
+        ]
+        for pattern in bare_broad_patterns:
+            if re.search(pattern, cmd_clean):
+                return False
+
         return has_filter_flag or has_test_target
 
     @staticmethod
@@ -2551,39 +2565,55 @@ class ManifestValidator:
 
         errors: list[str] = []
 
-        # 1. Context validation: must include exact line range anchor (#Lxx-Lyy or #Lxx)
+        # [REJ-01] Require line anchors to prevent amnesia during context compaction
         context_val = meta.get("Context", "").strip()
         if not context_val:
             errors.append("Context: missing required execution key '**Context:**'")
-        elif not re.search(r"#L\d+(?:-L?\d+)?", context_val):
+        elif "#L" not in context_val or not re.search(r"#L\d+(?:-L?\d+)?", context_val):
             errors.append(
                 f"Context: missing exact line range anchor ('#Lxx-Lyy') in '{context_val}'. "
                 "Context must anchor to specific specification lines."
             )
+        else:
+            context_file = context_val.split("#", 1)[0].strip()
+            context_file = re.sub(r"^\[.*?\]\(", "", context_file).strip()
+            context_file = context_file.strip("`'\"")
+            if not context_file or context_file.endswith("/") or ("\\" in context_file and context_file.endswith("\\")):
+                errors.append(
+                    f"Context: '{context_val}' lacks a concrete specification file path before line anchor. "
+                    "Context must specify a concrete specification file ('spec.md#Lxx-Lyy')."
+                )
 
-        # 2. Seam validation: must point to exact file#symbol, strictly prohibiting broad directories
+        # [REJ-01] Prohibit broad directories to enforce tracer-bullet execution at concrete seams
         seam_val = meta.get("Seam", "").strip()
         if not seam_val:
             errors.append("Seam: missing required execution key '**Seam:**'")
-        else:
-            is_broad_dir = (
-                seam_val.endswith("/")
-                or ("\\" in seam_val and seam_val.endswith("\\"))
-                or "#" not in seam_val
+        elif "#" not in seam_val:
+            errors.append(
+                f"Seam: '{seam_val}' lacks concrete symbol anchor ('path/to/file.ext#symbol'). "
+                "Broad directories or ambiguous module paths are strictly prohibited."
             )
-            has_symbol = False
-            if "#" in seam_val:
-                symbol_part = seam_val.split("#", 1)[1].strip()
-                if symbol_part:
-                    has_symbol = True
-
-            if is_broad_dir or not has_symbol:
+        else:
+            file_part, symbol_part = seam_val.split("#", 1)
+            file_part = file_part.strip().strip("`'\"")
+            symbol_part = symbol_part.strip().strip("`'\"")
+            is_broad_dir = (
+                not file_part
+                or file_part.endswith("/")
+                or ("\\" in file_part and file_part.endswith("\\"))
+            )
+            if is_broad_dir:
                 errors.append(
-                    f"Seam: '{seam_val}' specifies a broad directory or lacks concrete symbol anchor ('path/to/file.ext#symbol'). "
+                    f"Seam: '{seam_val}' specifies a broad directory or lacks concrete file path ('path/to/file.ext#symbol'). "
                     "Broad directories or ambiguous module paths are strictly prohibited."
                 )
+            elif not symbol_part:
+                errors.append(
+                    f"Seam: '{seam_val}' lacks concrete symbol anchor after '#' ('path/to/file.ext#symbol'). "
+                    "Every seam must identify a concrete export or structural entrypoint."
+                )
 
-        # 3. Verification validation: must specify a targeted test command
+        # [REJ-01] Bar whole-repo runners to prevent context window log flooding
         verification_val = meta.get("Verification", "").strip()
         if not verification_val:
             errors.append("Verification: missing required execution key '**Verification:**'")
@@ -2594,13 +2624,14 @@ class ManifestValidator:
                     "Verification must specify a targeted test file or filter flag ('-t' or '-k')."
                 )
 
-        # 4. Acceptance Criteria validation: must declare at least one Given/When/Then or tagged BDD scenario
+        # [REJ-01] Strip list checkboxes so [X] cannot masquerade as BDD scenario tags
         ac_val = meta.get("Acceptance Criteria", "").strip()
         if not ac_val:
             errors.append("Acceptance Criteria: missing required '## Acceptance Criteria' section or content")
         else:
-            has_bdd_tag = bool(re.search(r"\[[A-Z0-9_-]+\]", ac_val))
-            has_gwt = bool(re.search(r"(?i)\bgiven\b.*\bwhen\b.*\bthen\b", ac_val, re.DOTALL))
+            ac_without_checkboxes = re.sub(r"^[ \t]*[-*]\s*\[[ xX+-]\]\s*", "", ac_val, flags=re.MULTILINE)
+            has_bdd_tag = bool(re.search(r"\[[A-Z0-9_]+-[A-Z0-9_]+\]", ac_without_checkboxes))
+            has_gwt = bool(re.search(r"(?i)\bgiven\b.*\bwhen\b.*\bthen\b", ac_without_checkboxes, re.DOTALL))
             if not (has_bdd_tag or has_gwt):
                 errors.append(
                     "Acceptance Criteria: missing Given/When/Then scenario or tagged BDD scenario ([TAG-01]). "
