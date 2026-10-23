@@ -1318,6 +1318,140 @@ class TestDecentralizedTicketLifecycle(unittest.TestCase):
             scanned_m, errors_m = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
             self.assertTrue(any("skills/implement/SKILL.md" in e.message for e in errors_m))
 
+    def test_life_update_ticket_status_edge_cases(self):
+        """[LIFE-01] [LIFE-02] Verifies update_ticket_status handles edge cases: missing files, directory targets, bullets, backticks, comments, CRLF, and single-replacement."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+
+            # 1. Nonexistent file path string and Path target
+            with self.assertRaises(FileNotFoundError):
+                self.validator.update_ticket_status(str(tmp / "missing.md"), "in-progress")
+            with self.assertRaises(FileNotFoundError):
+                self.validator.update_ticket_status(tmp / "missing.md", "in-progress")
+
+            # 2. Directory target
+            with self.assertRaises(IsADirectoryError):
+                self.validator.update_ticket_status(tmp, "in-progress")
+            with self.assertRaises(IsADirectoryError):
+                self.validator.update_ticket_status(str(tmp), "in-progress")
+
+            # 3. Bullet list ticket format
+            t_bullet = tmp / "02-bullet.md"
+            t_bullet.write_text(
+                "# 02: Bullet Ticket\n\n"
+                "- **Status:** ready-for-agent\n"
+                "- **Blocked by:** None\n"
+                "- **Context:** spec.md#L1-L10\n"
+                "- **Seam:** file.ts#func\n"
+                "- **Verification:** test -t \"tag\"\n"
+                "- **Guardrails:** none\n\n"
+                "## Acceptance Criteria\n"
+                "- [ ] **[B-01]**: Given x When y Then z\n",
+                encoding="utf-8",
+            )
+            res_b = self.validator.update_ticket_status(t_bullet, "in-progress")
+            self.assertIn("- **Status:** in-progress", res_b)
+            self.assertEqual(res_b.count("Status"), 1)
+            meta_b = self.validator.extract_ticket_metadata(t_bullet)
+            self.assertEqual(meta_b.get("Status"), "in-progress")
+
+            # 4. Backticks in status value
+            t_backtick = tmp / "03-backtick.md"
+            t_backtick.write_text(
+                "# 03: Backtick Ticket\n\n"
+                "**Status:** `ready-for-agent`\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** file.ts#func\n"
+                "**Verification:** test -t \"tag\"\n"
+                "**Guardrails:** none\n\n"
+                "## Acceptance Criteria\n"
+                "- [ ] **[B-02]**: Given x When y Then z\n",
+                encoding="utf-8",
+            )
+            res_bt = self.validator.update_ticket_status(t_backtick, "in-progress")
+            self.assertIn("**Status:** `in-progress`", res_bt)
+            self.assertEqual(res_bt.count("Status"), 1)
+
+            # 5. Parenthesized notes and HTML comment preservation
+            t_notes = tmp / "04-notes.md"
+            t_notes.write_text(
+                "# 04: Notes Ticket\n\n"
+                "**Status:** ready-for-agent (Frontier - unblocked) <!-- auto-tag -->\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** file.ts#func\n"
+                "**Verification:** test -t \"tag\"\n"
+                "**Guardrails:** none\n\n"
+                "## Acceptance Criteria\n"
+                "- [ ] **[B-03]**: Given x When y Then z\n",
+                encoding="utf-8",
+            )
+            res_notes = self.validator.update_ticket_status(t_notes, "in-progress")
+            self.assertIn("**Status:** in-progress <!-- auto-tag -->", res_notes)
+            self.assertNotIn("Frontier", res_notes)
+
+            # 6. CRLF newline discipline preservation on disk
+            t_crlf = tmp / "05-crlf.md"
+            with t_crlf.open("w", encoding="utf-8", newline="") as f:
+                f.write(
+                    "# 05: CRLF Ticket\r\n\r\n"
+                    "**Status:** ready-for-agent\r\n"
+                    "**Blocked by:** None\r\n"
+                    "**Context:** spec.md#L1-L10\r\n"
+                    "**Seam:** file.ts#func\r\n"
+                    "**Verification:** test -t \"tag\"\r\n"
+                    "**Guardrails:** none\r\n\r\n"
+                    "## Acceptance Criteria\r\n"
+                    "- [ ] **[B-04]**: Given x When y Then z\r\n"
+                )
+            res_crlf = self.validator.update_ticket_status(t_crlf, "in-progress")
+            self.assertIn("**Status:** in-progress\r\n", res_crlf)
+            self.assertIn("\r\n", res_crlf)
+            self.assertNotIn("\n", res_crlf.replace("\r\n", ""))
+
+            with t_crlf.open("r", encoding="utf-8", newline="") as f:
+                disk_crlf = f.read()
+            self.assertIn("**Status:** in-progress\r\n", disk_crlf)
+            self.assertNotIn("\n", disk_crlf.replace("\r\n", ""))
+
+            # 7. Multiple occurrences in ticket body: count=1 discipline
+            raw_multi = (
+                "# 06: Multi-Status Ticket\n\n"
+                "**Status:** ready-for-agent\n\n"
+                "## What to build:\n"
+                "Inspect how `Status: pending` or `**Status:** sample` is parsed in code.\n"
+            )
+            res_multi = self.validator.update_ticket_status(raw_multi, "in-progress")
+            self.assertIn("**Status:** in-progress", res_multi)
+            self.assertIn("Status: pending", res_multi)
+            self.assertIn("**Status:** sample", res_multi)
+
+            # 8. Fallback insertion after title when Status field is missing
+            raw_missing = "## Parent\nPart of #10\n\n**Blocked by:** None\n"
+            res_missing = self.validator.update_ticket_status(raw_missing, "in-progress")
+            self.assertIn("**Status:** in-progress", res_missing)
+
+    def test_life_manifest_validator_step_scoping_failures(self):
+        """[LIFE-01] [LIFE-02] Verifies validate_ticket_lifecycle_invariants enforces Step 1 and Step 5 scoping."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill_dir = tmp_root / "skills" / "implement"
+            mock_skill_dir.mkdir(parents=True, exist_ok=True)
+            real_skill = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+
+            # Missing Step 1 section
+            bad_step1 = real_skill.replace("### Step 1:", "### Old Section 1:")
+            (mock_skill_dir / "SKILL.md").write_text(bad_step1, encoding="utf-8")
+            _, errors = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("### Step 1:" in e.message for e in errors))
+
+            # Missing Step 5 section
+            bad_step5 = real_skill.replace("### Step 5:", "### Old Section 5:")
+            (mock_skill_dir / "SKILL.md").write_text(bad_step5, encoding="utf-8")
+            _, errors = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("### Step 5:" in e.message for e in errors))
+
 
 if __name__ == "__main__":
     unittest.main()

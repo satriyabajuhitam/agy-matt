@@ -2392,7 +2392,7 @@ class ManifestValidator:
         idx = 0
         while idx < len(lines):
             line = lines[idx]
-            match = re.match(r"^[ \t]*\*\*([A-Za-z0-9_\s-]+?)\s*(?::\*\*|\*\*\s*:)[ \t]*(.*?)$", line)
+            match = re.match(r"^[ \t]*(?:[-*][ \t]+)?\*\*([A-Za-z0-9_\s-]+?)\s*(?::\*\*|\*\*\s*:)[ \t]*(.*?)$", line)
             if match:
                 raw_key = match.group(1).strip()
                 val = match.group(2).strip()
@@ -2403,7 +2403,7 @@ class ManifestValidator:
                     j = idx + 1
                     while j < len(lines):
                         next_line = lines[j]
-                        if re.match(r"^[ \t]*\*\*", next_line) or re.match(r"^[ \t]*#", next_line):
+                        if re.match(r"^[ \t]*(?:[-*][ \t]+)?\*\*", next_line) or re.match(r"^[ \t]*#", next_line):
                             break
                         stripped = next_line.strip()
                         if stripped.startswith("- ") or stripped.startswith("* ") or (continuation and stripped):
@@ -2454,7 +2454,8 @@ class ManifestValidator:
         """
         [LIFE-01] [LIFE-02] Updates the on-disk ticket status (e.g. 'ready-for-agent' -> 'in-progress' -> 'resolved').
         Supports a Path, file path string, or raw ticket markdown content string.
-        Replaces '**Status:** <old>' or 'Status: <old>' while preserving all surrounding metadata and formatting.
+        Replaces '**Status:** <old>' or 'Status: <old>' while preserving all surrounding metadata,
+        formatting, bullets, inline comments, and line endings (CRLF/LF).
         If a file path or Path is provided, writes the updated content back to disk.
         Returns the updated ticket markdown content string.
         """
@@ -2465,44 +2466,62 @@ class ManifestValidator:
         if isinstance(ticket_input, Path):
             is_file_target = True
             target_path = ticket_input
+            if target_path.is_dir():
+                raise IsADirectoryError(f"Ticket path is a directory, expected a file: {target_path}")
             if not target_path.is_file():
                 raise FileNotFoundError(f"Ticket file does not exist: {target_path}")
-            raw_text = target_path.read_text(encoding="utf-8")
+            with target_path.open("r", encoding="utf-8", newline="") as f:
+                raw_text = f.read()
         elif isinstance(ticket_input, str):
             if "\n" not in ticket_input and not ticket_input.strip().startswith("#"):
                 p = Path(ticket_input)
+                if p.is_dir():
+                    raise IsADirectoryError(f"Ticket path is a directory, expected a file: {p}")
                 if p.is_file():
                     is_file_target = True
                     target_path = p
-                    raw_text = target_path.read_text(encoding="utf-8")
+                    with target_path.open("r", encoding="utf-8", newline="") as f:
+                        raw_text = f.read()
+                elif ticket_input.endswith((".md", ".markdown")) or "/" in ticket_input or "\\" in ticket_input:
+                    raise FileNotFoundError(f"Ticket file does not exist: {p}")
                 else:
                     raw_text = ticket_input
             else:
                 raw_text = ticket_input
 
-        # Regex replace Status field while preserving existing markup style and indentation
+        # Regex replace Status field while preserving existing markup style, bullets, and line ending
         status_pattern = re.compile(
-            r"^(?P<indent>[ \t]*)(?P<key>\*{0,2}Status(?::\*{0,2}|\*{0,2}:))[ \t]*(?P<val_marker>\*{0,2})[ \t]*(?P<val>[a-zA-Z0-9_\s-]+?)[ \t]*(?P<val_marker_post>\*{0,2})(?P<comment>[ \t]*<!--.*?-->)?[ \t]*$",
+            r"^(?P<prefix>[ \t]*(?:[-*][ \t]+)?)(?P<key>\*{0,2}Status(?::\*{0,2}|\*{0,2}:))[ \t]*(?P<val_marker>[\*`\"]*)[ \t]*(?P<val>.*?)(?P<val_marker_post>[\*`\"]*)(?P<comment>[ \t]*<!--.*?-->)?[ \t]*(?P<cr>\r?)$",
             re.MULTILINE | re.IGNORECASE,
         )
 
         def _replace_status(m: re.Match) -> str:
             vm = m.group("val_marker") or ""
             vmp = m.group("val_marker_post") or ""
+            if vm or vmp:
+                clean_status = new_status.strip().strip("`*\"'")
+                marker_close = vmp if vmp else vm
+                formatted_status = f"{vm}{clean_status}{marker_close}"
+            else:
+                formatted_status = new_status.strip()
             comm = f" {m.group('comment').strip()}" if m.group("comment") else ""
-            return f"{m.group('indent')}{m.group('key')} {vm}{new_status}{vmp}{comm}"
+            cr = m.group("cr") or ""
+            return f"{m.group('prefix')}{m.group('key')} {formatted_status}{comm}{cr}"
 
         if status_pattern.search(raw_text):
-            updated_text = status_pattern.sub(_replace_status, raw_text)
+            # Limit count=1 to avoid mutating subsequent mentions of status in ticket descriptions/examples
+            updated_text = status_pattern.sub(_replace_status, raw_text, count=1)
         else:
-            title_pattern = re.compile(r"^(#\s+[^\n]+(?:\r?\n)+)", re.MULTILINE)
+            newline = "\r\n" if "\r\n" in raw_text else "\n"
+            title_pattern = re.compile(r"^(#+\s+[^\r\n]+(?:\r?\n)+)", re.MULTILINE)
             if title_pattern.search(raw_text):
-                updated_text = title_pattern.sub(rf"\1**Status:** {new_status}\n\n", raw_text, count=1)
+                updated_text = title_pattern.sub(rf"\g<1>**Status:** {new_status}{newline}{newline}", raw_text, count=1)
             else:
-                updated_text = f"**Status:** {new_status}\n\n" + raw_text
+                updated_text = f"**Status:** {new_status}{newline}{newline}" + raw_text
 
         if is_file_target and target_path is not None:
-            target_path.write_text(updated_text, encoding="utf-8")
+            with target_path.open("w", encoding="utf-8", newline="") as f:
+                f.write(updated_text)
 
         return updated_text
 
@@ -3652,7 +3671,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_ticket_lifecycle_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        Validates Decentralized Ticket Lifecycle Invariants (Track 17 [LIFE-01], [LIFE-02]):
+        Validates Decentralized Ticket Lifecycle Invariants (Track 18 [LIFE-01], [LIFE-02]):
         1. skills/implement/SKILL.md:
            - Declares scenario tags [LIFE-01] and [LIFE-02]
            - Step 1: Documents Autonomous Ticket Claiming Protocol ([LIFE-01]), mutating on-disk status
@@ -3677,14 +3696,30 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must reference scenario [LIFE-01]"))
             if "[LIFE-02]" not in content:
                 errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must reference scenario [LIFE-02]"))
-            if not ("in-progress" in content.lower() and ("claim" in content.lower() or "claiming" in content.lower())):
-                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must document claiming ticket to 'in-progress' in Step 1"))
-            if not ("resolved" in content.lower() and ("resolve" in content.lower() or "resolution" in content.lower())):
-                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must document resolving ticket to 'resolved' in Step 5"))
-            if not re.search(r"(?i)before\s+dispatching\s+background\s+subagents", content):
-                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must specify claiming ticket on disk before dispatching background subagents"))
-            if not re.search(r"(?i)before\s+rendering\s+(?:the\s+)?completion\s+artifact", content):
-                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must specify resolving ticket on disk before rendering completion artifact"))
+
+            step1_match = re.search(r"### Step 1:.*?(?=### Step 2:)", content, re.DOTALL)
+            if not step1_match:
+                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must contain '### Step 1:' section"))
+            else:
+                s1 = step1_match.group(0)
+                if "[LIFE-01]" not in s1:
+                    errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md Step 1 must reference scenario [LIFE-01]"))
+                if not ("in-progress" in s1.lower() and ("claim" in s1.lower() or "claiming" in s1.lower())):
+                    errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must document claiming ticket to 'in-progress' in Step 1"))
+                if not re.search(r"(?i)before\s+dispatching\s+background\s+subagents", s1):
+                    errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must specify claiming ticket on disk before dispatching background subagents"))
+
+            step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+            if not step5_match:
+                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must contain '### Step 5:' section"))
+            else:
+                s5 = step5_match.group(0)
+                if "[LIFE-02]" not in s5:
+                    errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md Step 5 must reference scenario [LIFE-02]"))
+                if not ("resolved" in s5.lower() and ("resolve" in s5.lower() or "resolution" in s5.lower())):
+                    errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must document resolving ticket to 'resolved' in Step 5"))
+                if not re.search(r"(?i)before\s+rendering\s+(?:the\s+)?completion\s+artifact", s5):
+                    errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must specify resolving ticket on disk before rendering completion artifact"))
         except Exception as exc:
             errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
 

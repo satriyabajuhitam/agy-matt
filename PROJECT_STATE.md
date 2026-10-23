@@ -367,20 +367,14 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [x] [**`02-preflight-ticket-rejection-gate.md`**](./.scratch/ticket-gate/issues/02-preflight-ticket-rejection-gate.md) *(Completed)*: Installed deterministic Pre-Flight Ticket Rejection Gate in `/implement` (`skills/implement/SKILL.md#Step 1`) and integrity validator (`scripts/internal/verify_integrity.py`). Deterministically validates Context line range anchors (`#Lxx-Lyy`), concrete seam symbol anchors (`#symbol`), targeted verification commands (targeted test file or `-t`/`-k` flags), and Given/When/Then or tagged BDD scenarios. Rejects ambiguous or incomplete tickets immediately with a structured rejection diagnostic directing to `/to-tickets` and halts without exploratory reads, clearing with status 0 upon valid contracts ([REJ-01], [REJ-02]). Validated with `TestPreFlightTicketRejectionGate` in `tests/test_micro_swarm.py` (7/7 passing, 37/37 total) and mechanical validator check `validate_preflight_ticket_rejection_gate`.
 - [x] [**`03-zero-pre-execution-invariant.md`**](./.scratch/ticket-gate/issues/03-zero-pre-execution-invariant.md) *(Completed)*: Codified Zero Primary Session Pre-Execution Invariant in `skills/implement/SKILL.md` (Step 1, rationalizations, red flags, Mermaid diagram), `rules/subagent-orchestration.md` (Sub-Trigger A2), `rules/operational-invariants.md` (Section 2), and `rules/AGENTS.md`. Strictly bars primary session test runner/compiler/linter execution before subagent dispatch ([PRE-01]), restricts pre-flight file reading to at most two files (ticket Markdown and anchored spec section), and mandates fast subagent dispatch on Turn 1 or Turn 2 ([PRE-02]). Validated with `TestZeroPreExecutionInvariant` in `tests/test_micro_swarm.py` (3/3 passing, 40/40 in micro-swarm suite) and mechanical integrity validator check `validate_zero_pre_execution_invariants` in `scripts/internal/verify_integrity.py`. All 559 unit tests and `./scripts/verify-plugin-integrity.sh` passing with 100% clean exit code 0.
 
+---
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+### Track 18: Decentralized Ticket Lifecycle & Anti-Frontier-Draining Invariant (ADR 0020) — In Progress (1/3 Tickets) 🚀
+- **Status**: 🟡 1/3 Tickets Completed & Verified. Ticket 01 resolved and hardened in-place by Active Improvement Worker.
+  - Architectural decisions locked in [`docs/adr/0020-decentralized-ticket-lifecycle-and-anti-frontier-draining.md`](./docs/adr/0020-decentralized-ticket-lifecycle-and-anti-frontier-draining.md).
+  - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md) (`Decentralized Ticket Lifecycle`, `Single-Ticket Termination Invariant`, `Anti-Frontier-Draining Invariant`, `In-Progress Frontier Filtering`).
+  - Formal Delta Spec authored at [`.scratch/decentralized-ticket-lifecycle/spec.md`](./.scratch/decentralized-ticket-lifecycle/spec.md) (`Status: ready-for-agent`, 3 Requirements, 5 Given/When/Then Scenarios verified via `./scripts/verify-spec.sh --validate`).
+  - Issue tracker: [`.scratch/decentralized-ticket-lifecycle/issues/`](./.scratch/decentralized-ticket-lifecycle/issues/).
+  - Active Frontier: **Ticket 02 (`02-single-ticket-termination-invariant.md`)** is next on the unblocked frontier.
+- [x] [**`01-ticket-lifecycle-claiming-and-resolution.md`**](./.scratch/decentralized-ticket-lifecycle/issues/01-ticket-lifecycle-claiming-and-resolution.md) *(Completed & Hardened)*: Implemented decentralized ticket lifecycle state machine in `/implement` (`skills/implement/SKILL.md#Step 1` and `#Step 5`). Turn 1 ingests and claims ticket to `Status: in-progress` before subagent dispatch and persists to disk ([LIFE-01]); Step 5 marks ticket `Status: resolved` after Stage 3 Double-Verification exits 0 and commit is created before rendering completion artifact ([LIFE-02]). Implemented `ManifestValidator.update_ticket_status` and `validate_ticket_lifecycle_invariants` in `scripts/internal/verify_integrity.py`. Hardened in-place by Stage 2 Active Improvement Worker: added strict error handling for missing file path strings (`FileNotFoundError`) and directories (`IsADirectoryError`), supported bullet list metadata (`- **Status:**`), backticked status (`**Status:** `...``), parenthesized notes, HTML comment retention, exact CRLF line ending preservation without universal newline mangling, `count=1` single replacement discipline to protect markdown body content, heading-level agnostic fallback insertion, and Step 1/Step 5 section-scoped validation. Author of 5 dedicated unit tests in `tests/test_micro_swarm.py` (5/5 passing, 45/45 total in micro-swarm suite, 559 total tests across repo green).
 
