@@ -2606,12 +2606,30 @@ class ManifestValidator:
                 existing_data = {}
 
         created_at = existing_data.get("createdAt") or datetime.now(timezone.utc).isoformat()
-        resolved_phase = active_phase if active_phase is not None else existing_data.get("activePhase", "implementation")
-        resolved_fix_count = fix_loop_count if fix_loop_count is not None else existing_data.get("fixLoopCount", 0)
-        resolved_commits = (
-            reviewed_commits if reviewed_commits is not None
-            else existing_data.get("reviewedCommits", [])
-        )
+        if active_phase is not None:
+            if not isinstance(active_phase, str) or not active_phase.strip():
+                raise ValueError("active_phase must be a non-empty string")
+            resolved_phase = active_phase.strip()
+        else:
+            resolved_phase = existing_data.get("activePhase", "implementation")
+            if not isinstance(resolved_phase, str) or not resolved_phase.strip():
+                resolved_phase = "implementation"
+
+        if fix_loop_count is not None:
+            if not isinstance(fix_loop_count, int) or fix_loop_count < 0:
+                raise ValueError("fix_loop_count must be a non-negative integer")
+            resolved_fix_count = fix_loop_count
+        else:
+            raw_fc = existing_data.get("fixLoopCount", 0)
+            resolved_fix_count = raw_fc if isinstance(raw_fc, int) and raw_fc >= 0 else 0
+
+        if reviewed_commits is not None:
+            if not isinstance(reviewed_commits, list):
+                raise ValueError("reviewed_commits must be a list of commit SHAs")
+            resolved_commits = [str(c).strip() for c in reviewed_commits if str(c).strip()]
+        else:
+            raw_rc = existing_data.get("reviewedCommits", [])
+            resolved_commits = [str(c).strip() for c in raw_rc if str(c).strip()] if isinstance(raw_rc, list) else []
 
         data = {
             "feature": resolved_slug,
@@ -2705,7 +2723,12 @@ class ManifestValidator:
         if reviewed_commits is not None:
             if not isinstance(reviewed_commits, list):
                 raise ValueError("reviewed_commits must be a list of commit SHAs")
-            data["reviewedCommits"] = [str(c).strip() for c in reviewed_commits if str(c).strip()]
+            cleaned_commits: list[str] = []
+            for c in reviewed_commits:
+                cs = str(c).strip()
+                if cs and cs not in cleaned_commits:
+                    cleaned_commits.append(cs)
+            data["reviewedCommits"] = cleaned_commits
 
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return target_file
@@ -2792,10 +2815,30 @@ class ManifestValidator:
 
         if "activePhase" not in data:
             data["activePhase"] = "implementation"
+        else:
+            phase_val = data["activePhase"]
+            if not isinstance(phase_val, str) or not phase_val.strip():
+                raise ValueError(
+                    f"Session anchor in '{target_file}' field 'activePhase' must be a non-empty string, got {phase_val!r}"
+                )
+
         if "fixLoopCount" not in data:
             data["fixLoopCount"] = 0
+        else:
+            fix_val = data["fixLoopCount"]
+            if not isinstance(fix_val, int) or fix_val < 0:
+                raise ValueError(
+                    f"Session anchor in '{target_file}' field 'fixLoopCount' must be a non-negative integer, got {fix_val!r}"
+                )
+
         if "reviewedCommits" not in data:
             data["reviewedCommits"] = []
+        else:
+            commits_val = data["reviewedCommits"]
+            if not isinstance(commits_val, list):
+                raise ValueError(
+                    f"Session anchor in '{target_file}' field 'reviewedCommits' must be a list, got {commits_val!r}"
+                )
 
         return data
 
@@ -2946,6 +2989,7 @@ class ManifestValidator:
         targeting $ANTIGRAVITY_CONVERSATION_ID with the machine-readable verdict payload format.
         """
         phase_cmd = phase if phase.startswith("/") else f"/{phase}"
+        clean_phase = phase_cmd.lstrip("/").lower()
 
         if isinstance(commits, list):
             commits_str = " ".join(str(c).strip() for c in commits if str(c).strip())
@@ -2967,14 +3011,34 @@ class ManifestValidator:
             f"Report-Back: agentapi_client.py send {cid} with payload format below",
             "",
             "```",
-            "CODE_REVIEW_RESULT",
-            "verdict: PASS | FAIL",
-            "axis_standards: PASS | FAIL",
-            "axis_spec: PASS | FAIL",
-            "findings: <bulleted summary or \"none\">",
-            f"commits_reviewed: {commits_str or '<sha>'}",
-            "```",
         ]
+
+        if "security-audit" in clean_phase:
+            lines.extend([
+                "SECURITY_AUDIT_RESULT",
+                "verdict: PASS | FAIL",
+                "critical_findings: <count>",
+                "high_findings: <count>",
+                "findings: <bulleted summary or \"none\">",
+                f"commits_reviewed: {commits_str or '<sha>'}",
+            ])
+        elif clean_phase == "pr":
+            lines.extend([
+                "PR_RESULT",
+                "status: MERGED | CLOSED | OPEN",
+                "pr_url: <github-pr-url or \"none\">",
+            ])
+        else:
+            lines.extend([
+                "CODE_REVIEW_RESULT",
+                "verdict: PASS | FAIL",
+                "axis_standards: PASS | FAIL",
+                "axis_spec: PASS | FAIL",
+                "findings: <bulleted summary or \"none\">",
+                f"commits_reviewed: {commits_str or '<sha>'}",
+            ])
+
+        lines.append("```")
         return "\n".join(lines)
 
     def validate_session_brief_content(self, content: str) -> tuple[bool, list[str]]:
@@ -2990,7 +3054,7 @@ class ManifestValidator:
         """
         errors: list[str] = []
 
-        if not re.search(r"(?:/code-review|/security-audit|/pr)", content):
+        if not re.search(r"(?:/code-review|/security-audit|/pr|/implement(?:\s+fix)?)", content):
             errors.append("Session brief missing downstream command (e.g. '/code-review')")
 
         if not re.search(r"Spec:\s*\S+", content, re.IGNORECASE):
@@ -3811,6 +3875,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         self,
         tracker_dir_or_feature_dir: Path | str,
         artifact_path: Path | str | None = None,
+        branch: str = "",
+        commits: list[str] | None = None,
     ) -> tuple[str, str]:
         """
         [REACT-02] Formats Command Center autonomous reaction chat response:
@@ -3830,9 +3896,21 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             reviewed_commits: list[str] = []
             if anchor:
                 cid = str(anchor.get("commandCenterConversationId", "")).strip()
-                reviewed_commits = anchor.get("reviewedCommits", [])
+                reviewed_commits = list(anchor.get("reviewedCommits", []))
+
+            if commits:
+                for c in commits:
+                    cs = str(c).strip()
+                    if cs and cs not in reviewed_commits:
+                        reviewed_commits.append(cs)
+
+            if anchor:
                 try:
-                    self.update_session_anchor(tracker_dir_or_feature_dir, active_phase="code-review")
+                    self.update_session_anchor(
+                        tracker_dir_or_feature_dir,
+                        active_phase="code-review",
+                        reviewed_commits=reviewed_commits,
+                    )
                 except Exception:
                     pass
 
@@ -3857,11 +3935,28 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             spec_line = "; ".join(spec_anchors) if spec_anchors else "docs/specs/implement/spec.md"
             seam_line = "; ".join(seams) if seams else "skills/to-tickets/SKILL.md#Step 5"
 
+            detected_branch = (branch or "").strip()
+            if not detected_branch:
+                try:
+                    res = subprocess.run(
+                        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=5.0,
+                    )
+                    if res.returncode == 0 and res.stdout.strip() and res.stdout.strip() != "HEAD":
+                        detected_branch = res.stdout.strip()
+                except Exception:
+                    pass
+
             brief = self.build_session_brief(
                 phase="code-review",
                 spec_path=spec_line,
                 delta_spec_path=delta_spec,
                 commits=reviewed_commits,
+                branch=detected_branch,
                 seam=seam_line,
                 conversation_id=cid,
             )
@@ -5095,6 +5190,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     for req_field in ("feature", "commandCenterConversationId", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
                         if req_field not in data:
                             errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", f"templates/session-anchor.json missing required field '{req_field}'"))
+                    if not isinstance(data.get("activePhase"), str) or not str(data.get("activePhase")).strip():
+                        errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", "templates/session-anchor.json field 'activePhase' must be a non-empty string"))
+                    if not isinstance(data.get("fixLoopCount"), int) or data.get("fixLoopCount") < 0:
+                        errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", "templates/session-anchor.json field 'fixLoopCount' must be a non-negative integer"))
+                    if not isinstance(data.get("reviewedCommits"), list):
+                        errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", "templates/session-anchor.json field 'reviewedCommits' must be a list"))
             except Exception as exc:
                 errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", f"Could not parse templates/session-anchor.json: {exc}"))
 

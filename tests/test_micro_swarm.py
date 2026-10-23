@@ -2606,6 +2606,167 @@ class TestSessionAnchorStateAndReviewBriefGeneration(unittest.TestCase):
             _, errors = self.validator.validate_session_anchor_state_invariants(root)
             self.assertTrue(len(errors) > 0)
 
+    def test_state_02_session_anchor_input_validation_and_rejections(self):
+        """[STATE-01] Persist and update methods strictly reject invalid active_phase, fix_loop_count, or reviewed_commits."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            with self.assertRaises(ValueError):
+                self.validator.persist_session_anchor(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    conversation_id="conv-1",
+                    feature_slug="test-feature",
+                    active_phase="   ",
+                )
+
+            with self.assertRaises(ValueError):
+                self.validator.persist_session_anchor(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    conversation_id="conv-1",
+                    feature_slug="test-feature",
+                    fix_loop_count=-1,
+                )
+
+            with self.assertRaises(ValueError):
+                self.validator.persist_session_anchor(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    conversation_id="conv-1",
+                    feature_slug="test-feature",
+                    reviewed_commits="not-a-list",  # type: ignore[arg-type]
+                )
+
+            anchor_path = self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-1",
+                feature_slug="test-feature",
+            )
+            self.assertTrue(anchor_path.is_file())
+
+            with self.assertRaises(ValueError):
+                self.validator.update_session_anchor(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    active_phase="",
+                )
+
+            with self.assertRaises(ValueError):
+                self.validator.update_session_anchor(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    fix_loop_count=-5,
+                )
+
+            with self.assertRaises(ValueError):
+                self.validator.update_session_anchor(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    reviewed_commits={"c1": "sha"},  # type: ignore[arg-type]
+                )
+
+    def test_state_03_read_session_anchor_rejects_corrupted_data(self):
+        """[STATE-01] read_session_anchor raises ValueError when on-disk session.json contains invalid types."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+            session_file = feature_dir / "session.json"
+
+            # Corrupted activePhase
+            session_file.write_text(
+                '{"feature": "f", "commandCenterConversationId": "cid", "createdAt": "2026-10-23T00:00:00+00:00", "activePhase": ""}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(feature_dir)
+
+            # Corrupted fixLoopCount
+            session_file.write_text(
+                '{"feature": "f", "commandCenterConversationId": "cid", "createdAt": "2026-10-23T00:00:00+00:00", "fixLoopCount": -1}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(feature_dir)
+
+            # Corrupted reviewedCommits
+            session_file.write_text(
+                '{"feature": "f", "commandCenterConversationId": "cid", "createdAt": "2026-10-23T00:00:00+00:00", "reviewedCommits": "none"}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(feature_dir)
+
+    def test_brief_05_build_session_brief_multiphase_support(self):
+        """[BRIEF-01] build_session_brief produces specialized verdict payloads for security-audit, pr, and code-review."""
+        audit_brief = self.validator.build_session_brief(
+            phase="security-audit",
+            spec_path="docs/specs/implement/spec.md",
+            delta_spec_path=".scratch/feat/spec.md",
+            commits=["sha1", "sha2"],
+            branch="feat/test",
+            seam="skills/test/SKILL.md",
+            conversation_id="conv-audit-123",
+        )
+        self.assertIn("/security-audit", audit_brief)
+        self.assertIn("SECURITY_AUDIT_RESULT", audit_brief)
+        self.assertIn("critical_findings: <count>", audit_brief)
+        self.assertIn("high_findings: <count>", audit_brief)
+        is_valid, errors = self.validator.validate_session_brief_content(audit_brief)
+        self.assertTrue(is_valid, f"Security audit brief must be valid: {errors}")
+
+        pr_brief = self.validator.build_session_brief(
+            phase="pr",
+            spec_path="docs/specs/implement/spec.md",
+            delta_spec_path=".scratch/feat/spec.md",
+            commits=["sha1"],
+            conversation_id="conv-pr-123",
+        )
+        self.assertIn("/pr", pr_brief)
+        self.assertIn("PR_RESULT", pr_brief)
+        is_valid, errors = self.validator.validate_session_brief_content(pr_brief)
+        self.assertTrue(is_valid, f"PR brief must be valid: {errors}")
+
+        fix_brief = (
+            "/implement fix\n"
+            "Spec: docs/specs/implement/spec.md\n"
+            "Delta: .scratch/feat/spec.md\n"
+            "Commits: sha1\n"
+            "Seam: skills/test/SKILL.md\n"
+            "Report-Back: agentapi_client.py send conv-fix-123 with payload format below\n"
+        )
+        is_valid, errors = self.validator.validate_session_brief_content(fix_brief)
+        self.assertTrue(is_valid, f"Implement fix brief must be valid: {errors}")
+
+    def test_brief_06_format_reaction_with_branch_and_commits_passthrough(self):
+        """[BRIEF-01][STATE-01] format_command_center_reaction persists passed commits and formats branch in the brief."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-passthrough",
+                feature_slug="test-feature",
+            )
+
+            (issues_dir / "01-ticket.md").write_text(
+                "# 01: Ticket\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** docs/specs/test/spec.md#L1-L10\n**Seam:** skills/test/SKILL.md#Step 1\n**Verification:** test\n**Guardrails:** none\n",
+                encoding="utf-8",
+            )
+
+            chat_response, _ = self.validator.format_command_center_reaction(
+                tracker_dir_or_feature_dir=issues_dir,
+                branch="feat/custom-branch",
+                commits=["c1a2b3d4", "e5f6g7h8"],
+            )
+
+            anchor = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(anchor["activePhase"], "code-review")
+            self.assertEqual(anchor["reviewedCommits"], ["c1a2b3d4", "e5f6g7h8"])
+
+            self.assertIn("c1a2b3d4 e5f6g7h8 (branch: feat/custom-branch)", chat_response)
+            self.assertIn("agentapi_client.py send conv-cc-passthrough", chat_response)
+
+            is_valid, errors = self.validator.validate_session_brief_content(chat_response)
+            self.assertTrue(is_valid, f"Reaction chat brief must be valid: {errors}")
+
 
 if __name__ == "__main__":
     unittest.main()

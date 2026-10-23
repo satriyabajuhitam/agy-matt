@@ -156,6 +156,24 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
       - If all tickets in the task DAG have `Status: resolved`, updates the Task Dashboard artifact to reflect `100% complete`, transitions `activePhase: "code-review"` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]), renders a completion milestone celebration, and generates a complete Structured Session Brief for `/code-review` ([BRIEF-01]):
         - Includes target spec line references (`Spec: docs/specs/...#Lxx-Lyy`), delta spec path (`Delta: .scratch/<feature-slug>/spec.md`), reviewed commit SHAs with branch name (`Commits: <sha1> <sha2> (branch: <branch>)`), architectural seams (`Seam: <seam>`), and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID` (`Report-Back: agentapi_client.py send <commandCenterConversationId> with payload format below`).
         - Strictly prohibits emitting a bare 1-line command without context pointers ([BRIEF-01]).
+        - Example Structured Session Brief block rendered in chat:
+          ````markdown
+          /code-review
+          Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
+          Delta:      .scratch/<feature-slug>/spec.md
+          Commits:    <sha1> <sha2> (branch: <branch-name>)
+          Seam:       <path/to/seam.md#Section>
+          Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+
+          ```
+          CODE_REVIEW_RESULT
+          verdict: PASS | FAIL
+          axis_standards: PASS | FAIL
+          axis_spec: PASS | FAIL
+          findings: <bulleted summary or "none">
+          commits_reviewed: <sha1> <sha2>
+          ```
+          ````
 
 - **Parallel multi-agent execution (Swarm)** $\rightarrow$ Output the fenced starter command for [`/implement-spec`](../implement-spec/SKILL.md):
   ````markdown
