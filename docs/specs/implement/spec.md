@@ -241,3 +241,58 @@ The Command Center session SHALL process inbound worker completion signals by re
 - WHEN the Command Center formats its chat response
 - THEN if unblocked frontier tickets exist, it emits copy-pasteable 1-line execution commands (`/implement <NN>`) for all active frontier tickets simultaneously ([DASH-02])
 - AND if all tickets in the DAG have `Status: resolved`, it updates the Task Dashboard to 100% complete and directs the operator to `/code-review` or `/pr`
+
+### Requirement: Structured Session Brief Generation
+The Command Center session SHALL generate a context-rich Structured Session Brief (including spec line references, delta spec path, commit SHAs, target architectural seams, and ConnectRPC report-back instructions) whenever initiating downstream phases (`/code-review`, `/security-audit`, `/implement fix`, `/pr`).
+
+#### Scenario: [BRIEF-01] Structured code-review session brief generation on all tickets resolved
+- GIVEN a task graph DAG in the Command Center where all implementation tickets have reached `Status: resolved`
+- WHEN the Command Center formats the downstream phase handoff
+- THEN it generates a complete Structured Session Brief containing target spec line anchors, delta spec path, reviewed commit SHAs, architectural seams, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`
+- AND it does NOT output a bare 1-line command without context pointers
+
+#### Scenario: [BRIEF-02] Structured security-audit session brief generation on Trigger H match
+- GIVEN a code-review phase that reports `verdict: PASS`
+- WHEN the Command Center evaluates the committed diff against Trigger H attack surface patterns (`**/api/**`, `**/routes/**`, `'use server'`, auth files) and detects modified attack surfaces
+- THEN the Command Center generates a Structured Session Brief for `/security-audit` containing the audited commit range, attack surface file paths, and ConnectRPC report-back instructions
+
+### Requirement: Machine-Readable Verdict Signal Parsing and Routing State Machine
+The Command Center session SHALL parse structured verdict payloads (`CODE_REVIEW_RESULT`, `SECURITY_AUDIT_RESULT`) received via ConnectRPC (`agentapi_client.py send`), transition through the Phase Routing State Machine, and determine the next action deterministically.
+
+#### Scenario: [ROUTE-01] Deterministic phase transition on review PASS
+- GIVEN a Command Center session receiving an injected `CODE_REVIEW_RESULT` payload with `verdict: PASS`
+- WHEN the Command Center model planner evaluates the verdict
+- THEN it checks the Trigger H file pattern predicate
+- AND if attack surface files were modified, it transitions `activePhase` to `security-audit` and outputs the security audit brief
+- AND if no attack surface files were modified, it transitions `activePhase` to `pr` and outputs the `/pr` brief
+
+#### Scenario: [ROUTE-02] Non-blocking fallback parser on malformed verdict payloads
+- GIVEN an inbound review or audit payload that deviates from standard key-value formatting
+- WHEN the Command Center parses the message content
+- THEN it executes a regex fallback scanner to identify `PASS` or `FAIL` tokens
+- AND if the verdict remains unresolved after fallback scanning, it presents the raw report to the human operator for 1-click confirmation without crashing
+
+### Requirement: Automated Fix Loop and Circuit Breaker
+The Command Center session SHALL generate a targeted Fix Brief for a worker session when a review or audit returns `verdict: FAIL`, route back to the failing phase once the fix is committed, and enforce a circuit breaker ceiling (`fixLoopCount > 2`).
+
+#### Scenario: [FIX-01] Automated Fix Brief synthesis on review failure
+- GIVEN an inbound review or audit signal reporting `verdict: FAIL` with specific findings
+- WHEN the Command Center processes the failure
+- THEN it increments `fixLoopCount` in `.scratch/<feature-slug>/session.json`
+- AND it synthesizes a Fix Brief containing the findings as Given/When/Then acceptance criteria, the failing commit SHA, and the target seam
+- AND it outputs a 1-line handoff command for a fresh worker session
+
+#### Scenario: [FIX-02] Fix loop circuit breaker escalation
+- GIVEN a Command Center session where `fixLoopCount` exceeds 2 for the same evaluation phase
+- WHEN an inbound signal reports `verdict: FAIL`
+- THEN the Command Center trips the circuit breaker and halts automated fix loop dispatch
+- AND it emits a high-priority diagnostic alert in chat requesting operator intervention
+
+### Requirement: Phase State Persistence in Session Anchor
+The Command Center session SHALL persist its active phase, commit tracking list, and fix loop counters directly in `.scratch/<feature-slug>/session.json`.
+
+#### Scenario: [STATE-01] Phase state synchronization across session anchor
+- GIVEN a Command Center session transitioning between SDLC phases
+- WHEN a new phase is initiated or a verdict signal is processed
+- THEN the Command Center updates `.scratch/<feature-slug>/session.json` with `activePhase`, `fixLoopCount`, and `reviewedCommits`
+- AND the updated state is persisted on disk immediately
