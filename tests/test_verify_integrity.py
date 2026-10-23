@@ -1250,7 +1250,7 @@ class TestUpstreamTicketStandardsIntegrityValidator(unittest.TestCase):
 
     def test_validate_upstream_ticket_standards_live(self):
         scanned, errors = self.validator.validate_upstream_ticket_standards(REPO_ROOT)
-        self.assertGreaterEqual(scanned, 2)
+        self.assertEqual(scanned, 3)
         self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
 
 

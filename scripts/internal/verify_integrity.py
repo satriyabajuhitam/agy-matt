@@ -3172,22 +3172,21 @@ Upon completing TDD and compiler verification, report back via send_message adhe
            - Mandates concrete seam anchors ('path/to/file.ts#symbol_or_handler') and prohibits broad directories
            - Mandates targeted test commands in Verification and prohibits broad repository test suites
            - Mandates tracer-bullet slicing ceiling of maximum 2 Given/When/Then scenarios per ticket
-        2. skills/to-tickets/resources/ticket-template-local.md:
+        2. skills/to-tickets/resources/ (ticket-template-local.md and ticket-template-github.md):
            - Declares concrete seam anchor placeholder with '#symbol' and prohibits broad directories
            - Declares targeted test command placeholder with runner flag ('-t ' or '-k ') and prohibits broad repository test suites
            - Restricts Acceptance Criteria to <= 2 scenarios
         """
         errors: list[ValidationError] = []
-        invariants_scanned = 2
+        invariants_scanned = 0
 
-        # 1. skills/to-tickets/SKILL.md
         to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
         if not to_tickets_skill.is_file():
             errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
         else:
+            invariants_scanned += 1
             try:
                 tt_content = to_tickets_skill.read_text(encoding="utf-8")
-                # [UP-01] Concrete Seams & Targeted Tests
                 if "[UP-01]" not in tt_content:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-01]"))
                 if "path/to/file.ts#symbol_or_handler" not in tt_content and "#symbol_or_handler" not in tt_content:
@@ -3199,7 +3198,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 if not ("broad repository test" in tt_content.lower() or "broad test suite" in tt_content.lower() or "global test" in tt_content.lower()):
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly prohibit broad repository test suites in ticket contracts"))
 
-                # [UP-02] Tracer-Bullet Slicing Ceiling
                 if "[UP-02]" not in tt_content:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-02]"))
                 if not ("maximum of 2" in tt_content.lower() or "<= 2" in tt_content or "1–2" in tt_content or "1-2" in tt_content):
@@ -3209,25 +3207,29 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
 
-        # 2. skills/to-tickets/resources/ticket-template-local.md
-        template_local = root_dir / "skills" / "to-tickets" / "resources" / "ticket-template-local.md"
-        if not template_local.is_file():
-            errors.append(ValidationError(template_local, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "Missing required template 'ticket-template-local.md'"))
-        else:
+        # Both local markdown and GitHub issue templates must enforce identical execution contracts
+        templates_dir = root_dir / "skills" / "to-tickets" / "resources"
+        template_names = ("ticket-template-local.md", "ticket-template-github.md")
+        for template_name in template_names:
+            template_path = templates_dir / template_name
+            if not template_path.is_file():
+                errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"Missing required template '{template_name}'"))
+                continue
+            invariants_scanned += 1
             try:
-                tmpl_content = template_local.read_text(encoding="utf-8")
+                tmpl_content = template_path.read_text(encoding="utf-8")
                 if "#symbol" not in tmpl_content:
-                    errors.append(ValidationError(template_local, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "ticket-template-local.md Seam key must specify concrete file#symbol anchor"))
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Seam key must specify concrete file#symbol anchor"))
                 if not ("broad director" in tmpl_content.lower() or "broad module" in tmpl_content.lower()):
-                    errors.append(ValidationError(template_local, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "ticket-template-local.md Seam key must prohibit broad directories"))
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Seam key must prohibit broad directories"))
                 if not ("-t " in tmpl_content or "-k " in tmpl_content):
-                    errors.append(ValidationError(template_local, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "ticket-template-local.md Verification key must demonstrate targeted test runner flags (-t or -k)"))
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Verification key must demonstrate targeted test runner flags (-t or -k)"))
                 if not ("broad repository test" in tmpl_content.lower() or "broad test suite" in tmpl_content.lower()):
-                    errors.append(ValidationError(template_local, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "ticket-template-local.md Verification key must prohibit broad test suites"))
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Verification key must prohibit broad test suites"))
                 if not ("2" in tmpl_content and ("max" in tmpl_content.lower() or "scenario" in tmpl_content.lower())):
-                    errors.append(ValidationError(template_local, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "ticket-template-local.md must specify <= 2 scenarios ceiling in Acceptance Criteria or Sizing"))
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must specify <= 2 scenarios ceiling in Acceptance Criteria or Sizing"))
             except Exception as exc:
-                errors.append(ValidationError(template_local, "FILE_READ_ERROR", f"Could not read {template_local.name}: {exc}"))
+                errors.append(ValidationError(template_path, "FILE_READ_ERROR", f"Could not read {template_name}: {exc}"))
 
         return invariants_scanned, errors
 
