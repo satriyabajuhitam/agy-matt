@@ -6,6 +6,7 @@ Issues and specifications for this repository live as Markdown files in `.scratc
 
 - **Directory structure**: One feature per directory: `.scratch/<feature-slug>/`.
 - **Specification**: `.scratch/<feature-slug>/spec.md`.
+- **Session anchor**: `.scratch/<feature-slug>/session.json` (persists Command Center conversation ID and metadata).
 - **Implementation issues**: One file per ticket at `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered sequentially from `01`. Never combine multiple tickets into a single file.
 - **Triage state**: Recorded as a `Status:` metadata line near the top of each issue file (e.g., `Status: ready-for-agent`). See `triage-labels.md` for role strings.
 - **Discussion history**: Comments and updates append to the bottom of the file under a `## Comments` heading.

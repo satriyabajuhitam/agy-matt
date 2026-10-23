@@ -1598,5 +1598,876 @@ class TestSingleTicketTerminationInvariant(unittest.TestCase):
             self.assertTrue(all(e.category == "TERMINATION_INVARIANT_VIOLATION" for e in errors))
 
 
+class TestSessionAnchorPersistence(unittest.TestCase):
+    """Verifies Command Center Session Anchor Persistence ([ANCH-01])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_anchor_01_persistence_and_read_roundtrip(self):
+        """[ANCH-01] Tests persisting and reading session anchor via ManifestValidator helpers."""
+        from datetime import datetime
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            anchor_path = self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-test-12345",
+                feature_slug="test-feature",
+            )
+            self.assertTrue(anchor_path.is_file())
+            self.assertEqual(anchor_path.name, "session.json")
+            self.assertEqual(anchor_path.parent, feature_dir)
+
+            anchor_data = self.validator.read_session_anchor(feature_dir)
+            self.assertIsNotNone(anchor_data)
+            self.assertEqual(anchor_data["commandCenterConversationId"], "conv-test-12345")
+            self.assertEqual(anchor_data["feature"], "test-feature")
+            self.assertIn("createdAt", anchor_data)
+
+            parsed_dt = datetime.fromisoformat(anchor_data["createdAt"])
+            self.assertIsNotNone(parsed_dt.tzinfo)
+
+            # Tracker subdirectories resolve to feature root anchor
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            anchor_from_issues = self.validator.read_session_anchor(issues_dir)
+            self.assertEqual(anchor_from_issues, anchor_data)
+
+            anchor_path_from_issues = self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=issues_dir,
+                conversation_id="conv-from-issues-789",
+                feature_slug="test-feature",
+            )
+            self.assertEqual(anchor_path_from_issues, anchor_path)
+            updated_anchor = self.validator.read_session_anchor(issues_dir)
+            self.assertEqual(updated_anchor["commandCenterConversationId"], "conv-from-issues-789")
+
+            # Environment variable fallback resolution
+            orig_env = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+            try:
+                os.environ["ANTIGRAVITY_CONVERSATION_ID"] = "conv-env-999"
+                self.validator.persist_session_anchor(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    conversation_id="",
+                    feature_slug="test-feature",
+                )
+                env_anchor = self.validator.read_session_anchor(feature_dir)
+                self.assertEqual(env_anchor["commandCenterConversationId"], "conv-env-999")
+            finally:
+                if orig_env is not None:
+                    os.environ["ANTIGRAVITY_CONVERSATION_ID"] = orig_env
+                else:
+                    os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+
+    def test_anchor_02_tickets_remain_clean_without_session_ids(self):
+        """[ANCH-01] Verifies ticket markdown files remain pure domain specifications without conversation IDs."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "auth-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            ticket_file = issues_dir / "01-login.md"
+            ticket_content = (
+                "# 01: Login\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** docs/specs/auth/spec.md#L10-L25\n"
+                "**Seam:** src/auth/login.ts#handleLogin\n"
+                "**Verification:** npm test -- tests/auth.test.ts -t \"login\" --bail 1\n"
+                "**Guardrails:** Zero any\n\n"
+                "## Acceptance Criteria\n"
+                "- [ ] **[AUTH-01]**: Given valid credentials When login is requested Then returns session token\n"
+            )
+            ticket_file.write_text(ticket_content, encoding="utf-8")
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=issues_dir,
+                conversation_id="conv-auth-uuid-9876",
+                feature_slug="auth-feature",
+            )
+
+            ticket_on_disk = ticket_file.read_text(encoding="utf-8")
+            self.assertEqual(ticket_on_disk, ticket_content)
+            self.assertNotIn("commandCenterConversationId", ticket_on_disk)
+            self.assertNotIn("conv-auth-uuid-9876", ticket_on_disk)
+
+            meta = self.validator.extract_ticket_metadata(ticket_file)
+            self.assertNotIn("commandCenterConversationId", meta)
+            self.assertNotIn("sessionId", meta)
+
+    def test_anchor_03_malformed_and_missing_required_fields(self):
+        """[ANCH-01] Asserts ValueError and None handling for missing, malformed, or incomplete session anchor files."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            non_existent = Path(tmp_dir) / "does-not-exist"
+            self.assertIsNone(self.validator.read_session_anchor(non_existent))
+
+            empty_feature_dir = Path(tmp_dir) / "empty-feature"
+            empty_feature_dir.mkdir()
+            self.assertIsNone(self.validator.read_session_anchor(empty_feature_dir))
+
+            bad_json_file = empty_feature_dir / "session.json"
+            bad_json_file.write_text("[\"not\", \"a\", \"dict\"]", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(empty_feature_dir)
+
+            bad_json_file.write_text("{malformed_json: true", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(empty_feature_dir)
+
+            bad_json_file.write_text(
+                '{"feature": "f1", "createdAt": "2026-10-23T00:00:00+00:00"}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(empty_feature_dir)
+
+            bad_json_file.write_text(
+                '{"commandCenterConversationId": "c1", "createdAt": "2026-10-23T00:00:00+00:00"}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(empty_feature_dir)
+
+            bad_json_file.write_text(
+                '{"commandCenterConversationId": "c1", "feature": "f1"}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(empty_feature_dir)
+
+    def test_anchor_04_validate_session_anchor_invariants(self):
+        """[ANCH-01] ManifestValidator.validate_session_anchor_invariants verifies documentation & code invariants."""
+        self.assertTrue(hasattr(self.validator, "validate_session_anchor_invariants"))
+        scanned, errors = self.validator.validate_session_anchor_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors on REPO_ROOT, got: {[e.message for e in errors]}")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill_dir = tmp_root / "skills" / "to-tickets"
+            mock_skill_dir.mkdir(parents=True, exist_ok=True)
+            mock_skill = mock_skill_dir / "SKILL.md"
+
+            scanned, errors = self.validator.validate_session_anchor_invariants(tmp_root)
+            self.assertEqual(scanned, 0)
+            self.assertTrue(any("Missing required skill" in e.message for e in errors))
+
+            mock_skill.write_text("# /to-tickets\nStep 4: Publish\nsession.json\n", encoding="utf-8")
+            _, errors = self.validator.validate_session_anchor_invariants(tmp_root)
+            self.assertTrue(any("[ANCH-01]" in e.message for e in errors))
+
+            mock_skill.write_text("# /to-tickets\n[ANCH-01]\nStep 4: Publish\n", encoding="utf-8")
+            _, errors = self.validator.validate_session_anchor_invariants(tmp_root)
+            self.assertTrue(any("session.json" in e.message for e in errors))
+
+            mock_skill.write_text("# /to-tickets\n[ANCH-01]\nsession.json\n### Step 4: Publish\nsession.json\n", encoding="utf-8")
+            _, errors = self.validator.validate_session_anchor_invariants(tmp_root)
+            self.assertTrue(any("commandCenterConversationId" in e.message for e in errors))
+
+    def test_anchor_05_deeply_nested_ticket_path_resolution(self):
+        """[ANCH-01] Resolves session anchor from deeply nested ticket subdirectories."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / ".scratch" / "deep-feature"
+            nested_issues_dir = feature_dir / "issues" / "submodules" / "api"
+            nested_issues_dir.mkdir(parents=True, exist_ok=True)
+            nested_ticket = nested_issues_dir / "01-endpoint.md"
+            nested_ticket.write_text("# 01: Endpoint\n", encoding="utf-8")
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-deep-nesting-101",
+                feature_slug="deep-feature",
+            )
+
+            resolved = self.validator.read_session_anchor(nested_ticket)
+            self.assertIsNotNone(resolved)
+            self.assertEqual(resolved["commandCenterConversationId"], "conv-deep-nesting-101")
+            self.assertEqual(resolved["feature"], "deep-feature")
+
+    def test_anchor_06_root_scratch_directory_and_feature_slug_resolution(self):
+        """[ANCH-01] Persists and reads session anchor when caller targets root .scratch directory with explicit slug."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            scratch_root = Path(tmp_dir) / ".scratch"
+            scratch_root.mkdir(parents=True, exist_ok=True)
+
+            persisted = self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=scratch_root,
+                conversation_id="conv-scratch-root-404",
+                feature_slug="target-feature",
+            )
+            expected_file = scratch_root / "target-feature" / "session.json"
+            self.assertEqual(persisted, expected_file)
+            self.assertTrue(expected_file.is_file())
+
+            resolved = self.validator.read_session_anchor(scratch_root, feature_slug="target-feature")
+            self.assertIsNotNone(resolved)
+            self.assertEqual(resolved["commandCenterConversationId"], "conv-scratch-root-404")
+            self.assertEqual(resolved["feature"], "target-feature")
+
+            # Autonomous single subfolder resolution when feature_slug omitted
+            resolved_auto = self.validator.read_session_anchor(scratch_root)
+            self.assertIsNotNone(resolved_auto)
+            self.assertEqual(resolved_auto["commandCenterConversationId"], "conv-scratch-root-404")
+
+    def test_anchor_07_strict_type_and_iso8601_validation(self):
+        """[ANCH-01] Rejects non-string fields and invalid ISO-8601 timestamps without timezone offset."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "validation-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+            anchor_file = feature_dir / "session.json"
+
+            anchor_file.write_text(
+                '{"commandCenterConversationId": 12345, "feature": "validation-feature", "createdAt": "2026-10-23T00:00:00+00:00"}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                self.validator.read_session_anchor(feature_dir)
+            self.assertIn("must be a non-empty string", str(ctx.exception))
+
+            anchor_file.write_text(
+                '{"commandCenterConversationId": "conv-1", "feature": ["invalid-list"], "createdAt": "2026-10-23T00:00:00+00:00"}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                self.validator.read_session_anchor(feature_dir)
+            self.assertIn("must be a non-empty string", str(ctx.exception))
+
+            anchor_file.write_text(
+                '{"commandCenterConversationId": "conv-1", "feature": "feat", "createdAt": "not-a-timestamp"}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                self.validator.read_session_anchor(feature_dir)
+            self.assertIn("must be a valid ISO-8601 UTC timestamp", str(ctx.exception))
+
+            anchor_file.write_text(
+                '{"commandCenterConversationId": "conv-1", "feature": "feat", "createdAt": "2026-10-23T12:00:00"}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                self.validator.read_session_anchor(feature_dir)
+            self.assertIn("explicit timezone offset", str(ctx.exception))
+
+    def test_anchor_08_resilient_null_and_empty_inputs(self):
+        """[ANCH-01] Safely returns None on None or empty read inputs, and raises ValueError on empty persist inputs."""
+        self.assertIsNone(self.validator.read_session_anchor(None))
+        self.assertIsNone(self.validator.read_session_anchor(""))
+        self.assertIsNone(self.validator.read_session_anchor("   "))
+
+        with self.assertRaises(ValueError):
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=None,
+                conversation_id="conv-1",
+                feature_slug="feat-1",
+            )
+        with self.assertRaises(ValueError):
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir="",
+                conversation_id="conv-1",
+                feature_slug="feat-1",
+            )
+
+    def test_anchor_09_directory_collision_and_empty_slug_rejection(self):
+        """[ANCH-01] Prevents directory collision and rejects empty feature slug resolution on scratch roots."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            scratch_root = Path(tmp_dir) / ".scratch"
+            scratch_root.mkdir(parents=True, exist_ok=True)
+
+            with self.assertRaises(ValueError) as ctx:
+                self.validator.persist_session_anchor(
+                    tracker_dir_or_feature_dir=scratch_root,
+                    conversation_id="conv-collision-1",
+                    feature_slug="",
+                )
+            self.assertIn("feature_slug is required", str(ctx.exception))
+
+            collision_dir = scratch_root / "collision-feature" / "session.json"
+            collision_dir.mkdir(parents=True, exist_ok=True)
+
+            with self.assertRaises(IsADirectoryError):
+                self.validator.persist_session_anchor(
+                    tracker_dir_or_feature_dir=collision_dir.parent,
+                    conversation_id="conv-collision-2",
+                    feature_slug="collision-feature",
+                )
+
+
+class TestConnectRPCCrossConversationSignalDispatch(unittest.TestCase):
+    """Verifies ConnectRPC Cross-Conversation Signal Dispatch ([SIG-01], [SIG-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_signal_01_payload_construction(self):
+        """[SIG-01] Builds structured completion payload containing ticket number, commit SHA, and resolution status."""
+        self.assertTrue(hasattr(self.validator, "build_completion_signal"))
+        payload = self.validator.build_completion_signal(
+            ticket_ref="02",
+            commit_sha="a1b2c3d4",
+            summary="ConnectRPC signal dispatch implemented",
+            status="resolved",
+        )
+        self.assertIn("Ticket 02", payload)
+        self.assertIn("a1b2c3d4", payload)
+        self.assertIn("Status: resolved", payload)
+        self.assertIn("ConnectRPC signal dispatch implemented", payload)
+        self.assertIn("re-scan disk", payload)
+        self.assertIn("Task Dashboard", payload)
+        self.assertIn("frontier handoff command", payload)
+
+        # Command Center DAG re-scanner requires non-empty identifiers to correlate slice commits on disk
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="", commit_sha="a1b2c3d4")
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="02", commit_sha="")
+
+    def test_signal_01_successful_dispatch_with_session_anchor(self):
+        """[SIG-01] Reads session anchor to extract commandCenterConversationId and dispatches agentapi_client.py send."""
+        from unittest.mock import patch, MagicMock
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-98765",
+                feature_slug="test-feature",
+            )
+
+            mock_proc = MagicMock()
+            mock_proc.returncode = 0
+            mock_proc.stdout = '{"status": "ok"}'
+            mock_proc.stderr = ""
+
+            with patch("subprocess.run", return_value=mock_proc) as mock_run:
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=issues_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                    summary="Completed Ticket 02",
+                )
+
+                self.assertTrue(success)
+                self.assertIn("successfully dispatched", message.lower())
+                mock_run.assert_called_once()
+                call_args = mock_run.call_args[0][0]
+                self.assertIn("send", call_args)
+                self.assertIn("conv-cc-98765", call_args)
+                payload_arg = call_args[-1]
+                self.assertIn("Ticket 02", payload_arg)
+                self.assertIn("a1b2c3d4", payload_arg)
+
+    def test_signal_02_graceful_degradation_missing_session_anchor(self):
+        """[SIG-02] Catches missing session.json without raising uncaught exception and returns fallback info."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            empty_feature_dir = Path(tmp_dir) / "isolated-feature"
+            empty_feature_dir.mkdir(parents=True, exist_ok=True)
+
+            from unittest.mock import patch
+            with patch("subprocess.run") as mock_run:
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=empty_feature_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                )
+                self.assertFalse(success)
+                self.assertIn("session anchor", message.lower())
+                mock_run.assert_not_called()
+
+    def test_signal_02_graceful_degradation_connectrpc_failure(self):
+        """[SIG-02] Catches non-zero ConnectRPC exit codes without raising uncaught exception."""
+        from unittest.mock import patch, MagicMock
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-fail-001",
+                feature_slug="test-feature",
+            )
+
+            mock_proc = MagicMock()
+            mock_proc.returncode = 1
+            mock_proc.stdout = ""
+            mock_proc.stderr = "Language Server daemon unreachable at /tmp/antigravity.sock"
+
+            with patch("subprocess.run", return_value=mock_proc):
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                )
+                self.assertFalse(success)
+                self.assertIn("failed with exit code 1", message)
+                self.assertIn("unreachable", message)
+
+    def test_signal_02_graceful_degradation_process_error_or_timeout(self):
+        """[SIG-02] Catches OSError and TimeoutExpired gracefully without crashing."""
+        from unittest.mock import patch
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-timeout-002",
+                feature_slug="test-feature",
+            )
+
+            with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="agentapi_client.py send", timeout=15)):
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                )
+                self.assertFalse(success)
+                self.assertIn("timed out", message.lower())
+
+            with patch("subprocess.run", side_effect=FileNotFoundError("Executable not found")):
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                )
+                self.assertFalse(success)
+                self.assertIn("not found", message.lower())
+
+    def test_signal_03_validate_signal_dispatch_invariants(self):
+        """[SIG-01][SIG-02] ManifestValidator.validate_signal_dispatch_invariants verifies documentation & code contracts."""
+        self.assertTrue(hasattr(self.validator, "validate_signal_dispatch_invariants"))
+        scanned, errors = self.validator.validate_signal_dispatch_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            scanned, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertTrue(any("Missing required skill" in e.message for e in errors))
+
+            mock_skill = tmp_root / "skills" / "implement" / "SKILL.md"
+            mock_skill.parent.mkdir(parents=True, exist_ok=True)
+            mock_skill.write_text("# /implement\nStep 5:\n", encoding="utf-8")
+            _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertTrue(any("[SIG-01]" in e.message for e in errors))
+            self.assertTrue(any("[SIG-02]" in e.message for e in errors))
+
+
+    def test_signal_01_payload_parameter_validation_and_sanitization(self):
+        """[SIG-01] Validates None/empty rejections, status fallback, and shorthand stripping in payload construction."""
+        # Hard invariants: None or string literals of None must never be treated as valid identifiers
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref=None, commit_sha="a1b2c3d4")
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="02", commit_sha=None)
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="None", commit_sha="a1b2c3d4")
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="02", commit_sha="None")
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="   ", commit_sha="a1b2c3d4")
+        with self.assertRaises(ValueError):
+            self.validator.build_completion_signal(ticket_ref="02", commit_sha="   ")
+
+        # When status is None, it defaults cleanly to "resolved" instead of outputting literal "None"
+        payload_none_status = self.validator.build_completion_signal(
+            ticket_ref="02", commit_sha="a1b2c3d4", status=None
+        )
+        self.assertIn("Status: resolved.", payload_none_status)
+        self.assertNotIn("Status: None", payload_none_status)
+
+        # Ticket shorthands (# or ticket-) are normalized so downstream ticket regex matches cleanly
+        payload_hash = self.validator.build_completion_signal(ticket_ref="#02", commit_sha="a1b2c3d4")
+        self.assertIn("Ticket 02 has been resolved", payload_hash)
+
+        payload_prefix = self.validator.build_completion_signal(ticket_ref="ticket-02", commit_sha="a1b2c3d4")
+        self.assertIn("Ticket 02 has been resolved", payload_prefix)
+
+        # Multiline summary is collapsed to single line to prevent chat prompt layout corruption
+        payload_multiline = self.validator.build_completion_signal(
+            ticket_ref="02",
+            commit_sha="a1b2c3d4",
+            summary="First line\nSecond line with   spaces",
+        )
+        self.assertIn("Summary: First line Second line with spaces.", payload_multiline)
+
+    def test_signal_01_payload_json_mode(self):
+        """[SIG-01] Supports as_json=True to serialize signal into structured JSON payload."""
+        import json
+        raw_json = self.validator.build_completion_signal(
+            ticket_ref="#02",
+            commit_sha="a1b2c3d4",
+            summary="ConnectRPC signal dispatch hardened",
+            status="resolved",
+            as_json=True,
+        )
+        data = json.loads(raw_json)
+        self.assertEqual(data["ticket"], "02")
+        self.assertEqual(data["commitSha"], "a1b2c3d4")
+        self.assertEqual(data["status"], "resolved")
+        self.assertEqual(data["summary"], "ConnectRPC signal dispatch hardened")
+        self.assertIn("Ticket 02 has been resolved", data["message"])
+
+    def test_signal_02_graceful_degradation_malformed_anchor(self):
+        """[SIG-02] Catches malformed or unparseable session.json without raising uncaught exception."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "broken-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+            anchor_file = feature_dir / "session.json"
+            anchor_file.write_text("{broken json syntax", encoding="utf-8")
+
+            success, message = self.validator.dispatch_completion_signal(
+                tracker_dir_or_feature_dir=feature_dir,
+                ticket_ref="02",
+                commit_sha="a1b2c3d4",
+            )
+            self.assertFalse(success)
+            self.assertIn("failed to read session anchor", message.lower())
+
+    def test_signal_02_graceful_degradation_invalid_cid_whitespace(self):
+        """[SIG-02] Rejects session anchor containing conversationId with whitespace or newline injection."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "injection-feature"
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-12345\ninjection",
+                feature_slug="injection-feature",
+            )
+
+            success, message = self.validator.dispatch_completion_signal(
+                tracker_dir_or_feature_dir=feature_dir,
+                ticket_ref="02",
+                commit_sha="a1b2c3d4",
+            )
+            self.assertFalse(success)
+            self.assertIn("whitespace", message.lower())
+
+    def test_signal_02_graceful_degradation_permission_and_os_error(self):
+        """[SIG-02] Gracefully handles PermissionError, general OSError, and invalid timeout."""
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-perm-001",
+                feature_slug="test-feature",
+            )
+
+            with patch("subprocess.run", side_effect=PermissionError("Permission denied")):
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                )
+                self.assertFalse(success)
+                self.assertIn("permission denied", message.lower())
+
+            with patch("subprocess.run", side_effect=OSError("Disk I/O failure")):
+                success, message = self.validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    ticket_ref="02",
+                    commit_sha="a1b2c3d4",
+                )
+                self.assertFalse(success)
+                self.assertIn("i/o failure", message.lower())
+
+    def test_signal_03_validate_signal_dispatch_invariants_fallback_detection(self):
+        """[SIG-01][SIG-02] validate_signal_dispatch_invariants catches missing graceful degradation documentation."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill = tmp_root / "skills" / "implement" / "SKILL.md"
+            mock_skill.parent.mkdir(parents=True, exist_ok=True)
+            mock_skill.write_text(
+                "# /implement\n[SIG-01] [SIG-02]\n### Step 5: Completion Artifact\nsession.json\ncommandCenterConversationId\nagentapi_client.py\nRecommend-and-Stop\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertTrue(any("graceful degradation" in e.message.lower() for e in errors))
+
+
+class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
+    """Verifies Command Center Autonomous Reaction and Task Dashboard Refresh ([REACT-01], [REACT-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_react_01_autonomous_rescan_and_dashboard_refresh(self):
+        """[REACT-01] Re-scans on-disk tickets, updates task-graph.md with ✅ resolved, and recalculates frontier."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            artifact_file = feature_dir / "task-graph.md"
+
+            t1 = issues_dir / "01-core.md"
+            t1.write_text(
+                "# 01: Core Architecture\n\n"
+                "**Status:** resolved\n"
+                "**Blocked by:** none\n"
+                "**Context:** spec.md#L1-10\n"
+                "**Seam:** core.py\n"
+                "**Verification:** pytest\n"
+                "**Guardrails:** strict\n",
+                encoding="utf-8",
+            )
+            t2 = issues_dir / "02-pipeline.md"
+            t2.write_text(
+                "# 02: Pipeline Engine\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** 01\n"
+                "**Context:** spec.md#L11-20\n"
+                "**Seam:** pipeline.py\n"
+                "**Verification:** pytest\n"
+                "**Guardrails:** strict\n",
+                encoding="utf-8",
+            )
+            t3 = issues_dir / "03-ui.md"
+            t3.write_text(
+                "# 03: Web Interface\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** 02\n"
+                "**Context:** spec.md#L21-30\n"
+                "**Seam:** ui.py\n"
+                "**Verification:** pytest\n"
+                "**Guardrails:** strict\n",
+                encoding="utf-8",
+            )
+
+            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+                tracker_dir_or_feature_dir=feature_dir,
+                artifact_path=artifact_file,
+            )
+
+            self.assertFalse(all_resolved)
+            self.assertEqual(frontier, ["02"])
+            self.assertTrue(artifact_file.is_file(), "task-graph.md must be written to disk")
+            artifact_content = artifact_file.read_text(encoding="utf-8")
+            self.assertEqual(dashboard, artifact_content)
+
+            self.assertIn("| 01 | Core Architecture | None | ✅ resolved |", dashboard)
+            self.assertIn('T02["02: Pipeline Engine (Frontier)"]', dashboard)
+            self.assertIn("| 02 | Pipeline Engine | 01 | ready-for-agent |", dashboard)
+            self.assertIn("| 03 | Web Interface | 02 | ready-for-agent |", dashboard)
+
+            is_valid, errors = self.validator.validate_task_dashboard_content(dashboard)
+            self.assertTrue(is_valid, f"Task dashboard content must be valid: {errors}")
+
+    def test_react_01_multi_frontier_recalculation(self):
+        """[REACT-01] Recalculates multiple parallel unblocked frontier tickets when a shared blocker resolves."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "multi-frontier-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            artifact_file = feature_dir / "task-graph.md"
+
+            (issues_dir / "01-root.md").write_text(
+                "# 01: Root Foundation\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-branch-a.md").write_text(
+                "# 02: Branch A\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "03-branch-b.md").write_text(
+                "# 03: Branch B\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "04-join.md").write_text(
+                "# 04: Final Join\n\n**Status:** ready-for-agent\n**Blocked by:** 02, 03\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+
+            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+                tracker_dir_or_feature_dir=issues_dir,
+                artifact_path=artifact_file,
+            )
+
+            self.assertFalse(all_resolved)
+            self.assertEqual(sorted(frontier), ["02", "03"])
+            self.assertIn('T02["02: Branch A (Frontier)"]', dashboard)
+            self.assertIn('T03["03: Branch B (Frontier)"]', dashboard)
+            self.assertNotIn("(Frontier)", dashboard.split("T04")[1].split("\n")[0])
+
+    def test_react_02_dynamic_frontier_handoff_commands(self):
+        """[REACT-02] Emits 1-line execution commands for all active unblocked frontier tickets simultaneously."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "handoff-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            (issues_dir / "01-step.md").write_text(
+                "# 01: Setup\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-alpha.md").write_text(
+                "# 02: Alpha Feature\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "03-beta.md").write_text(
+                "# 03: Beta Feature\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+
+            chat_response, dashboard = self.validator.format_command_center_reaction(
+                tracker_dir_or_feature_dir=issues_dir
+            )
+
+            self.assertIn("/implement 02", chat_response)
+            self.assertIn("/implement 03", chat_response)
+            is_valid, errors = self.validator.validate_chat_handoff_content(chat_response)
+            self.assertTrue(is_valid, f"Chat response must pass handoff validation: {errors}")
+
+    def test_react_02_completion_celebration_and_code_review_pr_routing(self):
+        """[REACT-02] Updates Task Dashboard to 100% complete and directs operator to /code-review or /pr when all tickets resolved."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "complete-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            artifact_file = feature_dir / "task-graph.md"
+
+            (issues_dir / "01-first.md").write_text(
+                "# 01: First\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-second.md").write_text(
+                "# 02: Second\n\n**Status:** resolved\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+
+            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+                tracker_dir_or_feature_dir=feature_dir,
+                artifact_path=artifact_file,
+            )
+
+            self.assertTrue(all_resolved)
+            self.assertEqual(frontier, [])
+            self.assertIn("100% complete", dashboard)
+            self.assertIn("| 01 | First | None | ✅ resolved |", dashboard)
+            self.assertIn("| 02 | Second | 01 | ✅ resolved |", dashboard)
+
+            chat_response, _ = self.validator.format_command_center_reaction(
+                tracker_dir_or_feature_dir=issues_dir
+            )
+
+            self.assertTrue(
+                "/code-review" in chat_response or "/pr" in chat_response,
+                "Completion response must direct operator to /code-review or /pr",
+            )
+            self.assertIn("100%", chat_response)
+            is_valid, errors = self.validator.validate_chat_handoff_content(chat_response)
+            self.assertTrue(is_valid, f"Completion chat response must pass validation: {errors}")
+
+    def test_react_03_validate_reaction_invariants_repo_conformance(self):
+        """[REACT-01][REACT-02] validate_command_center_reaction_invariants verifies repository documentation."""
+        self.assertTrue(hasattr(self.validator, "validate_command_center_reaction_invariants"))
+        scanned, errors = self.validator.validate_command_center_reaction_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [], f"Expected 0 errors on repo, got: {errors}")
+
+    def test_react_04_validate_reaction_invariants_failure_detection(self):
+        """[REACT-01][REACT-02] validate_command_center_reaction_invariants catches missing reaction documentation."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill = tmp_root / "skills" / "to-tickets" / "SKILL.md"
+            mock_skill.parent.mkdir(parents=True, exist_ok=True)
+            mock_skill.write_text(
+                "# /to-tickets\n### Step 5: Handoff\nMissing reaction tags and dashboard refresh docs\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_command_center_reaction_invariants(tmp_root)
+            self.assertTrue(any("REACT-01" in e.message for e in errors))
+            self.assertTrue(any("REACT-02" in e.message for e in errors))
+
+
+    def test_react_05_bulleted_and_verbose_blockers(self):
+        """[REACT-01] Accurately parses bulleted, verbose titles, and 'None (Frontier)' blocker formats."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "verbose-blockers-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            artifact_file = feature_dir / "task-graph.md"
+
+            (issues_dir / "01-root.md").write_text(
+                "# 01: Core Platform\n\n**Status:** resolved\n**Blocked by:** None (Frontier - can start immediately)\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-service.md").write_text(
+                "# 02: Worker Service\n\n**Status:** ready-for-agent\n**Blocked by:** 01 (Core Platform)\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "03-gateway.md").write_text(
+                "# 03: API Gateway\n\n**Status:** ready-for-agent\n**Blocked by:**\n- 01\n- 02\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+
+            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+                tracker_dir_or_feature_dir=issues_dir,
+                artifact_path=artifact_file,
+            )
+
+            self.assertFalse(all_resolved)
+            self.assertEqual(frontier, ["02"])
+            self.assertIn('T02["02: Worker Service (Frontier)"]', dashboard)
+            self.assertNotIn("TNone", dashboard)
+
+    def test_react_06_status_resolution_precision(self):
+        """[REACT-01] Strictly prevents false-positive resolution on 'unresolved', 'incomplete', and 'wontfix'."""
+        self.assertFalse(self.validator._is_status_resolved("incomplete"))
+        self.assertFalse(self.validator._is_status_resolved("unresolved"))
+        self.assertFalse(self.validator._is_status_resolved("not resolved"))
+        self.assertFalse(self.validator._is_status_resolved("wontfix"))
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "precision-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            (issues_dir / "01-item.md").write_text(
+                "# 01: Incomplete Ticket\n\n**Status:** incomplete\n**Blocked by:** none\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-item.md").write_text(
+                "# 02: Blocked Ticket\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+
+            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+                tracker_dir_or_feature_dir=issues_dir,
+            )
+
+            self.assertFalse(all_resolved)
+            self.assertEqual(frontier, ["01"])
+            self.assertNotIn("02", frontier)
+            self.assertNotIn("100% complete", dashboard)
+
+    def test_react_07_empty_and_deadlocked_frontier_handling(self):
+        """[REACT-02] Handles empty directories and circular/deadlocked frontiers gracefully without raising ValueError."""
+        with tempfile.TemporaryDirectory() as empty_dir:
+            chat_empty, _ = self.validator.format_command_center_reaction(empty_dir)
+            self.assertIn("No tickets", chat_empty)
+            is_valid, errors = self.validator.validate_chat_handoff_content(chat_empty)
+            self.assertTrue(is_valid, f"Empty reaction chat response must pass validation: {errors}")
+
+        with tempfile.TemporaryDirectory() as deadlocked_dir:
+            p1 = Path(deadlocked_dir) / "01-alpha.md"
+            p1.write_text("# 01: Alpha\n\n**Status:** ready-for-agent\n**Blocked by:** 02\n", encoding="utf-8")
+            p2 = Path(deadlocked_dir) / "02-beta.md"
+            p2.write_text("# 02: Beta\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+            chat_deadlock, _ = self.validator.format_command_center_reaction(deadlocked_dir)
+            self.assertIn("No unblocked", chat_deadlock)
+            is_valid, errors = self.validator.validate_chat_handoff_content(chat_deadlock)
+            self.assertTrue(is_valid, f"Deadlocked reaction chat response must pass validation: {errors}")
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+

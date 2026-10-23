@@ -324,3 +324,15 @@ _Avoid_: Autonomous frontier draining, coordinator overreach, automatic ticket p
 The Command Center dynamic filtering mechanism that inspects on-disk ticket states and automatically suppresses `in-progress` tickets from the active frontier recommendation stream (`[DASH-02]`), preventing concurrent worker sessions from claiming the same ticket.
 _Avoid_: Duplicate ticket assignment, blind frontier handoff
 
+**Command Center Session Anchor**:
+The persistent metadata record (`.scratch/<feature-slug>/session.json`) capturing the primary Command Center conversation ID, active feature slug, and initialization timestamp, enabling isolated worker sessions to resolve cross-conversation notification targets without coupling ticket definitions to ephemeral session IDs.
+_Avoid_: Hardcoded conversation ID, ephemeral session pointer, manual session pairing
+
+**Cross-Conversation Autonomous Signal**:
+The asynchronous, zero-click event notification dispatched by a worker session upon ticket resolution via ConnectRPC (`agentapi_client.py send`), injecting a `USER_INPUT` turn into the Command Center conversation to trigger autonomous DAG re-scans, task dashboard updates, and frontier handoff emission without operator intervention.
+_Avoid_: Manual completion reporting, polling loop, silent finish
+
+**Autonomous Report-Back Loop**:
+The decentralized orchestration cycle where single-ticket worker sessions physically claim and resolve tickets on disk, notify the Command Center asynchronously via ConnectRPC, and reactively awaken the Command Center to progress the multi-ticket task graph without operator copy-pasting.
+_Avoid_: Human courier reporting, manual turn progression, centralized lockstep loop
+

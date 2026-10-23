@@ -9,6 +9,7 @@ and internal integrity using Python 3 standard library only.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -2525,6 +2526,298 @@ class ManifestValidator:
 
         return updated_text
 
+    def persist_session_anchor(
+        self,
+        tracker_dir_or_feature_dir: Path | str,
+        conversation_id: str | None = None,
+        feature_slug: str | None = None,
+    ) -> Path:
+        """
+        [ANCH-01] Persists Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
+        Captures commandCenterConversationId, feature, and createdAt (ISO-8601 UTC timestamp).
+        Resolves from $ANTIGRAVITY_CONVERSATION_ID environment variable if conversation_id is omitted.
+        """
+        if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
+            raise ValueError("A non-empty tracker_dir_or_feature_dir is required to persist session anchor")
+
+        raw_path = Path(tracker_dir_or_feature_dir)
+        explicit_slug = (feature_slug or "").strip()
+
+        if raw_path.name == "session.json":
+            target_file = raw_path
+            feature_dir = raw_path.parent
+        else:
+            curr = raw_path.parent if (raw_path.is_file() or raw_path.suffix in (".json", ".md")) else raw_path
+
+            feature_dir = None
+            if curr.name == "issues":
+                feature_dir = curr.parent
+            else:
+                for ancestor in curr.parents:
+                    if ancestor.name == "issues":
+                        feature_dir = ancestor.parent
+                        break
+
+            if feature_dir is None:
+                if curr.name == ".scratch":
+                    if not explicit_slug:
+                        raise ValueError(
+                            "A non-empty feature_slug is required when tracker_dir_or_feature_dir points to root .scratch"
+                        )
+                    feature_dir = curr / explicit_slug
+                elif curr.parent.name == ".scratch":
+                    feature_dir = curr
+                elif curr.name in ("", ".", "/"):
+                    if not explicit_slug:
+                        raise ValueError(
+                            "A non-empty feature_slug is required when tracker_dir_or_feature_dir is empty or root"
+                        )
+                    scratch_sub = curr / ".scratch"
+                    feature_dir = (scratch_sub / explicit_slug) if scratch_sub.is_dir() else (curr / explicit_slug)
+                else:
+                    feature_dir = curr
+
+            target_file = feature_dir / "session.json"
+
+        if target_file.is_dir():
+            raise IsADirectoryError(f"Target session anchor path '{target_file}' is an existing directory")
+
+        resolved_cid = (conversation_id or "").strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+        if not resolved_cid:
+            raise ValueError(
+                "A non-empty conversation_id or ANTIGRAVITY_CONVERSATION_ID environment variable is required to persist session anchor"
+            )
+
+        resolved_slug = explicit_slug or (feature_dir.name if feature_dir else "")
+        if not resolved_slug or resolved_slug in (".scratch", ".", "/"):
+            raise ValueError(
+                "A non-empty feature_slug or valid feature directory is required to persist session anchor"
+            )
+
+        created_at = datetime.now(timezone.utc).isoformat()
+        data = {
+            "feature": resolved_slug,
+            "commandCenterConversationId": resolved_cid,
+            "createdAt": created_at,
+        }
+
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return target_file
+
+    def read_session_anchor(
+        self,
+        tracker_dir_or_feature_dir: Path | str | None,
+        feature_slug: str | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        [ANCH-01] Reads and validates the Command Center Session Anchor (.scratch/<feature-slug>/session.json).
+        Returns parsed dict if valid, None if file does not exist, or raises ValueError if malformed.
+        """
+        if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
+            return None
+
+        p = Path(tracker_dir_or_feature_dir)
+        explicit_slug = (feature_slug or "").strip()
+
+        if p.name == "session.json" and p.is_file():
+            target_file = p
+        else:
+            candidates: list[Path] = []
+            if explicit_slug:
+                candidates.extend([
+                    p / explicit_slug / "session.json",
+                    p / ".scratch" / explicit_slug / "session.json",
+                ])
+
+            curr = p.parent if (p.is_file() or p.suffix in (".json", ".md")) else p
+
+            if curr.name == "issues":
+                candidates.append(curr.parent / "session.json")
+            for ancestor in curr.parents:
+                if ancestor.name == "issues":
+                    candidates.append(ancestor.parent / "session.json")
+                    break
+
+            candidates.append(curr / "session.json")
+            if curr.parent.name == ".scratch":
+                candidates.append(curr / "session.json")
+
+            if curr.name == ".scratch" and curr.is_dir():
+                sub_anchors = sorted(curr.glob("*/session.json"))
+                if len(sub_anchors) == 1:
+                    candidates.append(sub_anchors[0])
+
+            target_file = None
+            for cand in candidates:
+                if cand.is_file():
+                    target_file = cand
+                    break
+
+            if target_file is None:
+                target_file = (curr.parent / "session.json") if curr.name == "issues" else (curr / "session.json")
+
+        if not target_file.is_file():
+            return None
+
+        try:
+            content = target_file.read_text(encoding="utf-8")
+            data = json.loads(content)
+        except Exception as exc:
+            raise ValueError(f"Malformed session anchor JSON in '{target_file}': {exc}") from exc
+
+        if not isinstance(data, dict):
+            raise ValueError(f"Session anchor in '{target_file}' must be a JSON object, got {type(data).__name__}")
+
+        for req in ("commandCenterConversationId", "feature", "createdAt"):
+            if req not in data:
+                raise ValueError(f"Session anchor in '{target_file}' is missing required field: '{req}'")
+            val = data[req]
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"Session anchor in '{target_file}' field '{req}' must be a non-empty string, got {val!r}")
+
+        try:
+            parsed_dt = datetime.fromisoformat(data["createdAt"])
+            if parsed_dt.tzinfo is None:
+                raise ValueError("Timestamp must include explicit timezone offset (e.g. UTC)")
+        except Exception as exc:
+            raise ValueError(
+                f"Session anchor in '{target_file}' field 'createdAt' must be a valid ISO-8601 UTC timestamp: {exc}"
+            ) from exc
+
+        return data
+
+    def build_completion_signal(
+        self,
+        ticket_ref: str,
+        commit_sha: str,
+        summary: str = "",
+        status: str = "resolved",
+        as_json: bool = False,
+    ) -> str:
+        """
+        [SIG-01] Builds the structured completion payload dispatched to the Command Center conversation.
+        Supports both plain-text instruction and JSON-serialized signal structures.
+        """
+        if ticket_ref is None:
+            raise ValueError("A non-empty ticket_ref is required to construct completion signal")
+        ref_raw = str(ticket_ref).strip()
+        if not ref_raw or ref_raw.lower() == "none":
+            raise ValueError("A non-empty ticket_ref is required to construct completion signal")
+
+        if commit_sha is None:
+            raise ValueError("A non-empty commit_sha is required to construct completion signal")
+        commit_clean = str(commit_sha).strip()
+        if not commit_clean or commit_clean.lower() == "none":
+            raise ValueError("A non-empty commit_sha is required to construct completion signal")
+
+        # Strip user-facing shorthand markers (# or ticket-) to guarantee uniform DAG ticket correlation
+        if ref_raw.startswith("#"):
+            ref_clean = ref_raw[1:].strip()
+        elif ref_raw.lower().startswith("ticket-"):
+            ref_clean = ref_raw[7:].strip()
+        elif ref_raw.lower().startswith("issue-"):
+            ref_clean = ref_raw[6:].strip()
+        else:
+            ref_clean = ref_raw
+
+        status_clean = (str(status).strip() if status is not None else "") or "resolved"
+        summary_clean = " ".join(str(summary).strip().split()) if summary is not None else ""
+
+        msg = f"Ticket {ref_clean} has been resolved and committed (commit: {commit_clean}). Status: {status_clean}."
+        if summary_clean:
+            msg += f" Summary: {summary_clean}."
+        msg += " Please re-scan disk, update the Task Dashboard, and emit the next frontier handoff command."
+
+        if as_json:
+            return json.dumps(
+                {
+                    "ticket": ref_clean,
+                    "commitSha": commit_clean,
+                    "status": status_clean,
+                    "summary": summary_clean,
+                    "message": msg,
+                },
+                sort_keys=True,
+            )
+        return msg
+
+    def dispatch_completion_signal(
+        self,
+        tracker_dir_or_feature_dir: Path | str | None,
+        ticket_ref: str,
+        commit_sha: str,
+        summary: str = "",
+        status: str = "resolved",
+        feature_slug: str | None = None,
+        client_path: Path | str | None = None,
+        timeout_seconds: float = 15.0,
+        as_json: bool = False,
+    ) -> tuple[bool, str]:
+        """
+        [SIG-01][SIG-02] Dispatches asynchronous completion notification via ConnectRPC to the Command Center.
+        Gracefully degrades if session.json is missing or the language server returns a non-zero exit code.
+        """
+        try:
+            anchor_data = self.read_session_anchor(tracker_dir_or_feature_dir, feature_slug=feature_slug)
+        except Exception as exc:
+            return False, f"Failed to read session anchor: {exc}"
+
+        if not anchor_data:
+            return False, "Session anchor (.scratch/<feature-slug>/session.json) not found; skipped signal dispatch."
+
+        target_cid = str(anchor_data.get("commandCenterConversationId") or "").strip()
+        if not target_cid:
+            return False, "Session anchor missing valid commandCenterConversationId; skipped signal dispatch."
+
+        # Prevent malformed conversation identifiers with newlines or spaces from corrupting CLI argument bounds
+        if any(c.isspace() for c in target_cid):
+            return False, f"Session anchor contains invalid commandCenterConversationId with whitespace: {target_cid!r}"
+
+        try:
+            payload = self.build_completion_signal(
+                ticket_ref=ticket_ref,
+                commit_sha=commit_sha,
+                summary=summary,
+                status=status,
+                as_json=as_json,
+            )
+        except Exception as exc:
+            return False, f"Failed to build completion signal payload: {exc}"
+
+        resolved_client = (
+            Path(client_path)
+            if client_path
+            else Path(os.environ.get("AGENTAPI_CLIENT_PATH", "/home/agyuser/.gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py"))
+        )
+
+        cmd = [sys.executable, str(resolved_client), "send", target_cid, payload]
+
+        # Guard against invalid or negative timeout values that cause subprocess to raise an immediate TimeoutExpired
+        effective_timeout = timeout_seconds if (timeout_seconds is not None and timeout_seconds > 0) else 15.0
+
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=effective_timeout,
+            )
+            if proc.returncode == 0:
+                return True, f"Completion signal successfully dispatched to Command Center ({target_cid})."
+            err_msg = (proc.stderr or proc.stdout or "(no output recorded)").strip()
+            return False, f"ConnectRPC dispatch failed with exit code {proc.returncode}: {err_msg}"
+        except subprocess.TimeoutExpired:
+            return False, f"ConnectRPC dispatch timed out after {effective_timeout} seconds."
+        except (FileNotFoundError, PermissionError) as exc:
+            return False, f"ConnectRPC client execution error: {exc}"
+        except OSError as exc:
+            return False, f"ConnectRPC OS error: {exc}"
+        except Exception as exc:
+            return False, f"ConnectRPC dispatch error: {exc}"
+
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
         cmd_clean = cmd.strip()
@@ -2877,20 +3170,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if raw_blockers is None:
                 raw_blockers = t.get("blocked_by")
 
-            blockers: list[str] = []
-            if raw_blockers is not None:
-                if isinstance(raw_blockers, (int, float)):
-                    blockers = [str(int(raw_blockers))]
-                elif isinstance(raw_blockers, str):
-                    blockers = [b.strip() for b in raw_blockers.split(",") if b.strip()]
-                elif isinstance(raw_blockers, (list, tuple, set)):
-                    for b in raw_blockers:
-                        if b is not None:
-                            b_s = str(b).strip()
-                            if b_s:
-                                blockers.append(b_s)
-
-            blockers = [b for b in blockers if b.lower() not in ("none", "null", "[]", "")]
+            blockers = self._parse_blocker_ids(raw_blockers)
 
             is_frontier = clean_id.lower() in frontier_set or str(raw_id).strip().lower() in frontier_set
 
@@ -2906,29 +3186,27 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
             formatted_blockers: list[str] = []
             for b in blockers:
-                clean_b = str(b).strip().lstrip("#")
-                if clean_b.lower().startswith("ticket-"):
-                    clean_b = clean_b[7:].strip()
-                if clean_b.isdigit():
-                    clean_b = f"{int(clean_b):02d}"
-                    formatted_blockers.append(clean_b)
-                else:
-                    formatted_blockers.append(clean_b)
-                safe_b_id = re.sub(r"[^a-zA-Z0-9_]", "_", clean_b) if clean_b else "unknown"
+                safe_b_id = re.sub(r"[^a-zA-Z0-9_]", "_", b) if b else "unknown"
                 node_b = f"T{safe_b_id}"
                 mermaid_lines.append(f"  {node_b} --> {node_var}")
+                formatted_blockers.append(b)
 
             if not blockers:
                 blockers_display = "None (Frontier)" if is_frontier else "None"
             else:
                 blockers_display = ", ".join(formatted_blockers)
-
             escaped_table_title = title.replace("|", "\\|")
             display_status = status
             clean_status = status.lower().strip("`* \t")
             if clean_status.startswith("🟡"):
                 clean_status = clean_status[1:].strip("`* \t")
-            if ("in-progress" in clean_status or "in_progress" in clean_status) and not display_status.startswith("🟡"):
+            if clean_status.startswith("✅"):
+                clean_status = clean_status[1:].strip("`* \t")
+
+            if self._is_status_resolved(clean_status):
+                if not display_status.startswith("✅"):
+                    display_status = f"✅ {clean_status}"
+            elif ("in-progress" in clean_status or "in_progress" in clean_status) and not display_status.startswith("🟡"):
                 display_status = f"🟡 {status}"
             table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {display_status} |")
 
@@ -2937,8 +3215,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         mermaid_block = "\n".join(mermaid_lines)
         table_block = "\n".join(table_rows)
 
+        all_resolved = len(normalized_tickets) > 0 and all(
+            self._is_status_resolved(t.get("status", "")) for t in normalized_tickets
+        )
+        completion_suffix = " (100% complete)" if all_resolved else ""
+
         artifact = (
-            f"# Task Graph: Feature Dashboard\n\n"
+            f"# Task Graph: Feature Dashboard{completion_suffix}\n\n"
             f"## Dependency DAG\n"
             f"{mermaid_block}\n\n"
             f"## Status Progress Table\n"
@@ -2956,7 +3239,53 @@ Upon completing TDD and compiler verification, report back via send_message adhe
     @staticmethod
     def _is_status_resolved(status: str) -> bool:
         s = status.lower().strip("`* \t")
-        return any(r in s for r in ("resolved", "closed", "complete", "completed"))
+        if s.startswith("✅"):
+            s = s[1:].strip("`* \t")
+        if any(neg in s for neg in ("unresolved", "not resolved", "incomplete", "not complete", "wontfix", "won't fix")):
+            return False
+        tokens = set(re.findall(r"[a-z0-9_-]+", s))
+        resolved_tokens = {"resolved", "closed", "complete", "completed", "done"}
+        return bool(tokens & resolved_tokens)
+
+    @staticmethod
+    def _parse_blocker_ids(raw_blockers: str | list | tuple | set | None) -> list[str]:
+        if raw_blockers is None:
+            return []
+
+        if isinstance(raw_blockers, (int, float)):
+            return [f"{int(raw_blockers):02d}"]
+
+        items: list[str] = []
+        if isinstance(raw_blockers, str):
+            items = re.split(r"[\n,]+", raw_blockers)
+        elif isinstance(raw_blockers, (list, tuple, set)):
+            for b in raw_blockers:
+                if b is not None:
+                    if isinstance(b, (int, float)):
+                        items.append(str(int(b)))
+                    elif isinstance(b, str):
+                        items.extend(re.split(r"[\n,]+", b))
+
+        clean_blockers: list[str] = []
+        for item in items:
+            s = item.strip().lstrip("-* \t").strip("`* \t")
+            if not s:
+                continue
+            s_clean = s.lstrip("#")
+            s_lower = s_clean.lower()
+            if s_lower in ("none", "null", "[]", "none (frontier)", "frontier") or s_lower.startswith("none"):
+                continue
+            m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", s_clean, re.IGNORECASE)
+            if m:
+                clean_id = f"{int(m.group(1)):02d}"
+                if clean_id not in clean_blockers:
+                    clean_blockers.append(clean_id)
+            else:
+                candidate = re.sub(r"[:(\[].*$", "", s_clean).strip()
+                if candidate and candidate.lower() not in ("none", "null", "[]") and candidate not in clean_blockers:
+                    clean_blockers.append(candidate)
+
+        return clean_blockers
 
     def _extract_ticket_status_from_text(self, text: str) -> str:
         m = re.search(r"^[ \t]*(?:[-*][ \t]+)?\*\*Status:\*\*[ \t]*(.*?)$", text, re.MULTILINE | re.IGNORECASE)
@@ -3149,6 +3478,188 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             raise ValueError("Frontier tickets must be a list or tuple")
         return self.format_chat_handoff(frontier_tickets, tracker_dir=tracker_dir)
 
+    def scan_tickets_from_tracker(self, tracker_dir_or_feature_dir: Path | str) -> list[dict]:
+        """
+        [REACT-01] Scans ticket markdown files from tracker directory or feature directory on disk.
+        Returns parsed ticket metadata dictionaries sorted by ticket identifier.
+        """
+        base_path = Path(tracker_dir_or_feature_dir)
+        if not base_path.exists():
+            return []
+
+        if base_path.is_file():
+            issues_dir = base_path.parent
+        elif (base_path / "issues").is_dir():
+            issues_dir = base_path / "issues"
+        else:
+            issues_dir = base_path
+
+        ticket_files: list[Path] = []
+        for p in sorted(issues_dir.glob("*.md")):
+            if p.name.lower() in ("task-graph.md", "spec.md", "session.json", "index.md", "readme.md"):
+                continue
+            ticket_files.append(p)
+
+        def _sort_key(p: Path) -> tuple[int, str]:
+            m = re.match(r"^([0-9]{1,3})", p.stem)
+            return (int(m.group(1)), p.name) if m else (9999, p.name)
+
+        ticket_files.sort(key=_sort_key)
+
+        tickets: list[dict] = []
+        for p in ticket_files:
+            try:
+                content = p.read_text(encoding="utf-8")
+                meta = self._parse_ticket_markdown(content, p.stem)
+                m = re.match(r"^([0-9]{1,3})", p.stem)
+                ticket_id = f"{int(m.group(1)):02d}" if m else meta.get("id", p.stem)
+                raw_title = meta.get("title", meta.get("Title", p.stem))
+                if ":" in raw_title:
+                    clean_title = raw_title.split(":", 1)[1].strip()
+                else:
+                    clean_title = raw_title
+                status = meta.get("Status", meta.get("status", "ready-for-agent")).strip()
+                blockers_raw = meta.get("Blocked by", meta.get("blocked_by", ""))
+                clean_blockers = self._parse_blocker_ids(blockers_raw)
+                tickets.append({
+                    "id": ticket_id,
+                    "title": clean_title,
+                    "status": status,
+                    "blockers": clean_blockers,
+                    "path": p.as_posix(),
+                })
+            except Exception:
+                pass
+
+        return tickets
+
+    def calculate_unblocked_frontier(self, tickets: list[dict | Path | str]) -> list[str]:
+        """
+        [REACT-01] Recalculates unblocked active frontier tickets based on resolved blockers.
+        Returns ticket identifiers whose blockers are all resolved and whose status is not resolved.
+        """
+        norm_tickets: list[dict] = []
+        for t in tickets:
+            if isinstance(t, dict):
+                norm_tickets.append(dict(t))
+            elif isinstance(t, (Path, str)):
+                p = Path(t)
+                if p.is_file():
+                    try:
+                        content = p.read_text(encoding="utf-8")
+                        meta = self._parse_ticket_markdown(content, p.stem)
+                        m = re.match(r"^([0-9]{1,3})", p.stem)
+                        tid = f"{int(m.group(1)):02d}" if m else meta.get("id", p.stem)
+                        raw_blockers = meta.get("Blocked by", meta.get("blocked_by", ""))
+                        norm_tickets.append({
+                            "id": tid,
+                            "status": meta.get("Status", meta.get("status", "ready-for-agent")),
+                            "blockers": self._parse_blocker_ids(raw_blockers),
+                        })
+                    except Exception:
+                        pass
+
+        resolved_ids: set[str] = set()
+        for t in norm_tickets:
+            tid = str(t.get("id", "")).strip().lstrip("#")
+            if tid.lower().startswith("ticket-"):
+                tid = tid[7:].strip()
+            if tid.isdigit():
+                tid = f"{int(tid):02d}"
+            status = str(t.get("status", "")).strip()
+            if self._is_status_resolved(status):
+                resolved_ids.add(tid)
+
+        frontier: list[str] = []
+        for t in norm_tickets:
+            tid = str(t.get("id", "")).strip().lstrip("#")
+            if tid.lower().startswith("ticket-"):
+                tid = tid[7:].strip()
+            if tid.isdigit():
+                tid = f"{int(tid):02d}"
+            status = str(t.get("status", "")).strip()
+            if self._is_status_resolved(status):
+                continue
+
+            clean_blockers = self._parse_blocker_ids(t.get("blockers"))
+            if all(b in resolved_ids for b in clean_blockers):
+                frontier.append(tid)
+
+        return frontier
+
+    def rescan_and_refresh_dashboard(
+        self,
+        tracker_dir_or_feature_dir: Path | str,
+        artifact_path: Path | str | None = None,
+    ) -> tuple[str, list[str], bool]:
+        """
+        [REACT-01] Re-scans on-disk ticket frontmatter in tracker/feature directory,
+        updates Task Dashboard artifact (task-graph.md) in place with resolved progress
+        and interactive Mermaid DAG, and recalculates active unblocked frontier tickets.
+        Returns (dashboard_markdown, active_frontier, all_resolved).
+        """
+        tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+        frontier = self.calculate_unblocked_frontier(tickets)
+        all_resolved = len(tickets) > 0 and all(
+            self._is_status_resolved(t.get("status", "")) for t in tickets
+        )
+        dashboard = self.render_task_dashboard(tickets, frontier)
+
+        if artifact_path:
+            art = Path(artifact_path)
+            art.parent.mkdir(parents=True, exist_ok=True)
+            art.write_text(dashboard, encoding="utf-8")
+
+        return dashboard, frontier, all_resolved
+
+    def format_command_center_reaction(
+        self,
+        tracker_dir_or_feature_dir: Path | str,
+        artifact_path: Path | str | None = None,
+    ) -> tuple[str, str]:
+        """
+        [REACT-02] Formats Command Center autonomous reaction chat response:
+        - If all tickets in the DAG are resolved, emits completion celebration directing operator to /code-review or /pr.
+        - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (/implement <NN>) simultaneously ([DASH-02]).
+        - If all active frontier tickets are in-progress, emits standby notification ([DASH-03]).
+        Returns (chat_response, dashboard_markdown).
+        """
+        dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
+            tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
+            artifact_path=artifact_path,
+        )
+
+        if all_resolved:
+            chat_response = (
+                "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
+                "Proceed to `/code-review` or `/pr` to review and merge changes."
+            )
+            return chat_response, dashboard
+
+        if not frontier:
+            tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+            if not tickets:
+                chat_response = "> ℹ️ No tickets found in the task graph."
+            elif any(self._is_status_in_progress(t.get("status", "")) for t in tickets):
+                chat_response = (
+                    "> ⏳ Standby: All active frontier tickets are currently in-progress. "
+                    "Awaiting worker completion before calculating downstream unblocked tickets."
+                )
+            else:
+                chat_response = "> ⚠️ No unblocked frontier tickets available in the task graph. Awaiting dependency resolution."
+            return chat_response, dashboard
+
+        base_path = Path(tracker_dir_or_feature_dir)
+        if base_path.is_file():
+            tracker_dir = base_path.parent
+        elif (base_path / "issues").is_dir():
+            tracker_dir = base_path / "issues"
+        else:
+            tracker_dir = base_path
+        chat_response = self.format_chat_handoff(frontier, tracker_dir=tracker_dir)
+        return chat_response, dashboard
+
+
     def validate_task_dashboard_content(self, content: str) -> tuple[bool, list[str]]:
         """
         [DASH-01] Validates Antigravity task graph artifact content:
@@ -3185,8 +3696,16 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             re.search(r">\s*⏳?\s*Standby\s*:", content, re.IGNORECASE)
             or ("standby" in content.lower() and "in-progress" in content.lower())
         )
+        is_completion = bool(
+            re.search(r"(?:/code-review|/pr)", content)
+            and any(term in content.lower() for term in ("100%", "complete", "completed", "resolved"))
+        )
 
-        if not is_standby and not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
+        is_empty_or_blocked = bool(
+            re.search(r">\s*(?:⚠️|ℹ️)?\s*(?:No unblocked|No tickets)", content, re.IGNORECASE)
+        )
+
+        if not is_standby and not is_completion and not is_empty_or_blocked and not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
             errors.append("Chat handoff response: Missing /implement execution command (e.g., '/implement 01')")
 
         code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
@@ -4113,6 +4632,201 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_session_anchor_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [ANCH-01] Validates Command Center Session Anchor Persistence invariants:
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tag [ANCH-01]
+           - Step 4 (Publish to Configured Tracker): Documents persisting .scratch/<feature-slug>/session.json
+             containing commandCenterConversationId, feature, and createdAt (ISO-8601 UTC timestamp).
+           - Mandates that individual ticket files remain clean domain specifications without session IDs.
+           - Step 5: Documents session anchor resolution by worker sessions.
+        2. docs/agents/issue-tracker.md:
+           - Documents .scratch/<feature-slug>/session.json in directory structure conventions.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[ANCH-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [ANCH-01]"))
+
+                if "session.json" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md must document 'session.json' persistence"))
+
+                step4_match = re.search(r"### Step 4:.*?(?=\n### Step 5:|\Z)", content, re.DOTALL)
+                if not step4_match:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 4:' section"))
+                else:
+                    s4 = step4_match.group(0)
+                    if "session.json" not in s4:
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 4 must mandate session.json persistence"))
+                    if "commandcenterconversationid" not in s4.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 4 must mandate commandCenterConversationId in session.json"))
+                    if "createdat" not in s4.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 4 must mandate createdAt in session.json"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "session.json" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document session.json resolution"))
+                    if "commandcenterconversationid" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must reference commandCenterConversationId resolution"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        issue_tracker_doc = root_dir / "docs" / "agents" / "issue-tracker.md"
+        if issue_tracker_doc.is_file():
+            invariants_scanned += 1
+            try:
+                it_content = issue_tracker_doc.read_text(encoding="utf-8")
+                if "session.json" not in it_content:
+                    errors.append(
+                        ValidationError(
+                            issue_tracker_doc,
+                            "SESSION_ANCHOR_VIOLATION",
+                            "docs/agents/issue-tracker.md must document session.json in directory conventions",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(ValidationError(issue_tracker_doc, "FILE_READ_ERROR", f"Could not read {issue_tracker_doc.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_signal_dispatch_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [SIG-01][SIG-02] Validates ConnectRPC Cross-Conversation Signal Dispatch invariants:
+        1. skills/implement/SKILL.md:
+           - Declares scenario tags [SIG-01] and [SIG-02]
+           - Step 5 documents session anchor resolution from session.json
+           - Step 5 documents commandCenterConversationId extraction
+           - Step 5 documents ConnectRPC signal dispatch via agentapi_client.py send
+           - Step 5 documents graceful degradation fallback on missing anchor or dispatch failure
+           - Step 5 enforces Single-Ticket Termination Invariant (Recommend-and-Stop)
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = implement_skill.read_text(encoding="utf-8")
+                if "[SIG-01]" not in content:
+                    errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must reference scenario tag [SIG-01]"))
+                if "[SIG-02]" not in content:
+                    errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must reference scenario tag [SIG-02]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "session.json" not in s5:
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document session.json resolution"))
+                    if "commandcenterconversationid" not in s5.lower():
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document commandCenterConversationId extraction"))
+                    if "agentapi_client.py" not in s5:
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must mandate agentapi_client.py send dispatch"))
+                    if "graceful degradation" not in s5.lower() and "fallback" not in s5.lower():
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document graceful degradation fallback"))
+                    if "recommend-and-stop" not in s5.lower():
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must mandate Recommend-and-Stop termination"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        adr_doc = root_dir / "docs" / "adr" / "0021-autonomous-cross-conversation-signal-and-session-anchor.md"
+        if adr_doc.is_file():
+            invariants_scanned += 1
+            try:
+                adr_content = adr_doc.read_text(encoding="utf-8")
+                if "agentapi_client.py" not in adr_content:
+                    errors.append(ValidationError(adr_doc, "SIGNAL_DISPATCH_VIOLATION", "docs/adr/0021-autonomous-cross-conversation-signal-and-session-anchor.md must document agentapi_client.py send"))
+            except Exception as exc:
+                errors.append(ValidationError(adr_doc, "FILE_READ_ERROR", f"Could not read {adr_doc.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_command_center_reaction_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [REACT-01][REACT-02] Validates Command Center Autonomous Reaction and Task Dashboard Refresh invariants:
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tags [REACT-01] and [REACT-02]
+           - Step 5 documents receiving worker completion signals via injected USER_INPUT turns
+           - Step 5 documents re-scanning .scratch/<feature-slug>/issues/ on disk
+           - Step 5 documents updating Task Dashboard artifact (task-graph.md) in place
+           - Step 5 documents marking completed tickets as resolved in progress table and updating Mermaid DAG
+           - Step 5 documents recalculating active unblocked frontier tickets
+           - Step 5 documents emitting 1-line execution commands (/implement <NN>) for all active frontier tickets simultaneously ([DASH-02])
+           - Step 5 documents updating Task Dashboard to 100% complete and directing operator to /code-review or /pr when all tickets resolved
+        2. rules/operational-invariants.md:
+           - Section 4 documents [REACT-01] and [REACT-02]
+           - Section 4 documents disk re-scanning, in-place dashboard refresh, frontier handoffs, and /code-review or /pr routing.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[REACT-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [REACT-01]"))
+                if "[REACT-02]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [REACT-02]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if not re.search(r"(?:re-scan|rescan).*?disk", s5, re.IGNORECASE):
+                        errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document re-scanning disk on worker completion"))
+                    if "task-graph.md" not in s5 and "task dashboard" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document updating Task Dashboard artifact"))
+                    if "100%" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document 100% complete milestone on DAG resolution"))
+                    if "/code-review" not in s5 and "/pr" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "REACTION_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must direct operator to /code-review or /pr upon all tickets resolved"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        op_rules = root_dir / "rules" / "operational-invariants.md"
+        if op_rules.is_file():
+            invariants_scanned += 1
+            try:
+                op_content = op_rules.read_text(encoding="utf-8")
+                s4_match = re.search(r"## 4\..*?(?=\n## 5\.|\Z)", op_content, re.DOTALL)
+                if s4_match:
+                    s4 = s4_match.group(0)
+                    if "[REACT-01]" not in s4 and "[REACT-01]" not in op_content:
+                        errors.append(ValidationError(op_rules, "REACTION_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [REACT-01]"))
+                    if "[REACT-02]" not in s4 and "[REACT-02]" not in op_content:
+                        errors.append(ValidationError(op_rules, "REACTION_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [REACT-02]"))
+                    if "/code-review" not in s4 and "/pr" not in s4:
+                        errors.append(ValidationError(op_rules, "REACTION_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must document /code-review or /pr routing"))
+            except Exception as exc:
+                errors.append(ValidationError(op_rules, "FILE_READ_ERROR", f"Could not read {op_rules.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -4888,6 +5602,25 @@ def run_integrity_check(
     all_errors.extend(dash03_errors)
     if verbose or not dash03_errors:
         reporter.report_success("command center dynamic frontier filtering invariants", dash03_scanned)
+
+    # 3s. Command Center session anchor persistence invariants (Track 19 [ANCH-01])
+    anchor_scanned, anchor_errors = manifest_validator.validate_session_anchor_invariants(root_dir)
+    all_errors.extend(anchor_errors)
+    if verbose or not anchor_errors:
+        reporter.report_success("command center session anchor persistence invariants", anchor_scanned)
+
+    # 3t. ConnectRPC cross-conversation signal dispatch invariants (Track 19 [SIG-01], [SIG-02])
+    sig_scanned, sig_errors = manifest_validator.validate_signal_dispatch_invariants(root_dir)
+    all_errors.extend(sig_errors)
+    if verbose or not sig_errors:
+        reporter.report_success("connectrpc cross-conversation signal dispatch invariants", sig_scanned)
+
+    # 3u. Command Center autonomous reaction & Task Dashboard refresh invariants (Track 19 [REACT-01], [REACT-02])
+    react_scanned, react_errors = manifest_validator.validate_command_center_reaction_invariants(root_dir)
+    all_errors.extend(react_errors)
+    if verbose or not react_errors:
+        reporter.report_success("command center autonomous reaction & task dashboard refresh invariants", react_scanned)
+
 
 
     if check_collisions:
