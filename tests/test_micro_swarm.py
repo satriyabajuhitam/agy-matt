@@ -1182,5 +1182,142 @@ class TestZeroPreExecutionInvariant(unittest.TestCase):
             self.assertTrue(any("rules/subagent-orchestration.md" in e.message for e in errors_m))
 
 
+class TestDecentralizedTicketLifecycle(unittest.TestCase):
+    """Verifies Decentralized Ticket Lifecycle Claiming and Resolution ([LIFE-01], [LIFE-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_life_01_ticket_claiming_on_ingestion(self):
+        """[LIFE-01] On Turn 1, once Pre-Flight Ticket Rejection Gate clears, /implement claims the ticket to in-progress before dispatch."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(implement_path.is_file())
+        imp_content = implement_path.read_text(encoding="utf-8")
+
+        self.assertIn("[LIFE-01]", imp_content)
+        self.assertIn("in-progress", imp_content)
+        self.assertRegex(
+            imp_content,
+            r"(?i)update[s]?\s+(?:the\s+ticket\s+metadata\s+to\s+|its\s+(?:on-disk\s+)?status\s+to\s+)`?Status:\s+in-progress`?",
+        )
+        self.assertRegex(
+            imp_content,
+            r"(?i)before\s+dispatching\s+background\s+subagents",
+        )
+
+        # Verify on-disk file status mutation behavior
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            ticket_file = Path(tmp_dir) / "01-test-ticket.md"
+            ticket_file.write_text(
+                "# 01: Test Ticket\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** docs/specs/auth/spec.md#L10-L25\n"
+                "**Seam:** src/auth/token.ts#validateToken\n"
+                "**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
+                "**Guardrails:** Zero any\n\n"
+                "## Acceptance Criteria\n"
+                "- [ ] **[AUTH-01]**: Given a valid token When validated Then returns true\n",
+                encoding="utf-8",
+            )
+            code, errs, _ = self.validator.validate_ticket_preflight(ticket_file)
+            self.assertEqual(code, 0, f"Expected clean pre-flight gate, got errors: {errs}")
+
+            updated_content = self.validator.update_ticket_status(ticket_file, "in-progress")
+            self.assertIn("**Status:** in-progress", updated_content)
+
+            disk_content = ticket_file.read_text(encoding="utf-8")
+            self.assertIn("**Status:** in-progress", disk_content)
+            self.assertNotIn("ready-for-agent", disk_content)
+
+            meta = self.validator.extract_ticket_metadata(ticket_file)
+            self.assertEqual(meta.get("Status"), "in-progress")
+            self.assertEqual(meta.get("Context"), "docs/specs/auth/spec.md#L10-L25")
+            self.assertEqual(meta.get("Seam"), "src/auth/token.ts#validateToken")
+
+    def test_life_02_ticket_resolution_on_commit(self):
+        """[LIFE-02] On Step 5, after Double-Verification exits 0 and commit is created, /implement updates status to resolved before rendering artifact."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(implement_path.is_file())
+        imp_content = implement_path.read_text(encoding="utf-8")
+
+        self.assertIn("[LIFE-02]", imp_content)
+        self.assertIn("resolved", imp_content)
+        self.assertRegex(
+            imp_content,
+            r"(?i)update[s]?\s+(?:the\s+ticket\s+metadata\s+to\s+|its\s+(?:on-disk\s+)?status\s+to\s+)`?Status:\s+resolved`?",
+        )
+        self.assertRegex(
+            imp_content,
+            r"(?i)before\s+rendering\s+(?:the\s+)?completion\s+artifact",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            ticket_file = Path(tmp_dir) / "01-test-ticket.md"
+            ticket_file.write_text(
+                "# 01: Test Ticket\n\n"
+                "**Status:** in-progress\n"
+                "**Blocked by:** None\n"
+                "**Context:** docs/specs/auth/spec.md#L10-L25\n"
+                "**Seam:** src/auth/token.ts#validateToken\n"
+                "**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
+                "**Guardrails:** Zero any\n\n"
+                "## Acceptance Criteria\n"
+                "- [ ] **[AUTH-01]**: Given a valid token When validated Then returns true\n",
+                encoding="utf-8",
+            )
+            updated_content = self.validator.update_ticket_status(ticket_file, "resolved")
+            self.assertIn("**Status:** resolved", updated_content)
+
+            disk_content = ticket_file.read_text(encoding="utf-8")
+            self.assertIn("**Status:** resolved", disk_content)
+            self.assertNotIn("in-progress", disk_content)
+
+            meta = self.validator.extract_ticket_metadata(ticket_file)
+            self.assertEqual(meta.get("Status"), "resolved")
+
+    def test_life_01_and_02_manifest_validator_integrity_check(self):
+        """[LIFE-01] [LIFE-02] ManifestValidator mechanical check for Decentralized Ticket Lifecycle Invariants."""
+        self.assertTrue(hasattr(self.validator, "validate_ticket_lifecycle_invariants"))
+        scanned, errors = self.validator.validate_ticket_lifecycle_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [], f"Expected 0 errors on repo, got: {[e.format(REPO_ROOT) for e in errors]}")
+
+        scanned_str, errors_str = self.validator.validate_ticket_lifecycle_invariants(str(REPO_ROOT))
+        self.assertEqual(scanned_str, scanned)
+        self.assertEqual(errors_str, [])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill_dir = tmp_root / "skills" / "implement"
+            mock_skill_dir.mkdir(parents=True, exist_ok=True)
+            real_skill = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+
+            # Missing [LIFE-01]
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("[LIFE-01]", "[MUTATED]"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("[LIFE-01]" in e.message for e in errors_m))
+
+            # Missing [LIFE-02]
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("[LIFE-02]", "[MUTATED]"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("[LIFE-02]" in e.message for e in errors_m))
+
+            # Missing claiming in Step 1
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("in-progress", "pending"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("in-progress" in e.message for e in errors_m))
+
+            # Missing resolution in Step 5
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("resolved", "closed_custom"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("resolved" in e.message for e in errors_m))
+
+            # Missing SKILL.md file entirely
+            (mock_skill_dir / "SKILL.md").unlink()
+            scanned_m, errors_m = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("skills/implement/SKILL.md" in e.message for e in errors_m))
+
+
 if __name__ == "__main__":
     unittest.main()

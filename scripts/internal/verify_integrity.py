@@ -2450,6 +2450,62 @@ class ManifestValidator:
 
         return meta
 
+    def update_ticket_status(self, ticket_input: Path | str, new_status: str) -> str:
+        """
+        [LIFE-01] [LIFE-02] Updates the on-disk ticket status (e.g. 'ready-for-agent' -> 'in-progress' -> 'resolved').
+        Supports a Path, file path string, or raw ticket markdown content string.
+        Replaces '**Status:** <old>' or 'Status: <old>' while preserving all surrounding metadata and formatting.
+        If a file path or Path is provided, writes the updated content back to disk.
+        Returns the updated ticket markdown content string.
+        """
+        is_file_target = False
+        target_path: Path | None = None
+        raw_text = ""
+
+        if isinstance(ticket_input, Path):
+            is_file_target = True
+            target_path = ticket_input
+            if not target_path.is_file():
+                raise FileNotFoundError(f"Ticket file does not exist: {target_path}")
+            raw_text = target_path.read_text(encoding="utf-8")
+        elif isinstance(ticket_input, str):
+            if "\n" not in ticket_input and not ticket_input.strip().startswith("#"):
+                p = Path(ticket_input)
+                if p.is_file():
+                    is_file_target = True
+                    target_path = p
+                    raw_text = target_path.read_text(encoding="utf-8")
+                else:
+                    raw_text = ticket_input
+            else:
+                raw_text = ticket_input
+
+        # Regex replace Status field while preserving existing markup style and indentation
+        status_pattern = re.compile(
+            r"^(?P<indent>[ \t]*)(?P<key>\*{0,2}Status(?::\*{0,2}|\*{0,2}:))[ \t]*(?P<val_marker>\*{0,2})[ \t]*(?P<val>[a-zA-Z0-9_\s-]+?)[ \t]*(?P<val_marker_post>\*{0,2})(?P<comment>[ \t]*<!--.*?-->)?[ \t]*$",
+            re.MULTILINE | re.IGNORECASE,
+        )
+
+        def _replace_status(m: re.Match) -> str:
+            vm = m.group("val_marker") or ""
+            vmp = m.group("val_marker_post") or ""
+            comm = f" {m.group('comment').strip()}" if m.group("comment") else ""
+            return f"{m.group('indent')}{m.group('key')} {vm}{new_status}{vmp}{comm}"
+
+        if status_pattern.search(raw_text):
+            updated_text = status_pattern.sub(_replace_status, raw_text)
+        else:
+            title_pattern = re.compile(r"^(#\s+[^\n]+(?:\r?\n)+)", re.MULTILINE)
+            if title_pattern.search(raw_text):
+                updated_text = title_pattern.sub(rf"\1**Status:** {new_status}\n\n", raw_text, count=1)
+            else:
+                updated_text = f"**Status:** {new_status}\n\n" + raw_text
+
+        if is_file_target and target_path is not None:
+            target_path.write_text(updated_text, encoding="utf-8")
+
+        return updated_text
+
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
         cmd_clean = cmd.strip()
@@ -3594,6 +3650,46 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_ticket_lifecycle_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Decentralized Ticket Lifecycle Invariants (Track 17 [LIFE-01], [LIFE-02]):
+        1. skills/implement/SKILL.md:
+           - Declares scenario tags [LIFE-01] and [LIFE-02]
+           - Step 1: Documents Autonomous Ticket Claiming Protocol ([LIFE-01]), mutating on-disk status
+             to 'in-progress' before dispatching background subagents.
+           - Step 5: Documents Autonomous Ticket Resolution Protocol ([LIFE-02]), mutating on-disk status
+             to 'resolved' after double-verification exits with status 0 and git commit is created,
+             before rendering the completion artifact.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+            return 0, errors
+
+        invariants_scanned += 1
+        try:
+            content = implement_skill.read_text(encoding="utf-8")
+            if "[LIFE-01]" not in content:
+                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must reference scenario [LIFE-01]"))
+            if "[LIFE-02]" not in content:
+                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must reference scenario [LIFE-02]"))
+            if not ("in-progress" in content.lower() and ("claim" in content.lower() or "claiming" in content.lower())):
+                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must document claiming ticket to 'in-progress' in Step 1"))
+            if not ("resolved" in content.lower() and ("resolve" in content.lower() or "resolution" in content.lower())):
+                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must document resolving ticket to 'resolved' in Step 5"))
+            if not re.search(r"(?i)before\s+dispatching\s+background\s+subagents", content):
+                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must specify claiming ticket on disk before dispatching background subagents"))
+            if not re.search(r"(?i)before\s+rendering\s+(?:the\s+)?completion\s+artifact", content):
+                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must specify resolving ticket on disk before rendering completion artifact"))
+        except Exception as exc:
+            errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -4351,6 +4447,12 @@ def run_integrity_check(
     all_errors.extend(zero_pre_errors)
     if verbose or not zero_pre_errors:
         reporter.report_success("zero primary session pre-execution invariants", zero_pre_scanned)
+
+    # 3p. Decentralized ticket lifecycle invariants (Track 17 [LIFE-01], [LIFE-02])
+    life_scanned, life_errors = manifest_validator.validate_ticket_lifecycle_invariants(root_dir)
+    all_errors.extend(life_errors)
+    if verbose or not life_errors:
+        reporter.report_success("decentralized ticket lifecycle claiming & resolution invariants", life_scanned)
 
 
     if check_collisions:
