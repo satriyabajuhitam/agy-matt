@@ -157,3 +157,44 @@ The `/to-tickets` deconstruction engine SHALL enforce concrete seam anchors, tar
 - WHEN `/to-tickets` deconstructs the specification into task tickets
 - THEN each ticket is strictly bounded to a maximum of 2 Given/When/Then scenarios
 - AND any logical slice exceeding 2 scenarios is automatically split into distinct sequential tickets
+
+### Requirement: Decentralized Ticket Lifecycle State Machine
+The `/implement` execution engine SHALL mutate the on-disk ticket lifecycle status directly from the worker session, transitioning the assigned ticket to `in-progress` on ingestion and to `resolved` upon successful double-verification and commit.
+
+#### Scenario: [LIFE-01] Autonomous ticket claiming on ingestion
+- GIVEN a valid implementation ticket file with status `ready-for-agent`
+- WHEN the primary orchestrator ingests the ticket and clears the Pre-Flight Ticket Rejection Gate
+- THEN the orchestrator updates the ticket metadata to `Status: in-progress` before dispatching background subagents
+- AND the updated status is immediately persisted to the ticket file on disk
+
+#### Scenario: [LIFE-02] Autonomous ticket resolution on commit
+- GIVEN an active implementation ticket with status `in-progress`
+- WHEN the Stage 3 Double-Verification Gate exits with code 0 and the slice commit is created
+- THEN the orchestrator updates the ticket metadata to `Status: resolved`
+- AND the orchestrator updates the ticket file on disk before rendering the completion artifact
+
+### Requirement: Single-Ticket Termination Invariant
+The `/implement` execution engine SHALL strictly terminate execution upon completing its assigned ticket, enforcing the Anti-Frontier-Draining Invariant and barring autonomous continuation to downstream DAG tickets.
+
+#### Scenario: [TERM-01] Mandatory single-ticket execution boundary and recommend-and-stop
+- GIVEN a single-ticket implementation session under `/implement <ticket-ref>` that has marked the ticket `Status: resolved`
+- WHEN the session prepares its final response
+- THEN the orchestrator renders the completion artifact with the handoff command for the next unblocked ticket
+- AND the orchestrator immediately concludes its turn without invoking further tools or subagents
+- AND the orchestrator is strictly barred from recalculating the DAG frontier or claiming downstream tickets in the same session
+
+#### Scenario: [TERM-02] Multi-ticket frontier draining restriction
+- GIVEN a task graph DAG with multiple tickets
+- WHEN evaluating autonomous frontier draining across multiple tickets
+- THEN autonomous frontier recalculation and multi-ticket worker dispatch is exclusively permitted under `/implement-spec`
+- AND single-ticket execution under `/implement` categorically rejects draining the frontier
+
+### Requirement: Command Center Dynamic Frontier Filtering
+The `/to-tickets` Command Center and DAG status engines SHALL inspect on-disk ticket files, display `in-progress` indicators in the progress dashboard, and dynamically filter out active tickets from chat stream handoff recommendations.
+
+#### Scenario: [DASH-03] In-progress ticket filtering in Command Center recommendations
+- GIVEN a task graph DAG where one or more unblocked frontier tickets have `Status: in-progress`
+- WHEN the Command Center session formats active frontier recommendations in chat
+- THEN tickets with `Status: in-progress` or `Status: resolved` are strictly excluded from the copy-pasteable 1-line execution commands
+- AND the visual status progress table displays `in-progress` for active tickets
+- AND if all active frontier tickets are `in-progress`, the Command Center outputs a standby notification awaiting worker completion
