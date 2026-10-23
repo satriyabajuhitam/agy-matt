@@ -2250,12 +2250,9 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
             artifact_content = artifact_file.read_text(encoding="utf-8")
             self.assertEqual(dashboard, artifact_content)
 
-            # Ticket 01 marked as ✅ resolved in table
             self.assertIn("| 01 | Core Architecture | None | ✅ resolved |", dashboard)
-            # Ticket 02 marked as active frontier
             self.assertIn('T02["02: Pipeline Engine (Frontier)"]', dashboard)
             self.assertIn("| 02 | Pipeline Engine | 01 | ready-for-agent |", dashboard)
-            # Ticket 03 remains blocked by 02
             self.assertIn("| 03 | Web Interface | 02 | ready-for-agent |", dashboard)
 
             is_valid, errors = self.validator.validate_task_dashboard_content(dashboard)
@@ -2386,6 +2383,87 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
             _, errors = self.validator.validate_command_center_reaction_invariants(tmp_root)
             self.assertTrue(any("REACT-01" in e.message for e in errors))
             self.assertTrue(any("REACT-02" in e.message for e in errors))
+
+
+    def test_react_05_bulleted_and_verbose_blockers(self):
+        """[REACT-01] Accurately parses bulleted, verbose titles, and 'None (Frontier)' blocker formats."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "verbose-blockers-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            artifact_file = feature_dir / "task-graph.md"
+
+            (issues_dir / "01-root.md").write_text(
+                "# 01: Core Platform\n\n**Status:** resolved\n**Blocked by:** None (Frontier - can start immediately)\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-service.md").write_text(
+                "# 02: Worker Service\n\n**Status:** ready-for-agent\n**Blocked by:** 01 (Core Platform)\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "03-gateway.md").write_text(
+                "# 03: API Gateway\n\n**Status:** ready-for-agent\n**Blocked by:**\n- 01\n- 02\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+
+            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+                tracker_dir_or_feature_dir=issues_dir,
+                artifact_path=artifact_file,
+            )
+
+            self.assertFalse(all_resolved)
+            self.assertEqual(frontier, ["02"])
+            self.assertIn('T02["02: Worker Service (Frontier)"]', dashboard)
+            self.assertNotIn("TNone", dashboard)
+
+    def test_react_06_status_resolution_precision(self):
+        """[REACT-01] Strictly prevents false-positive resolution on 'unresolved', 'incomplete', and 'wontfix'."""
+        self.assertFalse(self.validator._is_status_resolved("incomplete"))
+        self.assertFalse(self.validator._is_status_resolved("unresolved"))
+        self.assertFalse(self.validator._is_status_resolved("not resolved"))
+        self.assertFalse(self.validator._is_status_resolved("wontfix"))
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "precision-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            (issues_dir / "01-item.md").write_text(
+                "# 01: Incomplete Ticket\n\n**Status:** incomplete\n**Blocked by:** none\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-item.md").write_text(
+                "# 02: Blocked Ticket\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
+                encoding="utf-8",
+            )
+
+            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+                tracker_dir_or_feature_dir=issues_dir,
+            )
+
+            self.assertFalse(all_resolved)
+            self.assertEqual(frontier, ["01"])
+            self.assertNotIn("02", frontier)
+            self.assertNotIn("100% complete", dashboard)
+
+    def test_react_07_empty_and_deadlocked_frontier_handling(self):
+        """[REACT-02] Handles empty directories and circular/deadlocked frontiers gracefully without raising ValueError."""
+        with tempfile.TemporaryDirectory() as empty_dir:
+            chat_empty, _ = self.validator.format_command_center_reaction(empty_dir)
+            self.assertIn("No tickets", chat_empty)
+            is_valid, errors = self.validator.validate_chat_handoff_content(chat_empty)
+            self.assertTrue(is_valid, f"Empty reaction chat response must pass validation: {errors}")
+
+        with tempfile.TemporaryDirectory() as deadlocked_dir:
+            p1 = Path(deadlocked_dir) / "01-alpha.md"
+            p1.write_text("# 01: Alpha\n\n**Status:** ready-for-agent\n**Blocked by:** 02\n", encoding="utf-8")
+            p2 = Path(deadlocked_dir) / "02-beta.md"
+            p2.write_text("# 02: Beta\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+            chat_deadlock, _ = self.validator.format_command_center_reaction(deadlocked_dir)
+            self.assertIn("No unblocked", chat_deadlock)
+            is_valid, errors = self.validator.validate_chat_handoff_content(chat_deadlock)
+            self.assertTrue(is_valid, f"Deadlocked reaction chat response must pass validation: {errors}")
 
 
 if __name__ == "__main__":

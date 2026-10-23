@@ -3170,20 +3170,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if raw_blockers is None:
                 raw_blockers = t.get("blocked_by")
 
-            blockers: list[str] = []
-            if raw_blockers is not None:
-                if isinstance(raw_blockers, (int, float)):
-                    blockers = [str(int(raw_blockers))]
-                elif isinstance(raw_blockers, str):
-                    blockers = [b.strip() for b in raw_blockers.split(",") if b.strip()]
-                elif isinstance(raw_blockers, (list, tuple, set)):
-                    for b in raw_blockers:
-                        if b is not None:
-                            b_s = str(b).strip()
-                            if b_s:
-                                blockers.append(b_s)
-
-            blockers = [b for b in blockers if b.lower() not in ("none", "null", "[]", "")]
+            blockers = self._parse_blocker_ids(raw_blockers)
 
             is_frontier = clean_id.lower() in frontier_set or str(raw_id).strip().lower() in frontier_set
 
@@ -3199,23 +3186,15 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
             formatted_blockers: list[str] = []
             for b in blockers:
-                clean_b = str(b).strip().lstrip("#")
-                if clean_b.lower().startswith("ticket-"):
-                    clean_b = clean_b[7:].strip()
-                if clean_b.isdigit():
-                    clean_b = f"{int(clean_b):02d}"
-                    formatted_blockers.append(clean_b)
-                else:
-                    formatted_blockers.append(clean_b)
-                safe_b_id = re.sub(r"[^a-zA-Z0-9_]", "_", clean_b) if clean_b else "unknown"
+                safe_b_id = re.sub(r"[^a-zA-Z0-9_]", "_", b) if b else "unknown"
                 node_b = f"T{safe_b_id}"
                 mermaid_lines.append(f"  {node_b} --> {node_var}")
+                formatted_blockers.append(b)
 
             if not blockers:
                 blockers_display = "None (Frontier)" if is_frontier else "None"
             else:
                 blockers_display = ", ".join(formatted_blockers)
-
             escaped_table_title = title.replace("|", "\\|")
             display_status = status
             clean_status = status.lower().strip("`* \t")
@@ -3260,7 +3239,53 @@ Upon completing TDD and compiler verification, report back via send_message adhe
     @staticmethod
     def _is_status_resolved(status: str) -> bool:
         s = status.lower().strip("`* \t")
-        return any(r in s for r in ("resolved", "closed", "complete", "completed"))
+        if s.startswith("✅"):
+            s = s[1:].strip("`* \t")
+        if any(neg in s for neg in ("unresolved", "not resolved", "incomplete", "not complete", "wontfix", "won't fix")):
+            return False
+        tokens = set(re.findall(r"[a-z0-9_-]+", s))
+        resolved_tokens = {"resolved", "closed", "complete", "completed", "done"}
+        return bool(tokens & resolved_tokens)
+
+    @staticmethod
+    def _parse_blocker_ids(raw_blockers: str | list | tuple | set | None) -> list[str]:
+        if raw_blockers is None:
+            return []
+
+        if isinstance(raw_blockers, (int, float)):
+            return [f"{int(raw_blockers):02d}"]
+
+        items: list[str] = []
+        if isinstance(raw_blockers, str):
+            items = re.split(r"[\n,]+", raw_blockers)
+        elif isinstance(raw_blockers, (list, tuple, set)):
+            for b in raw_blockers:
+                if b is not None:
+                    if isinstance(b, (int, float)):
+                        items.append(str(int(b)))
+                    elif isinstance(b, str):
+                        items.extend(re.split(r"[\n,]+", b))
+
+        clean_blockers: list[str] = []
+        for item in items:
+            s = item.strip().lstrip("-* \t").strip("`* \t")
+            if not s:
+                continue
+            s_clean = s.lstrip("#")
+            s_lower = s_clean.lower()
+            if s_lower in ("none", "null", "[]", "none (frontier)", "frontier") or s_lower.startswith("none"):
+                continue
+            m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", s_clean, re.IGNORECASE)
+            if m:
+                clean_id = f"{int(m.group(1)):02d}"
+                if clean_id not in clean_blockers:
+                    clean_blockers.append(clean_id)
+            else:
+                candidate = re.sub(r"[:(\[].*$", "", s_clean).strip()
+                if candidate and candidate.lower() not in ("none", "null", "[]") and candidate not in clean_blockers:
+                    clean_blockers.append(candidate)
+
+        return clean_blockers
 
     def _extract_ticket_status_from_text(self, text: str) -> str:
         m = re.search(r"^[ \t]*(?:[-*][ \t]+)?\*\*Status:\*\*[ \t]*(.*?)$", text, re.MULTILINE | re.IGNORECASE)
@@ -3462,7 +3487,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if not base_path.exists():
             return []
 
-        if (base_path / "issues").is_dir():
+        if base_path.is_file():
+            issues_dir = base_path.parent
+        elif (base_path / "issues").is_dir():
             issues_dir = base_path / "issues"
         else:
             issues_dir = base_path
@@ -3493,16 +3520,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     clean_title = raw_title
                 status = meta.get("Status", meta.get("status", "ready-for-agent")).strip()
                 blockers_raw = meta.get("Blocked by", meta.get("blocked_by", ""))
-                blockers = [b.strip() for b in blockers_raw.split(",") if b.strip()]
-                clean_blockers: list[str] = []
-                for b in blockers:
-                    b_clean = b.strip().lstrip("#")
-                    if b_clean.lower().startswith("ticket-"):
-                        b_clean = b_clean[7:].strip()
-                    if b_clean.isdigit():
-                        clean_blockers.append(f"{int(b_clean):02d}")
-                    elif b_clean.lower() not in ("none", "null", "[]", ""):
-                        clean_blockers.append(b_clean)
+                clean_blockers = self._parse_blocker_ids(blockers_raw)
                 tickets.append({
                     "id": ticket_id,
                     "title": clean_title,
@@ -3533,11 +3551,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         m = re.match(r"^([0-9]{1,3})", p.stem)
                         tid = f"{int(m.group(1)):02d}" if m else meta.get("id", p.stem)
                         raw_blockers = meta.get("Blocked by", meta.get("blocked_by", ""))
-                        blockers = [b.strip() for b in raw_blockers.split(",") if b.strip()]
                         norm_tickets.append({
                             "id": tid,
                             "status": meta.get("Status", meta.get("status", "ready-for-agent")),
-                            "blockers": blockers,
+                            "blockers": self._parse_blocker_ids(raw_blockers),
                         })
                     except Exception:
                         pass
@@ -3564,20 +3581,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if self._is_status_resolved(status):
                 continue
 
-            raw_blockers = t.get("blockers", [])
-            if isinstance(raw_blockers, str):
-                raw_blockers = [b.strip() for b in raw_blockers.split(",") if b.strip()]
-
-            clean_blockers: list[str] = []
-            for b in raw_blockers:
-                b_str = str(b).strip().lstrip("#")
-                if b_str.lower().startswith("ticket-"):
-                    b_str = b_str[7:].strip()
-                if b_str.isdigit():
-                    b_str = f"{int(b_str):02d}"
-                if b_str.lower() not in ("none", "null", "[]", ""):
-                    clean_blockers.append(b_str)
-
+            clean_blockers = self._parse_blocker_ids(t.get("blockers"))
             if all(b in resolved_ids for b in clean_blockers):
                 frontier.append(tid)
 
@@ -3632,8 +3636,26 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             )
             return chat_response, dashboard
 
+        if not frontier:
+            tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+            if not tickets:
+                chat_response = "> ℹ️ No tickets found in the task graph."
+            elif any(self._is_status_in_progress(t.get("status", "")) for t in tickets):
+                chat_response = (
+                    "> ⏳ Standby: All active frontier tickets are currently in-progress. "
+                    "Awaiting worker completion before calculating downstream unblocked tickets."
+                )
+            else:
+                chat_response = "> ⚠️ No unblocked frontier tickets available in the task graph. Awaiting dependency resolution."
+            return chat_response, dashboard
+
         base_path = Path(tracker_dir_or_feature_dir)
-        tracker_dir = (base_path / "issues") if (base_path / "issues").is_dir() else base_path
+        if base_path.is_file():
+            tracker_dir = base_path.parent
+        elif (base_path / "issues").is_dir():
+            tracker_dir = base_path / "issues"
+        else:
+            tracker_dir = base_path
         chat_response = self.format_chat_handoff(frontier, tracker_dir=tracker_dir)
         return chat_response, dashboard
 
@@ -3679,7 +3701,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             and any(term in content.lower() for term in ("100%", "complete", "completed", "resolved"))
         )
 
-        if not is_standby and not is_completion and not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
+        is_empty_or_blocked = bool(
+            re.search(r">\s*(?:⚠️|ℹ️)?\s*(?:No unblocked|No tickets)", content, re.IGNORECASE)
+        )
+
+        if not is_standby and not is_completion and not is_empty_or_blocked and not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
             errors.append("Chat handoff response: Missing /implement execution command (e.g., '/implement 01')")
 
         code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
