@@ -2768,6 +2768,203 @@ class TestSessionAnchorStateAndReviewBriefGeneration(unittest.TestCase):
             self.assertTrue(is_valid, f"Reaction chat brief must be valid: {errors}")
 
 
+class TestSecurityAuditBriefAndVerdictRoutingStateMachine(unittest.TestCase):
+    """Verifies Security Audit Brief and Verdict Routing State Machine ([BRIEF-02], [ROUTE-01])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_route_01_evaluate_trigger_h_attack_surface_detection(self):
+        """[BRIEF-02][ROUTE-01] evaluate_trigger_h identifies attack surface patterns and declares 'use server'."""
+        # Test file patterns
+        matched, files = self.validator.evaluate_trigger_h(["src/api/auth.ts"])
+        self.assertTrue(matched)
+        self.assertEqual(files, ["src/api/auth.ts"])
+
+        matched, files = self.validator.evaluate_trigger_h(["app/routes/billing.tsx"])
+        self.assertTrue(matched)
+        self.assertEqual(files, ["app/routes/billing.tsx"])
+
+        matched, files = self.validator.evaluate_trigger_h(["src/server-actions/mutate.ts"])
+        self.assertTrue(matched)
+        self.assertEqual(files, ["src/server-actions/mutate.ts"])
+
+        matched, files = self.validator.evaluate_trigger_h(["lib/user.action.ts"])
+        self.assertTrue(matched)
+        self.assertEqual(files, ["lib/user.action.ts"])
+
+        matched, files = self.validator.evaluate_trigger_h(["middleware.ts"])
+        self.assertTrue(matched)
+        self.assertEqual(files, ["middleware.ts"])
+
+        matched, files = self.validator.evaluate_trigger_h(["src/auth/provider.ts"])
+        self.assertTrue(matched)
+        self.assertEqual(files, ["src/auth/provider.ts"])
+
+        # Non-attack surface files
+        matched, files = self.validator.evaluate_trigger_h(["docs/readme.md", "src/styles.css", "tests/test_unit.py"])
+        self.assertFalse(matched)
+        self.assertEqual(files, [])
+
+        # File declaring 'use server' on disk
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            server_file = Path(tmp_dir) / "custom_action.ts"
+            server_file.write_text("'use server';\nexport async function doAction() {}\n", encoding="utf-8")
+
+            matched, files = self.validator.evaluate_trigger_h(["custom_action.ts"], repo_path=tmp_dir)
+            self.assertTrue(matched)
+            self.assertEqual(files, ["custom_action.ts"])
+
+        # Raw diff containing 'use server'
+        raw_diff = (
+            "diff --git a/components/form.tsx b/components/form.tsx\n"
+            "--- a/components/form.tsx\n"
+            "+++ b/components/form.tsx\n"
+            "@@ -1,3 +1,4 @@\n"
+            "+'use server';\n"
+            " export async function submit() {}\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(raw_diff)
+        self.assertTrue(matched)
+        self.assertIn("components/form.tsx", files)
+
+    def test_route_02_build_security_audit_brief(self):
+        """[BRIEF-02] build_security_audit_brief produces complete Structured Session Brief for /security-audit."""
+        brief = self.validator.build_security_audit_brief(
+            spec_path="docs/specs/auth/spec.md#L10-L40",
+            delta_spec_path=".scratch/auth-feat/spec.md",
+            commits=["a1b2c3d4", "e5f6g7h8"],
+            branch="feat/auth",
+            attack_surfaces=["src/api/auth.ts", "lib/auth/session.ts"],
+            conversation_id="conv-cc-audit-999",
+        )
+        self.assertIn("/security-audit", brief)
+        self.assertIn("docs/specs/auth/spec.md#L10-L40", brief)
+        self.assertIn(".scratch/auth-feat/spec.md", brief)
+        self.assertIn("a1b2c3d4 e5f6g7h8 (branch: feat/auth)", brief)
+        self.assertIn("src/api/auth.ts; lib/auth/session.ts", brief)
+        self.assertIn("agentapi_client.py send conv-cc-audit-999", brief)
+        self.assertIn("SECURITY_AUDIT_RESULT", brief)
+        self.assertIn("critical_findings: <count>", brief)
+        self.assertIn("high_findings: <count>", brief)
+
+        is_valid, errors = self.validator.validate_session_brief_content(brief)
+        self.assertTrue(is_valid, f"Security audit brief must pass validation: {errors}")
+
+    def test_route_03_code_review_verdict_pass_with_attack_surface_routes_to_security_audit(self):
+        """[ROUTE-01][BRIEF-02] On review PASS with attack surface modified, transitions activePhase to security-audit and emits brief."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-route-001",
+                feature_slug="test-feature",
+                active_phase="code-review",
+            )
+
+            (issues_dir / "01-auth.md").write_text(
+                "# 01: Auth Ticket\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** docs/specs/auth/spec.md#L1-L20\n**Seam:** src/api/auth.ts#handler\n**Verification:** test\n**Guardrails:** none\n",
+                encoding="utf-8",
+            )
+
+            payload = (
+                "CODE_REVIEW_RESULT\n"
+                "verdict: PASS\n"
+                "axis_standards: PASS\n"
+                "axis_spec: PASS\n"
+                "findings: none\n"
+                "commits_reviewed: 367c900\n"
+            )
+
+            res = self.validator.route_code_review_verdict(
+                payload=payload,
+                tracker_dir_or_feature_dir=feature_dir,
+                modified_files=["src/api/auth.ts"],
+                commits=["367c900"],
+                branch="feat/auth",
+            )
+
+            self.assertEqual(res["next_phase"], "security-audit")
+            self.assertEqual(res["active_phase"], "security-audit")
+            self.assertTrue(res["trigger_h_matched"])
+            self.assertEqual(res["attack_surfaces"], ["src/api/auth.ts"])
+
+            # Verify session.json was updated on disk
+            anchor = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(anchor["activePhase"], "security-audit")
+
+            # Verify generated brief
+            brief = res["brief"]
+            self.assertIn("/security-audit", brief)
+            self.assertIn("src/api/auth.ts", brief)
+            self.assertIn("SECURITY_AUDIT_RESULT", brief)
+            is_valid, errors = self.validator.validate_session_brief_content(brief)
+            self.assertTrue(is_valid, f"Brief must pass validation: {errors}")
+
+    def test_route_04_code_review_verdict_pass_without_attack_surface_routes_to_pr(self):
+        """[ROUTE-01] On review PASS without attack surface modified, transitions activePhase to pr and emits brief."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-route-002",
+                feature_slug="test-feature",
+                active_phase="code-review",
+            )
+
+            (issues_dir / "01-docs.md").write_text(
+                "# 01: Docs Ticket\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** docs/specs/docs/spec.md#L1-L20\n**Seam:** docs/guide.md#Section\n**Verification:** test\n**Guardrails:** none\n",
+                encoding="utf-8",
+            )
+
+            payload = (
+                "CODE_REVIEW_RESULT\n"
+                "verdict: PASS\n"
+                "axis_standards: PASS\n"
+                "axis_spec: PASS\n"
+                "findings: none\n"
+                "commits_reviewed: 489e111\n"
+            )
+
+            res = self.validator.route_code_review_verdict(
+                payload=payload,
+                tracker_dir_or_feature_dir=feature_dir,
+                modified_files=["docs/guide.md", "README.md"],
+                commits=["489e111"],
+                branch="docs/update",
+            )
+
+            self.assertEqual(res["next_phase"], "pr")
+            self.assertEqual(res["active_phase"], "pr")
+            self.assertFalse(res["trigger_h_matched"])
+            self.assertEqual(res["attack_surfaces"], [])
+
+            # Verify session.json was updated on disk
+            anchor = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(anchor["activePhase"], "pr")
+
+            # Verify generated brief
+            brief = res["brief"]
+            self.assertIn("/pr", brief)
+            self.assertIn("PR_RESULT", brief)
+            is_valid, errors = self.validator.validate_session_brief_content(brief)
+            self.assertTrue(is_valid, f"Brief must pass validation: {errors}")
+
+    def test_route_05_validate_verdict_routing_state_machine_invariants(self):
+        """[ROUTE-01][BRIEF-02] validate_verdict_routing_state_machine_invariants asserts documentation and scenario tags."""
+        scanned, errors = self.validator.validate_verdict_routing_state_machine_invariants(REPO_ROOT)
+        self.assertEqual(len(errors), 0, f"Invariants must pass with 0 errors: {errors}")
+        self.assertGreater(scanned, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -3074,6 +3074,281 @@ class ManifestValidator:
 
         return len(errors) == 0, errors
 
+    TRIGGER_H_PATTERNS: tuple[str, ...] = (
+        r"(?:^|/)api(?:/|$)",
+        r"(?:^|/)routes(?:/|$)",
+        r"(?:^|/)server-actions(?:/|$)",
+        r"\.action\.[a-zA-Z0-9]+$",
+        r"(?:^|/)middleware\.[a-zA-Z0-9]+$",
+        r"(?:^|/)auth(?:/|\.|$)",
+    )
+
+    def evaluate_trigger_h(
+        self,
+        files_or_diff: list[str] | str,
+        repo_path: Path | str | None = None,
+    ) -> tuple[bool, list[str]]:
+        """
+        [BRIEF-02][ROUTE-01] Evaluates files or raw diff against Trigger H attack surface patterns:
+        - **/api/**
+        - **/routes/**
+        - **/server-actions/**
+        - **/*.action.ts
+        - **/middleware.ts
+        - **/auth/**
+        - Any file declaring 'use server'
+        Returns (is_matched, matched_files).
+        """
+        matched_files: list[str] = []
+        repo = Path(repo_path) if repo_path else None
+
+        if isinstance(files_or_diff, str):
+            if "\n" in files_or_diff or files_or_diff.startswith("diff --git"):
+                diff_text = files_or_diff
+                extracted_files: list[str] = []
+                for line in diff_text.splitlines():
+                    m = re.match(r"^diff --git a/(.+?) b/(.+?)$", line)
+                    if m:
+                        extracted_files.append(m.group(2))
+                    elif line.startswith("+++ b/"):
+                        fn = line[6:].strip()
+                        if fn != "/dev/null":
+                            extracted_files.append(fn)
+
+                seen: set[str] = set()
+                candidates: list[str] = []
+                for f in extracted_files:
+                    if f not in seen:
+                        seen.add(f)
+                        candidates.append(f)
+
+                for f in candidates:
+                    norm = f.replace("\\", "/")
+                    if any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_PATTERNS):
+                        if f not in matched_files:
+                            matched_files.append(f)
+
+                if re.search(r"['\"]use server['\"]", diff_text):
+                    for f in candidates:
+                        if f not in matched_files:
+                            matched_files.append(f)
+                    if not matched_files and not candidates:
+                        matched_files.append("inline-diff")
+
+                return len(matched_files) > 0, matched_files
+            else:
+                file_list = [files_or_diff.strip()]
+        else:
+            file_list = list(files_or_diff)
+
+        for f in file_list:
+            if not f or not isinstance(f, str):
+                continue
+            f_clean = f.strip()
+            norm = f_clean.replace("\\", "/")
+
+            is_match = False
+            if any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_PATTERNS):
+                is_match = True
+
+            if not is_match and repo is not None:
+                cand_path = repo / f_clean if not Path(f_clean).is_absolute() else Path(f_clean)
+                if cand_path.is_file():
+                    try:
+                        content = cand_path.read_text(encoding="utf-8", errors="replace")
+                        if re.search(r"['\"]use server['\"]", content):
+                            is_match = True
+                    except Exception:
+                        pass
+
+            if is_match and f_clean not in matched_files:
+                matched_files.append(f_clean)
+
+        return len(matched_files) > 0, matched_files
+
+    def build_security_audit_brief(
+        self,
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        commits: list[str] | str = "",
+        branch: str = "",
+        attack_surfaces: list[str] | str = "",
+        conversation_id: str = "",
+    ) -> str:
+        """
+        [BRIEF-02] Builds the complete Structured Session Brief for /security-audit phase.
+        Includes audited commit range, attack surface file paths as the seam, and ConnectRPC
+        report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID.
+        """
+        if isinstance(attack_surfaces, list):
+            seam_str = "; ".join(str(s).strip() for s in attack_surfaces if str(s).strip())
+        else:
+            seam_str = str(attack_surfaces).strip()
+
+        return self.build_session_brief(
+            phase="security-audit",
+            spec_path=spec_path,
+            delta_spec_path=delta_spec_path,
+            commits=commits,
+            branch=branch,
+            seam=seam_str or "public attack surface",
+            conversation_id=conversation_id,
+        )
+
+    def route_code_review_verdict(
+        self,
+        payload: str | dict[str, Any],
+        tracker_dir_or_feature_dir: Path | str | None = None,
+        modified_files: list[str] | str | None = None,
+        commits: list[str] | str | None = None,
+        branch: str = "",
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        conversation_id: str = "",
+    ) -> dict[str, Any]:
+        """
+        [ROUTE-01] Phase Routing State Machine evaluation on code-review verdict:
+        - Parses verdict (PASS | FAIL).
+        - If PASS: checks Trigger H attack surface predicate on modified files/diff.
+          - If attack surface files modified: transitions activePhase to 'security-audit'
+            and outputs Structured Session Brief for /security-audit ([BRIEF-02]).
+          - If no attack surface files modified: transitions activePhase to 'pr'
+            and outputs Structured Session Brief for /pr ([ROUTE-01]).
+        - If FAIL: transitions activePhase to 'fix' (handled by downstream fix loop).
+        Updates session.json on disk if tracker_dir_or_feature_dir is provided.
+        """
+        verdict = ""
+        commits_reviewed: list[str] = []
+        if isinstance(payload, dict):
+            verdict = str(payload.get("verdict", "")).strip().upper()
+            if "commits_reviewed" in payload:
+                c_val = payload["commits_reviewed"]
+                if isinstance(c_val, list):
+                    commits_reviewed = [str(x).strip() for x in c_val if str(x).strip()]
+                elif isinstance(c_val, str):
+                    commits_reviewed = [x.strip() for x in c_val.split() if x.strip()]
+        else:
+            payload_str = str(payload)
+            m_verdict = re.search(r"(?i)\bverdict\s*:\s*(PASS|FAIL)\b", payload_str)
+            if m_verdict:
+                verdict = m_verdict.group(1).upper()
+            else:
+                m_token = re.search(r"\b(PASS|FAIL)\b", payload_str, re.IGNORECASE)
+                if m_token:
+                    verdict = m_token.group(1).upper()
+
+            m_commits = re.search(r"(?i)\bcommits_reviewed\s*:\s*([^\n\r]+)", payload_str)
+            if m_commits:
+                commits_reviewed = [x.strip() for x in m_commits.group(1).split() if x.strip() and x.strip() != "<sha>"]
+
+        effective_commits: list[str] = []
+        if commits:
+            if isinstance(commits, list):
+                effective_commits = [str(c).strip() for c in commits if str(c).strip()]
+            else:
+                effective_commits = [x.strip() for x in str(commits).split() if x.strip()]
+        elif commits_reviewed:
+            effective_commits = commits_reviewed
+
+        anchor = None
+        cid = (conversation_id or "").strip()
+        resolved_spec = spec_path
+        resolved_delta = delta_spec_path
+
+        if tracker_dir_or_feature_dir:
+            base_path = Path(tracker_dir_or_feature_dir)
+            feature_dir = base_path.parent if base_path.name == "issues" else (base_path if base_path.is_dir() else base_path.parent)
+            feature_slug = feature_dir.name if feature_dir else ""
+            if not resolved_delta:
+                if feature_dir and (feature_dir / "spec.md").is_file():
+                    resolved_delta = str(feature_dir / "spec.md")
+                elif feature_slug:
+                    resolved_delta = f".scratch/{feature_slug}/spec.md"
+
+            try:
+                anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
+                if anchor:
+                    if not cid:
+                        cid = str(anchor.get("commandCenterConversationId", "")).strip()
+                    if not effective_commits and anchor.get("reviewedCommits"):
+                        effective_commits = list(anchor.get("reviewedCommits", []))
+            except Exception:
+                pass
+
+            if not resolved_spec:
+                tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+                spec_anchors: list[str] = []
+                for t in tickets:
+                    c = t.get("context", "").strip()
+                    if c and c not in spec_anchors:
+                        spec_anchors.append(c)
+                if spec_anchors:
+                    resolved_spec = "; ".join(spec_anchors)
+
+        if not cid:
+            cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
+
+        trigger_matched, attack_surfaces = False, []
+        if modified_files is not None:
+            repo_lookup = tracker_dir_or_feature_dir if tracker_dir_or_feature_dir else None
+            trigger_matched, attack_surfaces = self.evaluate_trigger_h(modified_files, repo_path=repo_lookup)
+
+        if verdict == "PASS":
+            if trigger_matched:
+                next_phase = "security-audit"
+                active_phase = "security-audit"
+                brief = self.build_security_audit_brief(
+                    spec_path=resolved_spec,
+                    delta_spec_path=resolved_delta,
+                    commits=effective_commits,
+                    branch=branch,
+                    attack_surfaces=attack_surfaces,
+                    conversation_id=cid,
+                )
+            else:
+                next_phase = "pr"
+                active_phase = "pr"
+                brief = self.build_session_brief(
+                    phase="pr",
+                    spec_path=resolved_spec,
+                    delta_spec_path=resolved_delta,
+                    commits=effective_commits,
+                    branch=branch,
+                    seam="skills/pr/SKILL.md",
+                    conversation_id=cid,
+                )
+        else:
+            next_phase = "fix"
+            active_phase = "fix"
+            brief = self.build_session_brief(
+                phase="implement fix",
+                spec_path=resolved_spec,
+                delta_spec_path=resolved_delta,
+                commits=effective_commits,
+                branch=branch,
+                seam="skills/to-tickets/SKILL.md#Step 5",
+                conversation_id=cid,
+            )
+
+        if tracker_dir_or_feature_dir and anchor:
+            try:
+                self.update_session_anchor(
+                    tracker_dir_or_feature_dir,
+                    active_phase=active_phase,
+                    reviewed_commits=effective_commits,
+                )
+            except Exception:
+                pass
+
+        return {
+            "verdict": verdict,
+            "next_phase": next_phase,
+            "active_phase": active_phase,
+            "brief": brief,
+            "trigger_h_matched": trigger_matched,
+            "attack_surfaces": attack_surfaces,
+        }
+
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
         cmd_clean = cmd.strip()
@@ -5238,6 +5513,53 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_verdict_routing_state_machine_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [ROUTE-01][BRIEF-02] Validates Phase Routing State Machine & Trigger H Security Audit Gate invariants:
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tags [ROUTE-01] and [BRIEF-02].
+           - Step 5 documents Phase Routing State Machine and Trigger H Attack Surface Evaluation.
+           - Documents transition to 'security-audit' on Trigger H match ([ROUTE-01]).
+           - Documents transition to 'pr' on non-attack-surface diffs ([ROUTE-01]).
+           - Documents generating Structured Session Brief for /security-audit with audited commit range,
+             attack surface file paths as seam, and ConnectRPC report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID ([BRIEF-02]).
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[ROUTE-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [ROUTE-01]"))
+                if "[BRIEF-02]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [BRIEF-02]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "trigger h" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Trigger H attack surface evaluation"))
+                    if "security-audit" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to security-audit"))
+                    if "/pr" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to /pr"))
+                    if "report-back" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Report-Back instructions in brief"))
+                    if "antigravity_conversation_id" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document targeting $ANTIGRAVITY_CONVERSATION_ID"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -6037,6 +6359,13 @@ def run_integrity_check(
     all_errors.extend(state_errors)
     if verbose or not state_errors:
         reporter.report_success("session anchor state & structured review brief invariants", state_scanned)
+
+    # 3w. Verdict routing state machine & Trigger H security audit brief invariants (Track 20 [ROUTE-01], [BRIEF-02])
+    route_scanned, route_errors = manifest_validator.validate_verdict_routing_state_machine_invariants(root_dir)
+    all_errors.extend(route_errors)
+    if verbose or not route_errors:
+        reporter.report_success("verdict routing state machine & security audit brief invariants", route_scanned)
+
 
 
 

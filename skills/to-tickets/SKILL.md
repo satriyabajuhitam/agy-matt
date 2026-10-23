@@ -175,6 +175,35 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
           ```
           ````
 
+  - **Phase Routing State Machine & Trigger H Security Audit Gate ([ROUTE-01], [BRIEF-02])**:
+    - **Inbound Verdict Signal Ingestion**:
+      When the Command Center receives an injected `CODE_REVIEW_RESULT` signal via ConnectRPC (`agentapi_client.py send`), the Command Center parses the `verdict:` field (`PASS` or `FAIL`).
+    - **Trigger H Attack Surface Evaluation**:
+      On `verdict: PASS`, the Command Center evaluates the committed diff against Trigger H attack surface file patterns:
+      `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or files declaring `'use server'`.
+    - **Deterministic Phase Routing ([ROUTE-01])**:
+      - **Attack Surface Modified $\to$ Security Audit**: If any modified files match the Trigger H predicate, the Command Center transitions `activePhase: "security-audit"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/security-audit` ([BRIEF-02]).
+      - **No Attack Surface Modified $\to$ PR**: If no modified files match the Trigger H predicate (e.g. documentation, styling, unit tests), the Command Center transitions `activePhase: "pr"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/pr` ([ROUTE-01]).
+    - **Structured Security Audit Brief Generation ([BRIEF-02])**:
+      The generated `/security-audit` brief contains target spec line references, delta spec path, reviewed commit SHAs with branch name, attack surface file paths as the seam, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`:
+      ````markdown
+      /security-audit
+      Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
+      Delta:      .scratch/<feature-slug>/spec.md
+      Commits:    <sha1> <sha2> (branch: <branch-name>)
+      Seam:       <attack-surface-file-paths>
+      Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+
+      ```
+      SECURITY_AUDIT_RESULT
+      verdict: PASS | FAIL
+      critical_findings: <count>
+      high_findings: <count>
+      findings: <bulleted summary or "none">
+      commits_reviewed: <sha1> <sha2>
+      ```
+      ````
+
 - **Parallel multi-agent execution (Swarm)** $\rightarrow$ Output the fenced starter command for [`/implement-spec`](../implement-spec/SKILL.md):
   ````markdown
   ```markdown
@@ -184,3 +213,4 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
   Verification: <Deterministic Test / Typecheck Command>
   ```
   ````
+
