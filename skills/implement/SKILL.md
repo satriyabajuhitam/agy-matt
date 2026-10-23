@@ -36,7 +36,9 @@ Instead of running implementation and code review sequentially within a degradin
 ```mermaid
 flowchart TD
     subgraph PreFlight["1. Pre-Flight & Seam Establishment"]
-        S1["Read Ticket / Spec & Establish Seam"] --> S_CHECK{"Direct Flag (--direct)?"}
+        S1["Read Ticket / Spec & Establish Seam"] --> S_GATE{"Pre-Flight Ticket Rejection Gate<br/>([REJ-01], [REJ-02])"}
+        S_GATE -- "Fail (Ambiguous/Incomplete)" --> S_REJ["🛑 HALT & REJECT<br/>Direct user to /to-tickets"]
+        S_GATE -- "Pass (Concrete Contracts)" --> S_CHECK{"Direct Flag (--direct)?"}
         S_CHECK -- No --> CompCheck{"Complexity Assessment?<br/>(≥3 Given/When/Then scenarios, OR<br/>>2 architectural modules, OR<br/>--split flag)"}
     end
 
@@ -89,14 +91,24 @@ flowchart TD
      - `**Guardrails:**`: Engineering constraints (strict TDD, zero `any`, anti-lazy-truncation, host execution protocol).
    - Inspect the referenced spec section lines via `view_file` (or `read_file`) without asking the operator to provide or paste context strings.
    - State the ticket title, acceptance criteria, and target architectural seam explicitly before modifying or creating any files.
-3. **Verify Branch Alignment**: Verify that you are working on the intended branch (`git branch --show-current`).
-4. **Empirical Gate Pre-Flight**: Confirm that all technical, behavioral, and structural forks in the ticket are settled by runnable proof or verified specifications. Under the **Empirical Question Classification Invariant**, never interrupt the operator via `ask_question` for observable technical choices; resolve empirical ambiguities autonomously through spike tests, `/prototype`, or direct code inspection.
-5. **Dead-Code & Prune Verification (`[PRUNE]` / `[SUBTRACT]` Tickets)**: When executing a ticket designated with `[PRUNE]` or `[SUBTRACT]`:
+3. **Deterministic Pre-Flight Ticket Rejection Gate ([REJ-01], [REJ-02])**:
+   Immediately upon ticket ingestion and metadata extraction, `/implement` executes a mechanical pre-flight contract check before exploring the codebase, running test runners, or spawning subagents:
+   - **Context Anchor Check**: The `**Context:**` key must include exact line range anchors (e.g. `spec.md#Lxx-Lyy` or `.scratch/<feature-slug>/spec.md#Lxx-Lyy` or `docs/specs/<domain>/spec.md#Lxx-Lyy`). Bare specification files or tickets lacking line range anchors (`#L`) are strictly rejected.
+   - **Concrete Seam Anchor Check**: The `**Seam:**` key must point to an exact file and symbol (e.g. `path/to/file.ts#symbol_or_handler` or `skills/implement/SKILL.md#Step 1`). Broad directories (e.g. `src/auth/` or without `#symbol`) or ambiguous module paths are strictly prohibited.
+   - **Targeted Verification Command Check**: The `**Verification:**` key must specify a targeted test command (e.g. including targeted test runner flags `-t "<scenario-tag>"` or `-k "<filter>"` or targeting a specific test file like `tests/test_micro_swarm.py`). Broad repository test suites (`npm test`, `pytest`, `./scripts/verify-build.sh` alone) without targeted scope are strictly prohibited.
+   - **BDD Scenario Declaration Check**: The `## Acceptance Criteria` section must declare at least one Given/When/Then scenario or tagged BDD scenario (e.g. `[REJ-01]`, `[AUTH-01]`, `Given ... When ... Then`). Tickets lacking verifiable behavioral scenarios are strictly rejected.
+   - **Immediate Halt & Reject Protocol ([REJ-01])**:
+     If any of the 4 execution contracts are missing or ambiguous, `/implement` MUST immediately HALT with a structured rejection diagnostic. The primary orchestrator is strictly prohibited from exploring the codebase, guessing missing parameters, running test runners, or spawning subagents. The rejection diagnostic explicitly identifies the violated contracts and instructs the operator to regenerate the ticket via `/to-tickets`.
+   - **Clean Gate Clearance Protocol ([REJ-02])**:
+     If all 4 execution contracts are present and concrete, the Pre-Flight Ticket Rejection Gate clears with exit status 0, and execution immediately proceeds to subagent dispatch.
+4. **Verify Branch Alignment**: Verify that you are working on the intended branch (`git branch --show-current`).
+5. **Empirical Gate Pre-Flight**: Confirm that all technical, behavioral, and structural forks in the ticket are settled by runnable proof or verified specifications. Under the **Empirical Question Classification Invariant**, never interrupt the operator via `ask_question` for observable technical choices; resolve empirical ambiguities autonomously through spike tests, `/prototype`, or direct code inspection.
+6. **Dead-Code & Prune Verification (`[PRUNE]` / `[SUBTRACT]` Tickets)**: When executing a ticket designated with `[PRUNE]` or `[SUBTRACT]`:
    - Strictly scope changes to eliminating dead code, unreferenced exports, obsolete wrapper functions, and unused dependencies. Do NOT introduce new feature logic or speculative abstractions.
    - Verify dead code elimination: check that deleted exports, obsolete symbols, or pruned imports have zero active call sites across the codebase (`grep` or symbol references).
    - Prune obsolete or dead tests associated with deleted legacy wrappers, preserving test coverage for remaining active behavior.
    - Enforce the **Reduced Baseline Invariant**: verify that `tsc --noEmit` reports 0 errors and the existing test suite passes with 100% green exit code on the cleaner, reduced baseline before concluding the ticket.
-6. **Autonomous Complexity Assessment & Execution Routing ([ORCH-01], [ORCH-02], [ORCH-03])**:
+7. **Autonomous Complexity Assessment & Execution Routing ([ORCH-01], [ORCH-02], [ORCH-03])**:
    Before initiating implementation, evaluate ticket complexity across 3 empirical dimensions:
    - **Scenario Count**: Does the ticket specify $\ge 3$ Given/When/Then acceptance scenarios?
    - **Architectural Scope**: Does the ticket touch $> 2$ distinct architectural modules or packages?

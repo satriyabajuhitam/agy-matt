@@ -40,6 +40,10 @@ class FrontmatterParseError(Exception):
     """Raised when YAML frontmatter is missing, unclosed, or invalid."""
 
 
+class TicketRejectionError(Exception):
+    """Raised when an implementation ticket fails the Pre-Flight Ticket Rejection Gate ([REJ-01])."""
+
+
 @dataclass
 class ValidationError:
     """Represents a single validation violation."""
@@ -2364,17 +2368,7 @@ class ManifestValidator:
             "Please specify the full path or feature slug."
         )
 
-    def extract_ticket_metadata(self, ticket_path: Path) -> dict[str, str]:
-        """
-        [ING-02] Extracts first-class execution metadata key-values directly from a ticket file:
-        Context, Seam, Verification, Guardrails, Status, Blocked by, and Title.
-        Normalizes CRLF, strips HTML comments, supports continuation bullet lines,
-        and canonicalizes key casing. Raises ValueError if required execution keys are missing.
-        """
-        if not ticket_path.is_file():
-            raise FileNotFoundError(f"Ticket file does not exist: {ticket_path}")
-
-        raw_content = ticket_path.read_text(encoding="utf-8")
+    def _parse_ticket_markdown(self, raw_content: str, default_title: str = "ticket") -> dict[str, str]:
         content = raw_content.replace("\r\n", "\n")
         meta: dict[str, str] = {}
 
@@ -2382,7 +2376,7 @@ class ManifestValidator:
         if title_match:
             meta["title"] = title_match.group(1).strip()
         else:
-            meta["title"] = ticket_path.stem
+            meta["title"] = default_title
 
         canonical_map = {
             "context": "Context",
@@ -2434,6 +2428,20 @@ class ManifestValidator:
             if ac_text:
                 meta["Acceptance Criteria"] = ac_text
 
+        return meta
+
+    def extract_ticket_metadata(self, ticket_path: Path) -> dict[str, str]:
+        """
+        [ING-02] Extracts first-class execution metadata key-values directly from a ticket file:
+        Context, Seam, Verification, Guardrails, Status, Blocked by, and Title.
+        Normalizes CRLF, strips HTML comments, supports continuation bullet lines,
+        and canonicalizes key casing. Raises ValueError if required execution keys are missing.
+        """
+        if not ticket_path.is_file():
+            raise FileNotFoundError(f"Ticket file does not exist: {ticket_path}")
+
+        meta = self._parse_ticket_markdown(ticket_path.read_text(encoding="utf-8"), ticket_path.stem)
+
         for req_key in ("Context", "Seam", "Verification", "Guardrails"):
             if req_key not in meta or not meta[req_key].strip():
                 raise ValueError(
@@ -2441,6 +2449,171 @@ class ManifestValidator:
                 )
 
         return meta
+
+    @staticmethod
+    def _is_targeted_verification(cmd: str) -> bool:
+        cmd_clean = cmd.strip()
+        bare_broad = {
+            "npm test",
+            "npm test --",
+            "npm run test",
+            "npm run check",
+            "npm check",
+            "pytest",
+            "py.test",
+            "python -m unittest",
+            "python3 -m unittest",
+            "cargo test",
+            "go test",
+            "go test ./...",
+            "./scripts/verify-build.sh",
+            "scripts/verify-build.sh",
+            "./scripts/verify-plugin-integrity.sh",
+            "scripts/verify-plugin-integrity.sh",
+        }
+        if cmd_clean in bare_broad:
+            return False
+
+        has_filter_flag = any(flag in cmd_clean for flag in ("-t ", "-k ", "--grep", "--filter", "-m "))
+        has_test_target = bool(
+            re.search(
+                r"(\btests?/[\w./-]+\.(py|ts|js|tsx|jsx|sh)\b|\b[\w.-]+\.test\.(ts|js|tsx|jsx)\b|\b[\w.-]+\.spec\.(ts|js|tsx|jsx)\b|\btest_\w+\.py\b)",
+                cmd_clean,
+            )
+        )
+        return has_filter_flag or has_test_target
+
+    @staticmethod
+    def _format_ticket_rejection_diagnostic(errors: list[str]) -> str:
+        lines = [
+            "🛑 PRE-FLIGHT TICKET REJECTION: Ticket execution contracts are missing or incomplete.",
+            "Violations:",
+        ]
+        for err in errors:
+            lines.append(f"  - {err}")
+        lines.extend([
+            "",
+            "Action Required:",
+            "  Immediately HALT execution. Do NOT explore the codebase or execute test runners in the primary session.",
+            "  Regenerate this ticket via '/to-tickets' to ensure complete, concrete execution contracts.",
+        ])
+        return "\n".join(lines)
+
+    def validate_ticket_preflight(
+        self,
+        ticket_input: Path | str | dict[str, str],
+        raise_on_error: bool = False,
+    ) -> tuple[int, list[str], str]:
+        """
+        [REJ-01] [REJ-02] Pre-Flight Ticket Rejection Gate:
+        Deterministically validates ticket execution contracts upon ingestion:
+        1. Context: Must include exact line range anchors ('#Lxx-Lyy' or '#Lxx').
+        2. Seam: Must point to an exact file and symbol ('#symbol'), strictly prohibiting broad directories.
+        3. Verification: Must specify a targeted test command (with targeted test file or '-t'/'-k' filter flag),
+           strictly prohibiting broad repository test suites ('npm test', 'pytest', './scripts/verify-build.sh' alone).
+        4. Acceptance Criteria: Must declare at least one Given/When/Then scenario or tagged BDD scenario ('[TAG-01]').
+
+        If any contract is missing or ambiguous, halts with status 1 and returns a structured rejection
+        diagnostic directing the operator to run /to-tickets.
+        If all contracts are present and concrete, clears with status 0, empty errors, and proceeds.
+        """
+        meta: dict[str, str] = {}
+        ticket_name = "ticket"
+
+        if isinstance(ticket_input, dict):
+            meta = dict(ticket_input)
+            ticket_name = meta.get("title", "ticket")
+        elif isinstance(ticket_input, Path):
+            ticket_name = ticket_input.name
+            if not ticket_input.is_file():
+                errors = [f"Ticket file does not exist: {ticket_input}"]
+                diagnostic = self._format_ticket_rejection_diagnostic(errors)
+                if raise_on_error:
+                    raise TicketRejectionError(diagnostic)
+                return 1, errors, diagnostic
+            meta = self._parse_ticket_markdown(ticket_input.read_text(encoding="utf-8"), ticket_name)
+        elif isinstance(ticket_input, str):
+            if "\n" in ticket_input or ticket_input.strip().startswith("#"):
+                meta = self._parse_ticket_markdown(ticket_input, "ticket")
+            else:
+                p = Path(ticket_input)
+                if p.is_file():
+                    ticket_name = p.name
+                    meta = self._parse_ticket_markdown(p.read_text(encoding="utf-8"), ticket_name)
+                else:
+                    meta = self._parse_ticket_markdown(ticket_input, "ticket")
+        else:
+            errors = [f"Invalid ticket input type: {type(ticket_input)}"]
+            diagnostic = self._format_ticket_rejection_diagnostic(errors)
+            if raise_on_error:
+                raise TicketRejectionError(diagnostic)
+            return 1, errors, diagnostic
+
+        errors: list[str] = []
+
+        # 1. Context validation: must include exact line range anchor (#Lxx-Lyy or #Lxx)
+        context_val = meta.get("Context", "").strip()
+        if not context_val:
+            errors.append("Context: missing required execution key '**Context:**'")
+        elif not re.search(r"#L\d+(?:-L?\d+)?", context_val):
+            errors.append(
+                f"Context: missing exact line range anchor ('#Lxx-Lyy') in '{context_val}'. "
+                "Context must anchor to specific specification lines."
+            )
+
+        # 2. Seam validation: must point to exact file#symbol, strictly prohibiting broad directories
+        seam_val = meta.get("Seam", "").strip()
+        if not seam_val:
+            errors.append("Seam: missing required execution key '**Seam:**'")
+        else:
+            is_broad_dir = (
+                seam_val.endswith("/")
+                or ("\\" in seam_val and seam_val.endswith("\\"))
+                or "#" not in seam_val
+            )
+            has_symbol = False
+            if "#" in seam_val:
+                symbol_part = seam_val.split("#", 1)[1].strip()
+                if symbol_part:
+                    has_symbol = True
+
+            if is_broad_dir or not has_symbol:
+                errors.append(
+                    f"Seam: '{seam_val}' specifies a broad directory or lacks concrete symbol anchor ('path/to/file.ext#symbol'). "
+                    "Broad directories or ambiguous module paths are strictly prohibited."
+                )
+
+        # 3. Verification validation: must specify a targeted test command
+        verification_val = meta.get("Verification", "").strip()
+        if not verification_val:
+            errors.append("Verification: missing required execution key '**Verification:**'")
+        else:
+            if not self._is_targeted_verification(verification_val):
+                errors.append(
+                    f"Verification: '{verification_val}' is a broad repository test command. "
+                    "Verification must specify a targeted test file or filter flag ('-t' or '-k')."
+                )
+
+        # 4. Acceptance Criteria validation: must declare at least one Given/When/Then or tagged BDD scenario
+        ac_val = meta.get("Acceptance Criteria", "").strip()
+        if not ac_val:
+            errors.append("Acceptance Criteria: missing required '## Acceptance Criteria' section or content")
+        else:
+            has_bdd_tag = bool(re.search(r"\[[A-Z0-9_-]+\]", ac_val))
+            has_gwt = bool(re.search(r"(?i)\bgiven\b.*\bwhen\b.*\bthen\b", ac_val, re.DOTALL))
+            if not (has_bdd_tag or has_gwt):
+                errors.append(
+                    "Acceptance Criteria: missing Given/When/Then scenario or tagged BDD scenario ([TAG-01]). "
+                    "Every ticket must specify at least one verifiable behavioral scenario."
+                )
+
+        if errors:
+            diagnostic = self._format_ticket_rejection_diagnostic(errors)
+            if raise_on_error:
+                raise TicketRejectionError(diagnostic)
+            return 1, errors, diagnostic
+
+        return 0, [], ""
 
     def synthesize_subagent_brief(self, ticket_path: Path, spec_root: Path | None = None) -> str:
         """
@@ -3233,6 +3406,57 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_preflight_ticket_rejection_gate(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Pre-Flight Ticket Rejection Gate Invariants ([REJ-01], [REJ-02]):
+        1. skills/implement/SKILL.md:
+           - Declares scenario tags [REJ-01] and [REJ-02]
+           - Documents the Pre-Flight Ticket Rejection Gate in Step 1
+           - Mandates line range anchors in Context ('#Lxx-Lyy')
+           - Mandates concrete file and symbol anchor in Seam ('#symbol') and prohibits broad directories
+           - Mandates targeted test commands in Verification and prohibits broad repository test suites
+           - Mandates Given/When/Then or tagged BDD scenarios in Acceptance Criteria
+           - Mandates immediate HALT with structured rejection diagnostic directing to /to-tickets upon rejection
+           - Mandates gate clearance with status 0 and proceeding to subagent dispatch upon valid execution contracts
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+            return 0, errors
+
+        invariants_scanned += 1
+        try:
+            content = implement_skill.read_text(encoding="utf-8")
+            if "[REJ-01]" not in content:
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must reference scenario [REJ-01]"))
+            if "[REJ-02]" not in content:
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must reference scenario [REJ-02]"))
+            if "Pre-Flight Ticket Rejection Gate" not in content and "Pre-Flight Ticket Rejection" not in content:
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must document 'Pre-Flight Ticket Rejection Gate' in Step 1"))
+            if not ("line range anchor" in content.lower() or "line anchor" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must mandate exact line range anchors (#Lxx-Lyy) in Context"))
+            if not ("#symbol" in content or "symbol anchor" in content.lower() or "file and symbol" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must mandate concrete seam anchor with symbol ('#symbol')"))
+            if not ("broad director" in content.lower() or "broad module" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must strictly prohibit broad directories in Seam"))
+            if not ("targeted test" in content.lower() or "targeted verification" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must mandate targeted test commands in Verification"))
+            if not ("broad repository test" in content.lower() or "broad test suite" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must strictly prohibit broad repository test suites in Verification"))
+            if not ("given/when/then" in content.lower() or "bdd scenario" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must require Given/When/Then or tagged BDD scenarios in Acceptance Criteria"))
+            if not ("halt" in content.lower() and "/to-tickets" in content):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must mandate immediate HALT and direction to regenerate via /to-tickets upon contract failure"))
+            if not ("status 0" in content.lower() or "exit status 0" in content.lower() or "clears" in content.lower()):
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must specify clearing gate with status 0 upon valid contracts"))
+        except Exception as exc:
+            errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -3978,6 +4202,12 @@ def run_integrity_check(
     all_errors.extend(up_errors)
     if verbose or not up_errors:
         reporter.report_success("upstream ticket generation standards & tracer-bullet slicing ceiling", up_scanned)
+
+    # 3n. Pre-flight ticket rejection gate & deterministic validation (Track 17 [REJ-01], [REJ-02])
+    pre_scanned, pre_errors = manifest_validator.validate_preflight_ticket_rejection_gate(root_dir)
+    all_errors.extend(pre_errors)
+    if verbose or not pre_errors:
+        reporter.report_success("pre-flight ticket rejection gate & deterministic validation", pre_scanned)
 
 
     if check_collisions:
