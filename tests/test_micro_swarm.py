@@ -3100,6 +3100,256 @@ class TestSecurityAuditBriefAndVerdictRoutingStateMachine(unittest.TestCase):
             self.assertEqual(res["attack_surfaces"], ["src/user_action.ts"])
 
 
+class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
+    """Verifies Fallback Verdict Parser and Fix Brief Synthesis ([ROUTE-02], [FIX-01])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_fix_brief_01_fallback_verdict_scanner_identifies_pass_and_fail_tokens(self):
+        """[ROUTE-02] fallback_scan_verdict identifies PASS and FAIL tokens in non-standard payloads."""
+        # Non-standard string formats
+        self.assertEqual(
+            self.validator.fallback_scan_verdict("Review finished: all tests PASSED without regressions"),
+            "PASS",
+        )
+        self.assertEqual(
+            self.validator.fallback_scan_verdict("Result: FAIL - memory leak detected in session loop"),
+            "FAIL",
+        )
+        self.assertEqual(
+            self.validator.fallback_scan_verdict("**Verdict**: **PASS**"),
+            "PASS",
+        )
+        self.assertEqual(
+            self.validator.fallback_scan_verdict("Status = FAILED"),
+            "FAIL",
+        )
+        self.assertEqual(
+            self.validator.fallback_scan_verdict("Overall evaluation: SUCCEEDED"),
+            "PASS",
+        )
+        self.assertEqual(
+            self.validator.fallback_scan_verdict("Summary: Found 1 REJECTED change"),
+            "FAIL",
+        )
+
+        # Non-standard dictionary payloads
+        self.assertEqual(
+            self.validator.fallback_scan_verdict({"status": "PASSED", "summary": "All checks green"}),
+            "PASS",
+        )
+        self.assertEqual(
+            self.validator.fallback_scan_verdict({"result": "FAIL", "reason": "broken contract"}),
+            "FAIL",
+        )
+
+    def test_fix_brief_02_unresolved_verdict_returns_operator_confirmation_without_crashing(self):
+        """[ROUTE-02] parse_verdict_signal returns UNRESOLVED with operator prompt on ambiguous payloads without crashing."""
+        # Ambiguous or pending payload
+        ambiguous_payload = "Review is still pending further team discussion. No decision yet."
+        result = self.validator.parse_verdict_signal(ambiguous_payload)
+
+        self.assertEqual(result["verdict"], "UNRESOLVED")
+        self.assertTrue(result["requires_operator_confirmation"])
+        self.assertIn("Raw Report", result["operator_prompt"])
+        self.assertIn(ambiguous_payload, result["operator_prompt"])
+        self.assertIn("[Confirm PASS]", result["operator_prompt"])
+        self.assertIn("[Confirm FAIL]", result["operator_prompt"])
+
+        # Empty payload returns UNRESOLVED without raising exception
+        empty_res = self.validator.parse_verdict_signal("")
+        self.assertEqual(empty_res["verdict"], "UNRESOLVED")
+        self.assertTrue(empty_res["requires_operator_confirmation"])
+
+        # Dict with pending status
+        dict_pending = self.validator.parse_verdict_signal({"status": "pending"})
+        self.assertEqual(dict_pending["verdict"], "UNRESOLVED")
+        self.assertTrue(dict_pending["requires_operator_confirmation"])
+
+    def test_fix_brief_03_synthesis_formats_findings_as_given_when_then_criteria(self):
+        """[FIX-01] build_fix_brief synthesizes structured brief with findings as Given/When/Then acceptance criteria."""
+        findings = [
+            "Token expiration not verified in middleware",
+            "Missing unit tests for token refresh flow",
+        ]
+        brief = self.validator.build_fix_brief(
+            findings=findings,
+            failing_commits=["commit-abc1234"],
+            seam="skills/to-tickets/SKILL.md#Step 5",
+            spec_path="docs/specs/implement/spec.md",
+            delta_spec_path=".scratch/feat/spec.md",
+            ticket_id="fix",
+            conversation_id="conv-cc-123",
+            branch="feat/test-fix",
+        )
+
+        self.assertIn("/implement fix", brief)
+        self.assertIn("Spec:       docs/specs/implement/spec.md", brief)
+        self.assertIn("Delta:      .scratch/feat/spec.md", brief)
+        self.assertIn("Commits:    commit-abc1234 (branch: feat/test-fix)", brief)
+        self.assertIn("Seam:       skills/to-tickets/SKILL.md#Step 5", brief)
+        self.assertIn("Report-Back: agentapi_client.py send conv-cc-123 with payload format below", brief)
+
+        # Assert findings are formatted as Given/When/Then acceptance criteria
+        self.assertIn("GIVEN", brief)
+        self.assertIn("WHEN", brief)
+        self.assertIn("THEN", brief)
+        self.assertIn("Token expiration not verified in middleware", brief)
+        self.assertIn("Missing unit tests for token refresh flow", brief)
+
+        # Validate with session brief content validator and fix brief invariants validator
+        is_valid, errors = self.validator.validate_session_brief_content(brief)
+        self.assertTrue(is_valid, f"Fix brief must satisfy session brief validator: {errors}")
+
+        is_fix_valid, fix_errors = self.validator.validate_fix_brief_invariants(brief)
+        self.assertTrue(is_fix_valid, f"Fix brief must satisfy fix brief invariants: {fix_errors}")
+
+    def test_fix_brief_04_review_failure_increments_fix_loop_count_in_session_anchor(self):
+        """[FIX-01] route_review_failure increments fixLoopCount in session.json and outputs Fix Brief."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-fix-loop",
+                feature_slug="test-feature",
+                active_phase="code-review",
+            )
+
+            # Initially fixLoopCount is 0
+            anchor = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(anchor.get("fixLoopCount", 0), 0)
+
+            # Process first failure
+            payload_fail = (
+                "CODE_REVIEW_RESULT\n"
+                "verdict: FAIL\n"
+                "axis_standards: FAIL\n"
+                "axis_spec: PASS\n"
+                "findings: Clean comment discipline violation (Fowler Smell #13)\n"
+                "commits_reviewed: failing-sha-1\n"
+            )
+
+            res = self.validator.route_review_failure(
+                payload=payload_fail,
+                tracker_dir_or_feature_dir=feature_dir,
+                failing_phase="code-review",
+                seam="src/auth.ts",
+            )
+
+            self.assertEqual(res["next_phase"], "fix")
+            self.assertEqual(res["active_phase"], "fix")
+            self.assertEqual(res["fix_loop_count"], 1)
+            self.assertEqual(res["handoff_command"], "/implement fix")
+            self.assertIn("/implement fix", res["brief"])
+            self.assertIn("GIVEN", res["brief"])
+            self.assertIn("WHEN", res["brief"])
+            self.assertIn("THEN", res["brief"])
+
+            # Verify session.json was updated on disk immediately
+            updated_anchor = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(updated_anchor.get("fixLoopCount"), 1)
+            self.assertEqual(updated_anchor.get("activePhase"), "fix")
+
+            # Process second consecutive failure
+            res2 = self.validator.route_review_failure(
+                payload=payload_fail,
+                tracker_dir_or_feature_dir=feature_dir,
+                failing_phase="code-review",
+                seam="src/auth.ts",
+            )
+            self.assertEqual(res2["fix_loop_count"], 2)
+            updated_anchor2 = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(updated_anchor2.get("fixLoopCount"), 2)
+
+    def test_fix_brief_05_route_code_review_verdict_integrates_fix_brief_on_failure(self):
+        """[FIX-01] route_code_review_verdict delegates to Fix Brief synthesis and increments fixLoopCount on FAIL."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-integrate-fail",
+                feature_slug="test-feature",
+                active_phase="code-review",
+            )
+
+            payload_fail = (
+                "CODE_REVIEW_RESULT\n"
+                "verdict: FAIL\n"
+                "axis_standards: FAIL\n"
+                "axis_spec: FAIL\n"
+                "findings: Type assertion without schema validation\n"
+                "commits_reviewed: commit-fail-99\n"
+            )
+
+            res = self.validator.route_code_review_verdict(
+                payload=payload_fail,
+                tracker_dir_or_feature_dir=feature_dir,
+                modified_files=["src/api/auth.ts"],
+            )
+
+            self.assertEqual(res["next_phase"], "fix")
+            self.assertEqual(res["active_phase"], "fix")
+            self.assertIn("/implement fix", res["brief"])
+            self.assertIn("GIVEN", res["brief"])
+            self.assertIn("WHEN", res["brief"])
+            self.assertIn("THEN", res["brief"])
+
+            anchor = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(anchor.get("fixLoopCount"), 1)
+
+    def test_fix_brief_06_validate_fix_brief_invariants_rejects_missing_criteria_or_command(self):
+        """[FIX-01] validate_fix_brief_invariants rejects briefs missing command, Given/When/Then, or context pointers."""
+        valid_brief = (
+            "/implement fix\n"
+            "Spec: docs/specs/implement/spec.md\n"
+            "Delta: .scratch/feat/spec.md\n"
+            "Commits: sha1234 (branch: feat/fix)\n"
+            "Seam: src/auth.ts\n"
+            "Report-Back: agentapi_client.py send conv-123 with payload format below\n\n"
+            "### Acceptance Criteria (Fix Scope)\n"
+            "- [ ] **[FIX-01]**: GIVEN failing test at sha1234, WHEN fix applied at src/auth.ts, THEN tests pass.\n"
+        )
+        is_valid, errors = self.validator.validate_fix_brief_invariants(valid_brief)
+        self.assertTrue(is_valid, f"Valid fix brief should pass: {errors}")
+
+        # Missing Given/When/Then
+        brief_no_gwt = (
+            "/implement fix\n"
+            "Spec: docs/specs/implement/spec.md\n"
+            "Delta: .scratch/feat/spec.md\n"
+            "Commits: sha1234\n"
+            "Seam: src/auth.ts\n"
+            "Report-Back: agentapi_client.py send conv-123 with payload format below\n"
+            "findings: Please fix the broken auth logic\n"
+        )
+        is_valid, errors = self.validator.validate_fix_brief_invariants(brief_no_gwt)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("Given/When/Then" in e for e in errors))
+
+        # Missing /implement command
+        brief_no_cmd = (
+            "Spec: docs/specs/implement/spec.md\n"
+            "Delta: .scratch/feat/spec.md\n"
+            "Commits: sha1234\n"
+            "Seam: src/auth.ts\n"
+            "Report-Back: agentapi_client.py send conv-123 with payload format below\n\n"
+            "- [ ] **[FIX-01]**: GIVEN failing test, WHEN fixed, THEN green.\n"
+        )
+        is_valid, errors = self.validator.validate_fix_brief_invariants(brief_no_cmd)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("/implement" in e for e in errors))
+
+    def test_fix_brief_07_validate_fallback_and_fix_brief_invariants(self):
+        """[ROUTE-02][FIX-01] validate_fallback_and_fix_brief_invariants passes on repo root."""
+        scanned, errors = self.validator.validate_fallback_and_fix_brief_invariants(REPO_ROOT)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors: {errors}")
+        self.assertGreaterEqual(scanned, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

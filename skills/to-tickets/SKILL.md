@@ -204,6 +204,36 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
       ```
       ````
 
+  - **Automated Fix Loop & Fallback Verdict Parser ([ROUTE-02], [FIX-01])**:
+    - **Fallback Verdict Signal Parsing ([ROUTE-02])**:
+      - When an inbound review or audit signal deviates from standard key-value formatting (e.g. non-standard markdown or dictionary keys), the Command Center executes a regex fallback scanner to identify `PASS` or `FAIL` tokens.
+      - If the verdict remains unresolved after fallback scanning (e.g. pending status or ambiguous text), the Command Center presents the raw report to the human operator for 1-click confirmation (`[Confirm PASS]` or `[Confirm FAIL]`) without crashing the session.
+    - **Automated Fix Brief Synthesis on Failure ([FIX-01])**:
+      - When an inbound review or audit signal reports `verdict: FAIL` (or if either review axis reports `FAIL`), the Command Center increments `fixLoopCount` in `.scratch/<feature-slug>/session.json` and updates `activePhase: "fix"` immediately on disk.
+      - Synthesizes a structured Fix Brief containing review findings formatted as Given/When/Then acceptance criteria, the failing commit SHA, the target architectural seam, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`.
+      - Emits a minimal 1-line handoff command for a fresh worker session (e.g. `/implement fix` or `/implement <NN>`).
+      - Example Fix Brief block rendered in chat:
+        ````markdown
+        /implement fix
+        Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
+        Delta:      .scratch/<feature-slug>/spec.md
+        Commits:    <failing-sha> (branch: <branch-name>)
+        Seam:       <path/to/seam#Section>
+        Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+
+        ### Acceptance Criteria (Fix Scope)
+        - [ ] **[FIX-01]**: GIVEN failing review finding '<finding>', WHEN remediation is implemented at <seam>, THEN the issue is resolved and all verification tests pass.
+
+        ```
+        CODE_REVIEW_RESULT
+        verdict: PASS | FAIL
+        axis_standards: PASS | FAIL
+        axis_spec: PASS | FAIL
+        findings: <bulleted summary or "none">
+        commits_reviewed: <failing-sha>
+        ```
+        ````
+
 - **Parallel multi-agent execution (Swarm)** $\rightarrow$ Output the fenced starter command for [`/implement-spec`](../implement-spec/SKILL.md):
   ````markdown
   ```markdown

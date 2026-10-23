@@ -3228,6 +3228,398 @@ class ManifestValidator:
             conversation_id=conversation_id,
         )
 
+    def fallback_scan_verdict(self, payload: str | dict[str, Any]) -> str:
+        """
+        [ROUTE-02] Regex fallback scanner for inbound review/audit verdicts deviating from standard formatting.
+        Scans for PASS or FAIL tokens across text and dictionary structures.
+        Returns 'PASS', 'FAIL', or 'UNRESOLVED'.
+        """
+        if not payload:
+            return "UNRESOLVED"
+
+        text = ""
+        if isinstance(payload, dict):
+            parts = []
+            for k, v in payload.items():
+                parts.append(f"{k}: {v}")
+            text = "\n".join(parts)
+        else:
+            text = str(payload)
+
+        # Standard check on explicit key-values first
+        m_expl = re.search(
+            r"(?i)\b(?:verdict|status|result|outcome|evaluation)\s*[:=]\s*\*{0,2}(PASS(?:ED)?|FAIL(?:ED)?|SUCCEEDED|FAILED|APPROVED|REJECTED)\b",
+            text,
+        )
+        if m_expl:
+            tok = m_expl.group(1).upper()
+            if tok in ("PASS", "PASSED", "SUCCEEDED", "APPROVED"):
+                return "PASS"
+            if tok in ("FAIL", "FAILED", "REJECTED"):
+                return "FAIL"
+
+        # Regex token scanning
+        pass_matches = re.findall(r"(?i)\b(PASS(?:ED)?|SUCCEEDED|APPROVED)\b", text)
+        fail_matches = re.findall(r"(?i)\b(FAIL(?:ED)?|REJECTED)\b", text)
+
+        has_pass = len(pass_matches) > 0
+        has_fail = len(fail_matches) > 0
+
+        if has_fail and not has_pass:
+            return "FAIL"
+        if has_pass and not has_fail:
+            return "PASS"
+        if has_fail and has_pass:
+            # Check if FAIL token is negated (e.g. '0 failures', 'no failures', 'without regressions')
+            neg_fail = re.search(r"(?i)\b(?:0|zero|no|without)\s+(?:failures?|fail(?:ed)?|regressions?)\b", text)
+            if neg_fail and len(fail_matches) == 1:
+                return "PASS"
+            return "FAIL"
+
+        return "UNRESOLVED"
+
+    def parse_verdict_signal(
+        self,
+        payload: str | dict[str, Any],
+        fallback: bool = True,
+    ) -> dict[str, Any]:
+        """
+        [ROUTE-02] Parses review/audit verdict signal with non-blocking fallback scanning.
+        Returns a dict containing:
+        - verdict: 'PASS' | 'FAIL' | 'UNRESOLVED'
+        - axis_standards: 'PASS' | 'FAIL' | None
+        - axis_spec: 'PASS' | 'FAIL' | None
+        - findings: str or list
+        - commits_reviewed: list[str]
+        - is_fallback: bool
+        - requires_operator_confirmation: bool
+        - operator_prompt: str (markdown block for 1-click operator confirmation if UNRESOLVED)
+        - raw_payload: str
+        """
+        raw_str = ""
+        verdict = ""
+        axis_standards = None
+        axis_spec = None
+        findings = ""
+        commits_reviewed: list[str] = []
+        is_fallback = False
+
+        if not payload:
+            verdict = "UNRESOLVED"
+            raw_str = ""
+        elif isinstance(payload, dict):
+            raw_str = json.dumps(payload, indent=2) if payload else "{}"
+            v_val = str(payload.get("verdict", "")).strip().upper()
+            if v_val in ("PASS", "FAIL"):
+                verdict = v_val
+
+            if "axis_standards" in payload:
+                axis_standards = str(payload["axis_standards"]).strip().upper() or None
+            if "axis_spec" in payload:
+                axis_spec = str(payload["axis_spec"]).strip().upper() or None
+
+            findings = payload.get("findings", "")
+
+            c_val = payload.get("commits_reviewed", [])
+            if isinstance(c_val, list):
+                commits_reviewed = [str(x).strip() for x in c_val if str(x).strip()]
+            elif isinstance(c_val, str):
+                commits_reviewed = [x.strip() for x in c_val.split() if x.strip()]
+
+            # Enforce two-axis review integrity
+            if verdict == "PASS" and (axis_standards == "FAIL" or axis_spec == "FAIL"):
+                verdict = "FAIL"
+
+            if not verdict and fallback:
+                fb = self.fallback_scan_verdict(payload)
+                if fb in ("PASS", "FAIL"):
+                    verdict = fb
+                    is_fallback = True
+                else:
+                    verdict = "UNRESOLVED"
+            elif not verdict:
+                verdict = "UNRESOLVED"
+        else:
+            raw_str = str(payload)
+            m_verdict = re.search(r"(?i)\bverdict\s*:\s*(PASS|FAIL)\b", raw_str)
+            if m_verdict:
+                verdict = m_verdict.group(1).upper()
+            else:
+                m_token = re.search(r"(?i)\b(?:CODE_REVIEW_RESULT\s+|status\s*:\s*|result\s*:\s*)(PASS|FAIL)\b", raw_str)
+                if m_token:
+                    verdict = m_token.group(1).upper()
+
+            m_axis_std = re.search(r"(?i)\baxis_standards\s*:\s*(PASS|FAIL)\b", raw_str)
+            if m_axis_std:
+                axis_standards = m_axis_std.group(1).upper()
+
+            m_axis_spec = re.search(r"(?i)\baxis_spec\s*:\s*(PASS|FAIL)\b", raw_str)
+            if m_axis_spec:
+                axis_spec = m_axis_spec.group(1).upper()
+
+            if verdict == "PASS" and (axis_standards == "FAIL" or axis_spec == "FAIL"):
+                verdict = "FAIL"
+
+            m_findings = re.search(r"(?i)\bfindings\s*:\s*([^\n\r]+(?:\n\s*[-*].+)*)", raw_str)
+            if m_findings:
+                findings = m_findings.group(1).strip()
+
+            m_commits = re.search(r"(?i)\bcommits_reviewed\s*:\s*([^\n\r]+)", raw_str)
+            if m_commits:
+                commits_reviewed = [x.strip() for x in m_commits.group(1).split() if x.strip() and x.strip() != "<sha>"]
+
+            if not verdict and fallback:
+                fb = self.fallback_scan_verdict(raw_str)
+                if fb in ("PASS", "FAIL"):
+                    verdict = fb
+                    is_fallback = True
+                else:
+                    verdict = "UNRESOLVED"
+            elif not verdict:
+                verdict = "UNRESOLVED"
+
+        requires_operator_confirmation = (verdict == "UNRESOLVED")
+        operator_prompt = ""
+        if requires_operator_confirmation:
+            operator_prompt = (
+                "> ⚠️ **Unresolved Review Verdict**: The incoming review/audit payload could not be unambiguously "
+                "resolved to `PASS` or `FAIL` via standard parsing or regex fallback scanning.\n>\n"
+                "> **Raw Report**:\n> ```\n"
+                f"{raw_str}\n"
+                "> ```\n>\n"
+                "> Please confirm the verdict to proceed:\n"
+                "> - Confirm PASS: `[Confirm PASS]`\n"
+                "> - Confirm FAIL: `[Confirm FAIL]`\n"
+            )
+
+        return {
+            "verdict": verdict,
+            "axis_standards": axis_standards,
+            "axis_spec": axis_spec,
+            "findings": findings,
+            "commits_reviewed": commits_reviewed,
+            "is_fallback": is_fallback,
+            "requires_operator_confirmation": requires_operator_confirmation,
+            "operator_prompt": operator_prompt,
+            "raw_payload": raw_str,
+        }
+
+    def build_fix_brief(
+        self,
+        findings: str | list[str],
+        failing_commits: list[str] | str = "",
+        seam: str = "",
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        ticket_id: str = "fix",
+        conversation_id: str = "",
+        branch: str = "",
+    ) -> str:
+        """
+        [FIX-01] Synthesizes a structured Fix Brief for /implement <NN> worker sessions:
+        - Downstream 1-line handoff command (/implement fix or /implement <ticket_id>).
+        - Spec and Delta context pointers.
+        - Failing commit SHAs as Context anchors with optional branch.
+        - Target architectural seam requiring remediation.
+        - ConnectRPC report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID.
+        - Review findings formatted as Given/When/Then acceptance criteria.
+        """
+        if isinstance(failing_commits, list):
+            commits_str = " ".join(str(c).strip() for c in failing_commits if str(c).strip())
+        else:
+            commits_str = str(failing_commits).strip()
+
+        commits_line = commits_str
+        if branch:
+            commits_line = f"{commits_str} (branch: {branch})" if commits_str else f"(branch: {branch})"
+
+        cid = (conversation_id or "").strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
+
+        findings_list: list[str] = []
+        if isinstance(findings, list):
+            findings_list = [str(f).strip() for f in findings if str(f).strip()]
+        elif isinstance(findings, str):
+            for line in findings.strip().splitlines():
+                clean_l = re.sub(r"^\s*[-*#0-9.)]+\s*", "", line).strip()
+                if clean_l and clean_l.lower() not in ("none", '<bulleted summary or "none">', "none."):
+                    findings_list.append(clean_l)
+            if not findings_list and findings.strip():
+                clean_f = findings.strip()
+                if clean_f.lower() not in ("none", '<bulleted summary or "none">', "none."):
+                    findings_list.append(clean_f)
+
+        if not findings_list:
+            findings_list = ["Address review failure findings and ensure verification suite passes."]
+
+        commit_ref = commits_str or "<sha>"
+        target_seam = seam or "<target/seam>"
+
+        criteria_lines: list[str] = []
+        for idx, item in enumerate(findings_list, start=1):
+            if "GIVEN" in item.upper() and "WHEN" in item.upper() and "THEN" in item.upper():
+                criteria_lines.append(f"- [ ] **[FIX-{idx:02d}]**: {item}")
+            else:
+                criteria_lines.append(
+                    f"- [ ] **[FIX-{idx:02d}]**: GIVEN failing review finding '{item}' at commit {commit_ref}, "
+                    f"WHEN remediation is implemented at {target_seam}, "
+                    f"THEN the issue is resolved and all verification tests pass."
+                )
+
+        cmd = f"/implement {ticket_id or 'fix'}"
+        lines = [
+            cmd,
+            f"Spec:       {spec_path or 'docs/specs/<domain>/spec.md'}",
+            f"Delta:      {delta_spec_path or '.scratch/<feature-slug>/spec.md'}",
+            f"Commits:    {commits_line or '<sha>'}",
+            f"Seam:       {seam or '<target/seam#Section>'}",
+            f"Report-Back: agentapi_client.py send {cid} with payload format below",
+            "",
+            "### Acceptance Criteria (Fix Scope)",
+            *criteria_lines,
+            "",
+            "```",
+            "CODE_REVIEW_RESULT",
+            "verdict: PASS | FAIL",
+            "axis_standards: PASS | FAIL",
+            "axis_spec: PASS | FAIL",
+            "findings: <bulleted summary or \"none\">",
+            f"commits_reviewed: {commits_str or '<sha>'}",
+            "```",
+        ]
+        return "\n".join(lines)
+
+    def validate_fix_brief_invariants(self, brief_content: str) -> tuple[bool, list[str]]:
+        """
+        [FIX-01] Validates Fix Brief invariants:
+        - Must contain 1-line handoff command (/implement fix or /implement <ticket_id>).
+        - Must contain Spec, Delta, Commits, Seam context pointers.
+        - Must contain Report-Back instructions targeting ConnectRPC agentapi_client.py send.
+        - Must contain review findings formatted as Given/When/Then acceptance criteria.
+        """
+        errors: list[str] = []
+        if not re.search(r"^/implement\s+\S+", brief_content, re.MULTILINE):
+            errors.append("Fix brief missing 1-line '/implement <ticket>' handoff command")
+
+        if not re.search(r"Spec:\s*\S+", brief_content, re.IGNORECASE):
+            errors.append("Fix brief missing Spec context pointer")
+
+        if not re.search(r"Delta:\s*\S+", brief_content, re.IGNORECASE):
+            errors.append("Fix brief missing Delta spec pointer")
+
+        if not re.search(r"Commits:\s*\S+", brief_content, re.IGNORECASE):
+            errors.append("Fix brief missing Commits pointer")
+
+        if not re.search(r"Seam:\s*\S+", brief_content, re.IGNORECASE):
+            errors.append("Fix brief missing Seam pointer")
+
+        if not re.search(r"Report-Back:\s*agentapi_client\.py\s+send\b", brief_content, re.IGNORECASE):
+            errors.append("Fix brief missing Report-Back instructions targeting agentapi_client.py send")
+
+        has_given = bool(re.search(r"\bGIVEN\b", brief_content))
+        has_when = bool(re.search(r"\bWHEN\b", brief_content))
+        has_then = bool(re.search(r"\bTHEN\b", brief_content))
+        if not (has_given and has_when and has_then):
+            errors.append("Fix brief must format review findings as Given/When/Then acceptance criteria (missing GIVEN, WHEN, or THEN)")
+
+        return len(errors) == 0, errors
+
+    def route_review_failure(
+        self,
+        payload: str | dict[str, Any],
+        tracker_dir_or_feature_dir: Path | str | None = None,
+        failing_phase: str = "code-review",
+        seam: str = "",
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        ticket_id: str = "fix",
+        conversation_id: str = "",
+        branch: str = "",
+    ) -> dict[str, Any]:
+        """
+        [FIX-01] Processes review or audit failure signal:
+        - Reads .scratch/<feature-slug>/session.json and increments fixLoopCount.
+        - Persists activePhase: 'fix' and incremented fixLoopCount to session.json.
+        - Extracts findings from payload and formats them as Given/When/Then acceptance criteria.
+        - Synthesizes structured Fix Brief and outputs 1-line handoff command (/implement fix).
+        """
+        parsed = self.parse_verdict_signal(payload, fallback=True)
+        findings = parsed.get("findings", "")
+        effective_commits = parsed.get("commits_reviewed", [])
+
+        anchor = None
+        cid = (conversation_id or "").strip()
+        resolved_spec = spec_path
+        resolved_delta = delta_spec_path
+        curr_count = 0
+
+        if tracker_dir_or_feature_dir:
+            try:
+                anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
+                if anchor:
+                    curr_count = int(anchor.get("fixLoopCount", 0))
+                    if not cid:
+                        cid = str(anchor.get("commandCenterConversationId", "")).strip()
+                    if not effective_commits and anchor.get("reviewedCommits"):
+                        effective_commits = list(anchor.get("reviewedCommits", []))
+            except Exception:
+                pass
+
+            base_path = Path(tracker_dir_or_feature_dir)
+            feature_dir = base_path.parent if base_path.name == "issues" else (base_path if base_path.is_dir() else base_path.parent)
+            feature_slug = feature_dir.name if feature_dir else ""
+            if not resolved_delta:
+                if feature_dir and (feature_dir / "spec.md").is_file():
+                    resolved_delta = str(feature_dir / "spec.md")
+                elif feature_slug:
+                    resolved_delta = f".scratch/{feature_slug}/spec.md"
+
+            if not resolved_spec:
+                tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+                spec_anchors: list[str] = []
+                for t in tickets:
+                    c = t.get("context", "").strip()
+                    if c and c not in spec_anchors:
+                        spec_anchors.append(c)
+                if spec_anchors:
+                    resolved_spec = "; ".join(spec_anchors)
+
+        new_count = curr_count + 1
+        if tracker_dir_or_feature_dir and anchor:
+            try:
+                self.update_session_anchor(
+                    tracker_dir_or_feature_dir,
+                    active_phase="fix",
+                    fix_loop_count=new_count,
+                    reviewed_commits=effective_commits if effective_commits else None,
+                )
+            except Exception:
+                pass
+
+        if not cid:
+            cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
+
+        brief = self.build_fix_brief(
+            findings=findings,
+            failing_commits=effective_commits,
+            seam=seam or "skills/to-tickets/SKILL.md#Step 5",
+            spec_path=resolved_spec,
+            delta_spec_path=resolved_delta,
+            ticket_id=ticket_id,
+            conversation_id=cid,
+            branch=branch,
+        )
+
+        return {
+            "next_phase": "fix",
+            "active_phase": "fix",
+            "fix_loop_count": new_count,
+            "brief": brief,
+            "handoff_command": f"/implement {ticket_id or 'fix'}",
+            "failing_phase": failing_phase,
+            "failing_commits": effective_commits,
+            "findings": findings,
+        }
+
     def route_code_review_verdict(
         self,
         payload: str | dict[str, Any],
@@ -3254,42 +3646,9 @@ class ManifestValidator:
         if not payload:
             raise ValueError("route_code_review_verdict requires a non-empty payload")
 
-        verdict = ""
-        commits_reviewed: list[str] = []
-        if isinstance(payload, dict):
-            verdict = str(payload.get("verdict", "")).strip().upper()
-            if "commits_reviewed" in payload:
-                c_val = payload["commits_reviewed"]
-                if isinstance(c_val, list):
-                    commits_reviewed = [str(x).strip() for x in c_val if str(x).strip()]
-                elif isinstance(c_val, str):
-                    commits_reviewed = [x.strip() for x in c_val.split() if x.strip()]
-
-            # Enforce two-axis review integrity: both axes must pass for an overall pass
-            if verdict == "PASS":
-                if str(payload.get("axis_standards", "")).strip().upper() == "FAIL" or \
-                   str(payload.get("axis_spec", "")).strip().upper() == "FAIL":
-                    verdict = "FAIL"
-        else:
-            payload_str = str(payload)
-            m_verdict = re.search(r"(?i)\bverdict\s*:\s*(PASS|FAIL)\b", payload_str)
-            if m_verdict:
-                verdict = m_verdict.group(1).upper()
-            else:
-                m_token = re.search(r"(?i)\b(?:CODE_REVIEW_RESULT\s+|status\s*:\s*|result\s*:\s*)(PASS|FAIL)\b", payload_str)
-                if m_token:
-                    verdict = m_token.group(1).upper()
-
-            # Enforce two-axis review integrity in raw payload string
-            if verdict == "PASS":
-                m_axis_std = re.search(r"(?i)\baxis_standards\s*:\s*(FAIL)\b", payload_str)
-                m_axis_spec = re.search(r"(?i)\baxis_spec\s*:\s*(FAIL)\b", payload_str)
-                if m_axis_std or m_axis_spec:
-                    verdict = "FAIL"
-
-            m_commits = re.search(r"(?i)\bcommits_reviewed\s*:\s*([^\n\r]+)", payload_str)
-            if m_commits:
-                commits_reviewed = [x.strip() for x in m_commits.group(1).split() if x.strip() and x.strip() != "<sha>"]
+        parsed = self.parse_verdict_signal(payload, fallback=True)
+        verdict = parsed["verdict"]
+        commits_reviewed = parsed["commits_reviewed"]
 
         if verdict not in ("PASS", "FAIL"):
             raise ValueError(f"Payload missing valid verdict (PASS | FAIL): {payload}")
@@ -3373,17 +3732,20 @@ class ManifestValidator:
                     conversation_id=cid,
                 )
         else:
-            next_phase = "fix"
-            active_phase = "fix"
-            brief = self.build_session_brief(
-                phase="implement fix",
+            fix_res = self.route_review_failure(
+                payload=payload,
+                tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
+                failing_phase="code-review",
+                seam="skills/to-tickets/SKILL.md#Step 5",
                 spec_path=resolved_spec,
                 delta_spec_path=resolved_delta,
-                commits=effective_commits,
-                branch=branch,
-                seam="skills/to-tickets/SKILL.md#Step 5",
+                ticket_id="fix",
                 conversation_id=cid,
+                branch=branch,
             )
+            next_phase = fix_res["next_phase"]
+            active_phase = fix_res["active_phase"]
+            brief = fix_res["brief"]
 
         if tracker_dir_or_feature_dir and anchor:
             try:
@@ -5616,6 +5978,49 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_fallback_and_fix_brief_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [ROUTE-02][FIX-01] Validates Fallback Verdict Parser and Fix Brief Synthesis invariants:
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tags [ROUTE-02] and [FIX-01].
+           - Step 5 documents non-blocking regex fallback scanner for PASS/FAIL on malformed payloads.
+           - Documents presenting raw report to operator for 1-click confirmation when unresolved without crashing ([ROUTE-02]).
+           - Documents incrementing fixLoopCount in .scratch/<feature-slug>/session.json on failure ([FIX-01]).
+           - Documents synthesizing Fix Brief with findings as Given/When/Then acceptance criteria, failing commit SHA, and target seam ([FIX-01]).
+           - Documents 1-line execution command for a fresh worker session ([FIX-01]).
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[ROUTE-02]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [ROUTE-02]"))
+                if "[FIX-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [FIX-01]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "fallback" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document fallback verdict parsing"))
+                    if "fix brief" not in s5.lower() and "fixloopcount" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Fix Brief synthesis or fixLoopCount"))
+                    if "given" not in s5.lower() or "when" not in s5.lower() or "then" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document formatting findings as Given/When/Then acceptance criteria"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -6421,6 +6826,12 @@ def run_integrity_check(
     all_errors.extend(route_errors)
     if verbose or not route_errors:
         reporter.report_success("verdict routing state machine & security audit brief invariants", route_scanned)
+
+    # 3x. Fallback verdict parser & Fix Brief synthesis invariants (Track 20 [ROUTE-02], [FIX-01])
+    fix_scanned, fix_errors = manifest_validator.validate_fallback_and_fix_brief_invariants(root_dir)
+    all_errors.extend(fix_errors)
+    if verbose or not fix_errors:
+        reporter.report_success("fallback verdict parser & fix brief synthesis invariants", fix_scanned)
 
 
 
