@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# scripts/resolve-ticket.sh
+# Atomic Ticket Resolution CLI Helper & Auto-Healing Signal Dispatch
+# ==============================================================================
+# Coordinates ticket resolution arguments, on-disk metadata updates,
+# session anchor discovery, and asynchronous ConnectRPC signal dispatch.
+# Implements [RES-01], [RES-02], [SUPP-01], and [RUN-01].
+# ==============================================================================
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || (cd "${SCRIPT_DIR}/.." && pwd))"
+
+# Verify Python 3 presence
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "Error: python3 is required for resolve-ticket.sh." >&2
+    exit 1
+fi
+
+show_usage() {
+    cat << 'EOF'
+Usage: ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> [OPTIONS]
+
+Atomic Ticket Resolution CLI Helper & Auto-Healing Signal Dispatch.
+
+Arguments:
+  <ticket-id>                 Ticket identifier (e.g. "01", "#01", "ticket-01", "01-name.md")
+  <commit-sha>                Git commit SHA associated with the verified slice
+
+Options:
+  --summary <text>            Optional 1-sentence summary of the completed work
+  --root <path>               Repository or workspace root directory (default: auto-detected)
+  --tracker-dir <path>        Explicit path to issues tracker directory
+  --client-path <path>        Path to agentapi_client.py executable
+  --timeout <seconds>         Timeout for ConnectRPC dispatch in seconds (default: 15.0)
+  -h, --help                  Show this usage guide and exit
+EOF
+}
+
+check_dag_completion() {
+    python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" --check-dag-only "$@"
+}
+
+main() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        show_usage
+        exit 0
+    fi
+
+    if [[ $# -lt 2 ]]; then
+        echo "Error: Both <ticket-id> and <commit-sha> are required arguments." >&2
+        show_usage >&2
+        exit 1
+    fi
+
+    exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "$@"
+}
+
+main "$@"
