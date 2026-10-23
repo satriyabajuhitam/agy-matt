@@ -106,6 +106,12 @@ Consult `docs/agents/issue-tracker.md`:
 Write each ticket as a separate file under `.scratch/<feature-slug>/issues/<NN>-<slug>.md` (numbered from `01` in dependency order):
 - Follow [Local Ticket Template](./resources/ticket-template-local.md).
 - *Never combine tickets into a single monolithic file.*
+- **Command Center Session Anchor Persistence ([ANCH-01])**:
+  When task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`, the engine MUST persist `.scratch/<feature-slug>/session.json` containing:
+  - `commandCenterConversationId`: Set to the active conversation ID (resolvable via `$ANTIGRAVITY_CONVERSATION_ID`, conversation context, or environment variable).
+  - `feature`: Set to `<feature-slug>`.
+  - `createdAt`: ISO-8601 UTC timestamp.
+  *Individual ticket markdown files must remain clean domain specifications without hardcoded conversation identifiers.*
 - **Enforce Execution Contract Metadata ([UP-01])**:
   - `Context`: Anchored spec reference (`spec.md#Lxx-Lyy`).
   - `Seam`: Concrete file path and exported symbol/handler (`path/to/file.ts#symbol_or_handler`). Broad directories strictly prohibited.
@@ -134,7 +140,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
   - **Multi-Frontier Handoff [DASH-02]**: Format the Command Center chat handoff recommendations as minimal, copy-pasteable 1-line execution commands for ALL unblocked frontier tickets (e.g., `/implement 01` and `/implement 02`). If multiple frontier tickets are unblocked, emit the 1-line command for each active frontier ticket simultaneously so the developer can launch parallel worker sessions immediately.
   - **Strict Prohibition on Multi-Line Prompt Blocks in Chat**: Explicitly prohibit printing multi-line prompt blocks with redundant Context, Seam, Verification, or Guardrails lines in chat. Downstream `/implement` autonomously ingests all execution metadata from ticket key-values.
   - Instruct the developer to open a fresh conversation tab (Worker Session) for isolated TDD execution of any frontier ticket.
-  - **The Report-Back Loop**: Explicitly instruct the developer to return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or `/code-review` when all tickets are finished).
+  - **The Report-Back Loop & Session Anchor Resolution ([ANCH-01])**: Worker sessions read `.scratch/<feature-slug>/session.json` to resolve `commandCenterConversationId` for cross-conversation completion signaling, keeping individual ticket definitions completely decoupled from ephemeral session IDs. Explicitly instruct the developer that they may also return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or `/code-review` when all tickets are finished).
 
 - **Parallel multi-agent execution (Swarm)** $\rightarrow$ Output the fenced starter command for [`/implement-spec`](../implement-spec/SKILL.md):
   ````markdown

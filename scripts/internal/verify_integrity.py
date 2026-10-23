@@ -9,6 +9,7 @@ and internal integrity using Python 3 standard library only.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -2525,6 +2526,95 @@ class ManifestValidator:
 
         return updated_text
 
+    def persist_session_anchor(
+        self,
+        tracker_dir_or_feature_dir: Path | str,
+        conversation_id: str | None = None,
+        feature_slug: str | None = None,
+    ) -> Path:
+        """
+        [ANCH-01] Persists Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
+        Captures commandCenterConversationId, feature, and createdAt (ISO-8601 UTC timestamp).
+        Resolves from $ANTIGRAVITY_CONVERSATION_ID environment variable if conversation_id is omitted.
+        """
+        p = Path(tracker_dir_or_feature_dir)
+        if p.is_file() or p.suffix in (".json", ".md"):
+            if p.name == "session.json":
+                target_file = p
+                feature_dir = p.parent
+            else:
+                feature_dir = p.parent
+                if feature_dir.name == "issues":
+                    feature_dir = feature_dir.parent
+                target_file = feature_dir / "session.json"
+        elif p.name == "issues":
+            feature_dir = p.parent
+            target_file = feature_dir / "session.json"
+        else:
+            feature_dir = p
+            target_file = feature_dir / "session.json"
+
+        # Explicit argument overrides environment variable
+        resolved_cid = (conversation_id or "").strip()
+        if not resolved_cid:
+            resolved_cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+        if not resolved_cid:
+            raise ValueError(
+                "A non-empty conversation_id or ANTIGRAVITY_CONVERSATION_ID environment variable is required to persist session anchor"
+            )
+
+        resolved_slug = (feature_slug or "").strip()
+        if not resolved_slug:
+            resolved_slug = feature_dir.name
+
+        created_at = datetime.now(timezone.utc).isoformat()
+        data = {
+            "feature": resolved_slug,
+            "commandCenterConversationId": resolved_cid,
+            "createdAt": created_at,
+        }
+
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return target_file
+
+    def read_session_anchor(self, tracker_dir_or_feature_dir: Path | str) -> dict[str, Any] | None:
+        """
+        [ANCH-01] Reads and validates the Command Center Session Anchor (.scratch/<feature-slug>/session.json).
+        Returns parsed dict if valid, None if file does not exist, or raises ValueError if malformed.
+        """
+        p = Path(tracker_dir_or_feature_dir)
+        if p.is_file() or p.suffix in (".json", ".md"):
+            if p.name == "session.json":
+                target_file = p
+            else:
+                feature_dir = p.parent
+                if feature_dir.name == "issues":
+                    feature_dir = feature_dir.parent
+                target_file = feature_dir / "session.json"
+        elif p.name == "issues":
+            target_file = p.parent / "session.json"
+        else:
+            target_file = p / "session.json"
+
+        if not target_file.is_file():
+            return None
+
+        try:
+            content = target_file.read_text(encoding="utf-8")
+            data = json.loads(content)
+        except Exception as exc:
+            raise ValueError(f"Malformed session anchor JSON in '{target_file}': {exc}") from exc
+
+        if not isinstance(data, dict):
+            raise ValueError(f"Session anchor in '{target_file}' must be a JSON object, got {type(data).__name__}")
+
+        for req in ("commandCenterConversationId", "feature", "createdAt"):
+            if req not in data or not str(data[req]).strip():
+                raise ValueError(f"Session anchor in '{target_file}' is missing required field: '{req}'")
+
+        return data
+
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
         cmd_clean = cmd.strip()
@@ -4113,6 +4203,59 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_session_anchor_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        [ANCH-01] Validates Command Center Session Anchor Persistence invariants:
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tag [ANCH-01]
+           - Step 4 (Publish to Configured Tracker): Documents persisting .scratch/<feature-slug>/session.json
+             containing commandCenterConversationId, feature, and createdAt (ISO-8601 UTC timestamp).
+           - Mandates that individual ticket files remain clean domain specifications without session IDs.
+           - Step 5: Documents session anchor resolution by worker sessions.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[ANCH-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [ANCH-01]"))
+
+                if "session.json" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md must document 'session.json' persistence"))
+
+                step4_match = re.search(r"### Step 4:.*?(?=\n### Step 5:|\Z)", content, re.DOTALL)
+                if not step4_match:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 4:' section"))
+                else:
+                    s4 = step4_match.group(0)
+                    if "session.json" not in s4:
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 4 must mandate session.json persistence"))
+                    if "commandcenterconversationid" not in s4.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 4 must mandate commandCenterConversationId in session.json"))
+                    if "createdat" not in s4.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 4 must mandate createdAt in session.json"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "session.json" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document session.json resolution"))
+                    if "commandcenterconversationid" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must reference commandCenterConversationId resolution"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -4888,6 +5031,12 @@ def run_integrity_check(
     all_errors.extend(dash03_errors)
     if verbose or not dash03_errors:
         reporter.report_success("command center dynamic frontier filtering invariants", dash03_scanned)
+
+    # 3s. Command Center session anchor persistence invariants (Track 19 [ANCH-01])
+    anchor_scanned, anchor_errors = manifest_validator.validate_session_anchor_invariants(root_dir)
+    all_errors.extend(anchor_errors)
+    if verbose or not anchor_errors:
+        reporter.report_success("command center session anchor persistence invariants", anchor_scanned)
 
 
     if check_collisions:

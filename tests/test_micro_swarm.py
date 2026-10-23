@@ -1598,5 +1598,190 @@ class TestSingleTicketTerminationInvariant(unittest.TestCase):
             self.assertTrue(all(e.category == "TERMINATION_INVARIANT_VIOLATION" for e in errors))
 
 
+class TestSessionAnchorPersistence(unittest.TestCase):
+    """Verifies Command Center Session Anchor Persistence ([ANCH-01])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_anchor_01_persistence_and_read_roundtrip(self):
+        """[ANCH-01] Tests persisting and reading session anchor via ManifestValidator helpers."""
+        from datetime import datetime
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            anchor_path = self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-test-12345",
+                feature_slug="test-feature",
+            )
+            self.assertTrue(anchor_path.is_file())
+            self.assertEqual(anchor_path.name, "session.json")
+            self.assertEqual(anchor_path.parent, feature_dir)
+
+            anchor_data = self.validator.read_session_anchor(feature_dir)
+            self.assertIsNotNone(anchor_data)
+            self.assertEqual(anchor_data["commandCenterConversationId"], "conv-test-12345")
+            self.assertEqual(anchor_data["feature"], "test-feature")
+            self.assertIn("createdAt", anchor_data)
+
+            # ISO-8601 UTC timestamp format verification
+            parsed_dt = datetime.fromisoformat(anchor_data["createdAt"])
+            self.assertIsNotNone(parsed_dt.tzinfo)
+
+            # Test reading and persisting from issues/ tracker subdirectory
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            anchor_from_issues = self.validator.read_session_anchor(issues_dir)
+            self.assertEqual(anchor_from_issues, anchor_data)
+
+            # Persist through issues/ dir resolves to parent feature directory
+            anchor_path_from_issues = self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=issues_dir,
+                conversation_id="conv-from-issues-789",
+                feature_slug="test-feature",
+            )
+            self.assertEqual(anchor_path_from_issues, anchor_path)
+            updated_anchor = self.validator.read_session_anchor(issues_dir)
+            self.assertEqual(updated_anchor["commandCenterConversationId"], "conv-from-issues-789")
+
+            # Test environment variable fallback resolution
+            orig_env = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+            try:
+                os.environ["ANTIGRAVITY_CONVERSATION_ID"] = "conv-env-999"
+                self.validator.persist_session_anchor(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    conversation_id="",
+                    feature_slug="test-feature",
+                )
+                env_anchor = self.validator.read_session_anchor(feature_dir)
+                self.assertEqual(env_anchor["commandCenterConversationId"], "conv-env-999")
+            finally:
+                if orig_env is not None:
+                    os.environ["ANTIGRAVITY_CONVERSATION_ID"] = orig_env
+                else:
+                    os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+
+    def test_anchor_02_tickets_remain_clean_without_session_ids(self):
+        """[ANCH-01] Verifies ticket markdown files remain pure domain specifications without conversation IDs."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "auth-feature"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            ticket_file = issues_dir / "01-login.md"
+            ticket_content = (
+                "# 01: Login\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** docs/specs/auth/spec.md#L10-L25\n"
+                "**Seam:** src/auth/login.ts#handleLogin\n"
+                "**Verification:** npm test -- tests/auth.test.ts -t \"login\" --bail 1\n"
+                "**Guardrails:** Zero any\n\n"
+                "## Acceptance Criteria\n"
+                "- [ ] **[AUTH-01]**: Given valid credentials When login is requested Then returns session token\n"
+            )
+            ticket_file.write_text(ticket_content, encoding="utf-8")
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=issues_dir,
+                conversation_id="conv-auth-uuid-9876",
+                feature_slug="auth-feature",
+            )
+
+            # Ticket on disk must not have received conversation ID injection
+            ticket_on_disk = ticket_file.read_text(encoding="utf-8")
+            self.assertEqual(ticket_on_disk, ticket_content)
+            self.assertNotIn("commandCenterConversationId", ticket_on_disk)
+            self.assertNotIn("conv-auth-uuid-9876", ticket_on_disk)
+
+            # Extracting ticket metadata must return clean domain fields without session keys
+            meta = self.validator.extract_ticket_metadata(ticket_file)
+            self.assertNotIn("commandCenterConversationId", meta)
+            self.assertNotIn("sessionId", meta)
+
+    def test_anchor_03_malformed_and_missing_required_fields(self):
+        """[ANCH-01] Asserts ValueError and None handling for missing, malformed, or incomplete session anchor files."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            non_existent = Path(tmp_dir) / "does-not-exist"
+            self.assertIsNone(self.validator.read_session_anchor(non_existent))
+
+            empty_feature_dir = Path(tmp_dir) / "empty-feature"
+            empty_feature_dir.mkdir()
+            self.assertIsNone(self.validator.read_session_anchor(empty_feature_dir))
+
+            # Non-dict JSON root
+            bad_json_file = empty_feature_dir / "session.json"
+            bad_json_file.write_text("[\"not\", \"a\", \"dict\"]", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(empty_feature_dir)
+
+            # Malformed JSON syntax
+            bad_json_file.write_text("{malformed_json: true", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(empty_feature_dir)
+
+            # Missing required field: commandCenterConversationId
+            bad_json_file.write_text(
+                '{"feature": "f1", "createdAt": "2026-10-23T00:00:00+00:00"}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(empty_feature_dir)
+
+            # Missing required field: feature
+            bad_json_file.write_text(
+                '{"commandCenterConversationId": "c1", "createdAt": "2026-10-23T00:00:00+00:00"}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(empty_feature_dir)
+
+            # Missing required field: createdAt
+            bad_json_file.write_text(
+                '{"commandCenterConversationId": "c1", "feature": "f1"}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                self.validator.read_session_anchor(empty_feature_dir)
+
+    def test_anchor_04_validate_session_anchor_invariants(self):
+        """[ANCH-01] ManifestValidator.validate_session_anchor_invariants verifies documentation & code invariants."""
+        self.assertTrue(hasattr(self.validator, "validate_session_anchor_invariants"))
+        scanned, errors = self.validator.validate_session_anchor_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors on REPO_ROOT, got: {[e.message for e in errors]}")
+
+        # Test failure detection on missing skill or mutated content
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill_dir = tmp_root / "skills" / "to-tickets"
+            mock_skill_dir.mkdir(parents=True, exist_ok=True)
+            mock_skill = mock_skill_dir / "SKILL.md"
+
+            # Missing SKILL.md file
+            scanned, errors = self.validator.validate_session_anchor_invariants(tmp_root)
+            self.assertEqual(scanned, 0)
+            self.assertTrue(any("Missing required skill" in e.message for e in errors))
+
+            # Missing [ANCH-01] scenario tag
+            mock_skill.write_text("# /to-tickets\nStep 4: Publish\nsession.json\n", encoding="utf-8")
+            _, errors = self.validator.validate_session_anchor_invariants(tmp_root)
+            self.assertTrue(any("[ANCH-01]" in e.message for e in errors))
+
+            # Missing session.json mention
+            mock_skill.write_text("# /to-tickets\n[ANCH-01]\nStep 4: Publish\n", encoding="utf-8")
+            _, errors = self.validator.validate_session_anchor_invariants(tmp_root)
+            self.assertTrue(any("session.json" in e.message for e in errors))
+
+            # Missing commandCenterConversationId mention in Step 4
+            mock_skill.write_text("# /to-tickets\n[ANCH-01]\nsession.json\n### Step 4: Publish\nsession.json\n", encoding="utf-8")
+            _, errors = self.validator.validate_session_anchor_invariants(tmp_root)
+            self.assertTrue(any("commandCenterConversationId" in e.message for e in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
+
