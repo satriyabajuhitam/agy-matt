@@ -1469,7 +1469,6 @@ class TestSingleTicketTerminationInvariant(unittest.TestCase):
         self.assertIn("Single-Ticket Termination Invariant", imp_content)
         self.assertIn("Anti-Frontier-Draining", imp_content)
 
-        # Step 5 Phase Boundary Transition check
         step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", imp_content, re.DOTALL)
         self.assertIsNotNone(step5_match)
         s5 = step5_match.group(0)
@@ -1478,32 +1477,32 @@ class TestSingleTicketTerminationInvariant(unittest.TestCase):
         self.assertRegex(s5, r"(?i)(?:conclude[s]?\s+(?:its\s+)?turn\s+immediately|immediately\s+conclude[s]?\s+(?:its\s+)?turn)")
         self.assertRegex(s5, r"(?i)(?:barred|prohibited|forbidden)\s+from\s+recalculating\s+(?:the\s+)?(?:DAG\s+)?frontier")
 
-        # Red flags check
         red_flags_match = re.search(r"## Red Flags.*?(?=\n## |\Z)", imp_content, re.DOTALL)
         self.assertIsNotNone(red_flags_match)
         rf = red_flags_match.group(0)
         self.assertRegex(rf, r"(?i)recalculating\s+the\s+DAG\s+frontier|draining\s+(?:the\s+)?frontier|claiming\s+(?:and\s+executing\s+)?downstream\s+tickets")
         self.assertIn("[TERM-01]", rf)
 
-        # Common rationalizations check
         rat_match = re.search(r"## Common Rationalizations.*?(?=\n## |\Z)", imp_content, re.DOTALL)
         self.assertIsNotNone(rat_match)
         rat = rat_match.group(0)
         self.assertRegex(rat, r"(?i)(?:Single-Ticket Termination Invariant|Anti-Frontier-Draining)")
         self.assertIn("[TERM-01]", rat)
 
-        # rules/subagent-orchestration.md check
         orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
         orch_content = orch_path.read_text(encoding="utf-8")
         self.assertIn("[TERM-01]", orch_content)
         self.assertIn("Single-Ticket Termination Invariant", orch_content)
         self.assertIn("Anti-Frontier-Draining", orch_content)
 
-        # rules/gemini-behavior-guardrails.md check
         guard_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
         guard_content = guard_path.read_text(encoding="utf-8")
         self.assertIn("[TERM-01]", guard_content)
         self.assertIn("Single-Ticket Termination Invariant", guard_content)
+
+        agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        agents_content = agents_path.read_text(encoding="utf-8")
+        self.assertIn("Single-Ticket Termination Invariant", agents_content)
 
     def test_term_02_frontier_draining_exclusivity_for_implement_spec(self):
         """[TERM-02] Autonomous frontier recalculation and multi-ticket worker dispatch is exclusively permitted under /implement-spec."""
@@ -1523,7 +1522,6 @@ class TestSingleTicketTerminationInvariant(unittest.TestCase):
         guard_content = guard_path.read_text(encoding="utf-8")
         self.assertIn("[TERM-02]", guard_content)
 
-        # Section 4 in rules/subagent-orchestration.md: Swarm Orchestration & Concurrency Lifecycle
         s4_match = re.search(r"## 4\.\s+Swarm Orchestration & Concurrency Lifecycle.*?(?=\n## |\Z)", orch_content, re.DOTALL)
         self.assertIsNotNone(s4_match)
         s4 = s4_match.group(0)
@@ -1534,11 +1532,11 @@ class TestSingleTicketTerminationInvariant(unittest.TestCase):
         """[TERM-01] [TERM-02] Verifies ManifestValidator.validate_single_ticket_termination_invariants mechanical check."""
         self.assertTrue(hasattr(self.validator, "validate_single_ticket_termination_invariants"))
         scanned, errors = self.validator.validate_single_ticket_termination_invariants(REPO_ROOT)
-        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(scanned, 4)
         self.assertEqual(errors, [], f"Expected 0 errors on repo, got: {[e.format(REPO_ROOT) for e in errors]}")
 
     def test_term_manifest_validator_scoping_failures(self):
-        """[TERM-01] [TERM-02] Verifies validate_single_ticket_termination_invariants failure detection."""
+        """[TERM-01] [TERM-02] Verifies validate_single_ticket_termination_invariants failure detection across missing files and mutated requirements."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
             mock_skill_dir = tmp_root / "skills" / "implement"
@@ -1546,10 +1544,13 @@ class TestSingleTicketTerminationInvariant(unittest.TestCase):
             mock_rules_dir = tmp_root / "rules"
             mock_rules_dir.mkdir(parents=True, exist_ok=True)
 
-            # Copy valid baseline once implemented
-            shutil.copy2(REPO_ROOT / "skills" / "implement" / "SKILL.md", mock_skill_dir / "SKILL.md")
-            shutil.copy2(REPO_ROOT / "rules" / "subagent-orchestration.md", mock_rules_dir / "subagent-orchestration.md")
-            shutil.copy2(REPO_ROOT / "rules" / "gemini-behavior-guardrails.md", mock_rules_dir / "gemini-behavior-guardrails.md")
+            def reset_fixtures():
+                shutil.copy2(REPO_ROOT / "skills" / "implement" / "SKILL.md", mock_skill_dir / "SKILL.md")
+                shutil.copy2(REPO_ROOT / "rules" / "subagent-orchestration.md", mock_rules_dir / "subagent-orchestration.md")
+                shutil.copy2(REPO_ROOT / "rules" / "gemini-behavior-guardrails.md", mock_rules_dir / "gemini-behavior-guardrails.md")
+                shutil.copy2(REPO_ROOT / "rules" / "AGENTS.md", mock_rules_dir / "AGENTS.md")
+
+            reset_fixtures()
 
             # Missing [TERM-01] in SKILL.md
             bad_skill = (mock_skill_dir / "SKILL.md").read_text(encoding="utf-8").replace("[TERM-01]", "[MUTATED]")
@@ -1557,12 +1558,44 @@ class TestSingleTicketTerminationInvariant(unittest.TestCase):
             _, errors = self.validator.validate_single_ticket_termination_invariants(tmp_root)
             self.assertTrue(any("[TERM-01]" in e.message for e in errors))
 
-            # Restore and test missing [TERM-02] in subagent-orchestration.md
-            shutil.copy2(REPO_ROOT / "skills" / "implement" / "SKILL.md", mock_skill_dir / "SKILL.md")
+            # Missing Step 5 Recommend-and-Stop
+            reset_fixtures()
+            bad_s5 = (mock_skill_dir / "SKILL.md").read_text(encoding="utf-8").replace("Recommend-and-Stop", "Continue-Next-Ticket")
+            (mock_skill_dir / "SKILL.md").write_text(bad_s5, encoding="utf-8")
+            _, errors = self.validator.validate_single_ticket_termination_invariants(tmp_root)
+            self.assertTrue(any("Recommend-and-Stop" in e.message for e in errors))
+
+            # Missing [TERM-02] in subagent-orchestration.md Section 4
+            reset_fixtures()
             bad_orch = (mock_rules_dir / "subagent-orchestration.md").read_text(encoding="utf-8").replace("[TERM-02]", "[MUTATED]")
             (mock_rules_dir / "subagent-orchestration.md").write_text(bad_orch, encoding="utf-8")
             _, errors = self.validator.validate_single_ticket_termination_invariants(tmp_root)
             self.assertTrue(any("[TERM-02]" in e.message for e in errors))
+
+            # Missing [TERM-01] in gemini-behavior-guardrails.md
+            reset_fixtures()
+            bad_guard = (mock_rules_dir / "gemini-behavior-guardrails.md").read_text(encoding="utf-8").replace("[TERM-01]", "[MUTATED]")
+            (mock_rules_dir / "gemini-behavior-guardrails.md").write_text(bad_guard, encoding="utf-8")
+            _, errors = self.validator.validate_single_ticket_termination_invariants(tmp_root)
+            self.assertTrue(any("[TERM-01]" in e.message for e in errors))
+
+            # Missing summary in AGENTS.md
+            reset_fixtures()
+            bad_agents = (mock_rules_dir / "AGENTS.md").read_text(encoding="utf-8").replace("Single-Ticket Termination Invariant", "Mutated Invariant")
+            (mock_rules_dir / "AGENTS.md").write_text(bad_agents, encoding="utf-8")
+            _, errors = self.validator.validate_single_ticket_termination_invariants(tmp_root)
+            self.assertTrue(any("rules/AGENTS.md" in e.message for e in errors))
+
+            # Missing files report errors cleanly
+            reset_fixtures()
+            (mock_skill_dir / "SKILL.md").unlink()
+            (mock_rules_dir / "subagent-orchestration.md").unlink()
+            (mock_rules_dir / "gemini-behavior-guardrails.md").unlink()
+            (mock_rules_dir / "AGENTS.md").unlink()
+            scanned, errors = self.validator.validate_single_ticket_termination_invariants(tmp_root)
+            self.assertEqual(scanned, 0)
+            self.assertEqual(len(errors), 4)
+            self.assertTrue(all(e.category == "TERMINATION_INVARIANT_VIOLATION" for e in errors))
 
 
 if __name__ == "__main__":

@@ -3738,10 +3738,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         2. rules/subagent-orchestration.md:
            - Declares scenario tags [TERM-01] and [TERM-02]
            - Documents Single-Ticket Termination Invariant (Anti-Frontier-Draining) under Sub-Trigger A2.
-           - Documents that autonomous frontier recalculation is exclusively reserved for /implement-spec (Sub-Trigger A1).
+           - Documents in Section 4 that autonomous frontier recalculation is exclusively reserved for /implement-spec (Sub-Trigger A1).
         3. rules/gemini-behavior-guardrails.md:
            - Declares scenario tags [TERM-01] and [TERM-02]
            - Section 4 (Phase Boundary & "Recommend-and-Stop" Enforcement) documents Single-Ticket Termination Invariant.
+        4. rules/AGENTS.md:
+           - Summarizes Single-Ticket Termination Invariant in Composed Standards Architecture.
         """
         root_dir = Path(root_dir)
         errors: list[ValidationError] = []
@@ -3776,6 +3778,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Step 5 must specify concluding turn immediately"))
                     if not re.search(r"(?i)(?:barred|prohibited|forbidden)\s+from\s+recalculating\s+(?:the\s+)?(?:DAG\s+)?frontier", s5):
                         errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Step 5 must bar recalculating DAG frontier in the same session"))
+
+                red_flags_match = re.search(r"## Red Flags.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not red_flags_match or not re.search(r"(?i)(?:recalculating\s+the\s+DAG\s+frontier|draining\s+(?:the\s+)?frontier|Single-Ticket Termination|Anti-Frontier-Draining)", red_flags_match.group(0)):
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Red Flags must reference Single-Ticket Termination / Anti-Frontier-Draining"))
+
+                rat_match = re.search(r"## Common Rationalizations.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not rat_match or not re.search(r"(?i)(?:Single-Ticket Termination Invariant|Anti-Frontier-Draining)", rat_match.group(0)):
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Common Rationalizations must reference Single-Ticket Termination / Anti-Frontier-Draining"))
             except Exception as exc:
                 errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
 
@@ -3794,6 +3804,16 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must document Single-Ticket Termination Invariant"))
                 if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?", orch_content):
                     errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must specify frontier draining is exclusively reserved for /implement-spec"))
+
+                s4_match = re.search(r"## 4\.\s+Swarm Orchestration & Concurrency Lifecycle.*?(?=\n## |\Z)", orch_content, re.DOTALL)
+                if not s4_match:
+                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must contain Section 4 'Swarm Orchestration & Concurrency Lifecycle'"))
+                else:
+                    s4 = s4_match.group(0)
+                    if "[TERM-02]" not in s4:
+                        errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md Section 4 must reference scenario [TERM-02]"))
+                    if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?", s4):
+                        errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md Section 4 must specify frontier draining exclusivity for /implement-spec"))
             except Exception as exc:
                 errors.append(ValidationError(subagent_rules, "FILE_READ_ERROR", f"Could not read {subagent_rules.name}: {exc}"))
 
@@ -3810,8 +3830,30 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md must reference scenario [TERM-02]"))
                 if "Single-Ticket Termination Invariant" not in guard_content:
                     errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md must document Single-Ticket Termination Invariant"))
+
+                s4_guard = re.search(r"## 4\.\s+Phase Boundary.*?Enforcement.*?(?=\n---|\n## |\Z)", guard_content, re.DOTALL)
+                if not s4_guard:
+                    errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md must contain Section 4 'Phase Boundary & Recommend-and-Stop Enforcement'"))
+                else:
+                    s4g = s4_guard.group(0)
+                    if "[TERM-01]" not in s4g:
+                        errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md Section 4 must reference scenario [TERM-01]"))
+                    if "Single-Ticket Termination Invariant" not in s4g:
+                        errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md Section 4 must document Single-Ticket Termination Invariant"))
             except Exception as exc:
                 errors.append(ValidationError(guard_rules, "FILE_READ_ERROR", f"Could not read {guard_rules.name}: {exc}"))
+
+        agents_file = root_dir / "rules" / "AGENTS.md"
+        if not agents_file.is_file():
+            errors.append(ValidationError(agents_file, "TERMINATION_INVARIANT_VIOLATION", "Missing required rule 'rules/AGENTS.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                agents_content = agents_file.read_text(encoding="utf-8")
+                if "Single-Ticket Termination Invariant" not in agents_content:
+                    errors.append(ValidationError(agents_file, "TERMINATION_INVARIANT_VIOLATION", "rules/AGENTS.md must summarize Single-Ticket Termination Invariant"))
+            except Exception as exc:
+                errors.append(ValidationError(agents_file, "FILE_READ_ERROR", f"Could not read {agents_file.name}: {exc}"))
 
         return invariants_scanned, errors
 
