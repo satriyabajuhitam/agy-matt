@@ -1182,5 +1182,421 @@ class TestZeroPreExecutionInvariant(unittest.TestCase):
             self.assertTrue(any("rules/subagent-orchestration.md" in e.message for e in errors_m))
 
 
+class TestDecentralizedTicketLifecycle(unittest.TestCase):
+    """Verifies Decentralized Ticket Lifecycle Claiming and Resolution ([LIFE-01], [LIFE-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_life_01_ticket_claiming_on_ingestion(self):
+        """[LIFE-01] On Turn 1, once Pre-Flight Ticket Rejection Gate clears, /implement claims the ticket to in-progress before dispatch."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(implement_path.is_file())
+        imp_content = implement_path.read_text(encoding="utf-8")
+
+        self.assertIn("[LIFE-01]", imp_content)
+        self.assertIn("in-progress", imp_content)
+        self.assertRegex(
+            imp_content,
+            r"(?i)update[s]?\s+(?:the\s+ticket\s+metadata\s+to\s+|its\s+(?:on-disk\s+)?status\s+to\s+)`?Status:\s+in-progress`?",
+        )
+        self.assertRegex(
+            imp_content,
+            r"(?i)before\s+dispatching\s+background\s+subagents",
+        )
+
+        # Verify on-disk file status mutation behavior
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            ticket_file = Path(tmp_dir) / "01-test-ticket.md"
+            ticket_file.write_text(
+                "# 01: Test Ticket\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** docs/specs/auth/spec.md#L10-L25\n"
+                "**Seam:** src/auth/token.ts#validateToken\n"
+                "**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
+                "**Guardrails:** Zero any\n\n"
+                "## Acceptance Criteria\n"
+                "- [ ] **[AUTH-01]**: Given a valid token When validated Then returns true\n",
+                encoding="utf-8",
+            )
+            code, errs, _ = self.validator.validate_ticket_preflight(ticket_file)
+            self.assertEqual(code, 0, f"Expected clean pre-flight gate, got errors: {errs}")
+
+            updated_content = self.validator.update_ticket_status(ticket_file, "in-progress")
+            self.assertIn("**Status:** in-progress", updated_content)
+
+            disk_content = ticket_file.read_text(encoding="utf-8")
+            self.assertIn("**Status:** in-progress", disk_content)
+            self.assertNotIn("ready-for-agent", disk_content)
+
+            meta = self.validator.extract_ticket_metadata(ticket_file)
+            self.assertEqual(meta.get("Status"), "in-progress")
+            self.assertEqual(meta.get("Context"), "docs/specs/auth/spec.md#L10-L25")
+            self.assertEqual(meta.get("Seam"), "src/auth/token.ts#validateToken")
+
+    def test_life_02_ticket_resolution_on_commit(self):
+        """[LIFE-02] On Step 5, after Double-Verification exits 0 and commit is created, /implement updates status to resolved before rendering artifact."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(implement_path.is_file())
+        imp_content = implement_path.read_text(encoding="utf-8")
+
+        self.assertIn("[LIFE-02]", imp_content)
+        self.assertIn("resolved", imp_content)
+        self.assertRegex(
+            imp_content,
+            r"(?i)update[s]?\s+(?:the\s+ticket\s+metadata\s+to\s+|its\s+(?:on-disk\s+)?status\s+to\s+)`?Status:\s+resolved`?",
+        )
+        self.assertRegex(
+            imp_content,
+            r"(?i)before\s+rendering\s+(?:the\s+)?completion\s+artifact",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            ticket_file = Path(tmp_dir) / "01-test-ticket.md"
+            ticket_file.write_text(
+                "# 01: Test Ticket\n\n"
+                "**Status:** in-progress\n"
+                "**Blocked by:** None\n"
+                "**Context:** docs/specs/auth/spec.md#L10-L25\n"
+                "**Seam:** src/auth/token.ts#validateToken\n"
+                "**Verification:** npm test -- tests/auth.test.ts -t \"valid token\" --bail 1\n"
+                "**Guardrails:** Zero any\n\n"
+                "## Acceptance Criteria\n"
+                "- [ ] **[AUTH-01]**: Given a valid token When validated Then returns true\n",
+                encoding="utf-8",
+            )
+            updated_content = self.validator.update_ticket_status(ticket_file, "resolved")
+            self.assertIn("**Status:** resolved", updated_content)
+
+            disk_content = ticket_file.read_text(encoding="utf-8")
+            self.assertIn("**Status:** resolved", disk_content)
+            self.assertNotIn("in-progress", disk_content)
+
+            meta = self.validator.extract_ticket_metadata(ticket_file)
+            self.assertEqual(meta.get("Status"), "resolved")
+
+    def test_life_01_and_02_manifest_validator_integrity_check(self):
+        """[LIFE-01] [LIFE-02] ManifestValidator mechanical check for Decentralized Ticket Lifecycle Invariants."""
+        self.assertTrue(hasattr(self.validator, "validate_ticket_lifecycle_invariants"))
+        scanned, errors = self.validator.validate_ticket_lifecycle_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [], f"Expected 0 errors on repo, got: {[e.format(REPO_ROOT) for e in errors]}")
+
+        scanned_str, errors_str = self.validator.validate_ticket_lifecycle_invariants(str(REPO_ROOT))
+        self.assertEqual(scanned_str, scanned)
+        self.assertEqual(errors_str, [])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill_dir = tmp_root / "skills" / "implement"
+            mock_skill_dir.mkdir(parents=True, exist_ok=True)
+            real_skill = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+
+            # Missing [LIFE-01]
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("[LIFE-01]", "[MUTATED]"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("[LIFE-01]" in e.message for e in errors_m))
+
+            # Missing [LIFE-02]
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("[LIFE-02]", "[MUTATED]"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("[LIFE-02]" in e.message for e in errors_m))
+
+            # Missing claiming in Step 1
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("in-progress", "pending"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("in-progress" in e.message for e in errors_m))
+
+            # Missing resolution in Step 5
+            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("resolved", "closed_custom"), encoding="utf-8")
+            scanned_m, errors_m = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("resolved" in e.message for e in errors_m))
+
+            # Missing SKILL.md file entirely
+            (mock_skill_dir / "SKILL.md").unlink()
+            scanned_m, errors_m = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("skills/implement/SKILL.md" in e.message for e in errors_m))
+
+    def test_life_update_ticket_status_edge_cases(self):
+        """[LIFE-01] [LIFE-02] Verifies update_ticket_status handles edge cases: missing files, directory targets, bullets, backticks, comments, CRLF, and single-replacement."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+
+            # 1. Nonexistent file path string and Path target
+            with self.assertRaises(FileNotFoundError):
+                self.validator.update_ticket_status(str(tmp / "missing.md"), "in-progress")
+            with self.assertRaises(FileNotFoundError):
+                self.validator.update_ticket_status(tmp / "missing.md", "in-progress")
+
+            # 2. Directory target
+            with self.assertRaises(IsADirectoryError):
+                self.validator.update_ticket_status(tmp, "in-progress")
+            with self.assertRaises(IsADirectoryError):
+                self.validator.update_ticket_status(str(tmp), "in-progress")
+
+            # 3. Bullet list ticket format
+            t_bullet = tmp / "02-bullet.md"
+            t_bullet.write_text(
+                "# 02: Bullet Ticket\n\n"
+                "- **Status:** ready-for-agent\n"
+                "- **Blocked by:** None\n"
+                "- **Context:** spec.md#L1-L10\n"
+                "- **Seam:** file.ts#func\n"
+                "- **Verification:** test -t \"tag\"\n"
+                "- **Guardrails:** none\n\n"
+                "## Acceptance Criteria\n"
+                "- [ ] **[B-01]**: Given x When y Then z\n",
+                encoding="utf-8",
+            )
+            res_b = self.validator.update_ticket_status(t_bullet, "in-progress")
+            self.assertIn("- **Status:** in-progress", res_b)
+            self.assertEqual(res_b.count("Status"), 1)
+            meta_b = self.validator.extract_ticket_metadata(t_bullet)
+            self.assertEqual(meta_b.get("Status"), "in-progress")
+
+            # 4. Backticks in status value
+            t_backtick = tmp / "03-backtick.md"
+            t_backtick.write_text(
+                "# 03: Backtick Ticket\n\n"
+                "**Status:** `ready-for-agent`\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** file.ts#func\n"
+                "**Verification:** test -t \"tag\"\n"
+                "**Guardrails:** none\n\n"
+                "## Acceptance Criteria\n"
+                "- [ ] **[B-02]**: Given x When y Then z\n",
+                encoding="utf-8",
+            )
+            res_bt = self.validator.update_ticket_status(t_backtick, "in-progress")
+            self.assertIn("**Status:** `in-progress`", res_bt)
+            self.assertEqual(res_bt.count("Status"), 1)
+
+            # 5. Parenthesized notes and HTML comment preservation
+            t_notes = tmp / "04-notes.md"
+            t_notes.write_text(
+                "# 04: Notes Ticket\n\n"
+                "**Status:** ready-for-agent (Frontier - unblocked) <!-- auto-tag -->\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** file.ts#func\n"
+                "**Verification:** test -t \"tag\"\n"
+                "**Guardrails:** none\n\n"
+                "## Acceptance Criteria\n"
+                "- [ ] **[B-03]**: Given x When y Then z\n",
+                encoding="utf-8",
+            )
+            res_notes = self.validator.update_ticket_status(t_notes, "in-progress")
+            self.assertIn("**Status:** in-progress <!-- auto-tag -->", res_notes)
+            self.assertNotIn("Frontier", res_notes)
+
+            # 6. CRLF newline discipline preservation on disk
+            t_crlf = tmp / "05-crlf.md"
+            with t_crlf.open("w", encoding="utf-8", newline="") as f:
+                f.write(
+                    "# 05: CRLF Ticket\r\n\r\n"
+                    "**Status:** ready-for-agent\r\n"
+                    "**Blocked by:** None\r\n"
+                    "**Context:** spec.md#L1-L10\r\n"
+                    "**Seam:** file.ts#func\r\n"
+                    "**Verification:** test -t \"tag\"\r\n"
+                    "**Guardrails:** none\r\n\r\n"
+                    "## Acceptance Criteria\r\n"
+                    "- [ ] **[B-04]**: Given x When y Then z\r\n"
+                )
+            res_crlf = self.validator.update_ticket_status(t_crlf, "in-progress")
+            self.assertIn("**Status:** in-progress\r\n", res_crlf)
+            self.assertIn("\r\n", res_crlf)
+            self.assertNotIn("\n", res_crlf.replace("\r\n", ""))
+
+            with t_crlf.open("r", encoding="utf-8", newline="") as f:
+                disk_crlf = f.read()
+            self.assertIn("**Status:** in-progress\r\n", disk_crlf)
+            self.assertNotIn("\n", disk_crlf.replace("\r\n", ""))
+
+            # 7. Multiple occurrences in ticket body: count=1 discipline
+            raw_multi = (
+                "# 06: Multi-Status Ticket\n\n"
+                "**Status:** ready-for-agent\n\n"
+                "## What to build:\n"
+                "Inspect how `Status: pending` or `**Status:** sample` is parsed in code.\n"
+            )
+            res_multi = self.validator.update_ticket_status(raw_multi, "in-progress")
+            self.assertIn("**Status:** in-progress", res_multi)
+            self.assertIn("Status: pending", res_multi)
+            self.assertIn("**Status:** sample", res_multi)
+
+            # 8. Fallback insertion after title when Status field is missing
+            raw_missing = "## Parent\nPart of #10\n\n**Blocked by:** None\n"
+            res_missing = self.validator.update_ticket_status(raw_missing, "in-progress")
+            self.assertIn("**Status:** in-progress", res_missing)
+
+    def test_life_manifest_validator_step_scoping_failures(self):
+        """[LIFE-01] [LIFE-02] Verifies validate_ticket_lifecycle_invariants enforces Step 1 and Step 5 scoping."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill_dir = tmp_root / "skills" / "implement"
+            mock_skill_dir.mkdir(parents=True, exist_ok=True)
+            real_skill = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+
+            # Missing Step 1 section
+            bad_step1 = real_skill.replace("### Step 1:", "### Old Section 1:")
+            (mock_skill_dir / "SKILL.md").write_text(bad_step1, encoding="utf-8")
+            _, errors = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("### Step 1:" in e.message for e in errors))
+
+            # Missing Step 5 section
+            bad_step5 = real_skill.replace("### Step 5:", "### Old Section 5:")
+            (mock_skill_dir / "SKILL.md").write_text(bad_step5, encoding="utf-8")
+            _, errors = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
+            self.assertTrue(any("### Step 5:" in e.message for e in errors))
+
+
+class TestSingleTicketTerminationInvariant(unittest.TestCase):
+    """Verifies Single-Ticket Termination Invariant & Anti-Frontier-Draining ([TERM-01], [TERM-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_term_01_single_ticket_termination_and_recommend_and_stop(self):
+        """[TERM-01] Upon ticket resolution, /implement concludes turn with Recommend-and-Stop and is barred from DAG frontier recalculation or claiming downstream tickets."""
+        imp_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(imp_path.is_file())
+        imp_content = imp_path.read_text(encoding="utf-8")
+
+        self.assertIn("[TERM-01]", imp_content)
+        self.assertIn("Single-Ticket Termination Invariant", imp_content)
+        self.assertIn("Anti-Frontier-Draining", imp_content)
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match)
+        s5 = step5_match.group(0)
+        self.assertIn("[TERM-01]", s5)
+        self.assertIn("Recommend-and-Stop", s5)
+        self.assertRegex(s5, r"(?i)(?:conclude[s]?\s+(?:its\s+)?turn\s+immediately|immediately\s+conclude[s]?\s+(?:its\s+)?turn)")
+        self.assertRegex(s5, r"(?i)(?:barred|prohibited|forbidden)\s+from\s+recalculating\s+(?:the\s+)?(?:DAG\s+)?frontier")
+
+        red_flags_match = re.search(r"## Red Flags.*?(?=\n## |\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(red_flags_match)
+        rf = red_flags_match.group(0)
+        self.assertRegex(rf, r"(?i)recalculating\s+the\s+DAG\s+frontier|draining\s+(?:the\s+)?frontier|claiming\s+(?:and\s+executing\s+)?downstream\s+tickets")
+        self.assertIn("[TERM-01]", rf)
+
+        rat_match = re.search(r"## Common Rationalizations.*?(?=\n## |\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(rat_match)
+        rat = rat_match.group(0)
+        self.assertRegex(rat, r"(?i)(?:Single-Ticket Termination Invariant|Anti-Frontier-Draining)")
+        self.assertIn("[TERM-01]", rat)
+
+        orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        orch_content = orch_path.read_text(encoding="utf-8")
+        self.assertIn("[TERM-01]", orch_content)
+        self.assertIn("Single-Ticket Termination Invariant", orch_content)
+        self.assertIn("Anti-Frontier-Draining", orch_content)
+
+        guard_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        guard_content = guard_path.read_text(encoding="utf-8")
+        self.assertIn("[TERM-01]", guard_content)
+        self.assertIn("Single-Ticket Termination Invariant", guard_content)
+
+        agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        agents_content = agents_path.read_text(encoding="utf-8")
+        self.assertIn("Single-Ticket Termination Invariant", agents_content)
+
+    def test_term_02_frontier_draining_exclusivity_for_implement_spec(self):
+        """[TERM-02] Autonomous frontier recalculation and multi-ticket worker dispatch is exclusively permitted under /implement-spec."""
+        imp_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        imp_content = imp_path.read_text(encoding="utf-8")
+        self.assertIn("[TERM-02]", imp_content)
+
+        orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        orch_content = orch_path.read_text(encoding="utf-8")
+        self.assertIn("[TERM-02]", orch_content)
+        self.assertRegex(
+            orch_content,
+            r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?",
+        )
+
+        guard_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        guard_content = guard_path.read_text(encoding="utf-8")
+        self.assertIn("[TERM-02]", guard_content)
+
+        s4_match = re.search(r"## 4\.\s+Swarm Orchestration & Concurrency Lifecycle.*?(?=\n## |\Z)", orch_content, re.DOTALL)
+        self.assertIsNotNone(s4_match)
+        s4 = s4_match.group(0)
+        self.assertIn("[TERM-02]", s4)
+        self.assertRegex(s4, r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?")
+
+    def test_term_01_and_02_manifest_validator_integrity_check(self):
+        """[TERM-01] [TERM-02] Verifies ManifestValidator.validate_single_ticket_termination_invariants mechanical check."""
+        self.assertTrue(hasattr(self.validator, "validate_single_ticket_termination_invariants"))
+        scanned, errors = self.validator.validate_single_ticket_termination_invariants(REPO_ROOT)
+        self.assertEqual(scanned, 4)
+        self.assertEqual(errors, [], f"Expected 0 errors on repo, got: {[e.format(REPO_ROOT) for e in errors]}")
+
+    def test_term_manifest_validator_scoping_failures(self):
+        """[TERM-01] [TERM-02] Verifies validate_single_ticket_termination_invariants failure detection across missing files and mutated requirements."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill_dir = tmp_root / "skills" / "implement"
+            mock_skill_dir.mkdir(parents=True, exist_ok=True)
+            mock_rules_dir = tmp_root / "rules"
+            mock_rules_dir.mkdir(parents=True, exist_ok=True)
+
+            def reset_fixtures():
+                shutil.copy2(REPO_ROOT / "skills" / "implement" / "SKILL.md", mock_skill_dir / "SKILL.md")
+                shutil.copy2(REPO_ROOT / "rules" / "subagent-orchestration.md", mock_rules_dir / "subagent-orchestration.md")
+                shutil.copy2(REPO_ROOT / "rules" / "gemini-behavior-guardrails.md", mock_rules_dir / "gemini-behavior-guardrails.md")
+                shutil.copy2(REPO_ROOT / "rules" / "AGENTS.md", mock_rules_dir / "AGENTS.md")
+
+            reset_fixtures()
+
+            # Missing [TERM-01] in SKILL.md
+            bad_skill = (mock_skill_dir / "SKILL.md").read_text(encoding="utf-8").replace("[TERM-01]", "[MUTATED]")
+            (mock_skill_dir / "SKILL.md").write_text(bad_skill, encoding="utf-8")
+            _, errors = self.validator.validate_single_ticket_termination_invariants(tmp_root)
+            self.assertTrue(any("[TERM-01]" in e.message for e in errors))
+
+            # Missing Step 5 Recommend-and-Stop
+            reset_fixtures()
+            bad_s5 = (mock_skill_dir / "SKILL.md").read_text(encoding="utf-8").replace("Recommend-and-Stop", "Continue-Next-Ticket")
+            (mock_skill_dir / "SKILL.md").write_text(bad_s5, encoding="utf-8")
+            _, errors = self.validator.validate_single_ticket_termination_invariants(tmp_root)
+            self.assertTrue(any("Recommend-and-Stop" in e.message for e in errors))
+
+            # Missing [TERM-02] in subagent-orchestration.md Section 4
+            reset_fixtures()
+            bad_orch = (mock_rules_dir / "subagent-orchestration.md").read_text(encoding="utf-8").replace("[TERM-02]", "[MUTATED]")
+            (mock_rules_dir / "subagent-orchestration.md").write_text(bad_orch, encoding="utf-8")
+            _, errors = self.validator.validate_single_ticket_termination_invariants(tmp_root)
+            self.assertTrue(any("[TERM-02]" in e.message for e in errors))
+
+            # Missing [TERM-01] in gemini-behavior-guardrails.md
+            reset_fixtures()
+            bad_guard = (mock_rules_dir / "gemini-behavior-guardrails.md").read_text(encoding="utf-8").replace("[TERM-01]", "[MUTATED]")
+            (mock_rules_dir / "gemini-behavior-guardrails.md").write_text(bad_guard, encoding="utf-8")
+            _, errors = self.validator.validate_single_ticket_termination_invariants(tmp_root)
+            self.assertTrue(any("[TERM-01]" in e.message for e in errors))
+
+            # Missing summary in AGENTS.md
+            reset_fixtures()
+            bad_agents = (mock_rules_dir / "AGENTS.md").read_text(encoding="utf-8").replace("Single-Ticket Termination Invariant", "Mutated Invariant")
+            (mock_rules_dir / "AGENTS.md").write_text(bad_agents, encoding="utf-8")
+            _, errors = self.validator.validate_single_ticket_termination_invariants(tmp_root)
+            self.assertTrue(any("rules/AGENTS.md" in e.message for e in errors))
+
+            # Missing files report errors cleanly
+            reset_fixtures()
+            (mock_skill_dir / "SKILL.md").unlink()
+            (mock_rules_dir / "subagent-orchestration.md").unlink()
+            (mock_rules_dir / "gemini-behavior-guardrails.md").unlink()
+            (mock_rules_dir / "AGENTS.md").unlink()
+            scanned, errors = self.validator.validate_single_ticket_termination_invariants(tmp_root)
+            self.assertEqual(scanned, 0)
+            self.assertEqual(len(errors), 4)
+            self.assertTrue(all(e.category == "TERMINATION_INVARIANT_VIOLATION" for e in errors))
+
+
 if __name__ == "__main__":
     unittest.main()

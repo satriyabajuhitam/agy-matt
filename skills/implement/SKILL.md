@@ -102,8 +102,10 @@ flowchart TD
      If any of the 4 execution contracts are missing or ambiguous, `/implement` MUST immediately HALT with a structured rejection diagnostic. The primary orchestrator is strictly prohibited from exploring the codebase, guessing missing parameters, running test runners, or spawning subagents. The rejection diagnostic explicitly identifies the violated contracts and instructs the operator to regenerate the ticket via `/to-tickets`.
    - **Clean Gate Clearance Protocol ([REJ-02])**:
      If all 4 execution contracts are present and concrete, the Pre-Flight Ticket Rejection Gate clears with exit status 0, and execution immediately proceeds to subagent dispatch.
-4. **Verify Branch Alignment**: Verify that you are working on the intended branch (`git branch --show-current`).
-5. **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**:
+4. **Autonomous Ticket Claiming Protocol ([LIFE-01])**:
+   On Turn 1 (Ingestion & Pre-Flight), immediately once the Pre-Flight Ticket Rejection Gate clears with status 0, `/implement` MUST claim the ticket before dispatching background subagents. The primary orchestrator updates the ticket metadata to `Status: in-progress` (e.g. `**Status:** in-progress`) and immediately persists the update to the on-disk ticket file (`.scratch/<feature-slug>/issues/<NN>-*.md` or configured tracker path). Persisting the updated status to disk immediately ensures cross-session visibility: Command Center sessions and concurrent worker subagents immediately detect that the ticket is actively being worked on, preventing duplicate assignments and git branch collisions.
+5. **Verify Branch Alignment**: Verify that you are working on the intended branch (`git branch --show-current`).
+6. **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**:
    Prior to dispatching background subagents, the primary orchestrator enforces strict pre-execution boundaries to preserve the primary context budget and prevent premature execution thrashing:
    - **Absolute Prohibition on Primary Session Test Runners ([PRE-01])**: The primary orchestrator is strictly barred from calling `run_command` with terminal test runners (e.g. `npm test`, `pytest`, `unittest`, `cargo test`, `go test`), compilers (`tsc`, `rustc`), linters, or build scripts (`./scripts/verify-build.sh`, `./scripts/verify-plugin-integrity.sh`) before subagent dispatch. All behavior test execution across the Red, Green, and Refactor phases is exclusively delegated to the background `spec-implementer` subagent (`Workspace: "inherit"`). The primary orchestrator only executes verification during Step 4 (Stage 3 Double-Verification Gate) after worker subagents complete.
    - **Bounded Pre-Flight File Reading ([PRE-02])**: File reading in the primary session prior to subagent dispatch is strictly restricted to at most two files:
@@ -112,12 +114,12 @@ flowchart TD
      Exploring, grepping, or reading unreferenced source files, extra specifications, or directory trees prior to dispatch is strictly prohibited to prevent context window bloat and conversational trajectory degradation.
    - **Fast Turn Dispatch ([PRE-02])**: The primary orchestrator MUST execute `invoke_subagent` on Turn 1 (when ticket and spec are ingested immediately) or Turn 2 of the session. Speculative pre-flight probing, unprompted codebase scanning, or conversational preambles before dispatch are strictly banned.
    - **Settled Technical Forks**: Confirm that all technical, behavioral, and structural forks in the ticket are settled by runnable proof or verified specifications in upstream planning. Under the **Empirical Question Classification Invariant**, never prompt the operator via `ask_question` for observable technical choices.
-6. **Dead-Code & Prune Verification (`[PRUNE]` / `[SUBTRACT]` Tickets)**: When executing a ticket designated with `[PRUNE]` or `[SUBTRACT]`:
+7. **Dead-Code & Prune Verification (`[PRUNE]` / `[SUBTRACT]` Tickets)**: When executing a ticket designated with `[PRUNE]` or `[SUBTRACT]`:
    - Strictly scope changes to eliminating dead code, unreferenced exports, obsolete wrapper functions, and unused dependencies. Do NOT introduce new feature logic or speculative abstractions.
    - Verify dead code elimination: check that deleted exports, obsolete symbols, or pruned imports have zero active call sites across the codebase (`grep` or symbol references).
    - Prune obsolete or dead tests associated with deleted legacy wrappers, preserving test coverage for remaining active behavior.
    - Enforce the **Reduced Baseline Invariant**: verify that `tsc --noEmit` reports 0 errors and the existing test suite passes with 100% green exit code on the cleaner, reduced baseline before concluding the ticket (verified in the primary session strictly during Step 4 Double-Verification Gate; never execute compilers or test runners in the primary session prior to subagent dispatch).
-7. **Autonomous Complexity Assessment & Execution Routing ([ORCH-01], [ORCH-02], [ORCH-03])**:
+8. **Autonomous Complexity Assessment & Execution Routing ([ORCH-01], [ORCH-02], [ORCH-03])**:
    Before initiating implementation, evaluate ticket complexity across 3 empirical dimensions:
    - **Scenario Count**: Does the ticket specify $\ge 3$ Given/When/Then acceptance scenarios?
    - **Architectural Scope**: Does the ticket touch $> 2$ distinct architectural modules or packages?
@@ -384,17 +386,22 @@ For complex tickets, the Pipeline Coordinator automatically decomposes Stage 1 i
 
 ### Step 5: Completion Artifact & Branch Commit
 
-1. **Render Completion Artifact**:
-   Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user, detailing the verified criteria, 3-tier verification record, and double-verification status.
-2. **Commit Verified Changes**:
+1. **Commit Verified Changes**:
    Commit the verified changes to the current branch:
    ```bash
    git commit -m "feat(<scope>): <concise description of verified slice>"
    ```
    *Note*: `.scratch/` is intentionally git-ignored for local issue tracking and scratch work; do not attempt to stage `.scratch/` files. Only stage tracked repository code, tests, and configurations.
-3. **Update Issue Tracker**:
-   Update the ticket status in the tracker to `resolved` / close issue.
-4. **Phase Boundary Transition (Report-Back Hygiene)**:
+2. **Autonomous Ticket Resolution Protocol ([LIFE-02])**:
+   Immediately after the Stage 3 Double-Verification Gate exits with code 0 and the git commit is created, `/implement` MUST resolve the ticket before rendering the completion artifact. The primary orchestrator updates the ticket metadata to `Status: resolved` (e.g. `**Status:** resolved`) and immediately persists the update to the on-disk ticket file (`.scratch/<feature-slug>/issues/<NN>-*.md` or configured tracker path). Persisting this resolution on disk guarantees that the Command Center and subsequent sessions recognize the ticket as complete.
+3. **Render Completion Artifact**:
+   Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user, detailing the verified criteria, 3-tier verification record, and double-verification status.
+4. **Phase Boundary Transition (Report-Back Hygiene) & Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**:
+   - **Single-Ticket Termination Invariant & Anti-Frontier-Draining ([TERM-01], [TERM-02])**:
+     - Execution under `/implement <ticket-ref>` is strictly bounded to the assigned ticket.
+     - Upon rendering the completion artifact with the handoff command for the next unblocked ticket, the orchestrator MUST immediately conclude its turn (**Recommend-and-Stop**) without invoking further tools or subagents.
+     - The orchestrator is **strictly barred from recalculating the DAG frontier or claiming downstream tickets in the same session**.
+     - Autonomous DAG frontier recalculation and multi-ticket worker dispatch is exclusively permitted under `/implement-spec` ([TERM-02]); single-ticket execution under `/implement` categorically rejects draining the frontier.
    - **Report-Back Instruction**: Advise the developer to return to the **Command Center session** (the original `/to-tickets` conversation) to report completion and receive the next unblocked ticket prompt or next action:
      > *"✅ Ticket `<NN>` completed and verified. Return to your Command Center session (`/to-tickets`) and report: `Ticket <NN> completed` to proceed."*
    - **No Downstream Prompt Generation**: Do NOT attempt to generate downstream ticket prompts or `/code-review` prompts from within this session. This preserves context window hygiene and ensures all subsequent prompts are synthesized by the Command Center agent holding complete architectural inception context.
@@ -423,6 +430,7 @@ When executing assigned tickets, models and agents frequently rationalize shortc
 | *"I should announce that I'm dispatching the subagent before calling the tool, and then send an update once started."* | **Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md)).** Emitting pre-call chat announcements produces duplicate bubbles and UI stutter. Turn 1 executes silently, relying on Antigravity's native background task card, followed by strictly one verified milestone blockquote in Turn 2. Conversational preambles are strictly banned. |
 | *"I should run the tests or check the compiler in the primary session before dispatching the subagent to see if the baseline passes."* | **Zero Primary Session Pre-Execution Invariant ([PRE-01]).** Running test runners, compilers, or build scripts in the primary session before dispatch pollutes the context window with heavy terminal traces and wastes orchestrator budget. All test execution across Red, Green, and Refactor phases belongs strictly in the background subagent. |
 | *"I should inspect multiple source files and grep the codebase in the primary session to prepare a deeper prompt."* | **Bounded Pre-Flight File Reading & Fast Turn Dispatch ([PRE-02]).** The primary orchestrator is restricted to reading at most two files (the ticket Markdown and the anchored spec section) and must invoke `invoke_subagent` on Turn 1 or Turn 2. The background worker in `Workspace: "inherit"` performs deep code exploration. |
+| *"Now that this ticket is done and unblocks downstream tickets, I should just recalculate the DAG frontier and implement the next ticket in this same session."* | **Single-Ticket Termination Invariant & Anti-Frontier-Draining ([TERM-01], [TERM-02]).** Execution under `/implement` is strictly bounded to the assigned ticket. Recalculating the DAG frontier and claiming downstream tickets in the same session is categorically forbidden; multi-ticket frontier draining is exclusively reserved for `/implement-spec`. Conclude its turn immediately (Recommend-and-Stop) with the next-ticket handoff command. |
 
 ---
 
@@ -448,3 +456,4 @@ Halt implementation immediately if any of these red flags are detected:
 - Emitting pre-call chat chatter or speculative progress text before tool execution, or adding conversational preambles to milestone blockquotes for Stage 1A (`🔴`), Stage 1B (`🟢`), Stage 1 (`🚀`), Stage 2 (`🔍`), or Stage 3 (`🛡️`) (violates the Single-Notification Stream Invariant).
 - Calling `run_command` with terminal test runners, compilers, linters, or build scripts in the primary session prior to subagent dispatch (violates the Zero Primary Session Pre-Execution Invariant [PRE-01]).
 - Reading more than two files (the ticket Markdown file and the anchored specification section) in the primary session before subagent dispatch, or delaying subagent dispatch beyond Turn 2 (violates Bounded Pre-Flight File Reading and Fast Turn Dispatch [PRE-02]).
+- Recalculating the DAG frontier or autonomously claiming and executing downstream tickets after completing an assigned ticket in `/implement` (violates the Single-Ticket Termination Invariant and Anti-Frontier-Draining Invariant [TERM-01], [TERM-02]).

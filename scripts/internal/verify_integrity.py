@@ -16,7 +16,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 from urllib.parse import unquote
 
 try:
@@ -2392,7 +2392,7 @@ class ManifestValidator:
         idx = 0
         while idx < len(lines):
             line = lines[idx]
-            match = re.match(r"^[ \t]*\*\*([A-Za-z0-9_\s-]+?)\s*(?::\*\*|\*\*\s*:)[ \t]*(.*?)$", line)
+            match = re.match(r"^[ \t]*(?:[-*][ \t]+)?\*\*([A-Za-z0-9_\s-]+?)\s*(?::\*\*|\*\*\s*:)[ \t]*(.*?)$", line)
             if match:
                 raw_key = match.group(1).strip()
                 val = match.group(2).strip()
@@ -2403,7 +2403,7 @@ class ManifestValidator:
                     j = idx + 1
                     while j < len(lines):
                         next_line = lines[j]
-                        if re.match(r"^[ \t]*\*\*", next_line) or re.match(r"^[ \t]*#", next_line):
+                        if re.match(r"^[ \t]*(?:[-*][ \t]+)?\*\*", next_line) or re.match(r"^[ \t]*#", next_line):
                             break
                         stripped = next_line.strip()
                         if stripped.startswith("- ") or stripped.startswith("* ") or (continuation and stripped):
@@ -2450,6 +2450,81 @@ class ManifestValidator:
 
         return meta
 
+    def update_ticket_status(self, ticket_input: Path | str, new_status: str) -> str:
+        """
+        [LIFE-01] [LIFE-02] Updates the on-disk ticket status (e.g. 'ready-for-agent' -> 'in-progress' -> 'resolved').
+        Supports a Path, file path string, or raw ticket markdown content string.
+        Replaces '**Status:** <old>' or 'Status: <old>' while preserving all surrounding metadata,
+        formatting, bullets, inline comments, and line endings (CRLF/LF).
+        If a file path or Path is provided, writes the updated content back to disk.
+        Returns the updated ticket markdown content string.
+        """
+        is_file_target = False
+        target_path: Path | None = None
+        raw_text = ""
+
+        if isinstance(ticket_input, Path):
+            is_file_target = True
+            target_path = ticket_input
+            if target_path.is_dir():
+                raise IsADirectoryError(f"Ticket path is a directory, expected a file: {target_path}")
+            if not target_path.is_file():
+                raise FileNotFoundError(f"Ticket file does not exist: {target_path}")
+            with target_path.open("r", encoding="utf-8", newline="") as f:
+                raw_text = f.read()
+        elif isinstance(ticket_input, str):
+            if "\n" not in ticket_input and not ticket_input.strip().startswith("#"):
+                p = Path(ticket_input)
+                if p.is_dir():
+                    raise IsADirectoryError(f"Ticket path is a directory, expected a file: {p}")
+                if p.is_file():
+                    is_file_target = True
+                    target_path = p
+                    with target_path.open("r", encoding="utf-8", newline="") as f:
+                        raw_text = f.read()
+                elif ticket_input.endswith((".md", ".markdown")) or "/" in ticket_input or "\\" in ticket_input:
+                    raise FileNotFoundError(f"Ticket file does not exist: {p}")
+                else:
+                    raw_text = ticket_input
+            else:
+                raw_text = ticket_input
+
+        # Regex replace Status field while preserving existing markup style, bullets, and line ending
+        status_pattern = re.compile(
+            r"^(?P<prefix>[ \t]*(?:[-*][ \t]+)?)(?P<key>\*{0,2}Status(?::\*{0,2}|\*{0,2}:))[ \t]*(?P<val_marker>[\*`\"]*)[ \t]*(?P<val>.*?)(?P<val_marker_post>[\*`\"]*)(?P<comment>[ \t]*<!--.*?-->)?[ \t]*(?P<cr>\r?)$",
+            re.MULTILINE | re.IGNORECASE,
+        )
+
+        def _replace_status(m: re.Match) -> str:
+            vm = m.group("val_marker") or ""
+            vmp = m.group("val_marker_post") or ""
+            if vm or vmp:
+                clean_status = new_status.strip().strip("`*\"'")
+                marker_close = vmp if vmp else vm
+                formatted_status = f"{vm}{clean_status}{marker_close}"
+            else:
+                formatted_status = new_status.strip()
+            comm = f" {m.group('comment').strip()}" if m.group("comment") else ""
+            cr = m.group("cr") or ""
+            return f"{m.group('prefix')}{m.group('key')} {formatted_status}{comm}{cr}"
+
+        if status_pattern.search(raw_text):
+            # Limit count=1 to avoid mutating subsequent mentions of status in ticket descriptions/examples
+            updated_text = status_pattern.sub(_replace_status, raw_text, count=1)
+        else:
+            newline = "\r\n" if "\r\n" in raw_text else "\n"
+            title_pattern = re.compile(r"^(#+\s+[^\r\n]+(?:\r?\n)+)", re.MULTILINE)
+            if title_pattern.search(raw_text):
+                updated_text = title_pattern.sub(rf"\g<1>**Status:** {new_status}{newline}{newline}", raw_text, count=1)
+            else:
+                updated_text = f"**Status:** {new_status}{newline}{newline}" + raw_text
+
+        if is_file_target and target_path is not None:
+            with target_path.open("w", encoding="utf-8", newline="") as f:
+                f.write(updated_text)
+
+        return updated_text
+
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
         cmd_clean = cmd.strip()
@@ -2467,13 +2542,11 @@ class ManifestValidator:
             cmd_clean,
         )
 
-        # Check for targeted test runner filter flags (-t, -k, --filter, --grep, -run, or pytest -m <marker>)
         has_filter_flag = bool(
             re.search(r"(?:^|\s)(?:-t\b|--testNamePattern\b|-k\b|--grep\b|--filter\b|-run\b)", cmd_no_py)
             or re.search(r"(?:^|\s)-m\s+['\"]?[a-zA-Z0-9_]+", cmd_no_py)
         )
 
-        # Check for targeted test files or python unittest module paths
         has_test_target = bool(
             re.search(
                 r"(\btests?/[\w./-]+\.(py|ts|js|tsx|jsx|sh)\b|\b[\w.-]+\.(test|spec)\.(ts|js|tsx|jsx)\b|\btest_\w+\.py\b|\b[\w_]+_test\.go\b|\btests\.[a-zA-Z0-9_.]+\b)",
@@ -2704,11 +2777,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 </completion_protocol>"""
         return brief
 
-    def render_task_dashboard(self, tickets: list[dict], active_frontier: list[str | int]) -> str:
+    def render_task_dashboard(self, tickets: list[dict | Path | str], active_frontier: list[str | int]) -> str:
         """
-        [DASH-01] Renders the clean Antigravity task graph markdown artifact:
+        [DASH-01] [DASH-03] Renders the clean Antigravity task graph markdown artifact:
         - Interactive Mermaid dependency DAG (`graph TD`) mapping tickets, dependencies, and highlighting the active frontier.
         - Markdown progress table mapping Ticket, Title, Blockers, and Status.
+        - Dynamic frontier reflection: displays active tickets currently undergoing execution with '🟡 in-progress'.
         - Strictly omits raw starter prompt code blocks.
         """
         frontier_set: set[str] = set()
@@ -2730,7 +2804,59 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             mermaid_lines.append("  %% Empty task graph - no tickets scheduled")
             table_rows.append("| None | No tasks scheduled | None | complete |")
 
+        normalized_tickets: list[dict] = []
         for t in tickets:
+            if isinstance(t, Path) or (isinstance(t, str) and (Path(t).is_file() or "/" in t or t.endswith(".md"))):
+                t_path = Path(t)
+                if t_path.is_file():
+                    try:
+                        file_content = t_path.read_text(encoding="utf-8")
+                        meta = self._parse_ticket_markdown(file_content, t_path.stem)
+                        stem = t_path.stem
+                        m_id = re.match(r"^([0-9]{1,3})", stem)
+                        ticket_id = m_id.group(1) if m_id else stem
+                        blockers_raw = meta.get("Blocked by", "")
+                        blockers = [b.strip() for b in blockers_raw.split(",") if b.strip()]
+                        raw_title = meta.get("title", meta.get("Title", stem))
+                        if ":" in raw_title:
+                            clean_title = raw_title.split(":", 1)[1].strip()
+                        else:
+                            clean_title = raw_title
+                        normalized_tickets.append({
+                            "id": ticket_id,
+                            "title": clean_title,
+                            "status": meta.get("Status", meta.get("status", "ready-for-agent")),
+                            "blockers": blockers,
+                            "path": t_path.as_posix(),
+                        })
+                        continue
+                    except Exception:
+                        pass
+            if isinstance(t, dict):
+                t_dict = dict(t)
+                if ("status" not in t_dict or not t_dict["status"]) and "path" in t_dict and t_dict["path"]:
+                    t_path = Path(str(t_dict["path"]))
+                    if t_path.is_file():
+                        try:
+                            file_content = t_path.read_text(encoding="utf-8")
+                            meta = self._parse_ticket_markdown(file_content, t_path.stem)
+                            t_dict["status"] = meta.get("Status", meta.get("status", "ready-for-agent"))
+                            if "title" not in t_dict or not t_dict["title"]:
+                                raw_title = meta.get("title", meta.get("Title", t_path.stem))
+                                if ":" in raw_title:
+                                    clean_title = raw_title.split(":", 1)[1].strip()
+                                else:
+                                    clean_title = raw_title
+                                t_dict["title"] = clean_title
+                            if "blockers" not in t_dict and "Blocked by" in meta:
+                            	t_dict["blockers"] = [b.strip() for b in meta["Blocked by"].split(",") if b.strip()]
+                        except Exception:
+                            pass
+                normalized_tickets.append(t_dict)
+            else:
+                normalized_tickets.append({"id": str(t), "title": str(t), "status": "ready-for-agent", "blockers": []})
+
+        for t in normalized_tickets:
             raw_id = (
                 t.get("id")
                 if t.get("id") is not None
@@ -2798,7 +2924,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 blockers_display = ", ".join(formatted_blockers)
 
             escaped_table_title = title.replace("|", "\\|")
-            table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {status} |")
+            display_status = status
+            clean_status = status.lower().strip("`* \t")
+            if clean_status.startswith("🟡"):
+                clean_status = clean_status[1:].strip("`* \t")
+            if ("in-progress" in clean_status or "in_progress" in clean_status) and not display_status.startswith("🟡"):
+                display_status = f"🟡 {status}"
+            table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {display_status} |")
 
         mermaid_lines.append("```")
 
@@ -2814,72 +2946,199 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         )
         return artifact
 
-    def format_chat_handoff(self, frontier_ticket: str | int | dict | Path | list | tuple | None) -> str:
+    @staticmethod
+    def _is_status_in_progress(status: str) -> bool:
+        s = status.lower().strip("`* \t")
+        if s.startswith("🟡"):
+            s = s[1:].strip("`* \t")
+        return "in-progress" in s or "in_progress" in s
+
+    @staticmethod
+    def _is_status_resolved(status: str) -> bool:
+        s = status.lower().strip("`* \t")
+        return any(r in s for r in ("resolved", "closed", "complete", "completed"))
+
+    def _extract_ticket_status_from_text(self, text: str) -> str:
+        m = re.search(r"^[ \t]*(?:[-*][ \t]+)?\*\*Status:\*\*[ \t]*(.*?)$", text, re.MULTILINE | re.IGNORECASE)
+        if not m:
+            m = re.search(r"^[ \t]*(?:[-*][ \t]+)?Status:\s*(.*?)$", text, re.MULTILINE | re.IGNORECASE)
+        if m:
+            val = m.group(1).strip()
+            val = re.sub(r"<!--.*?-->", "", val).strip()
+            val = re.sub(r"\s*\(.*?\)", "", val).strip()
+            return val.strip("`* \t")
+        return ""
+
+    def _lookup_ticket_status_in_tracker(self, tracker_dir: Path | str | None, ticket_id: str) -> str:
+        if not tracker_dir:
+            return ""
+        td = Path(tracker_dir)
+        if not td.is_dir():
+            return ""
+        for pattern in (f"{ticket_id}-*.md", f"*{ticket_id}*.md"):
+            matches = list(td.glob(pattern))
+            if matches:
+                try:
+                    return self._extract_ticket_status_from_text(matches[0].read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+        return ""
+
+    def _resolve_ticket_target_and_status(
+        self,
+        item: str | int | dict | Path,
+        tracker_dir: Path | str | None = None,
+    ) -> tuple[str, str]:
+        if item is None:
+            raise ValueError("Frontier ticket identifier cannot be None")
+
+        if isinstance(item, dict):
+            if not item:
+                raise ValueError("Frontier ticket dictionary cannot be empty")
+            status = str(item.get("status", "")).strip()
+            if "path" in item and item["path"]:
+                target = str(item["path"]).strip()
+                if not status:
+                    p = Path(target)
+                    if p.is_file():
+                        try:
+                            status = self._extract_ticket_status_from_text(p.read_text(encoding="utf-8"))
+                        except Exception:
+                            pass
+                return target, status
+
+            raw_id = (
+                item.get("id")
+                if item.get("id") is not None
+                else (
+                    item.get("number")
+                    if item.get("number") is not None
+                    else item.get("ticket")
+                )
+            )
+            if raw_id is None or str(raw_id).strip() == "":
+                raise ValueError(f"Ticket dictionary missing 'id', 'number', or 'ticket' key: {item}")
+            clean_id = str(raw_id).strip().lstrip("#")
+            if clean_id.lower().startswith("ticket-"):
+                clean_id = clean_id[7:].strip()
+            if clean_id.isdigit():
+                clean_id = f"{int(clean_id):02d}"
+
+            if not status and tracker_dir:
+                status = self._lookup_ticket_status_in_tracker(tracker_dir, clean_id)
+
+            return clean_id, status
+
+        if isinstance(item, int):
+            clean_id = f"{item:02d}"
+            status = self._lookup_ticket_status_in_tracker(tracker_dir, clean_id)
+            return clean_id, status
+
+        if isinstance(item, Path):
+            status = ""
+            if item.is_file():
+                try:
+                    status = self._extract_ticket_status_from_text(item.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+            return item.as_posix(), status
+
+        raw_str = str(item).strip()
+        if not raw_str:
+            raise ValueError("Frontier ticket identifier cannot be empty string")
+
+        if "\n" in raw_str or (raw_str.startswith("#") and " " in raw_str):
+            status = self._extract_ticket_status_from_text(raw_str)
+            meta = self._parse_ticket_markdown(raw_str, "ticket")
+            raw_id = meta.get("id", meta.get("Title", "01"))
+            m = re.match(r"^([0-9]{1,3})", str(raw_id).strip())
+            clean_id = f"{int(m.group(1)):02d}" if m else str(raw_id).strip()
+            return clean_id, status
+
+        p = Path(raw_str)
+        if p.is_file():
+            status = ""
+            try:
+                status = self._extract_ticket_status_from_text(p.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+            return raw_str, status
+
+        target = raw_str
+        if raw_str.startswith("#"):
+            num_part = raw_str[1:].strip()
+            if num_part.isdigit():
+                target = f"{int(num_part):02d}"
+        elif raw_str.lower().startswith("ticket-"):
+            num_part = raw_str[7:].strip()
+            if num_part.isdigit():
+                target = f"{int(num_part):02d}"
+        elif raw_str.isdigit():
+            target = f"{int(raw_str):02d}"
+
+        status = ""
+        if tracker_dir and (raw_str.isdigit() or raw_str.startswith("#") or raw_str.lower().startswith("ticket-")):
+            status = self._lookup_ticket_status_in_tracker(tracker_dir, target)
+
+        return target, status
+
+    def format_chat_handoff(
+        self,
+        frontier_ticket: str | int | dict | Path | list | tuple | None,
+        tracker_dir: Path | str | None = None,
+    ) -> str:
         """
-        [DASH-02] Formats minimal, copy-pasteable 1-line execution command for chat handoff
+        [DASH-02] [DASH-03] Formats minimal, copy-pasteable 1-line execution command for chat handoff
         (e.g., '/implement 01' or '/implement .scratch/<slug>/issues/01-<slug>.md').
         Under Multi-Frontier Handoff, accepts a collection of frontier tickets and formats each.
+        Under Dynamic Frontier Filtering [DASH-03], strictly filters out tickets with status 'in-progress'
+        or 'resolved'. If all active frontier tickets are in-progress, emits a standby notification.
         Forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
         """
+        standby_msg = (
+            "> ⏳ Standby: All active frontier tickets are currently in-progress. "
+            "Awaiting worker completion before calculating downstream unblocked tickets."
+        )
+
         if frontier_ticket is None:
             raise ValueError("Frontier ticket identifier cannot be None")
 
         if isinstance(frontier_ticket, (list, tuple)):
             if not frontier_ticket:
                 raise ValueError("Frontier ticket collection cannot be empty")
-            commands = [self.format_chat_handoff(item) for item in frontier_ticket]
+
+            executable_targets: list[str] = []
+            has_in_progress = False
+            for item in frontier_ticket:
+                target, status = self._resolve_ticket_target_and_status(item, tracker_dir)
+                if self._is_status_in_progress(status):
+                    has_in_progress = True
+                    continue
+                if self._is_status_resolved(status):
+                    continue
+                executable_targets.append(target)
+
+            if not executable_targets:
+                if has_in_progress:
+                    return standby_msg
+                return ""
+
+            commands = [f"/implement {target}" for target in executable_targets]
             return "\n\n".join(commands)
 
-        if isinstance(frontier_ticket, dict):
-            if not frontier_ticket:
-                raise ValueError("Frontier ticket dictionary cannot be empty")
-            if "path" in frontier_ticket and frontier_ticket["path"]:
-                target = str(frontier_ticket["path"]).strip()
-                return f"/implement {target}"
-            raw_id = (
-                frontier_ticket.get("id")
-                if frontier_ticket.get("id") is not None
-                else (
-                    frontier_ticket.get("number")
-                    if frontier_ticket.get("number") is not None
-                    else frontier_ticket.get("ticket")
-                )
-            )
-            if raw_id is None or str(raw_id).strip() == "":
-                raise ValueError(f"Ticket dictionary missing 'id', 'number', or 'ticket' key: {frontier_ticket}")
-            clean_id = str(raw_id).strip().lstrip("#")
-            if clean_id.lower().startswith("ticket-"):
-                clean_id = clean_id[7:]
-            if clean_id.isdigit():
-                clean_id = f"{int(clean_id):02d}"
-            return f"/implement {clean_id}"
+        target, status = self._resolve_ticket_target_and_status(frontier_ticket, tracker_dir)
+        if self._is_status_in_progress(status):
+            return standby_msg
+        if self._is_status_resolved(status):
+            return ""
 
-        if isinstance(frontier_ticket, int):
-            return f"/implement {frontier_ticket:02d}"
+        return f"/implement {target}"
 
-        if isinstance(frontier_ticket, Path):
-            return f"/implement {frontier_ticket.as_posix()}"
-
-        raw_str = str(frontier_ticket).strip()
-        if not raw_str:
-            raise ValueError("Frontier ticket identifier cannot be empty string")
-
-        if raw_str.startswith("#"):
-            num_part = raw_str[1:].strip()
-            if num_part.isdigit():
-                return f"/implement {int(num_part):02d}"
-        if raw_str.lower().startswith("ticket-"):
-            num_part = raw_str[7:].strip()
-            if num_part.isdigit():
-                return f"/implement {int(num_part):02d}"
-        if raw_str.isdigit():
-            return f"/implement {int(raw_str):02d}"
-        if "/" in raw_str or raw_str.endswith(".md"):
-            return f"/implement {raw_str}"
-
-        return f"/implement {raw_str}"
-
-    def format_multi_chat_handoff(self, frontier_tickets: list | tuple) -> str:
+    def format_multi_chat_handoff(
+        self,
+        frontier_tickets: Sequence[dict[str, str] | Path | str | int] | list | tuple,
+        tracker_dir: Path | str | None = None,
+    ) -> str:
         """
         [DASH-02] Convenience helper formatting 1-line execution commands for a list or tuple
         of unblocked active frontier tickets, separated by double newlines.
@@ -2888,7 +3147,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             raise ValueError("Frontier tickets list cannot be None")
         if not isinstance(frontier_tickets, (list, tuple)):
             raise ValueError("Frontier tickets must be a list or tuple")
-        return self.format_chat_handoff(frontier_tickets)
+        return self.format_chat_handoff(frontier_tickets, tracker_dir=tracker_dir)
 
     def validate_task_dashboard_content(self, content: str) -> tuple[bool, list[str]]:
         """
@@ -2916,13 +3175,18 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_chat_handoff_content(self, content: str) -> tuple[bool, list[str]]:
         """
-        [DASH-02] Validates Command Center chat handoff response content:
-        - Must contain minimal 1-line /implement execution command.
+        [DASH-02] [DASH-03] Validates Command Center chat handoff response content:
+        - Must contain minimal 1-line /implement execution command, OR standby notification when all frontier tickets are in-progress.
         - Strictly forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
         """
         errors: list[str] = []
 
-        if not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
+        is_standby = bool(
+            re.search(r">\s*⏳?\s*Standby\s*:", content, re.IGNORECASE)
+            or ("standby" in content.lower() and "in-progress" in content.lower())
+        )
+
+        if not is_standby and not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
             errors.append("Chat handoff response: Missing /implement execution command (e.g., '/implement 01')")
 
         code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
@@ -3591,6 +3855,261 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(agents_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/AGENTS.md must summarize Zero Primary Session Pre-Execution Invariant"))
             except Exception as exc:
                 errors.append(ValidationError(agents_file, "FILE_READ_ERROR", f"Could not read {agents_file.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_ticket_lifecycle_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Decentralized Ticket Lifecycle Invariants (Track 18 [LIFE-01], [LIFE-02]):
+        1. skills/implement/SKILL.md:
+           - Declares scenario tags [LIFE-01] and [LIFE-02]
+           - Step 1: Documents Autonomous Ticket Claiming Protocol ([LIFE-01]), mutating on-disk status
+             to 'in-progress' before dispatching background subagents.
+           - Step 5: Documents Autonomous Ticket Resolution Protocol ([LIFE-02]), mutating on-disk status
+             to 'resolved' after double-verification exits with status 0 and git commit is created,
+             before rendering the completion artifact.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+            return 0, errors
+
+        invariants_scanned += 1
+        try:
+            content = implement_skill.read_text(encoding="utf-8")
+            if "[LIFE-01]" not in content:
+                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must reference scenario [LIFE-01]"))
+            if "[LIFE-02]" not in content:
+                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must reference scenario [LIFE-02]"))
+
+            step1_match = re.search(r"### Step 1:.*?(?=### Step 2:)", content, re.DOTALL)
+            if not step1_match:
+                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must contain '### Step 1:' section"))
+            else:
+                s1 = step1_match.group(0)
+                if "[LIFE-01]" not in s1:
+                    errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md Step 1 must reference scenario [LIFE-01]"))
+                if not ("in-progress" in s1.lower() and ("claim" in s1.lower() or "claiming" in s1.lower())):
+                    errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must document claiming ticket to 'in-progress' in Step 1"))
+                if not re.search(r"(?i)before\s+dispatching\s+background\s+subagents", s1):
+                    errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must specify claiming ticket on disk before dispatching background subagents"))
+
+            step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+            if not step5_match:
+                errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must contain '### Step 5:' section"))
+            else:
+                s5 = step5_match.group(0)
+                if "[LIFE-02]" not in s5:
+                    errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md Step 5 must reference scenario [LIFE-02]"))
+                if not ("resolved" in s5.lower() and ("resolve" in s5.lower() or "resolution" in s5.lower())):
+                    errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must document resolving ticket to 'resolved' in Step 5"))
+                if not re.search(r"(?i)before\s+rendering\s+(?:the\s+)?completion\s+artifact", s5):
+                    errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must specify resolving ticket on disk before rendering completion artifact"))
+        except Exception as exc:
+            errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_single_ticket_termination_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Single-Ticket Termination Invariant and Anti-Frontier-Draining (Track 17 [TERM-01], [TERM-02]):
+        1. skills/implement/SKILL.md:
+           - Declares scenario tags [TERM-01] and [TERM-02]
+           - Step 5: Documents Single-Ticket Termination Invariant ([TERM-01]), concluding turn immediately
+             with Recommend-and-Stop upon ticket resolution and completion artifact rendering.
+           - Step 5: Strictly bars DAG frontier recalculation or claiming downstream tickets in the same session ([TERM-01]).
+           - Mentions Anti-Frontier-Draining and exclusivity of frontier draining for /implement-spec ([TERM-02]).
+           - Common Rationalizations & Red Flags reference Single-Ticket Termination / Anti-Frontier-Draining.
+        2. rules/subagent-orchestration.md:
+           - Declares scenario tags [TERM-01] and [TERM-02]
+           - Documents Single-Ticket Termination Invariant (Anti-Frontier-Draining) under Sub-Trigger A2.
+           - Documents in Section 4 that autonomous frontier recalculation is exclusively reserved for /implement-spec (Sub-Trigger A1).
+        3. rules/gemini-behavior-guardrails.md:
+           - Declares scenario tags [TERM-01] and [TERM-02]
+           - Section 4 (Phase Boundary & "Recommend-and-Stop" Enforcement) documents Single-Ticket Termination Invariant.
+        4. rules/AGENTS.md:
+           - Summarizes Single-Ticket Termination Invariant in Composed Standards Architecture.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = implement_skill.read_text(encoding="utf-8")
+                if "[TERM-01]" not in content:
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md must reference scenario [TERM-01]"))
+                if "[TERM-02]" not in content:
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md must reference scenario [TERM-02]"))
+                if "Single-Ticket Termination Invariant" not in content:
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md must document Single-Ticket Termination Invariant"))
+                if "Anti-Frontier-Draining" not in content:
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md must document Anti-Frontier-Draining"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "[TERM-01]" not in s5:
+                        errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Step 5 must reference scenario [TERM-01]"))
+                    if "recommend-and-stop" not in s5.lower():
+                        errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Step 5 must document Recommend-and-Stop"))
+                    if not re.search(r"(?i)(?:conclude[s]?\s+(?:its\s+)?turn\s+immediately|immediately\s+conclude[s]?\s+(?:its\s+)?turn)", s5):
+                        errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Step 5 must specify concluding turn immediately"))
+                    if not re.search(r"(?i)(?:barred|prohibited|forbidden)\s+from\s+recalculating\s+(?:the\s+)?(?:DAG\s+)?frontier", s5):
+                        errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Step 5 must bar recalculating DAG frontier in the same session"))
+
+                red_flags_match = re.search(r"## Red Flags.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not red_flags_match or not re.search(r"(?i)(?:recalculating\s+the\s+DAG\s+frontier|draining\s+(?:the\s+)?frontier|Single-Ticket Termination|Anti-Frontier-Draining)", red_flags_match.group(0)):
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Red Flags must reference Single-Ticket Termination / Anti-Frontier-Draining"))
+
+                rat_match = re.search(r"## Common Rationalizations.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not rat_match or not re.search(r"(?i)(?:Single-Ticket Termination Invariant|Anti-Frontier-Draining)", rat_match.group(0)):
+                    errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md Common Rationalizations must reference Single-Ticket Termination / Anti-Frontier-Draining"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        subagent_rules = root_dir / "rules" / "subagent-orchestration.md"
+        if not subagent_rules.is_file():
+            errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                orch_content = subagent_rules.read_text(encoding="utf-8")
+                if "[TERM-01]" not in orch_content:
+                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must reference scenario [TERM-01]"))
+                if "[TERM-02]" not in orch_content:
+                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must reference scenario [TERM-02]"))
+                if "Single-Ticket Termination Invariant" not in orch_content:
+                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must document Single-Ticket Termination Invariant"))
+                if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?", orch_content):
+                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must specify frontier draining is exclusively reserved for /implement-spec"))
+
+                s4_match = re.search(r"## 4\.\s+Swarm Orchestration & Concurrency Lifecycle.*?(?=\n## |\Z)", orch_content, re.DOTALL)
+                if not s4_match:
+                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must contain Section 4 'Swarm Orchestration & Concurrency Lifecycle'"))
+                else:
+                    s4 = s4_match.group(0)
+                    if "[TERM-02]" not in s4:
+                        errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md Section 4 must reference scenario [TERM-02]"))
+                    if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?", s4):
+                        errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md Section 4 must specify frontier draining exclusivity for /implement-spec"))
+            except Exception as exc:
+                errors.append(ValidationError(subagent_rules, "FILE_READ_ERROR", f"Could not read {subagent_rules.name}: {exc}"))
+
+        guard_rules = root_dir / "rules" / "gemini-behavior-guardrails.md"
+        if not guard_rules.is_file():
+            errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "Missing required rule 'rules/gemini-behavior-guardrails.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                guard_content = guard_rules.read_text(encoding="utf-8")
+                if "[TERM-01]" not in guard_content:
+                    errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md must reference scenario [TERM-01]"))
+                if "[TERM-02]" not in guard_content:
+                    errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md must reference scenario [TERM-02]"))
+                if "Single-Ticket Termination Invariant" not in guard_content:
+                    errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md must document Single-Ticket Termination Invariant"))
+
+                s4_guard = re.search(r"## 4\.\s+Phase Boundary.*?Enforcement.*?(?=\n---|\n## |\Z)", guard_content, re.DOTALL)
+                if not s4_guard:
+                    errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md must contain Section 4 'Phase Boundary & Recommend-and-Stop Enforcement'"))
+                else:
+                    s4g = s4_guard.group(0)
+                    if "[TERM-01]" not in s4g:
+                        errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md Section 4 must reference scenario [TERM-01]"))
+                    if "Single-Ticket Termination Invariant" not in s4g:
+                        errors.append(ValidationError(guard_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/gemini-behavior-guardrails.md Section 4 must document Single-Ticket Termination Invariant"))
+            except Exception as exc:
+                errors.append(ValidationError(guard_rules, "FILE_READ_ERROR", f"Could not read {guard_rules.name}: {exc}"))
+
+        agents_file = root_dir / "rules" / "AGENTS.md"
+        if not agents_file.is_file():
+            errors.append(ValidationError(agents_file, "TERMINATION_INVARIANT_VIOLATION", "Missing required rule 'rules/AGENTS.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                agents_content = agents_file.read_text(encoding="utf-8")
+                if "Single-Ticket Termination Invariant" not in agents_content:
+                    errors.append(ValidationError(agents_file, "TERMINATION_INVARIANT_VIOLATION", "rules/AGENTS.md must summarize Single-Ticket Termination Invariant"))
+            except Exception as exc:
+                errors.append(ValidationError(agents_file, "FILE_READ_ERROR", f"Could not read {agents_file.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_command_center_frontier_filtering_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Command Center Dynamic Frontier Filtering (Track 18 [DASH-03]):
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tag [DASH-03]
+           - Step 5: Documents inspecting on-disk ticket files in .scratch/<feature-slug>/issues/ for Status:
+           - Step 5: Documents displaying active tickets with '🟡 in-progress' (or 'in-progress') in progress table
+           - Step 5: Documents strictly suppressing/excluding tickets with status 'in-progress' or 'resolved' from chat recommendations
+           - Step 5: Documents outputting standby notification awaiting worker completion when all active frontier tickets are in-progress
+        2. rules/operational-invariants.md:
+           - Declares scenario tag [DASH-03] under Section 4
+           - Codifies dynamic on-disk frontier filtering, status progress table, chat command suppression, and standby notification.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 0
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[DASH-03]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DASH-03]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if "[DASH-03]" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must reference scenario [DASH-03]"))
+                    if not ("in-progress" in s5.lower() and ("table" in s5.lower() or "progress" in s5.lower())):
+                        errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must specify displaying in-progress in progress table"))
+                    if not (("exclude" in s5.lower() or "suppress" in s5.lower() or "filter" in s5.lower()) and "resolved" in s5.lower()):
+                        errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must specify excluding in-progress and resolved tickets from chat execution commands"))
+                    if "standby" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "FRONTIER_FILTERING_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must specify standby notification when all frontier tickets are in-progress"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        op_rules = root_dir / "rules" / "operational-invariants.md"
+        if not op_rules.is_file():
+            errors.append(ValidationError(op_rules, "FRONTIER_FILTERING_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            invariants_scanned += 1
+            try:
+                op_content = op_rules.read_text(encoding="utf-8")
+                if "[DASH-03]" not in op_content:
+                    errors.append(ValidationError(op_rules, "FRONTIER_FILTERING_VIOLATION", "rules/operational-invariants.md must reference scenario [DASH-03]"))
+
+                s4_match = re.search(r"## 4\.\s+Ticket Ingestion.*?Ergonomics.*?(?=\n---|\n## |\Z)", op_content, re.DOTALL)
+                if not s4_match:
+                    errors.append(ValidationError(op_rules, "FRONTIER_FILTERING_VIOLATION", "rules/operational-invariants.md must contain Section 4 'Ticket Ingestion & Command Center Ergonomics'"))
+                else:
+                    s4 = s4_match.group(0)
+                    if "[DASH-03]" not in s4:
+                        errors.append(ValidationError(op_rules, "FRONTIER_FILTERING_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [DASH-03]"))
+                    if not ("in-progress" in s4.lower() and "standby" in s4.lower()):
+                        errors.append(ValidationError(op_rules, "FRONTIER_FILTERING_VIOLATION", "rules/operational-invariants.md Section 4 must document in-progress filtering and standby notification"))
+            except Exception as exc:
+                errors.append(ValidationError(op_rules, "FILE_READ_ERROR", f"Could not read {op_rules.name}: {exc}"))
 
         return invariants_scanned, errors
 
@@ -4351,6 +4870,24 @@ def run_integrity_check(
     all_errors.extend(zero_pre_errors)
     if verbose or not zero_pre_errors:
         reporter.report_success("zero primary session pre-execution invariants", zero_pre_scanned)
+
+    # 3p. Decentralized ticket lifecycle invariants (Track 17 [LIFE-01], [LIFE-02])
+    life_scanned, life_errors = manifest_validator.validate_ticket_lifecycle_invariants(root_dir)
+    all_errors.extend(life_errors)
+    if verbose or not life_errors:
+        reporter.report_success("decentralized ticket lifecycle claiming & resolution invariants", life_scanned)
+
+    # 3q. Single-ticket termination & anti-frontier-draining invariants (Track 17 [TERM-01], [TERM-02])
+    term_scanned, term_errors = manifest_validator.validate_single_ticket_termination_invariants(root_dir)
+    all_errors.extend(term_errors)
+    if verbose or not term_errors:
+        reporter.report_success("single-ticket termination & anti-frontier-draining invariants", term_scanned)
+
+    # 3r. Command Center dynamic frontier filtering invariants (Track 18 [DASH-03])
+    dash03_scanned, dash03_errors = manifest_validator.validate_command_center_frontier_filtering_invariants(root_dir)
+    all_errors.extend(dash03_errors)
+    if verbose or not dash03_errors:
+        reporter.report_success("command center dynamic frontier filtering invariants", dash03_scanned)
 
 
     if check_collisions:

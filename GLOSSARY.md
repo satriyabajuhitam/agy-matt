@@ -308,3 +308,19 @@ _Avoid_: Ambiguous directory seams, global test runner commands, loose ticket te
 The ticket decomposition invariant bounding every generated implementation ticket to a maximum of 2 Given/When/Then acceptance scenarios. Requirement slices containing 3 or more scenarios are automatically partitioned into sequential, single-responsibility tracer-bullet tickets.
 _Avoid_: Multi-scenario bloated tickets, monolithic acceptance lists, untruncated feature tickets
 
+**Decentralized Ticket Lifecycle**:
+The workflow invariant where the active worker session (`/implement`) directly owns the state machine transitions of its assigned ticket (`ready-for-agent` $\to$ `in-progress` $\to$ `resolved`) on the filesystem, rather than deferring status updates to the Command Center session.
+_Avoid_: Centralized ticket tracking, manual status reporting
+
+**Single-Ticket Termination Invariant**:
+The operational rule requiring a single-ticket implementation session (`/implement`) to conclude immediately upon completing Stage 3 Double-Verification, creating a commit, and marking the ticket `resolved`. Continuing execution to unassigned tickets is strictly prohibited.
+_Avoid_: Autonomous ticket chaining, unbounded implementation session
+
+**Anti-Frontier-Draining Invariant**:
+The architectural guardrail strictly prohibiting a single-ticket worker session (`/implement`) from autonomously advancing to, claiming, or draining downstream unblocked tickets in a task graph DAG upon finishing its assigned ticket. Frontier draining is exclusively reserved for `/implement-spec`.
+_Avoid_: Autonomous frontier draining, coordinator overreach, automatic ticket progression
+
+**In-Progress Frontier Filtering**:
+The Command Center dynamic filtering mechanism that inspects on-disk ticket states and automatically suppresses `in-progress` tickets from the active frontier recommendation stream (`[DASH-02]`), preventing concurrent worker sessions from claiming the same ticket.
+_Avoid_: Duplicate ticket assignment, blind frontier handoff
+
