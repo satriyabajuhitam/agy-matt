@@ -198,3 +198,46 @@ The `/to-tickets` Command Center and DAG status engines SHALL inspect on-disk ti
 - THEN tickets with `Status: in-progress` or `Status: resolved` are strictly excluded from the copy-pasteable 1-line execution commands
 - AND the visual status progress table displays `in-progress` for active tickets
 - AND if all active frontier tickets are `in-progress`, the Command Center outputs a standby notification awaiting worker completion
+
+### Requirement: Command Center Session Anchor Persistence
+The `/to-tickets` task deconstruction engine SHALL persist a session anchor file capturing the active Command Center conversation identifier and feature metadata, enabling downstream worker sessions to resolve cross-conversation notification targets without coupling ticket definitions to ephemeral session IDs.
+
+#### Scenario: [ANCH-01] Persistent session anchor creation on ticket deconstruction
+- GIVEN an active Command Center session executing `/to-tickets`
+- WHEN task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`
+- THEN the engine writes `.scratch/<feature-slug>/session.json` containing `commandCenterConversationId` set to the active `$ANTIGRAVITY_CONVERSATION_ID`, `feature` set to `<feature-slug>`, and a creation timestamp
+- AND individual ticket markdown files remain clean domain specifications without hardcoded conversation identifiers
+
+### Requirement: ConnectRPC Cross-Conversation Signal Dispatch
+The `/implement` execution engine SHALL resolve the Command Center session anchor upon Stage 3 Double-Verification clearance and commit creation, and dispatch an asynchronous completion notification via ConnectRPC (`agentapi_client.py send`) to wake up the Command Center session.
+
+#### Scenario: [SIG-01] Autonomous ConnectRPC turn injection on ticket resolution
+- GIVEN an active worker session executing `/implement <NN>` that has achieved exit code 0 on the Double-Verification Gate, created the slice git commit, and marked the ticket `Status: resolved` on disk
+- WHEN the worker session concludes Step 5
+- THEN the worker reads `.scratch/<feature-slug>/session.json` to resolve `commandCenterConversationId`
+- AND the worker executes `agentapi_client.py send <commandCenterConversationId>` with a structured completion payload containing the ticket number and commit SHA
+- AND the dispatch injects a `USER_INPUT` turn into the Command Center conversation, triggering the model planner without human operator typing
+- AND the worker session immediately enforces the Single-Ticket Termination Invariant (Recommend-and-Stop)
+
+#### Scenario: [SIG-02] Graceful degradation on unreachable language server or missing anchor
+- GIVEN a worker session where `.scratch/<feature-slug>/session.json` is missing or the ConnectRPC call returns a non-zero exit code
+- WHEN the worker attempts cross-conversation signal dispatch
+- THEN the worker catches the error without throwing an uncaught exception
+- AND the git commit and on-disk `Status: resolved` state remain intact
+- AND the worker outputs a fallback message in chat instructing the operator to report completion manually to the Command Center
+
+### Requirement: Command Center Autonomous Reaction and Task Dashboard Refresh
+The Command Center session SHALL process inbound worker completion signals by re-scanning on-disk ticket statuses, refreshing the visual Task Dashboard artifact in place, and emitting unblocked frontier execution handoffs.
+
+#### Scenario: [REACT-01] Autonomous disk re-scan and Task Dashboard artifact update
+- GIVEN a Command Center session receiving an injected `USER_INPUT` completion signal from a worker session
+- WHEN the Command Center model planner processes the turn
+- THEN it re-scans `.scratch/<feature-slug>/issues/` on disk to inspect updated ticket statuses
+- AND it updates the Task Dashboard artifact (`task-graph.md`), marking the completed ticket as `✅ resolved` in the progress table and updating the Mermaid DAG
+- AND it recalculates the active unblocked frontier tickets
+
+#### Scenario: [REACT-02] Dynamic frontier handoff or completion celebration
+- GIVEN a refreshed Task Dashboard in the Command Center session
+- WHEN the Command Center formats its chat response
+- THEN if unblocked frontier tickets exist, it emits copy-pasteable 1-line execution commands (`/implement <NN>`) for all active frontier tickets simultaneously ([DASH-02])
+- AND if all tickets in the DAG have `Status: resolved`, it updates the Task Dashboard to 100% complete and directs the operator to `/code-review` or `/pr`
