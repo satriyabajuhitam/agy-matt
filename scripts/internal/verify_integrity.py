@@ -3164,6 +3164,73 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_upstream_ticket_standards(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Upstream Ticket Generation Standards & Tracer-Bullet Slicing Ceiling ([UP-01], [UP-02]):
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tags [UP-01] and [UP-02]
+           - Mandates concrete seam anchors ('path/to/file.ts#symbol_or_handler') and prohibits broad directories
+           - Mandates targeted test commands in Verification and prohibits broad repository test suites
+           - Mandates tracer-bullet slicing ceiling of maximum 2 Given/When/Then scenarios per ticket
+        2. skills/to-tickets/resources/ticket-template-local.md:
+           - Declares concrete seam anchor placeholder with '#symbol' and prohibits broad directories
+           - Declares targeted test command placeholder with runner flag ('-t ' or '-k ') and prohibits broad repository test suites
+           - Restricts Acceptance Criteria to <= 2 scenarios
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 2
+
+        # 1. skills/to-tickets/SKILL.md
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            try:
+                tt_content = to_tickets_skill.read_text(encoding="utf-8")
+                # [UP-01] Concrete Seams & Targeted Tests
+                if "[UP-01]" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-01]"))
+                if "path/to/file.ts#symbol_or_handler" not in tt_content and "#symbol_or_handler" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate concrete seam anchor format 'path/to/file.ts#symbol_or_handler'"))
+                if not ("broad director" in tt_content.lower() or "broad module" in tt_content.lower()):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly prohibit broad directories or ambiguous module paths in seams"))
+                if not ("targeted test" in tt_content.lower() or "targeted verification" in tt_content.lower()):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must require targeted test commands in Verification"))
+                if not ("broad repository test" in tt_content.lower() or "broad test suite" in tt_content.lower() or "global test" in tt_content.lower()):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly prohibit broad repository test suites in ticket contracts"))
+
+                # [UP-02] Tracer-Bullet Slicing Ceiling
+                if "[UP-02]" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-02]"))
+                if not ("maximum of 2" in tt_content.lower() or "<= 2" in tt_content or "1–2" in tt_content or "1-2" in tt_content):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly bound ticket slicing to a maximum of 2 scenarios"))
+                if not ("partition" in tt_content.lower() or "split" in tt_content.lower()):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate splitting or partitioning slices with 3 or more scenarios"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        # 2. skills/to-tickets/resources/ticket-template-local.md
+        template_local = root_dir / "skills" / "to-tickets" / "resources" / "ticket-template-local.md"
+        if not template_local.is_file():
+            errors.append(ValidationError(template_local, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "Missing required template 'ticket-template-local.md'"))
+        else:
+            try:
+                tmpl_content = template_local.read_text(encoding="utf-8")
+                if "#symbol" not in tmpl_content:
+                    errors.append(ValidationError(template_local, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "ticket-template-local.md Seam key must specify concrete file#symbol anchor"))
+                if not ("broad director" in tmpl_content.lower() or "broad module" in tmpl_content.lower()):
+                    errors.append(ValidationError(template_local, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "ticket-template-local.md Seam key must prohibit broad directories"))
+                if not ("-t " in tmpl_content or "-k " in tmpl_content):
+                    errors.append(ValidationError(template_local, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "ticket-template-local.md Verification key must demonstrate targeted test runner flags (-t or -k)"))
+                if not ("broad repository test" in tmpl_content.lower() or "broad test suite" in tmpl_content.lower()):
+                    errors.append(ValidationError(template_local, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "ticket-template-local.md Verification key must prohibit broad test suites"))
+                if not ("2" in tmpl_content and ("max" in tmpl_content.lower() or "scenario" in tmpl_content.lower())):
+                    errors.append(ValidationError(template_local, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "ticket-template-local.md must specify <= 2 scenarios ceiling in Acceptance Criteria or Sizing"))
+            except Exception as exc:
+                errors.append(ValidationError(template_local, "FILE_READ_ERROR", f"Could not read {template_local.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -3903,6 +3970,12 @@ def run_integrity_check(
     all_errors.extend(orch_errors)
     if verbose or not orch_errors:
         reporter.report_success("orchestration rules & phase boundary specification routing", orch_scanned)
+
+    # 3m. Upstream ticket generation standards & tracer-bullet slicing ceiling (Track 17 [UP-01], [UP-02])
+    up_scanned, up_errors = manifest_validator.validate_upstream_ticket_standards(root_dir)
+    all_errors.extend(up_errors)
+    if verbose or not up_errors:
+        reporter.report_success("upstream ticket generation standards & tracer-bullet slicing ceiling", up_scanned)
 
 
     if check_collisions:

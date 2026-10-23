@@ -1242,6 +1242,18 @@ class TestAdaptivePipelineIntegrityValidator(unittest.TestCase):
         self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
 
 
+class TestUpstreamTicketStandardsIntegrityValidator(unittest.TestCase):
+    """Verifies Upstream Ticket Standards & Tracer-Bullet Slicing Ceiling invariants ([UP-01], [UP-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_validate_upstream_ticket_standards_live(self):
+        scanned, errors = self.validator.validate_upstream_ticket_standards(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 2)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
+
+
 if __name__ == "__main__":
     unittest.main()
 
