@@ -4045,6 +4045,71 @@ class TestAutonomousAdaptiveReviewGate(unittest.TestCase):
             "rules/subagent-orchestration.md must specify 3 or more retry cycles for Escalation Path",
         )
 
+    def test_adaptive_review_04_dual_mode_reviewer_dispatch_invariant(self):
+        """[ADAPT-02] Dual-Mode Reviewer Invariant (ADR 0025): Active Improvement Worker uses TypeName: 'self', Workspace: 'inherit', Role: 'Active Improvement Worker (<ticket-id>)', while code-reviewer.md remains strictly read-only."""
+        # 1. skills/implement/SKILL.md codifies Dual-Mode Reviewer Invariant
+        self.assertIn(
+            'TypeName: "self"',
+            self.imp_content,
+            "skills/implement/SKILL.md must specify TypeName: 'self' for Stage 2 Active Improvement Worker dispatch",
+        )
+        self.assertIn(
+            'Role: "Active Improvement Worker (<ticket-id>)"',
+            self.imp_content,
+            "skills/implement/SKILL.md must specify Role: 'Active Improvement Worker (<ticket-id>)'",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)Dual-Mode Reviewer (?:Dispatch )?Invariant",
+            "skills/implement/SKILL.md must document the Dual-Mode Reviewer Invariant",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)agents/code-reviewer\.md.*(?:remains|strictly)\s+(?:read-only|passive)",
+            "skills/implement/SKILL.md must state agents/code-reviewer.md remains strictly read-only for passive diff audits",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)inherits\s+file\s+(?:mutation|modification)\s+tools",
+            "skills/implement/SKILL.md must document that TypeName: 'self' ensures the worker inherits file mutation tools to patch defects in-place",
+        )
+
+        # 2. rules/subagent-orchestration.md codifies Dual-Mode Reviewer Invariant under Sub-Trigger A2
+        self.assertIn(
+            'TypeName: "self"',
+            self.orch_content,
+            "rules/subagent-orchestration.md must specify TypeName: 'self' for Stage 2 dispatch",
+        )
+        self.assertIn(
+            'Role: "Active Improvement Worker (<ticket-id>)"',
+            self.orch_content,
+            "rules/subagent-orchestration.md must specify Role: 'Active Improvement Worker (<ticket-id>)'",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)Dual-Mode Reviewer (?:Dispatch )?Invariant",
+            "rules/subagent-orchestration.md must document Dual-Mode Reviewer Invariant",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)agents/code-reviewer\.md.*(?:remains|strictly)\s+(?:read-only|passive)",
+            "rules/subagent-orchestration.md must state agents/code-reviewer.md remains strictly read-only for passive diff audits",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)inherits\s+file\s+(?:mutation|modification)\s+tools",
+            "rules/subagent-orchestration.md must specify inheriting file mutation tools to patch defects in-place",
+        )
+
+        # 3. agents/code-reviewer.md remains strictly read-only
+        reviewer_path = REPO_ROOT / "agents" / "code-reviewer.md"
+        self.assertTrue(reviewer_path.is_file(), "agents/code-reviewer.md must exist")
+        rev_content = reviewer_path.read_text(encoding="utf-8")
+        self.assertNotIn("write_to_file", rev_content, "agents/code-reviewer.md must not include write_to_file tool")
+        self.assertNotIn("replace_file_content", rev_content, "agents/code-reviewer.md must not include replace_file_content tool")
+        self.assertIn("view_file", rev_content, "agents/code-reviewer.md must include view_file tool")
+
+
 
 class TestSingleHopBuilderAndAdaptiveReviewGateIntegrity(unittest.TestCase):
     """Verifies Track 22 Ticket 04: Living Spec Reconciliation & Integrity Suite Integration ([RECON-01], [EVAL-01])."""

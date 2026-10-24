@@ -209,7 +209,7 @@ flowchart TD
        1. **Public Attack Surface**: Staged changes modify sensitive public attack surfaces (e.g. `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, or database schema mutations).
        2. **Unverified Warnings / Gaps**: The builder's 3-Tier Verification Record contains Unverified warnings, untested edge cases, or mock boundaries.
        3. **High Fragility / Retries**: The builder required 3 or more retry cycles / test iterations to achieve green status.
-     - **Coordinator Action**: The Pipeline Coordinator automatically escalates to Stage 2 and dispatches Stage 2 `code-reviewer` ([`agents/code-reviewer.md`](../../agents/code-reviewer.md)) as an Active Improvement Worker (`Workspace: "inherit"`). The reviewer independently audits, stress-tests the implementation, breaks the prior attempt, patches defects and code smells in-place on the active workspace, and re-verifies tests before completion.
+     - **Coordinator Action**: The Pipeline Coordinator automatically escalates to Stage 2 and dispatches Stage 2 `code-reviewer` as an Active Improvement Worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`. Under the **Dual-Mode Reviewer Invariant (ADR 0025)**, dispatching via `TypeName: "self"` ensures the worker inherits file mutation tools to stress-test the implementation, break the prior attempt, patch defects and code smells in-place on the active workspace, and re-verify tests before completion, while [`agents/code-reviewer.md`](../../agents/code-reviewer.md) remains strictly read-only for passive diff audits.
 
 2. **Single-Notification Stream Invariant & Silent Pre-Call Dispatch ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
    - **Turn 1 (Silent Dispatch)**: When review escalation is triggered, execute `invoke_subagent` silently without pre-call chat announcements, status chatter, or speculative progress text. For clean leaf tickets where review is bypassed via the Fast Path, Step 3 is skipped entirely.
@@ -219,9 +219,10 @@ flowchart TD
      ```
    - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have dispatched Stage 2..."*, *"Here is the current status..."*) are strictly prohibited. The message must consist exclusively of the single blockquote line. Immediately conclude the turn in reactive standby.
 
-3. **Dispatch Active Improvement Worker (On Escalation)**:
-   When review is escalated, rather than a passive, read-only review, dispatch [`agents/code-reviewer.md`](../../agents/code-reviewer.md) as an **Active Improvement Worker**:
-   - **`TypeName`**: `"self"` (or `"code-reviewer"`)
+3. **Dispatch Active Improvement Worker (On Escalation) & Dual-Mode Reviewer Invariant (ADR 0025)**:
+   When review is escalated, rather than a passive, read-only review, the Pipeline Coordinator dispatches the improvement worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`:
+   - **Dual-Mode Reviewer Invariant (ADR 0025)**: While [`agents/code-reviewer.md`](../../agents/code-reviewer.md) remains strictly read-only for passive diff audits (with tools limited to `view_file`, `run_command`, `send_message`), Stage 2 in `/implement` requires active remediation. Dispatching via `TypeName: "self"` ensures the worker inherits file mutation tools (`write_to_file`, `replace_file_content`) to stress-test and patch defects in-place on the active workspace.
+   - **`TypeName`**: `"self"`
    - **`Role`**: `"Active Improvement Worker (<ticket-id>)"`
    - **`Workspace`**: `"inherit"` (Executes directly in the active workspace to patch issues in-place)
    - **`Prompt`**: Formatted with the Structured Subagent Brief containing `<original_task>` and `<prior_attempt>`:

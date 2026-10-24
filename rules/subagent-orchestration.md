@@ -119,8 +119,8 @@ The primary agent must evaluate user requests against these triggers and autonom
      | **Builder Fragility** | Builder achieved green within **<= 2 test iterations** / retry cycles. | Builder required **>= 3 retry cycles** (3 or more retry cycles) or test iterations before green. |
      | **Pipeline Action** | **Fast Path**: Automatically skip Stage 2 review; advance directly to Stage 3 Double-Verification Gate (2–3 minute turnaround). | **Escalation Path**: Automatically dispatch Stage 2 `code-reviewer` (`Workspace: "inherit"`) to break, patch in-place, and re-verify. |
 
-  3. **Stage 2: Adversarial Improvement Phase (Active Improvement Worker On Escalation) ([ADAPT-02])**:
-     - When review is escalated via the Adaptive Review Gate, the orchestrator dispatches `code-reviewer` (`TypeName: "self"` or `code-reviewer`, `Workspace: "inherit"`) as an **Active Improvement Worker**.
+  3. **Stage 2: Adversarial Improvement Phase & Dual-Mode Reviewer Invariant ([ADAPT-02], ADR 0025)**:
+     - **Dual-Mode Reviewer Invariant (ADR 0025)**: When Stage 2 Active Review escalation occurs, the Pipeline Coordinator dispatches the improvement worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`. This ensures the subagent inherits file mutation tools to patch defects in-place on the active workspace, while `agents/code-reviewer.md` remains strictly read-only for passive diff audits.
      - Provided with the original ticket context and `<prior_attempt>` (the builder's diff and skeptical report).
      - **The Active Improvement Worker Mandate**: The improvement worker is strictly instructed to **"understand independently, break the prior attempt, fix it, and re-verify"**:
        - *Understand independently*: Comprehend the required public behavior without assuming the Stage 1 implementation is correct.
