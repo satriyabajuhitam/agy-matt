@@ -3794,6 +3794,363 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
                 os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
 
 
+class TestPruneMultiWorkerSplitAndMandatoryReview(unittest.TestCase):
+    """Verifies [PRUNE-01] Prune Multi-Worker Split and Mandatory Review Invocations."""
+
+    def setUp(self):
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.content = self.skill_path.read_text(encoding="utf-8")
+
+    def test_prune_01_excise_stage_1a_1b_decomposition(self):
+        """[PRUNE-01] Stage 1A and Stage 1B decomposition and --split complexity check are excised."""
+        self.assertNotIn(
+            "Stage 1A",
+            self.content,
+            "skills/implement/SKILL.md must not contain references to Stage 1A",
+        )
+        self.assertNotIn(
+            "Stage 1B",
+            self.content,
+            "skills/implement/SKILL.md must not contain references to Stage 1B",
+        )
+        self.assertNotIn(
+            "### Stage 1A Red Report",
+            self.content,
+            "skills/implement/SKILL.md must not contain Stage 1A Red Report schema",
+        )
+        self.assertNotIn(
+            "Decomposed Red-Green",
+            self.content,
+            "skills/implement/SKILL.md must not contain Decomposed Red-Green pipeline references",
+        )
+        self.assertNotIn(
+            "--split",
+            self.content,
+            "skills/implement/SKILL.md must not document the obsolete --split flag",
+        )
+        self.assertNotIn(
+            "Red Worker",
+            self.content,
+            "skills/implement/SKILL.md must not contain references to Red Worker",
+        )
+        self.assertNotIn(
+            "Green Worker",
+            self.content,
+            "skills/implement/SKILL.md must not contain references to Green Worker",
+        )
+
+    def test_prune_02_excise_mandatory_review_on_every_ticket(self):
+        """[PRUNE-01] Mandatory Stage 2 review on every ticket is excised in favor of adaptive gating."""
+        self.assertNotIn(
+            "Two-Stage Micro-Swarm is mandatory",
+            self.content,
+            "skills/implement/SKILL.md must not claim Two-Stage Micro-Swarm is mandatory on every ticket",
+        )
+        self.assertNotIn(
+            "Every commit requires review",
+            self.content,
+            "skills/implement/SKILL.md must not claim every commit requires review without qualification",
+        )
+
+
+class TestSingleHopSubagentBuilderAndTargetedSeamGate(unittest.TestCase):
+    """Verifies Track 22 Ticket 02: Single-Hop Subagent Builder & Targeted Seam Double-Verification Gate."""
+
+    def setUp(self):
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.content = self.skill_path.read_text(encoding="utf-8")
+
+    def test_single_hop_01_orch_01_builder_delegation(self):
+        """[ORCH-01] Primary orchestrator transitions to Pipeline Coordinator, dispatches single spec-implementer."""
+        # 1. Pipeline Coordinator persona transition
+        self.assertIn(
+            "Pipeline Coordinator",
+            self.content,
+            "skills/implement/SKILL.md must specify Pipeline Coordinator persona transition",
+        )
+        # 2. Single spec-implementer subagent with Workspace: "inherit"
+        self.assertIn(
+            'Workspace: "inherit"',
+            self.content,
+            "skills/implement/SKILL.md must dispatch builder in Workspace: 'inherit'",
+        )
+        self.assertIn(
+            "spec-implementer",
+            self.content,
+            "skills/implement/SKILL.md must dispatch spec-implementer subagent",
+        )
+        # 3. Context window shielding against auto-compaction and raw logs
+        self.assertRegex(
+            self.content,
+            r"(?i)free from raw test.*runner logs.*(?:intermediate file edits|compiler output)",
+            "skills/implement/SKILL.md must state primary session remains free from raw test runner logs and intermediate edits",
+        )
+        self.assertIn(
+            "auto-compaction",
+            self.content,
+            "skills/implement/SKILL.md must explicitly reference preventing Antigravity auto-compaction",
+        )
+
+    def test_single_hop_02_gate_01_targeted_seam_double_verification(self):
+        """[GATE-01] Targeted seam double-verification gate with compiler check and exit code 0."""
+        # 1. Cleared Fast Path or Escalation Path
+        self.assertIn(
+            "Fast Path",
+            self.content,
+            "skills/implement/SKILL.md Step 4 must reference clearing Fast Path",
+        )
+        self.assertIn(
+            "Escalation Path",
+            self.content,
+            "skills/implement/SKILL.md Step 4 must reference clearing Escalation Path",
+        )
+        # 2. Targeted test commands isolating ticket seam combined with compiler check
+        self.assertRegex(
+            self.content,
+            r"tsc --noEmit && npm test -- <targeted-test-file>",
+            "skills/implement/SKILL.md Step 4 must document targeted test command isolating ticket seam with tsc --noEmit",
+        )
+        # 3. Verifies exit code 0 before updating ticket status to resolved
+        self.assertRegex(
+            self.content,
+            r"(?i)exit(?: code| status) 0 before (?:updating ticket status to resolved|resolving the ticket)",
+            "skills/implement/SKILL.md Step 4 must require verifying exit code 0 before resolving ticket",
+        )
+        # 4. Full repository-wide regression suites deferred to PR creation
+        self.assertIn(
+            "pull request creation",
+            self.content,
+            "skills/implement/SKILL.md Step 4 must defer full repository regression suites to pull request creation",
+        )
+
+
+class TestAutonomousAdaptiveReviewGate(unittest.TestCase):
+    """Verifies Track 22 Ticket 03: Autonomous Adaptive Review Gate ([ADAPT-01], [ADAPT-02])."""
+
+    def setUp(self):
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.imp_content = self.skill_path.read_text(encoding="utf-8")
+
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+
+    def test_adaptive_review_01_adapt_01_fast_path_bypass(self):
+        """[ADAPT-01] Fast path bypasses Stage 2 review for clean leaf tickets (<2 retries, 100% deep verification, no attack surfaces)."""
+        # 1. Scenario tag [ADAPT-01] present in skills/implement/SKILL.md and rules/subagent-orchestration.md
+        self.assertIn("[ADAPT-01]", self.imp_content, "skills/implement/SKILL.md must reference scenario [ADAPT-01]")
+        self.assertIn("[ADAPT-01]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [ADAPT-01]")
+
+        # 2. Fast Path criteria documented in skills/implement/SKILL.md
+        self.assertIn("Fast Path", self.imp_content, "skills/implement/SKILL.md must document Fast Path")
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)100%\s+Deep\s+Verification.*(?:zero|0)\s+Unverified",
+            "skills/implement/SKILL.md must require 100% Deep Verification with zero Unverified warnings for Fast Path",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)(?:at most 2|<= 2|\b2\b)\s+(?:test iterations|retry cycles|iterations)",
+            "skills/implement/SKILL.md must require at most 2 test iterations / retry cycles for Fast Path",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)(?:no|zero)\s+public attack surfaces",
+            "skills/implement/SKILL.md must specify diff touches no public attack surfaces for Fast Path",
+        )
+
+        # 3. Fast Path coordinator actions
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)skips?\s+(?:Stage\s+2|review)",
+            "skills/implement/SKILL.md must specify Pipeline Coordinator skips Stage 2 review on Fast Path",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)(?:2\s*–\s*3|2\s*to\s*3|2-3)\s+minute",
+            "skills/implement/SKILL.md must state 2 to 3 minute turnaround for Fast Path",
+        )
+
+    def test_adaptive_review_02_adapt_02_escalation_path_dispatch(self):
+        """[ADAPT-02] Autonomous review escalation dispatches code-reviewer on attack surfaces, unverified edge cases, or high retry count."""
+        # 1. Scenario tag [ADAPT-02] present in skills/implement/SKILL.md and rules/subagent-orchestration.md
+        self.assertIn("[ADAPT-02]", self.imp_content, "skills/implement/SKILL.md must reference scenario [ADAPT-02]")
+        self.assertIn("[ADAPT-02]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [ADAPT-02]")
+
+        # 2. Escalation Path criteria: attack surfaces, unverified warnings, >= 3 retries
+        self.assertIn("Escalation Path", self.imp_content, "skills/implement/SKILL.md must document Escalation Path")
+        self.assertIn("**/api/**", self.imp_content, "skills/implement/SKILL.md must specify **/api/** attack surface")
+        self.assertIn("**/routes/**", self.imp_content, "skills/implement/SKILL.md must specify **/routes/** attack surface")
+        self.assertIn("'use server'", self.imp_content, "skills/implement/SKILL.md must specify 'use server' attack surface")
+        self.assertIn("auth.ts", self.imp_content, "skills/implement/SKILL.md must specify auth.ts attack surface")
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)schema\s+mutations",
+            "skills/implement/SKILL.md must specify schema mutations as risk signal",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)Unverified\s+(?:edge cases|warnings)",
+            "skills/implement/SKILL.md must specify Unverified edge cases / warnings as risk signal",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)(?:3 or more|>= 3)\s+retry cycles",
+            "skills/implement/SKILL.md must specify 3 or more retry cycles as risk signal",
+        )
+
+        # 3. Escalation action: dispatches Stage 2 code-reviewer with Workspace: "inherit"
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)dispatches\s+Stage\s+2\s+`?code-reviewer`?",
+            "skills/implement/SKILL.md must specify dispatching Stage 2 code-reviewer upon escalation",
+        )
+        self.assertIn(
+            'Workspace: "inherit"',
+            self.imp_content,
+            "skills/implement/SKILL.md must specify Workspace: 'inherit' for code-reviewer",
+        )
+        self.assertIn(
+            "stress-test",
+            self.imp_content.lower(),
+            "skills/implement/SKILL.md must specify reviewer stress-tests the implementation",
+        )
+
+    def test_adaptive_review_03_orchestration_rules_decision_table(self):
+        """[ADAPT-01, ADAPT-02] rules/subagent-orchestration.md codifies empirical evaluation criteria and decision table."""
+        # 1. Decision criteria in rules/subagent-orchestration.md
+        self.assertIn("Adaptive Review Gate", self.orch_content, "rules/subagent-orchestration.md must document Adaptive Review Gate")
+        self.assertIn("Fast Path", self.orch_content, "rules/subagent-orchestration.md must document Fast Path")
+        self.assertIn("Escalation Path", self.orch_content, "rules/subagent-orchestration.md must document Escalation Path")
+        self.assertIn("**/api/**", self.orch_content, "rules/subagent-orchestration.md must specify **/api/** attack surface")
+        self.assertIn("**/routes/**", self.orch_content, "rules/subagent-orchestration.md must specify **/routes/** attack surface")
+        self.assertIn("'use server'", self.orch_content, "rules/subagent-orchestration.md must specify 'use server' attack surface")
+        self.assertIn("auth.ts", self.orch_content, "rules/subagent-orchestration.md must specify auth.ts attack surface")
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)schema\s+mutations",
+            "rules/subagent-orchestration.md must specify schema mutations risk signal",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)100%\s+Deep\s+Verification",
+            "rules/subagent-orchestration.md must specify 100% Deep Verification for Fast Path",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)(?:3 or more|>= 3)\s+retry cycles",
+            "rules/subagent-orchestration.md must specify 3 or more retry cycles for Escalation Path",
+        )
+
+
+class TestSingleHopBuilderAndAdaptiveReviewGateIntegrity(unittest.TestCase):
+    """Verifies Track 22 Ticket 04: Living Spec Reconciliation & Integrity Suite Integration ([RECON-01], [EVAL-01])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+
+    def test_recon_01_living_spec_reconciliation_and_scenario_integrity(self):
+        """[RECON-01] docs/specs/implement/spec.md contains reconciled Adaptive Review Gate, modified ORCH-01 and GATE-01, and preserved baselines."""
+        self.assertTrue(self.living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
+        content = self.living_spec_path.read_text(encoding="utf-8")
+
+        # 1. Reconciled ADDED Requirement: Adaptive Review Gate ([ADAPT-01], [ADAPT-02])
+        self.assertIn("### Requirement: Adaptive Review Gate", content)
+        self.assertIn("[ADAPT-01]", content)
+        self.assertIn("[ADAPT-02]", content)
+        self.assertIn("Fast path bypass of Stage 2 review", content)
+        self.assertIn("Autonomous review escalation on risk signals", content)
+
+        # 2. Reconciled MODIFIED Scenario: [ORCH-01]
+        self.assertIn("[ORCH-01]", content)
+        self.assertIn("Single-hop subagent builder delegation on ticket execution", content)
+        self.assertIn("auto-compaction", content)
+
+        # 3. Preserved baseline Scenario: [ORCH-02] (Additive Scenario Discipline)
+        self.assertIn("[ORCH-02]", content)
+        self.assertIn("Single-turn direct execution escape hatch", content)
+
+        # 4. Reconciled MODIFIED Scenario: [GATE-01]
+        self.assertIn("[GATE-01]", content)
+        self.assertIn("Primary orchestrator targeted seam verification", content)
+
+        # 5. Preserved baseline requirements
+        self.assertIn("### Requirement: Builder Subagent Skeptical Reporting Protocol", content)
+        self.assertIn("### Requirement: Token-Preserving Milestone Notification Stream", content)
+        self.assertIn("### Requirement: Hierarchical Subagent Delegation and Depth Limit", content)
+
+        # 6. Validates 100% cleanly against SpecValidator
+        from scripts.internal.verify_spec import SpecValidator
+        spec_validator = SpecValidator()
+        res = spec_validator.validate_file(self.living_spec_path, strict=True, workspace_root=REPO_ROOT)
+        self.assertTrue(res["valid"], f"Living spec validation failed: {res.get('errors')}")
+
+    def test_eval_01_validate_single_hop_builder_invariants_clean(self):
+        """[EVAL-01] validate_single_hop_builder_invariants reports 0 errors on clean workspace."""
+        scanned, errors = self.validator.validate_single_hop_builder_invariants(REPO_ROOT)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors on clean repo, got: {errors}")
+        self.assertEqual(scanned, 5, f"Expected 5 invariants scanned, got {scanned}")
+
+    def test_eval_02_validate_single_hop_builder_invariants_catches_violations(self):
+        """[EVAL-01] validate_single_hop_builder_invariants detects missing builder, gate, adaptive paths, and living spec invariants."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_root = Path(tmpdir)
+            # Create minimal valid structure in temp_root
+            (temp_root / "skills" / "implement").mkdir(parents=True)
+            (temp_root / "rules").mkdir(parents=True)
+            (temp_root / "docs" / "specs" / "implement").mkdir(parents=True)
+
+            shutil.copy(REPO_ROOT / "skills" / "implement" / "SKILL.md", temp_root / "skills" / "implement" / "SKILL.md")
+            shutil.copy(REPO_ROOT / "rules" / "subagent-orchestration.md", temp_root / "rules" / "subagent-orchestration.md")
+            shutil.copy(self.living_spec_path, temp_root / "docs" / "specs" / "implement" / "spec.md")
+
+            # 1. Corrupt [ORCH-01] Single-Hop Builder in implement/SKILL.md
+            imp_file = temp_root / "skills" / "implement" / "SKILL.md"
+            orig_imp = imp_file.read_text(encoding="utf-8")
+            imp_file.write_text(orig_imp.replace("[ORCH-01]", "[MUTATED-ORCH]"), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "SINGLE_HOP_BUILDER_VIOLATION" for e in errs))
+
+            # 2. Corrupt [GATE-01] Targeted Seam Gate in implement/SKILL.md
+            imp_file.write_text(orig_imp.replace("[GATE-01]", "[MUTATED-GATE]"), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "TARGETED_SEAM_GATE_VIOLATION" for e in errs))
+
+            # 3. Corrupt [ADAPT-01] Fast Path in implement/SKILL.md
+            imp_file.write_text(orig_imp.replace("[ADAPT-01]", "[MUTATED-ADAPT-01]"), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION" for e in errs))
+
+            # 4. Corrupt [ADAPT-02] Escalation Path in rules/subagent-orchestration.md
+            imp_file.write_text(orig_imp, encoding="utf-8")
+            orch_file = temp_root / "rules" / "subagent-orchestration.md"
+            orig_orch = orch_file.read_text(encoding="utf-8")
+            orch_file.write_text(orig_orch.replace("[ADAPT-02]", "[MUTATED-ADAPT-02]"), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "ADAPTIVE_REVIEW_ESCALATION_VIOLATION" for e in errs))
+
+            # 5. Corrupt living spec (remove Adaptive Review Gate)
+            orch_file.write_text(orig_orch, encoding="utf-8")
+            spec_file = temp_root / "docs" / "specs" / "implement" / "spec.md"
+            orig_spec = spec_file.read_text(encoding="utf-8")
+            spec_file.write_text(orig_spec.replace("### Requirement: Adaptive Review Gate", "### Requirement: Corrupted"), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "LIVING_SPEC_RECONCILIATION_VIOLATION" for e in errs))
+
+    def test_eval_03_integrity_runner_includes_single_hop_builder_invariants(self):
+        """[EVAL-01] scripts/internal/verify_integrity.py runner calls validate_single_hop_builder_invariants."""
+        verify_path = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        content = verify_path.read_text(encoding="utf-8")
+        self.assertIn("validate_single_hop_builder_invariants", content)
+        self.assertIn("single-hop builder & adaptive review gate invariants", content)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
 

@@ -10,26 +10,19 @@ This specification introduces the **Single-Ticket Micro-Swarm Execution Engine**
 
 ## Requirements
 ### Requirement: Two-Stage Micro-Swarm Orchestration
-The `/implement` execution engine SHALL operate as a Pipeline Coordinator, dynamically selecting between a fast Two-Stage Micro-Swarm for lightweight tickets and a Decomposed Red-Green Micro-Worker pipeline for complex tickets, while providing a direct execution escape hatch for trivial edits.
+The `/implement` execution engine SHALL operate as a Pipeline Coordinator, delegating single-ticket implementation to a single `spec-implementer` subagent to execute the complete vertical slice TDD loop in an isolated context, while preserving context shielding and providing a direct execution escape hatch for trivial edits.
 
-#### Scenario: [ORCH-01] Automatic micro-swarm delegation on single ticket invocation
+#### Scenario: [ORCH-01] Single-hop subagent builder delegation on ticket execution
 - GIVEN a valid implementation ticket assigned to the agent
 - WHEN the user invokes `/implement <ticket-ref>` without flags
 - THEN the primary orchestrator transitions to the Pipeline Coordinator persona
-- AND the orchestrator dispatches a `spec-implementer` subagent with `Workspace: "inherit"` to execute the TDD loop in the background
-- AND the primary chat session context window remains free from raw test runner logs and intermediate file edits
+- AND the orchestrator dispatches a single `spec-implementer` subagent with `Workspace: "inherit"` to execute the full TDD Red-Green-Refactor loop in the background
+- AND the primary chat session context window remains free from raw test runner logs and intermediate file edits, preventing Antigravity auto-compaction
 
 #### Scenario: [ORCH-02] Single-turn direct execution escape hatch
 - GIVEN a trivial ticket or 1-line maintenance task
 - WHEN the user invokes `/implement <ticket-ref> --direct`
 - THEN the primary agent executes the change directly within the primary session without spawning background subagents
-
-#### Scenario: [ORCH-03] Adaptive Red-Green decomposition on complex tickets
-- GIVEN an implementation ticket with 3 or more Given/When/Then scenarios, modifications touching more than 2 architectural modules, or the `--split` flag
-- WHEN the user invokes `/implement <ticket-ref>`
-- THEN the Pipeline Coordinator automatically decomposes Stage 1 into Stage 1A (Red Worker) and Stage 1B (Green Worker)
-- AND Stage 1A authors the failing behavior test at the architectural seam and terminates upon exit code confirmation
-- AND Stage 1B is dispatched with a fresh context window to implement minimal code until the test passes
 
 ### Requirement: Builder Subagent Skeptical Reporting Protocol
 The `spec-implementer` builder subagent MUST report execution results back to the primary orchestrator using the Skeptical Reporting Protocol, explicitly providing a Skepticism Disclaimer and a 3-tier Verification Record.
@@ -56,13 +49,14 @@ The Stage 2 `code-reviewer` subagent MUST act as an Active Improvement Worker, r
 - AND the improvement worker re-executes the test suite to confirm green exit status before reporting back
 
 ### Requirement: Double-Verification Terminal Gate
-The primary orchestrator MUST independently execute the physical project verification command in the primary session after the worker pipeline finishes and before declaring the ticket resolved.
+The primary orchestrator MUST independently execute physical targeted verification in the primary session scoped to the ticket seam and compiler check after the worker pipeline finishes and before declaring the ticket resolved.
 
-#### Scenario: [GATE-01] Primary orchestrator physical verification
-- GIVEN the Stage 2 improvement worker has reported completion and clean review verdict
+#### Scenario: [GATE-01] Primary orchestrator targeted seam verification
+- GIVEN worker execution has cleared either the Fast Path or the Escalation Path
 - WHEN the orchestrator prepares to finalize the ticket
-- THEN the orchestrator executes `./scripts/verify-build.sh` (or `tsc --noEmit && npm test`) via terminal command in the primary session
+- THEN the orchestrator executes targeted test commands isolating the ticket seam combined with a TypeScript compiler check (`tsc --noEmit && npm test -- <targeted-test-file>`) via terminal command in the primary session
 - AND the orchestrator verifies exit code 0 before updating ticket status to resolved
+- AND full repository-wide regression suites are deferred to pull request creation
 
 ### Requirement: Token-Preserving Milestone Notification Stream
 The primary orchestrator MUST emit sparse single-line progress notifications upon each phase transition, informing the developer of pipeline progress without polluting the context window.
@@ -361,3 +355,18 @@ The implementation engine SHALL enforce strict stage-gated signal boundaries pro
 - THEN it detects that the ticket is already marked resolved on disk
 - AND it prevents redundant ConnectRPC completion signals to the Command Center
 - AND it outputs an idempotent confirmation message with exit code 0
+
+### Requirement: Adaptive Review Gate
+The `/implement` execution engine SHALL autonomously evaluate empirical risk signals from builder completion reports and ticket metadata to route execution between a Fast Path (skipping Stage 2 review for clean leaf tickets) and an Escalation Path (dispatching Stage 2 `code-reviewer` for attack surfaces, unverified warnings, or high fragility).
+
+#### Scenario: [ADAPT-01] Fast path bypass of Stage 2 review for clean leaf tickets
+- GIVEN a builder subagent that has completed implementation of an isolated leaf ticket
+- WHEN the builder reports 100% Deep Verification with zero Unverified warnings and required at most 2 test iterations, and the diff touches no public attack surfaces
+- THEN the Pipeline Coordinator automatically skips Stage 2 review
+- AND the coordinator advances directly to the Double-Verification Gate and ticket resolution within 2 to 3 minutes
+
+#### Scenario: [ADAPT-02] Autonomous review escalation on risk signals
+- GIVEN an implementation ticket where staged changes modify public attack surfaces (`**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, schema mutations), or the builder report contains Unverified edge cases, or the builder required 3 or more retry cycles
+- WHEN the Pipeline Coordinator evaluates post-builder routing
+- THEN the coordinator automatically dispatches Stage 2 `code-reviewer` with `Workspace: "inherit"`
+- AND the reviewer stress-tests the implementation, patches defects in-place, and re-verifies tests before completion

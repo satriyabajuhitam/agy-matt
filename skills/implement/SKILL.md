@@ -11,13 +11,13 @@ description: >-
 
 Execute and deliver the work described in a ticket, specification, or settled implementation slice.
 
-Instead of running implementation and code review sequentially within a degrading monolithic chat session, `/implement` transitions the primary session into a **Pipeline Coordinator** (Single-Ticket Micro-Swarm): dispatching an isolated background builder subagent ([`agents/spec-implementer.md`](../../agents/spec-implementer.md) with `Workspace: "inherit"`), routing the staged slice to an adversarial active improvement worker ([`agents/code-reviewer.md`](../../agents/code-reviewer.md)), executing a physical Double-Verification Gate in the primary terminal, and delivering a clean, committed slice.
+Instead of running implementation and code review sequentially within a degrading monolithic chat session, `/implement` transitions the primary session into a **Pipeline Coordinator** (Single-Ticket Two-Stage Micro-Swarm): dispatching an isolated background builder subagent ([`agents/spec-implementer.md`](../../agents/spec-implementer.md) with `Workspace: "inherit"`), adaptively routing the staged slice to an adversarial active improvement worker ([`agents/code-reviewer.md`](../../agents/code-reviewer.md)) upon risk escalation, executing a physical Double-Verification Gate in the primary terminal, and delivering a clean, committed slice.
 
 > **Operational Invariant: Never Reopen the Plan**
 > When `/implement` is invoked, the planning phase is sealed. Do not interview the user, reopen settled architecture decisions, or propose alternative designs. Turn the upstream requirements into clean, committed, verified code.
 
 > **Operational Invariant: The Stage-Gated Single-Dispatch Invariant ([GATE-01])**
-> Intermediate workers (subagents in Stage 1, Stage 1A, Stage 1B, Stage 2) and primary worker sessions are **strictly prohibited from updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh`** before Step 4 (Double-Verification Gate) exits with code 0. Ticket-level resolution on disk and ConnectRPC signal dispatch are strictly stage-gated to Step 5, guaranteed to execute exactly once per ticket.
+> Intermediate workers (subagents in Stage 1 or Stage 2) and primary worker sessions are **strictly prohibited from updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh`** before Step 4 (Double-Verification Gate) exits with code 0. Ticket-level resolution on disk and ConnectRPC signal dispatch are strictly stage-gated to Step 5, guaranteed to execute exactly once per ticket.
 
 ---
 
@@ -43,31 +43,24 @@ flowchart TD
         S_GATE -- "Fail (Ambiguous/Incomplete)" --> S_REJ["🛑 HALT & REJECT<br/>Direct user to /to-tickets"]
         S_GATE -- "Pass (Concrete Contracts)" --> S_ZERO["Zero Primary Session Pre-Execution<br/>([PRE-01], [PRE-02])"]
         S_ZERO --> S_CHECK{"Direct Flag (--direct)?"}
-        S_CHECK -- No --> CompCheck{"Complexity Assessment?<br/>(≥3 Given/When/Then scenarios, OR<br/>>2 architectural modules, OR<br/>--split flag)"}
     end
 
     subgraph DirectPath["Direct Execution Path"]
         S_CHECK -- Yes --> D1["Inline TDD Execution in Primary Session"]
     end
 
-    subgraph StandardPipeline["Standard 2-Stage Pipeline (Tickets < 3 Scenarios)"]
-        CompCheck -- "No (Lightweight)" --> M1["Milestone 1: Dispatch Stage 1 Builder Subagent"]
+    subgraph SingleHopPipeline["Single-Hop Builder Pipeline"]
+        S_CHECK -- No --> M1["Milestone 1: Dispatch Stage 1 Builder Subagent"]
         M1 --> W1["spec-implementer (Workspace: inherit)"]
-        W1 -->|send_message with Skeptical Report| M2["Milestone 2: Dispatch Stage 2 Improvement Worker"]
+        W1 -->|send_message with Skeptical Report| ReviewGate{"Adaptive Review Gate<br/>([ADAPT-01], [ADAPT-02])"}
+        ReviewGate -- "Risk Detected (Escalation Path)" --> M2["Milestone 2: Dispatch Stage 2 Improvement Worker"]
         M2 --> W2["code-reviewer (Workspace: inherit, Break-and-Fix)"]
-    end
-
-    subgraph DecomposedPipeline["Decomposed Red-Green Pipeline (Tickets ≥ 3 Scenarios)"]
-        CompCheck -- "Yes (Complex)" --> M1A["Milestone 1A: Dispatch Stage 1A Red Worker"]
-        M1A --> W1A["spec-implementer (Workspace: inherit, Test Builder)"]
-        W1A -->|Red Report: Failing Test Proof| M1B["Milestone 1B: Dispatch Stage 1B Green Worker"]
-        M1B --> W1B["spec-implementer (Workspace: inherit, Fresh Context Code Builder)"]
-        W1B -->|Green Report: Passing Code Proof| M2
+        ReviewGate -- "Clean Leaf (Fast Path)" --> M3["Enter Double-Verification Gate"]
+        W2 -->|send_message with Clean Audit| M3
     end
 
     subgraph VerifyGate["Double-Verification Gate"]
-        W2 -->|send_message with Clean Audit| M3["Milestone 3: Enter Double-Verification Gate"]
-        D1 --> V1["Run ./scripts/verify-build.sh (Primary Session)"]
+        D1 --> V1["Run Targeted Verification (Primary Session)"]
         M3 --> V1
         V1 --> V2{"Exit Code 0?"}
         V2 -- No --> V_ERR["Halt & Diagnose Failure"]
@@ -122,24 +115,12 @@ flowchart TD
    - Verify dead code elimination: check that deleted exports, obsolete symbols, or pruned imports have zero active call sites across the codebase (`grep` or symbol references).
    - Prune obsolete or dead tests associated with deleted legacy wrappers, preserving test coverage for remaining active behavior.
    - Enforce the **Reduced Baseline Invariant**: verify that `tsc --noEmit` reports 0 errors and the existing test suite passes with 100% green exit code on the cleaner, reduced baseline before concluding the ticket (verified in the primary session strictly during Step 4 Double-Verification Gate; never execute compilers or test runners in the primary session prior to subagent dispatch).
-8. **Autonomous Complexity Assessment & Execution Routing ([ORCH-01], [ORCH-02], [ORCH-03])**:
-   Before initiating implementation, evaluate ticket complexity across 3 empirical dimensions:
-   - **Scenario Count**: Does the ticket specify $\ge 3$ Given/When/Then acceptance scenarios?
-   - **Architectural Scope**: Does the ticket touch $> 2$ distinct architectural modules or packages?
-   - **Explicit Split Flag**: Was `/implement` invoked with the `--split` flag (e.g. `/implement <ticket-ref> --split`)?
-
-   **Routing Decisions**:
+8. **Autonomous Execution Routing & Builder Delegation ([ORCH-01], [ORCH-02])**:
+   Before initiating implementation, evaluate the execution routing:
    - **Direct Execution (`--direct`) ([ORCH-02])**: If the user explicitly provided the `--direct` flag (`/implement <ticket-ref> --direct`) for trivial 1-line maintenance, simple docstrings, or minor typos, execute the change directly within the primary session using strict TDD at the seam ([TDD Skill](../tdd/SKILL.md)), then jump to Step 4 (Double-Verification Gate). Background subagents are not spawned.
-   - **Standard Micro-Swarm (Lightweight Tickets: <3 scenarios, $\le 2$ modules, no `--split`) ([ORCH-01])**: Transitions to the **Pipeline Coordinator** persona. Do NOT write implementation code directly in the primary session (**Anti-Monolithic Invariant**). Proceeds to Step 2 (Path A) to dispatch a single `spec-implementer` builder subagent (`Workspace: "inherit"`).
-   - **Decomposed Red-Green Pipeline (Complex Tickets: $\ge 3$ scenarios, $>2$ modules, or `--split`) ([ORCH-03])**: The Pipeline Coordinator automatically decomposes Stage 1 into two decoupled micro-workers: Stage 1A (Red Worker / Test Builder) and Stage 1B (Green Worker / Code Builder). Proceeds to Step 2 (Path B) to guarantee a fresh context window for code implementation.
+   - **Single-Hop Subagent Builder Delegation ([ORCH-01])**: Transitions to the **Pipeline Coordinator** persona. Do NOT write implementation code directly in the primary session (**Anti-Monolithic Invariant**). Proceeds to Step 2 to dispatch a single `spec-implementer` builder subagent (`Workspace: "inherit"`). Single-ticket implementation delegates the entire vertical slice TDD loop (Red $\to$ Green $\to$ Refactor) and compiler check (`tsc --noEmit`) to this single subagent in an isolated context, ensuring the primary chat session context window remains free from raw test runner logs and intermediate file edits, preventing Antigravity auto-compaction.
 
-### Step 2: Milestone 1 Notifications & Stage 1 Builder Subagent Dispatch
-
-Depending on the outcome of the Autonomous Complexity Assessment ([ORCH-03]), the Pipeline Coordinator executes either **Path A (Standard Single Builder)** or **Path B (Decomposed Red-Green Workers)**:
-
----
-
-#### Path A: Standard Stage 1 Builder Subagent Dispatch (Lightweight Tickets: <3 Scenarios) ([ORCH-01])
+### Step 2: Milestone 1 Notification & Stage 1 Builder Subagent Dispatch ([ORCH-01])
 
 1. **Single-Notification Stream Invariant & Silent Pre-Call Dispatch ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
    - **Turn 1 (Silent Dispatch)**: Execute `invoke_subagent` silently without pre-call chat announcements, status chatter, or speculative progress text. Immediate UI feedback is provided exclusively by Antigravity's native background task card widget.
@@ -149,8 +130,8 @@ Depending on the outcome of the Autonomous Complexity Assessment ([ORCH-03]), th
      ```
    - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have initiated Stage 1 of the implementation pipeline..."*, *"Here is the current status..."*) are strictly prohibited. The message must consist exclusively of the single blockquote line. Immediately conclude the turn in reactive standby.
 
-2. **Autonomous Brief Construction & Dispatch ([ING-02])**:
-   Autonomously construct the canonical 6-field **Structured Subagent Brief** internally from the extracted ticket metadata (`Context`, `Seam`, `Verification`, `Guardrails`) without prompting the operator for context strings, and dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using `invoke_subagent` configured for fast local execution:
+2. **Autonomous Brief Construction & Dispatch ([ING-02], [ORCH-01])**:
+   Autonomously construct the canonical 6-field **Structured Subagent Brief** internally from the extracted ticket metadata (`Context`, `Seam`, `Verification`, `Guardrails`) without prompting the operator for context strings, and dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using `invoke_subagent` configured for fast local execution (`Workspace: "inherit"`). The primary orchestrator delegates the complete vertical slice TDD loop (Red $\to$ Green $\to$ Refactor) to this single builder subagent, ensuring the primary chat session context window remains free from raw test runner logs, compiler output, and intermediate file edits, preventing Antigravity auto-compaction:
    - **`TypeName`**: `"self"` (or `"spec-implementer"`)
    - **`Role`**: `"Single-Ticket Implementer (<ticket-id>)"`
    - **`Workspace`**: `"inherit"` (Fast Workspace Mode: executes directly against the active repository workspace without the disk and setup overhead of `.worktrees/`, branch cloning, or dependency symlinking)
@@ -211,127 +192,35 @@ Depending on the outcome of the Autonomous Complexity Assessment ([ORCH-03]), th
    - **Circuit Breaker Activation**: If the builder subagent experiences 2 consecutive failing test cycles or an insurmountable architectural contradiction, it halts retries immediately (Attack the Premise) and returns a failure diagnostic (`<shared_premise>`, `<falsification_test>`) to the orchestrator for developer consultation.
    - **Reactive Wakeup**: Do NOT poll in a loop. The primary session resumes execution automatically when `send_message` arrives.
 
----
+### Step 3: Adaptive Review Gate & Milestone 2 Notification (Stage 2 Improvement Worker On Escalation)
 
-#### Path B: Decomposed Red-Green Micro-Worker Pipeline (Complex Tickets: $\ge 3$ Scenarios, $>2$ Modules, or `--split`) ([ORCH-03])
+1. **Autonomous Adaptive Review Routing Protocol ([ADAPT-01], [ADAPT-02])**:
+   Upon receiving the builder subagent's completion report via `send_message`, the Pipeline Coordinator autonomously evaluates empirical risk signals (attack surface changes, unverified 3-tier report hunks, or high retry counts) to route between the **Fast Path** and the **Escalation Path**:
 
-For complex tickets, the Pipeline Coordinator automatically decomposes Stage 1 into two decoupled micro-workers: Stage 1A (Red Worker) and Stage 1B (Green Worker). This guarantees that the implementation worker operates in a **fresh context window**, unencumbered by test-authoring history or large compiler dumps.
+   - **Fast Path (~80% Clean Leaf Tickets) ([ADAPT-01])**:
+     - **Evaluation Criteria**:
+       1. **Verification Integrity**: 100% Deep Verification reported in the builder's 3-Tier Verification Record with zero Unverified warnings or untested edge cases.
+       2. **Low Fragility / Iteration Count**: The builder completed the implementation in at most 2 test iterations / retry cycles.
+       3. **Zero Public Attack Surface**: The staged diff touches no public attack surfaces (no `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, or schema mutations).
+     - **Coordinator Action**: The Pipeline Coordinator automatically skips Stage 2 review, bypasses Stage 2 subagent dispatch, and advances directly to Step 4 (Double-Verification Gate) and ticket resolution within 2 to 3 minutes turnaround.
 
-1. **Stage 1A: Test Builder (Red Worker) ([ORCH-03])**:
-   - **Turn 1 (Silent Dispatch)**: Execute `invoke_subagent` silently without pre-call chat announcements.
-   - **Turn 2 (Post-Dispatch Milestone 1A Notification)**: Once `invoke_subagent` returns the subagent ID, emit exactly one concise, single-line blockquote notification to chat:
-     ```markdown
-     > 🔴 **Stage 1A (Red Worker)**: Subagent `spec-implementer` active in background. Standing by for failing test proof...
-     ```
-     *No conversational preambles.* Conclude turn in reactive standby.
-   - **Stage 1A Mandate & Structured Brief**:
-     - **Subagent Role**: `"Red Worker / Test Builder (<ticket-id>)"` (`Workspace: "inherit"`).
-     - Translates all Given/When/Then scenarios 1:1 into behavior-level test cases targeting the specified public architectural seam.
-     - Runs targeted test execution (`[HYG-01]`, e.g. `npm test -- <test-file> -t "<tag>" --bail 1` or `pytest <test-file> -k "<tag>" --maxfail=1`).
-     - **False Red Ban**: If the newly written test passes with exit code 0 before code changes, it fails to assert unbuilt behavior. Refactor assertions until legitimate failure occurs.
-     - **Termination Rule**: As soon as the test fails with exit code != 0 for the expected reason (e.g. missing implementation, function not defined, assertion mismatch), Stage 1A terminates immediately. Its lifetime is compact (<10k tokens).
-     - **Structured Brief Schema**:
-       ````markdown
-       <role_and_objective>
-       Act as Stage 1A Red Worker / Test Builder for ticket <ticket-id>. Author failing behavior-level tests strictly translating all Given/When/Then scenarios at the specified public architectural seam, confirm test failure with exit code != 0, and terminate immediately.
-       </role_and_objective>
+   - **Escalation Path (Risk-Triggered Active Review) ([ADAPT-02])**:
+     - **Trigger Criteria (Any of the following)**:
+       1. **Public Attack Surface**: Staged changes modify sensitive public attack surfaces (e.g. `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, or database schema mutations).
+       2. **Unverified Warnings / Gaps**: The builder's 3-Tier Verification Record contains Unverified warnings, untested edge cases, or mock boundaries.
+       3. **High Fragility / Retries**: The builder required 3 or more retry cycles / test iterations to achieve green status.
+     - **Coordinator Action**: The Pipeline Coordinator automatically escalates to Stage 2 and dispatches Stage 2 `code-reviewer` ([`agents/code-reviewer.md`](../../agents/code-reviewer.md)) as an Active Improvement Worker (`Workspace: "inherit"`). The reviewer independently audits, stress-tests the implementation, breaks the prior attempt, patches defects and code smells in-place on the active workspace, and re-verifies tests before completion.
 
-       <context_pointers>
-       - Ticket: <ticket-path>
-       - Spec Section: docs/specs/<domain>/spec.md#Lxx-Lyy (or .scratch/<slug>/spec.md)
-       - ADRs: docs/adr/0014-single-ticket-micro-swarm-orchestration.md, docs/adr/0017-swarm-ux-and-single-notification-stream.md, docs/adr/0018-hierarchical-subagent-orchestration-and-worker-context-hygiene.md
-       - Seam: <tested-architectural-boundary>
-       </context_pointers>
-
-       <architectural_seam>
-       Target module public API or entrypoint specified in ticket execution notes. Test strictly at the highest public boundary; do not test private/internal helpers.
-       </architectural_seam>
-
-       <verification_gate>
-       Targeted test command ([HYG-01]): `<targeted-test-command>`. Expected result: exit code != 0 (failing assertion proving unbuilt behavior).
-       </verification_gate>
-
-       <strict_guardrails>
-       - Zero production code implementation: Do NOT write the fix or feature logic.
-       - 1:1 Scenario Binding: Every scenario tagged in the ticket MUST map 1:1 to an automated behavior test.
-       - False Red Ban: If the test passes with exit code 0 before code changes, refactor assertions until legitimate failure occurs.
-       - Terminal Output Hygiene: Run targeted test commands only; do not run full suite.
-       - Termination Rule: As soon as the test fails for the expected reason with exit code != 0, terminate immediately.
-       - Host execution protocol: Run terminal commands with `BypassSandbox: true`.
-       </strict_guardrails>
-
-       <completion_protocol>
-       Report back via send_message with the Stage 1A Red Report:
-       ### Stage 1A Red Report
-       - **Test File**: `<path-to-test-file>`
-       - **Scenarios Bound**: `[SCENARIO-01]`, `[SCENARIO-02]`, `[SCENARIO-03]`
-       - **Failing Command**: `<targeted-test-command>`
-       - **Exit Code**: 1 (Expected Test Failure)
-       - **Failure Assertion**: `<failing-assertion-trace>`
-       </completion_protocol>
-       ````
-
-2. **Stage 1B: Code Builder (Green Worker) ([ORCH-03])**:
-   - **Turn 1 (Silent Dispatch with Fresh Context Window)**: Upon receiving Stage 1A's Red Report, the Pipeline Coordinator dispatches a brand new `spec-implementer` subagent with an entirely fresh context window. The green worker is shielded from all prior test-authoring back-and-forth.
-   - **Turn 2 (Post-Dispatch Milestone 1B Notification)**: Once `invoke_subagent` returns the subagent ID, emit exactly one concise, single-line blockquote notification to chat:
-     ```markdown
-     > 🟢 **Stage 1B (Green Worker)**: Subagent `spec-implementer` active in background. Standing by for implementation...
-     ```
-     *No conversational preambles.* Conclude turn in reactive standby.
-   - **Stage 1B Mandate & Structured Brief**:
-     - **Subagent Role**: `"Green Worker / Code Builder (<ticket-id>)"` (`Workspace: "inherit"`).
-     - Subagent Brief contains the ticket context pointer, target architectural seam, and the path to the newly written failing test file from Stage 1A.
-     - Implements the minimal production code necessary to satisfy the failing tests at the seam.
-     - Iterates with targeted test execution (`[HYG-01]`) and bounded file inspection (`[HYG-02]`) until all tests pass and `tsc --noEmit` reports 0 errors with zero `any`.
-     - Completes and reports back via `send_message` adhering to the Skeptical Reporting Protocol (Skepticism Disclaimer and 3-Tier Verification Record).
-     - **Structured Brief Schema**:
-       ````markdown
-       <role_and_objective>
-       Act as Stage 1B Green Worker / Code Builder for ticket <ticket-id>. In a fresh context window, implement minimal production code to satisfy the newly authored failing test from Stage 1A until all tests pass and compiler checks exit code 0 with zero `any`.
-       </role_and_objective>
-
-       <context_pointers>
-       - Ticket: <ticket-path>
-       - Spec Section: docs/specs/<domain>/spec.md#Lxx-Lyy (or .scratch/<slug>/spec.md)
-       - ADRs: docs/adr/0014-single-ticket-micro-swarm-orchestration.md, docs/adr/0017-swarm-ux-and-single-notification-stream.md, docs/adr/0018-hierarchical-subagent-orchestration-and-worker-context-hygiene.md
-       - Seam: <tested-architectural-boundary>
-       - Failing Test File (from Stage 1A): <path-to-failing-test-file>
-       </context_pointers>
-
-       <architectural_seam>
-       Target module public API or handler specified in ticket execution notes. Satisfy the behavior tests at the highest public boundary.
-       </architectural_seam>
-
-       <verification_gate>
-       Targeted test command ([HYG-01]): `<targeted-test-command>` and `./scripts/verify-build.sh` (or `tsc --noEmit && npm test`). Exit code 0 required.
-       </verification_gate>
-
-       <strict_guardrails>
-       - Zero tolerance on `any` and blind type assertions (`as TargetType`).
-       - Do NOT rewrite or weaken Stage 1A's behavior tests.
-       - Minimal Implementation: Write only the code required to satisfy the public seam contract.
-       - Terminal output hygiene: observe [HYG-01] (targeted test runs) and [HYG-02] (line-bounded file inspection).
-       - Host execution protocol: Run terminal commands with `BypassSandbox: true`.
-       </strict_guardrails>
-
-       <completion_protocol>
-       Report back via send_message adhering strictly to the Skeptical Reporting Protocol. Include the mandatory Skepticism Disclaimer and 3-Tier Verification Record (Deep, Shallow, Unverified).
-       </completion_protocol>
-       ````
-   - Once Stage 1B reports green, execution advances immediately to Step 3 (Stage 2 Active Improvement Worker).
-
-### Step 3: Milestone 2 Notification & Stage 2 Active Improvement Worker Dispatch
-
-1. **Single-Notification Stream Invariant & Silent Pre-Call Dispatch ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
-   - **Turn 1 (Silent Dispatch)**: Execute `invoke_subagent` silently without pre-call chat announcements, status chatter, or speculative progress text.
+2. **Single-Notification Stream Invariant & Silent Pre-Call Dispatch ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
+   - **Turn 1 (Silent Dispatch)**: When review escalation is triggered, execute `invoke_subagent` silently without pre-call chat announcements, status chatter, or speculative progress text. For clean leaf tickets where review is bypassed via the Fast Path, Step 3 is skipped entirely.
    - **Turn 2 (Post-Dispatch Milestone 2 Notification)**: Once `invoke_subagent` returns the confirmed subagent ID, emit exactly one concise, single-line blockquote notification to the chat:
      ```markdown
      > 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...
      ```
    - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have dispatched Stage 2..."*, *"Here is the current status..."*) are strictly prohibited. The message must consist exclusively of the single blockquote line. Immediately conclude the turn in reactive standby.
 
-2. **Dispatch Active Improvement Worker**:
-   Rather than a passive, read-only review, dispatch [`agents/code-reviewer.md`](../../agents/code-reviewer.md) as an **Active Improvement Worker**:
+3. **Dispatch Active Improvement Worker (On Escalation)**:
+   When review is escalated, rather than a passive, read-only review, dispatch [`agents/code-reviewer.md`](../../agents/code-reviewer.md) as an **Active Improvement Worker**:
    - **`TypeName`**: `"self"` (or `"code-reviewer"`)
    - **`Role`**: `"Active Improvement Worker (<ticket-id>)"`
    - **`Workspace`**: `"inherit"` (Executes directly in the active workspace to patch issues in-place)
@@ -365,10 +254,12 @@ For complex tickets, the Pipeline Coordinator automatically decomposes Stage 1 i
      </completion_protocol>
      ````
 
-3. **Receive Improvement Report**:
+4. **Receive Improvement Report**:
    The improvement worker patches any minor defects, smell violations, or unverified edge cases in-place, verifies the build, and reports back via `send_message`. The primary session wakes up reactively.
 
-### Step 4: Milestone 3 Notification & Double-Verification Gate
+### Step 4: Milestone 3 Notification & Double-Verification Gate ([GATE-01])
+
+Once worker execution has cleared either the **Fast Path** (clean leaf ticket with 100% deep verification, bypassing review) or the **Escalation Path** (Stage 2 active improvement worker completed in-place remediation), the primary orchestrator prepares to finalize the ticket through the Double-Verification Gate.
 
 1. **Emit Milestone 3 Notification ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
    Output exactly one concise, single-line blockquote notification to the chat:
@@ -376,16 +267,20 @@ For complex tickets, the Pipeline Coordinator automatically decomposes Stage 1 i
    > 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary session...
    ```
    - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"Now running double verification..."*, *"Here is the current status..."*) are strictly prohibited. The notification must consist exclusively of the single blockquote line before executing the physical verification command.
-2. **Execute Physical Double-Verification Command**:
-   To enforce the **Anti-False-Green Invariant** and eliminate subagent hallucination risk, the primary orchestrator MUST independently execute the physical verification command in the primary terminal session:
+
+2. **Execute Targeted Seam Double-Verification Command ([GATE-01])**:
+   To enforce the **Anti-False-Green Invariant** and eliminate subagent hallucination risk without polluting the primary context window with whole-repo test outputs, the primary orchestrator MUST independently execute targeted test commands isolating the ticket seam combined with a TypeScript compiler check in the primary terminal session:
    ```bash
-   ./scripts/verify-build.sh
+   tsc --noEmit && npm test -- <targeted-test-file>
    ```
-   *(or `tsc --noEmit && npm test` depending on project structure).*
+   *(or `./scripts/verify-build.sh` or targeted test runner command like `pytest <test-file> -k "<scenario-tag>"` / `python3 -m unittest <test-file> -k "<scenario-tag>"` based on project repository conventions).*
+   - **Targeted Seam Isolation**: Keep verification scoped strictly to the ticket seam to protect context tokens. Full repository-wide regression suites are deferred to pull request creation.
+
 3. **Verify Terminal Output as Ground Truth**:
+   - The orchestrator must verify exit code 0 before updating ticket status to resolved or proceeding to commit creation.
    - The command must exit with status code 0 and zero diagnostic warnings.
    - **Prohibition of Premature Victory**: Verbal declarations of success without recent, verifiable tool execution output in the primary session are treated as hallucinations.
-   - If the verification fails, do NOT declare completion. Diagnose the failure, dispatch a targeted fix, or escalate to the operator if an architectural contradiction is detected.
+   - If the verification fails, do NOT declare completion or update ticket status to resolved. Diagnose the failure, dispatch a targeted fix, or escalate to the operator if an architectural contradiction is detected.
 
 ### Step 5: Completion Artifact & Branch Commit
 
@@ -400,7 +295,7 @@ For complex tickets, the Pipeline Coordinator automatically decomposes Stage 1 i
    ```bash
    ./scripts/resolve-ticket.sh <ticket-id> <commit-sha>
    ```
-   - **Stage-Gated Single-Dispatch Invariant ([GATE-01])**: Primary worker sessions and subagents are **strictly prohibited** from updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh` during Stage 1, Stage 1A, Stage 1B, or Stage 2 before the Double-Verification Gate (Step 4) exits with code 0. Subagents report stage completion (`stage_status: "BUILDER_GREEN"`) without ticket-level resolution status. Ticket-level resolution and ConnectRPC signal dispatch are strictly stage-gated to Step 5.
+   - **Stage-Gated Single-Dispatch Invariant ([GATE-01])**: Primary worker sessions and subagents are **strictly prohibited** from updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh` during Stage 1 or Stage 2 before the Double-Verification Gate (Step 4) exits with code 0. Subagents report stage completion (`stage_status: "BUILDER_GREEN"`) without ticket-level resolution status. Ticket-level resolution and ConnectRPC signal dispatch are strictly stage-gated to Step 5.
    - **Idempotent Resolution & Duplicate Dispatch Prevention ([IDEMP-01])**: When `./scripts/resolve-ticket.sh` evaluates a ticket that is already marked `Status: resolved` on disk, it detects the existing resolution, records verified commits in `session.json` if needed, prevents redundant ConnectRPC completion signals to the Command Center, and outputs an idempotent confirmation message with exit code 0.
    - **Mandatory Single-Step Resolution Command ([RUN-01])**: The agent executes `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single unified command, and MUST NOT perform separate manual edits to ticket markdown files or manual `agentapi_client.py send` calls.
    - **Autonomous On-Disk Resolution ([LIFE-02])**: The helper validates inputs, updates the ticket metadata to `Status: resolved` (e.g. `**Status:** resolved`), and atomically updates its on-disk status to `Status: resolved` on the ticket file (`.scratch/<feature-slug>/issues/<NN>-*.md`) before rendering the completion artifact.
@@ -440,16 +335,15 @@ When executing assigned tickets, models and agents frequently rationalize shortc
 | *"I'll use `as any` temporarily to unblock implementation and fix types later."* | **Zero tolerance on `any`.** Temporary `any` annotations are forgotten debt. Use `unknown` with runtime type narrowing, schema parsing, or generic constraints immediately. |
 | *"The plan in the spec is sub-optimal; I should redesign the architecture now."* | **The plan is sealed.** `/implement` exists to deliver settled decisions. Reopening architectural debates mid-ticket destabilizes multi-ticket DAG execution. Deliver the agreed seam or report a blocker. |
 | *"Running compiler checks after every change is slow; I'll run `tsc` at the end."* | **Compound error cascade.** Delaying compiler checks accumulates compounding type mismatches that become exponentially harder to isolate. Check types frequently (`tsc --noEmit`). |
-| *"This ticket is minor, so we can skip the two-axis code review."* | **Every commit requires review.** Two-axis review ensures both Standards and Spec conformance. Unreviewed changes silently introduce code smells and scope drift. |
+| *"This ticket touches sensitive security boundaries, but it is minor so we can skip the code review."* | **Escalated review on risk boundaries is mandatory.** Two-axis review on attack surfaces ensures both Standards and Spec conformance. |
 | *"I don't need to run the full test suite since my new test passes."* | **Cross-module regression risk.** Local green does not guarantee global green. Always verify the full test suite before committing changes to the branch. |
 | *"I should ask the operator which API return shape or component style they prefer before writing code."* | **Empirical Question Gate.** Strictly prohibited from using `ask_question` for observable technical forks. Resolve empirical ambiguity through rapid prototyping (`/prototype`), test spikes, or benchmarks. Reserve user questioning solely for genuine business/product preferences. |
 | *"I can just leave obsolete wrappers and dead code in place while adding new module layers to save time."* | **Subtract-Before-Add Invariant.** Never pile new abstractions over dead code. When executing a `[PRUNE]` or refactoring ticket, eliminating unreferenced exports and obsolete wrappers first prevents cognitive bloat, eliminates downstream confusion, and ensures a clean, verifiable baseline. |
 | *"I can invent my own unit test cases rather than binding directly to the Given/When/Then scenarios in the spec."* | **Direct Scenario Binding.** Specification scenarios represent negotiated behavioral contracts. Inventing disconnected unit tests leaves public seam guarantees unverified and causes spec drift. Bind each scenario 1:1 to a failing behavior test first. |
-| *"Since the Stage 1 builder reported green, I can skip Stage 2 review and commit immediately."* | **Two-Stage Micro-Swarm is mandatory.** Self-reported green from a builder subagent harbors anchoring bias and untested edge cases. Stage 2 adversarial improvement worker catches blind spots, missing assertions, and Fowler smells before commit. |
+| *"Since the Stage 1 builder reported green, I can skip Stage 2 review and commit immediately even though there are unverified warnings."* | **Adaptive review escalation is mandatory.** While clean leaf tickets bypass Stage 2 review, tickets with unverified warnings, fragile mocks, or attack surface changes must be escalated to the Stage 2 active improvement worker before commit. |
 | *"I don't need to run the double-verification terminal command myself if the subagents reported passing tests."* | **Anti-False-Green Invariant & Double-Verification Gate.** Subagents may run in stubs or report false greens. The primary orchestrator must physically execute `./scripts/verify-build.sh` in the primary session and observe exit code 0. |
 | *"I'll just write the code directly in this primary session instead of dispatching a subagent because it feels faster."* | **Anti-Monolithic Invariant.** Implementing code directly in the primary session floods the context window with raw traces and file edits, triggering rolling window amnesia. Always delegate to `spec-implementer` unless the user explicitly passed `--direct`. |
 | *"The subagent failed twice; I'll let it retry in a loop until it passes."* | **Circuit Breaker Protocol.** 2 consecutive failing cycles means the fundamental premise or seam is flawed. Halt, attack the premise, and report the diagnostic to the developer. |
-| *"This ticket has 5 scenarios, but I'll just run a single builder worker to save time."* | **Hybrid Adaptive Pipeline Invariant ([ORCH-03]).** Complex tickets with $\ge 3$ scenarios exhaust single worker context windows, leading to rolling truncation and hallucination. Decomposing into Stage 1A (Red Worker) and Stage 1B (Green Worker) guarantees a fresh context for implementation. |
 | *"I should announce that I'm dispatching the subagent before calling the tool, and then send an update once started."* | **Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md)).** Emitting pre-call chat announcements produces duplicate bubbles and UI stutter. Turn 1 executes silently, relying on Antigravity's native background task card, followed by strictly one verified milestone blockquote in Turn 2. Conversational preambles are strictly banned. |
 | *"I should run the tests or check the compiler in the primary session before dispatching the subagent to see if the baseline passes."* | **Zero Primary Session Pre-Execution Invariant ([PRE-01]).** Running test runners, compilers, or build scripts in the primary session before dispatch pollutes the context window with heavy terminal traces and wastes orchestrator budget. All test execution across Red, Green, and Refactor phases belongs strictly in the background subagent. |
 | *"I should inspect multiple source files and grep the codebase in the primary session to prepare a deeper prompt."* | **Bounded Pre-Flight File Reading & Fast Turn Dispatch ([PRE-02]).** The primary orchestrator is restricted to reading at most two files (the ticket Markdown and the anchored spec section) and must invoke `invoke_subagent` on Turn 1 or Turn 2. The background worker in `Workspace: "inherit"` performs deep code exploration. |
@@ -473,13 +367,12 @@ Halt implementation immediately if any of these red flags are detected:
 - Introducing new abstractions, feature logic, or speculative wrappers during a `[PRUNE]` or `[SUBTRACT]` ticket before achieving a verified, green reduced baseline.
 - Declaring ticket completion without physically executing `./scripts/verify-build.sh` or `tsc --noEmit && npm test` with exit code 0 in the primary session (Double-Verification Gate).
 - Implementing code directly in the primary session without the explicit `--direct` flag (Anti-Monolithic Invariant).
-- Skipping the Stage 2 Active Improvement Worker or treating Stage 2 as passive read-only commentary instead of in-place remediation.
-- Skipping Autonomous Complexity Assessment or failing to decompose complex tickets ($\ge 3$ scenarios, $>2$ modules, or `--split`) into Stage 1A (Red Worker) and Stage 1B (Green Worker).
+- Skipping the Stage 2 Active Improvement Worker when risk signals or unverified edge cases are detected, or treating Stage 2 as passive read-only commentary instead of in-place remediation.
 - Allowing subagent retry loops after 2 consecutive failing test cycles instead of tripping the circuit breaker.
 - Polling in a loop instead of relying on reactive wakeup via `send_message`.
-- Emitting pre-call chat chatter or speculative progress text before tool execution, or adding conversational preambles to milestone blockquotes for Stage 1A (`🔴`), Stage 1B (`🟢`), Stage 1 (`🚀`), Stage 2 (`🔍`), or Stage 3 (`🛡️`) (violates the Single-Notification Stream Invariant).
+- Emitting pre-call chat chatter or speculative progress text before tool execution, or adding conversational preambles to milestone blockquotes for Stage 1 (`🚀`), Stage 2 (`🔍`), or Stage 3 (`🛡️`) (violates the Single-Notification Stream Invariant).
 - Calling `run_command` with terminal test runners, compilers, linters, or build scripts in the primary session prior to subagent dispatch (violates the Zero Primary Session Pre-Execution Invariant [PRE-01]).
 - Reading more than two files (the ticket Markdown file and the anchored specification section) in the primary session before subagent dispatch, or delaying subagent dispatch beyond Turn 2 (violates Bounded Pre-Flight File Reading and Fast Turn Dispatch [PRE-02]).
 - Recalculating the DAG frontier or autonomously claiming and executing downstream tickets after completing an assigned ticket in `/implement` (violates the Single-Ticket Termination Invariant and Anti-Frontier-Draining Invariant [TERM-01], [TERM-02]).
-- Updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh` during Stage 1, Stage 1A, Stage 1B, or Stage 2 before the Double-Verification Gate exits code 0 (violates the Stage-Gated Single-Dispatch Invariant [GATE-01]).
+- Updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh` during Stage 1 or Stage 2 before the Double-Verification Gate exits code 0 (violates the Stage-Gated Single-Dispatch Invariant [GATE-01]).
 - Subagents declaring ticket completion (`status: "COMPLETED"`) or attempting to resolve tickets on disk instead of reporting stage completion (`stage_status: "BUILDER_GREEN"`).

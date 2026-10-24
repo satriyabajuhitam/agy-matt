@@ -5382,12 +5382,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_adaptive_pipeline_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        Validates Adaptive Red-Green Micro-Worker Pipeline & Complexity Assessment invariants in skills/implement/SKILL.md:
-        1. Two-Stage Micro-Swarm default on single ticket invocations ([ORCH-01])
+        Validates Single-Hop Builder & Micro-Worker Pipeline invariants in skills/implement/SKILL.md:
+        1. Single-Hop Subagent Builder delegation on ticket invocations ([ORCH-01])
         2. Single-turn direct execution escape hatch via --direct ([ORCH-02])
-        3. Autonomous Complexity Assessment evaluating scenario count (>=3), architectural modules (>2), and --split ([ORCH-03])
-        4. Decomposed Red-Green pipeline with Stage 1A (Red Worker) and Stage 1B (Green Worker) with fresh context ([ORCH-03])
-        5. Single-Notification Stream milestone formatting for Stage 1A, Stage 1B, and Standard Stage 1
+        3. Milestone notification formatting for Stage 1 Builder
+        4. Prohibition of obsolete Stage 1A/1B decomposition ([PRUNE-01])
         """
         errors: list[ValidationError] = []
         invariants_scanned = 5
@@ -5404,8 +5403,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(skill_file, "FILE_READ_ERROR", f"Could not read {skill_file.name}: {exc}"))
             return invariants_scanned, errors
 
-        # 1. Scenario tags [ORCH-01], [ORCH-02], [ORCH-03]
-        for tag in ["[ORCH-01]", "[ORCH-02]", "[ORCH-03]"]:
+        # 1. Scenario tags [ORCH-01], [ORCH-02]
+        for tag in ["[ORCH-01]", "[ORCH-02]"]:
             if tag not in content:
                 errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", f"skills/implement/SKILL.md must reference scenario {tag}"))
 
@@ -5419,31 +5418,19 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if "--direct" not in content:
             errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must document --direct execution flag"))
 
-        # 4. [ORCH-03] Autonomous Complexity Assessment criteria
-        if "Given/When/Then" not in content:
-            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must reference Given/When/Then scenario count in complexity assessment"))
-        if "module" not in content.lower():
-            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must reference architectural module scope in complexity assessment"))
-        if "--split" not in content:
-            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must document the --split flag in complexity assessment"))
-
-        # 5. [ORCH-03] Decomposed Stage 1A and Stage 1B micro-workers & Milestones
-        if "Stage 1A" not in content or "Stage 1B" not in content:
-            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must document Stage 1A (Red Worker) and Stage 1B (Green Worker)"))
-        if "fresh context" not in content.lower():
-            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify fresh context window for Stage 1B (Green Worker)"))
-        if "Termination Rule" not in content and "terminates immediately" not in content:
-            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must define termination rule for Stage 1A (Red Worker)"))
-        if "### Stage 1A Red Report" not in content:
-            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify format for Stage 1A Red Report"))
+        # 4. Milestone notification and single-hop builder
         if "> 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background" not in content:
             errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify milestone notification format for Stage 1 (Builder)"))
-        if "> 🔴 **Stage 1A (Red Worker)**: Subagent `spec-implementer` active in background" not in content:
-            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify milestone notification format for Stage 1A (Red Worker)"))
-        if "> 🟢 **Stage 1B (Green Worker)**: Subagent `spec-implementer` active in background" not in content:
-            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must specify milestone notification format for Stage 1B (Green Worker)"))
-        if "flowchart TD" not in content or "Stage 1A" not in content or "Stage 1B" not in content:
-            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md flowchart must depict Stage 1A and Stage 1B"))
+        if "flowchart TD" not in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must contain a mermaid flowchart TD"))
+
+        # 5. [PRUNE-01] Obsolete Stage 1A/1B decomposition, --split flag, and mandatory review must be excised
+        if "Stage 1A" in content or "Stage 1B" in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must not contain obsolete Stage 1A or Stage 1B decomposition"))
+        if "--split" in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must not contain obsolete --split flag"))
+        if "Two-Stage Micro-Swarm is mandatory" in content or "Every commit requires review" in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must not claim Stage 2 review is mandatory on every ticket"))
 
         return invariants_scanned, errors
 
@@ -5452,7 +5439,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         Validates Phase Boundary Specification Routing ([ROUT-01]) and Sub-Trigger A3 Hierarchical Worker Delegation:
         1. skills/grill-with-docs/SKILL.md enforces mandatory delta specification routing for living specs ([ROUT-01])
         2. skills/grill-with-docs/SKILL.md explicitly prohibits shortcuts directly to /implement or /to-tickets
-        3. rules/subagent-orchestration.md documents Sub-Trigger A2 adaptive pipeline thresholds ([ORCH-01], [ORCH-02], [ORCH-03])
+        3. rules/subagent-orchestration.md documents Sub-Trigger A2 single-hop builder & direct execution ([ORCH-01], [ORCH-02])
         4. rules/subagent-orchestration.md documents Sub-Trigger A3 hierarchical delegation & Level-2 depth limit ([DEPTH-01], [HIER-01], [HYG-01], [HYG-02])
         5. rules/operational-invariants.md and rules/AGENTS.md reflect Sub-Trigger A3 summary integrity
         6. Expanded rule size in rules/AGENTS.md remains <= 20,000 bytes
@@ -5500,14 +5487,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(orch_rules, "FILE_READ_ERROR", f"Could not read {orch_rules.name}: {exc}"))
             return invariants_scanned, errors
 
-        # Sub-Trigger A2 adaptive pipeline thresholds
-        for tag in ["[ORCH-01]", "[ORCH-02]", "[ORCH-03]"]:
+        # Sub-Trigger A2 single-hop builder & direct execution ([ORCH-01], [ORCH-02])
+        for tag in ["[ORCH-01]", "[ORCH-02]"]:
             if tag not in orch_content:
                 errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", f"rules/subagent-orchestration.md must reference scenario {tag} in Sub-Trigger A2"))
-        if "--split" not in orch_content:
-            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "rules/subagent-orchestration.md must document the --split flag in Sub-Trigger A2"))
-        if "Stage 1A" not in orch_content or "Stage 1B" not in orch_content:
-            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "rules/subagent-orchestration.md must document Stage 1A and Stage 1B in Sub-Trigger A2"))
+        if "Stage 1A" in orch_content or "Stage 1B" in orch_content:
+            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "rules/subagent-orchestration.md must not contain obsolete Stage 1A or Stage 1B decomposition"))
+        if "--split" in orch_content:
+            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "rules/subagent-orchestration.md must not contain obsolete --split flag"))
 
         # Sub-Trigger A3 hierarchical delegation & Level-2 depth limit
         if "Sub-Trigger A3" not in orch_content:
@@ -6458,6 +6445,114 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_single_hop_builder_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 22 Single-Hop Builder & Adaptive Review Gate invariants:
+        1. Single-Hop Subagent Builder delegation and context shielding ([ORCH-01])
+        2. Double-Verification Terminal Gate targeted seam verification with exit code 0 ([GATE-01])
+        3. Adaptive Review Gate Fast Path bypass for clean leaf tickets ([ADAPT-01])
+        4. Adaptive Review Gate Escalation Path dispatch on attack surfaces and risk signals ([ADAPT-02])
+        5. Living Specification Reconciliation & Additive Scenario integrity ([RECON-01])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 5
+
+        root = Path(root_dir)
+        implement_skill = root / "skills" / "implement" / "SKILL.md"
+        orch_rule = root / "rules" / "subagent-orchestration.md"
+        living_spec = root / "docs" / "specs" / "implement" / "spec.md"
+
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+            return invariants_scanned, errors
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+            return invariants_scanned, errors
+        if not living_spec.is_file():
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "Missing required living spec 'docs/specs/implement/spec.md'"))
+            return invariants_scanned, errors
+
+        try:
+            imp_content = implement_skill.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+            return invariants_scanned, errors
+
+        try:
+            orch_content = orch_rule.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+            return invariants_scanned, errors
+
+        try:
+            spec_content = living_spec.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(living_spec, "FILE_READ_ERROR", f"Could not read {living_spec.name}: {exc}"))
+            return invariants_scanned, errors
+
+        # Invariant 1: [ORCH-01] Single-Hop Subagent Builder delegation and context shielding
+        if "[ORCH-01]" not in imp_content:
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must reference scenario [ORCH-01]"))
+        if "Pipeline Coordinator" not in imp_content:
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must specify Pipeline Coordinator persona"))
+        if "spec-implementer" not in imp_content:
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must dispatch single spec-implementer subagent"))
+        if 'Workspace: "inherit"' not in imp_content and "Workspace: 'inherit'" not in imp_content:
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must specify Workspace: 'inherit' for builder"))
+        if "auto-compaction" not in imp_content.lower():
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must reference preventing Antigravity auto-compaction"))
+
+        # Invariant 2: [GATE-01] Targeted Seam Double-Verification Gate with exit code 0
+        if "[GATE-01]" not in imp_content:
+            errors.append(ValidationError(implement_skill, "TARGETED_SEAM_GATE_VIOLATION", "skills/implement/SKILL.md must reference scenario [GATE-01]"))
+        if "tsc --noEmit && npm test -- <targeted-test-file>" not in imp_content and "tsc --noEmit" not in imp_content:
+            errors.append(ValidationError(implement_skill, "TARGETED_SEAM_GATE_VIOLATION", "skills/implement/SKILL.md must document targeted seam verification command"))
+        if not re.search(r"(?i)exit(?: code| status) 0 before (?:updating ticket status to resolved|resolving the ticket)", imp_content):
+            errors.append(ValidationError(implement_skill, "TARGETED_SEAM_GATE_VIOLATION", "skills/implement/SKILL.md must mandate exit code 0 before resolving ticket"))
+        if "pull request creation" not in imp_content:
+            errors.append(ValidationError(implement_skill, "TARGETED_SEAM_GATE_VIOLATION", "skills/implement/SKILL.md must defer full repository regression suites to pull request creation"))
+
+        # Invariant 3: [ADAPT-01] Adaptive Review Gate Fast Path bypass
+        if "[ADAPT-01]" not in imp_content:
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must reference scenario [ADAPT-01]"))
+        if "[ADAPT-01]" not in orch_content:
+            errors.append(ValidationError(orch_rule, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "rules/subagent-orchestration.md must reference scenario [ADAPT-01]"))
+        if "Fast Path" not in imp_content or "Fast Path" not in orch_content:
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md and rules/subagent-orchestration.md must document Fast Path"))
+        if not re.search(r"(?i)100%\s+Deep\s+Verification", imp_content):
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must require 100% Deep Verification for Fast Path"))
+        if not re.search(r"(?i)(?:at most 2|<= 2|\b2\b)\s+(?:test iterations|retry cycles|iterations)", imp_content):
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must specify at most 2 retry cycles for Fast Path"))
+
+        # Invariant 4: [ADAPT-02] Adaptive Review Gate Escalation Path dispatch
+        if "[ADAPT-02]" not in imp_content:
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must reference scenario [ADAPT-02]"))
+        if "[ADAPT-02]" not in orch_content:
+            errors.append(ValidationError(orch_rule, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "rules/subagent-orchestration.md must reference scenario [ADAPT-02]"))
+        if "Escalation Path" not in imp_content or "Escalation Path" not in orch_content:
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md and rules/subagent-orchestration.md must document Escalation Path"))
+        for surface in ["**/api/**", "**/routes/**", "'use server'", "auth.ts"]:
+            if surface not in imp_content or surface not in orch_content:
+                errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", f"Must document attack surface '{surface}' in implement/SKILL.md and subagent-orchestration.md"))
+        if not re.search(r"(?i)(?:3 or more|>= 3)\s+retry cycles", imp_content):
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must specify 3 or more retry cycles as escalation trigger"))
+        if not re.search(r"(?i)dispatches\s+Stage\s+2\s+`?code-reviewer`?", imp_content):
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must specify dispatching Stage 2 code-reviewer upon escalation"))
+
+        # Invariant 5: [RECON-01] Living Spec Reconciliation & Additive Scenario integrity
+        if "### Requirement: Adaptive Review Gate" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled requirement '### Requirement: Adaptive Review Gate'"))
+        if "[ADAPT-01]" not in spec_content or "[ADAPT-02]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled scenarios [ADAPT-01] or [ADAPT-02]"))
+        if "[ORCH-01]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing modified scenario [ORCH-01]"))
+        if "[ORCH-02]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing preserved baseline scenario [ORCH-02]"))
+        if "[GATE-01]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing modified scenario [GATE-01]"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -7276,8 +7371,11 @@ def run_integrity_check(
     if verbose or not cb_errors:
         reporter.report_success("circuit breaker escalation & PR brief synthesis invariants", cb_scanned)
 
-
-
+    # 3z. Single-hop builder & adaptive review gate invariants (Track 22 [ORCH-01], [GATE-01], [ADAPT-01], [ADAPT-02], [RECON-01])
+    single_hop_scanned, single_hop_errors = manifest_validator.validate_single_hop_builder_invariants(root_dir)
+    all_errors.extend(single_hop_errors)
+    if verbose or not single_hop_errors:
+        reporter.report_success("single-hop builder & adaptive review gate invariants", single_hop_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)
