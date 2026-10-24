@@ -5835,6 +5835,217 @@ class TestPhaseReportingCLI(unittest.TestCase):
             self.assertFalse(pr_body.exists(), ".scratch/pr-body.md must not be created by report_phase_atomic")
 
 
+class TestResolutionStageGating(unittest.TestCase):
+    """
+    Verifies Ticket 05: Resolution Stage-Gating, Living Spec Reconciliation & Mechanical Integrity ([RUN-02], [EVAL-01]).
+    Ensures scripts/resolve-ticket.sh and resolve_ticket_atomic verify that execution-state.json
+    has reached STAGE_5_COMMIT_AND_RESOLVE before allowing resolution, mark 5_commit_and_resolve: COMPLETED,
+    and preserve the state record. Also asserts all 7 delta scenarios are present in the living spec.
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.report_phase_sh = REPO_ROOT / "scripts" / "report-phase.sh"
+        self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+        self.validator = ManifestValidator()
+
+    def _create_test_env(self, tmpdir: Path, active_stage: str | None = None, ticket_id: str = "01") -> tuple[Path, Path, Path]:
+        feat_dir = tmpdir / ".scratch" / "test-feature"
+        issues_dir = feat_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        ticket_file = issues_dir / f"{ticket_id}-test-task.md"
+        ticket_file.write_text(
+            f"# {ticket_id}: Test Task\n\n**Status:** ready-for-agent\n**Context:** none\n**Seam:** none\n\n## Description\nTask\n",
+            encoding="utf-8",
+        )
+
+        session_file = feat_dir / "session.json"
+        session_file.write_text(
+            json.dumps({
+                "feature": "test-feature",
+                "commandCenterConversationId": "conv-cc-gating-01",
+                "createdAt": "2026-10-24T17:00:00Z",
+                "activePhase": "implementation",
+                "fixLoopCount": 0,
+                "reviewedCommits": [],
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        if active_stage is not None:
+            exec_state_file = feat_dir / "execution-state.json"
+            exec_state_file.write_text(
+                json.dumps({
+                    "ticketId": ticket_id,
+                    "activeStage": active_stage,
+                    "stages": {
+                        "1_preflight": "COMPLETED",
+                        "2_builder": "COMPLETED" if active_stage != "STAGE_2_BUILDER" else "IN_PROGRESS",
+                        "3_adaptive_review": "COMPLETED" if active_stage in ("STAGE_4_DOUBLE_VERIFY", "STAGE_5_COMMIT_AND_RESOLVE") else "PENDING",
+                        "4_double_verification": "COMPLETED" if active_stage == "STAGE_5_COMMIT_AND_RESOLVE" else "PENDING",
+                        "5_commit_and_resolve": "IN_PROGRESS" if active_stage == "STAGE_5_COMMIT_AND_RESOLVE" else "PENDING",
+                    },
+                    "updatedAt": "2026-10-24T17:01:00Z",
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+        return feat_dir, issues_dir, ticket_file
+
+    def test_run_02_resolution_fails_if_execution_state_missing(self):
+        """[RUN-02] resolve_ticket_atomic fails if execution-state.json is missing from scratch dir."""
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir, issues_dir, ticket_file = self._create_test_env(Path(tmpdir), active_stage=None)
+
+            exit_code, msg = resolve_ticket_atomic(
+                ticket_ref="01",
+                commit_sha="a1b2c3d4",
+                root_dir=Path(tmpdir),
+                tracker_dir=issues_dir,
+                current_conversation_id="conv-cc-gating-01",
+            )
+            self.assertNotEqual(exit_code, 0, "Resolution must fail when execution-state.json is missing")
+            self.assertIn("execution-state.json", msg)
+
+    def test_run_02_resolution_fails_if_active_stage_not_stage_5(self):
+        """[RUN-02] resolve_ticket_atomic fails if activeStage is not STAGE_5_COMMIT_AND_RESOLVE."""
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir, issues_dir, ticket_file = self._create_test_env(Path(tmpdir), active_stage="STAGE_2_BUILDER")
+
+            exit_code, msg = resolve_ticket_atomic(
+                ticket_ref="01",
+                commit_sha="a1b2c3d4",
+                root_dir=Path(tmpdir),
+                tracker_dir=issues_dir,
+                current_conversation_id="conv-cc-gating-01",
+            )
+            self.assertNotEqual(exit_code, 0, "Resolution must fail when activeStage is STAGE_2_BUILDER")
+            self.assertIn("STAGE_5_COMMIT_AND_RESOLVE", msg)
+
+            # Also verify STAGE_4_DOUBLE_VERIFY fails
+            exec_file = feat_dir / "execution-state.json"
+            state = json.loads(exec_file.read_text(encoding="utf-8"))
+            state["activeStage"] = "STAGE_4_DOUBLE_VERIFY"
+            exec_file.write_text(json.dumps(state), encoding="utf-8")
+
+            exit_code2, msg2 = resolve_ticket_atomic(
+                ticket_ref="01",
+                commit_sha="a1b2c3d4",
+                root_dir=Path(tmpdir),
+                tracker_dir=issues_dir,
+                current_conversation_id="conv-cc-gating-01",
+            )
+            self.assertNotEqual(exit_code2, 0, "Resolution must fail when activeStage is STAGE_4_DOUBLE_VERIFY")
+            self.assertIn("STAGE_5_COMMIT_AND_RESOLVE", msg2)
+
+    def test_run_02_resolution_succeeds_when_active_stage_5_and_marks_completed(self):
+        """[RUN-02] When activeStage is STAGE_5_COMMIT_AND_RESOLVE, resolve_ticket_atomic marks 5_commit_and_resolve: COMPLETED."""
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir, issues_dir, ticket_file = self._create_test_env(Path(tmpdir), active_stage="STAGE_5_COMMIT_AND_RESOLVE")
+
+            exit_code, msg = resolve_ticket_atomic(
+                ticket_ref="01",
+                commit_sha="a1b2c3d4",
+                root_dir=Path(tmpdir),
+                tracker_dir=issues_dir,
+                current_conversation_id="conv-cc-gating-01",
+            )
+            self.assertEqual(exit_code, 0, f"Resolution must succeed at STAGE_5_COMMIT_AND_RESOLVE: {msg}")
+
+            # Verify ticket status resolved on disk
+            updated_ticket = ticket_file.read_text(encoding="utf-8")
+            self.assertIn("resolved", updated_ticket)
+
+            # Verify execution-state.json preserved on disk and updated
+            exec_file = feat_dir / "execution-state.json"
+            self.assertTrue(exec_file.is_file(), "execution-state.json must be preserved for auditability")
+            saved_state = json.loads(exec_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved_state["stages"]["5_commit_and_resolve"], "COMPLETED")
+
+    def test_run_02_cli_resolve_ticket_sh_verifies_stage_gating(self):
+        """[RUN-02] CLI scripts/resolve-ticket.sh enforces stage gating and exits 1 when execution state is missing/invalid."""
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 1. Missing execution-state.json -> fails
+            feat_dir, issues_dir, ticket_file = self._create_test_env(Path(tmpdir), active_stage=None)
+            cmd = [
+                str(self.script_path),
+                "01",
+                "a1b2c3d4",
+                "--root", str(tmpdir),
+                "--tracker-dir", str(issues_dir),
+                "--current-conversation-id", "conv-cc-gating-01",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 1, f"Expected returncode 1 when state missing, got {proc.returncode}")
+            self.assertIn("execution-state.json", proc.stderr)
+
+            # 2. Valid STAGE_5_COMMIT_AND_RESOLVE -> succeeds
+            exec_file = feat_dir / "execution-state.json"
+            exec_file.write_text(
+                json.dumps({
+                    "ticketId": "01",
+                    "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+                    "stages": {
+                        "1_preflight": "COMPLETED",
+                        "2_builder": "COMPLETED",
+                        "3_adaptive_review": "COMPLETED",
+                        "4_double_verification": "COMPLETED",
+                        "5_commit_and_resolve": "IN_PROGRESS",
+                    },
+                    "updatedAt": "2026-10-24T17:05:00Z",
+                }),
+                encoding="utf-8",
+            )
+            proc2 = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(proc2.returncode, 0, f"Expected returncode 0 when state valid, got {proc2.returncode}: {proc2.stderr}")
+            saved_state = json.loads(exec_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved_state["stages"]["5_commit_and_resolve"], "COMPLETED")
+
+    def test_eval_01_report_phase_sh_permissions_and_shebang(self):
+        """[EVAL-01] scripts/report-phase.sh has 0755 permissions and proper shebang."""
+        self.assertTrue(self.report_phase_sh.is_file(), "scripts/report-phase.sh must exist")
+        mode = self.report_phase_sh.stat().st_mode & 0o777
+        self.assertEqual(mode, 0o755, f"scripts/report-phase.sh must have 0755 permissions, got {oct(mode)}")
+        content = self.report_phase_sh.read_text(encoding="utf-8")
+        self.assertTrue(content.startswith("#!/usr/bin/env bash"), "scripts/report-phase.sh must start with #!/usr/bin/env bash")
+
+    def test_eval_01_all_seven_delta_scenarios_present_in_living_spec(self):
+        """[EVAL-01] All 7 delta scenarios from Track 28 are reconciled and present in docs/specs/implement/spec.md."""
+        self.assertTrue(self.living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
+        spec_content = self.living_spec_path.read_text(encoding="utf-8")
+
+        required_scenarios = [
+            "[STATE-01]",
+            "[STATE-02]",
+            "[DISARM-01]",
+            "[REPT-01]",
+            "[AIRGAP-01]",
+            "[ORCH-03]",
+            "[RUN-02]",
+        ]
+        for sc in required_scenarios:
+            self.assertIn(sc, spec_content, f"docs/specs/implement/spec.md must contain reconciled scenario {sc}")
+
+    def test_eval_01_manifest_validator_execution_state_invariants(self):
+        """[EVAL-01] ManifestValidator.validate_execution_state_invariants validates Track 28 invariants."""
+        self.assertTrue(
+            hasattr(self.validator, "validate_execution_state_invariants"),
+            "ManifestValidator must implement validate_execution_state_invariants",
+        )
+        scanned, errors = self.validator.validate_execution_state_invariants(REPO_ROOT)
+        self.assertGreater(scanned, 0)
+        self.assertEqual(len(errors), 0, f"validate_execution_state_invariants found unexpected errors: {[e.format() for e in errors]}")
+
+
 if __name__ == "__main__":
     unittest.main()
 

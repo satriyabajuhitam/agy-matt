@@ -115,6 +115,24 @@ def transition_execution_state(
     return current_state
 
 
+def complete_execution_state(scratch_dir: Path | str) -> Dict[str, Any]:
+    """[RUN-02] Marks 5_commit_and_resolve as COMPLETED and preserves the completed execution record for auditability."""
+    scratch_path = Path(scratch_dir).resolve()
+    state_file = scratch_path / "execution-state.json"
+    current_state = load_execution_state(scratch_path)
+    if not current_state:
+        raise FileNotFoundError(f"execution-state.json not found in {scratch_path}")
+
+    stages = current_state.setdefault("stages", {})
+    stages["5_commit_and_resolve"] = "COMPLETED"
+    current_state["updatedAt"] = _get_utc_now_iso()
+
+    temp_file = scratch_path / "execution-state.json.tmp"
+    temp_file.write_text(json.dumps(current_state, indent=2) + "\n", encoding="utf-8")
+    os.replace(temp_file, state_file)
+    return current_state
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Ticket Execution State Machine Helper")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -127,6 +145,9 @@ def main() -> None:
     trans_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
     trans_parser.add_argument("next_stage", choices=VALID_STAGES, help="Target active stage")
 
+    complete_parser = subparsers.add_parser("complete", help="Mark 5_commit_and_resolve as COMPLETED")
+    complete_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
+
     show_parser = subparsers.add_parser("show", help="Display current execution state")
     show_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
 
@@ -137,6 +158,9 @@ def main() -> None:
         print(json.dumps(state, indent=2))
     elif args.command == "transition":
         state = transition_execution_state(args.scratch_dir, args.next_stage)
+        print(json.dumps(state, indent=2))
+    elif args.command == "complete":
+        state = complete_execution_state(args.scratch_dir)
         print(json.dumps(state, indent=2))
     elif args.command == "show":
         state = load_execution_state(args.scratch_dir)

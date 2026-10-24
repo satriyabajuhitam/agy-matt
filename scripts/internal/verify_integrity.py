@@ -7251,6 +7251,143 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_execution_state_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 28 Execution State Machine, Resolution Stage-Gating & Phase Reporting Airgap invariants ([EVAL-01]):
+        1. scripts/report-phase.sh presence, executable permissions (0755), and shebang ([REPT-01])
+        2. scripts/internal/execution_state.py presence and schema definitions ([STATE-01], [STATE-02], [RUN-02])
+        3. scripts/internal/adaptive_gate.py state-aware Stop gate disarm invariants ([DISARM-01])
+        4. scripts/internal/resolve_ticket.py resolution stage gating & state completion invariants ([RUN-02])
+        5. Strict PR Airgap in skills/security-audit/SKILL.md and rules/gemini-behavior-guardrails.md ([AIRGAP-01])
+        6. Living specification reconciliation & 7 delta scenarios in docs/specs/implement/spec.md ([EVAL-01])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 6
+
+        root = Path(root_dir)
+        report_phase_sh = root / "scripts" / "report-phase.sh"
+        report_phase_py = root / "scripts" / "internal" / "report_phase.py"
+        execution_state_py = root / "scripts" / "internal" / "execution_state.py"
+        adaptive_gate_py = root / "scripts" / "internal" / "adaptive_gate.py"
+        resolve_ticket_py = root / "scripts" / "internal" / "resolve_ticket.py"
+        sec_audit_skill = root / "skills" / "security-audit" / "SKILL.md"
+        guardrails_rule = root / "rules" / "gemini-behavior-guardrails.md"
+        living_spec = root / "docs" / "specs" / "implement" / "spec.md"
+
+        # Invariant 1: [REPT-01] scripts/report-phase.sh presence, permissions (0755), and shebang
+        if not report_phase_sh.is_file():
+            errors.append(ValidationError(report_phase_sh, "EXECUTION_STATE_SCRIPT_VIOLATION", "Missing required script 'scripts/report-phase.sh'"))
+        else:
+            mode = report_phase_sh.stat().st_mode & 0o777
+            if mode != 0o755:
+                errors.append(ValidationError(report_phase_sh, "EXECUTION_STATE_SCRIPT_VIOLATION", f"scripts/report-phase.sh must have 0755 permissions, got {oct(mode)}"))
+            try:
+                sh_content = report_phase_sh.read_text(encoding="utf-8")
+                if not sh_content.startswith("#!/usr/bin/env bash"):
+                    errors.append(ValidationError(report_phase_sh, "EXECUTION_STATE_SCRIPT_VIOLATION", "scripts/report-phase.sh must start with '#!/usr/bin/env bash'"))
+                if "set -euo pipefail" not in sh_content:
+                    errors.append(ValidationError(report_phase_sh, "EXECUTION_STATE_SCRIPT_VIOLATION", "scripts/report-phase.sh must include 'set -euo pipefail'"))
+            except Exception as exc:
+                errors.append(ValidationError(report_phase_sh, "FILE_READ_ERROR", f"Could not read {report_phase_sh.name}: {exc}"))
+
+        # Invariant 2: [STATE-01], [STATE-02], [RUN-02] scripts/internal/execution_state.py presence and schema
+        if not execution_state_py.is_file():
+            errors.append(ValidationError(execution_state_py, "EXECUTION_STATE_SCHEMA_VIOLATION", "Missing required engine 'scripts/internal/execution_state.py'"))
+        else:
+            try:
+                es_content = execution_state_py.read_text(encoding="utf-8")
+                for stage in ("STAGE_1_PREFLIGHT", "STAGE_2_BUILDER", "STAGE_3_ADAPTIVE_REVIEW", "STAGE_4_DOUBLE_VERIFY", "STAGE_5_COMMIT_AND_RESOLVE"):
+                    if stage not in es_content:
+                        errors.append(ValidationError(execution_state_py, "EXECUTION_STATE_SCHEMA_VIOLATION", f"scripts/internal/execution_state.py must define {stage}"))
+                if "VALID_STAGES" not in es_content:
+                    errors.append(ValidationError(execution_state_py, "EXECUTION_STATE_SCHEMA_VIOLATION", "scripts/internal/execution_state.py must define VALID_STAGES"))
+                if "init_execution_state" not in es_content:
+                    errors.append(ValidationError(execution_state_py, "EXECUTION_STATE_SCHEMA_VIOLATION", "scripts/internal/execution_state.py must define init_execution_state"))
+                if "transition_execution_state" not in es_content:
+                    errors.append(ValidationError(execution_state_py, "EXECUTION_STATE_SCHEMA_VIOLATION", "scripts/internal/execution_state.py must define transition_execution_state"))
+                if "complete_execution_state" not in es_content:
+                    errors.append(ValidationError(execution_state_py, "EXECUTION_STATE_SCHEMA_VIOLATION", "scripts/internal/execution_state.py must define complete_execution_state"))
+            except Exception as exc:
+                errors.append(ValidationError(execution_state_py, "FILE_READ_ERROR", f"Could not read {execution_state_py.name}: {exc}"))
+
+        # Invariant 3: [DISARM-01] scripts/internal/adaptive_gate.py state-aware Stop gate disarm
+        if not adaptive_gate_py.is_file():
+            errors.append(ValidationError(adaptive_gate_py, "STAGE_GATING_VIOLATION", "Missing required script 'scripts/internal/adaptive_gate.py'"))
+        else:
+            try:
+                ag_content = adaptive_gate_py.read_text(encoding="utf-8")
+                if "[DISARM-01]" not in ag_content:
+                    errors.append(ValidationError(adaptive_gate_py, "STAGE_GATING_VIOLATION", "scripts/internal/adaptive_gate.py must implement [DISARM-01]"))
+                if "STAGE_5_COMMIT_AND_RESOLVE" not in ag_content:
+                    errors.append(ValidationError(adaptive_gate_py, "STAGE_GATING_VIOLATION", "scripts/internal/adaptive_gate.py must check STAGE_5_COMMIT_AND_RESOLVE"))
+                if "disarmed" not in ag_content:
+                    errors.append(ValidationError(adaptive_gate_py, "STAGE_GATING_VIOLATION", "scripts/internal/adaptive_gate.py must return disarmed status"))
+            except Exception as exc:
+                errors.append(ValidationError(adaptive_gate_py, "FILE_READ_ERROR", f"Could not read {adaptive_gate_py.name}: {exc}"))
+
+        # Invariant 4: [RUN-02] scripts/internal/resolve_ticket.py stage gating & completion
+        if not resolve_ticket_py.is_file():
+            errors.append(ValidationError(resolve_ticket_py, "STAGE_GATING_VIOLATION", "Missing required script 'scripts/internal/resolve_ticket.py'"))
+        else:
+            try:
+                rt_content = resolve_ticket_py.read_text(encoding="utf-8")
+                if "[RUN-02]" not in rt_content:
+                    errors.append(ValidationError(resolve_ticket_py, "STAGE_GATING_VIOLATION", "scripts/internal/resolve_ticket.py must implement [RUN-02]"))
+                if "STAGE_5_COMMIT_AND_RESOLVE" not in rt_content:
+                    errors.append(ValidationError(resolve_ticket_py, "STAGE_GATING_VIOLATION", "scripts/internal/resolve_ticket.py must verify STAGE_5_COMMIT_AND_RESOLVE"))
+                if "execution-state.json" not in rt_content:
+                    errors.append(ValidationError(resolve_ticket_py, "STAGE_GATING_VIOLATION", "scripts/internal/resolve_ticket.py must verify execution-state.json presence"))
+            except Exception as exc:
+                errors.append(ValidationError(resolve_ticket_py, "FILE_READ_ERROR", f"Could not read {resolve_ticket_py.name}: {exc}"))
+
+        # Invariant 5: [AIRGAP-01] Strict PR Airgap in skills/security-audit/SKILL.md & rules/gemini-behavior-guardrails.md
+        if not sec_audit_skill.is_file():
+            errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "Missing required skill 'skills/security-audit/SKILL.md'"))
+        else:
+            try:
+                sa_content = sec_audit_skill.read_text(encoding="utf-8")
+                if "[AIRGAP-01]" not in sa_content:
+                    errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must document [AIRGAP-01]"))
+                if "report-phase.sh" not in sa_content:
+                    errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must direct to use report-phase.sh"))
+            except Exception as exc:
+                errors.append(ValidationError(sec_audit_skill, "FILE_READ_ERROR", f"Could not read {sec_audit_skill.name}: {exc}"))
+
+        if not guardrails_rule.is_file():
+            errors.append(ValidationError(guardrails_rule, "STRICT_PR_AIRGAP_VIOLATION", "Missing required rule 'rules/gemini-behavior-guardrails.md'"))
+        else:
+            try:
+                gr_content = guardrails_rule.read_text(encoding="utf-8")
+                if "[AIRGAP-01]" not in gr_content:
+                    errors.append(ValidationError(guardrails_rule, "STRICT_PR_AIRGAP_VIOLATION", "rules/gemini-behavior-guardrails.md must document [AIRGAP-01]"))
+                if "Strict PR Airgap" not in gr_content:
+                    errors.append(ValidationError(guardrails_rule, "STRICT_PR_AIRGAP_VIOLATION", "rules/gemini-behavior-guardrails.md must define Strict PR Airgap Invariant"))
+            except Exception as exc:
+                errors.append(ValidationError(guardrails_rule, "FILE_READ_ERROR", f"Could not read {guardrails_rule.name}: {exc}"))
+
+        # Invariant 6: [EVAL-01] Living Spec Reconciliation & All 7 Delta Scenarios present
+        if not living_spec.is_file():
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "Missing required living spec 'docs/specs/implement/spec.md'"))
+        else:
+            try:
+                ls_content = living_spec.read_text(encoding="utf-8")
+                delta_scenarios = [
+                    "[STATE-01]",
+                    "[STATE-02]",
+                    "[DISARM-01]",
+                    "[REPT-01]",
+                    "[AIRGAP-01]",
+                    "[ORCH-03]",
+                    "[RUN-02]",
+                ]
+                for sc in delta_scenarios:
+                    if sc not in ls_content:
+                        errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", f"docs/specs/implement/spec.md missing reconciled delta scenario {sc}"))
+            except Exception as exc:
+                errors.append(ValidationError(living_spec, "FILE_READ_ERROR", f"Could not read {living_spec.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -8086,6 +8223,12 @@ def run_integrity_check(
     all_errors.extend(dual_errors)
     if verbose or not dual_errors:
         reporter.report_success("dual-domain security gate & routing transparency invariants", dual_scanned)
+
+    # 3zc. Execution state machine, stage gating & phase reporting airgap invariants (Track 28 [STATE-01], [STATE-02], [DISARM-01], [REPT-01], [AIRGAP-01], [ORCH-03], [RUN-02], [EVAL-01])
+    exec_state_scanned, exec_state_errors = manifest_validator.validate_execution_state_invariants(root_dir)
+    all_errors.extend(exec_state_errors)
+    if verbose or not exec_state_errors:
+        reporter.report_success("execution state machine, stage gating & phase reporting airgap invariants", exec_state_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

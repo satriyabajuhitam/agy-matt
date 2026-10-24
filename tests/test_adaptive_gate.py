@@ -733,6 +733,23 @@ class TestConstraintsQualityGate(unittest.TestCase):
             self.assertEqual(res, {})
 
 
+def _init_test_execution_state(feature_dir: Path, ticket_id: str = "01") -> None:
+    exec_file = feature_dir / "execution-state.json"
+    data = {
+        "ticketId": ticket_id,
+        "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+        "stages": {
+            "1_preflight": "COMPLETED",
+            "2_builder": "COMPLETED",
+            "3_adaptive_review": "COMPLETED",
+            "4_double_verification": "COMPLETED",
+            "5_commit_and_resolve": "IN_PROGRESS",
+        },
+        "updatedAt": "2026-10-24T17:00:00Z",
+    }
+    exec_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
 class BaseStopGateTestCase(unittest.TestCase):
     """
     Base test fixture for Stop Gate tests.
@@ -755,6 +772,7 @@ class BaseStopGateTestCase(unittest.TestCase):
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir)
 
         self.bin_dir = self.test_root / "bin"
         self.bin_dir.mkdir(parents=True, exist_ok=True)

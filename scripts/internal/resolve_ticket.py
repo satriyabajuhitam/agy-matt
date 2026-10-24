@@ -26,6 +26,24 @@ try:
 except ImportError:
     from verify_integrity import ManifestValidator  # type: ignore[no-redef]
 
+try:
+    from scripts.internal.execution_state import (
+        STAGE_5_COMMIT_AND_RESOLVE,
+        complete_execution_state,
+        load_execution_state,
+    )
+except ImportError:
+    try:
+        from execution_state import (  # type: ignore[no-redef]
+            STAGE_5_COMMIT_AND_RESOLVE,
+            complete_execution_state,
+            load_execution_state,
+        )
+    except ImportError:
+        STAGE_5_COMMIT_AND_RESOLVE = "STAGE_5_COMMIT_AND_RESOLVE"
+        load_execution_state = None  # type: ignore[assignment]
+        complete_execution_state = None  # type: ignore[assignment]
+
 
 def is_dag_completed(
     tracker_dir_or_feature_dir: Path | str,
@@ -90,6 +108,27 @@ def _record_verified_commit_in_anchor(
             )
     except (OSError, json.JSONDecodeError, ValueError):
         pass
+
+
+def _mark_execution_state_completed(state_dir: Path) -> None:
+    """
+    [RUN-02] Marks 5_commit_and_resolve: COMPLETED in execution-state.json
+    and preserves the completed execution record for auditability.
+    """
+    try:
+        if complete_execution_state:
+            complete_execution_state(state_dir)
+        else:
+            state_file = state_dir / "execution-state.json"
+            if state_file.is_file():
+                data = json.loads(state_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    data.setdefault("stages", {})["5_commit_and_resolve"] = "COMPLETED"
+                    state_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
 class ResolutionResult(tuple):
     """
     Structured outcome of resolve_ticket_atomic.
@@ -275,6 +314,36 @@ def resolve_ticket_atomic(
     issues_dir = ticket_path.parent
     feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
 
+    # [RUN-02] Verify execution state machine presence and stage gating before resolving
+    state_dir = feature_dir if (feature_dir / "execution-state.json").is_file() else (
+        search_dir if (search_dir / "execution-state.json").is_file() else (
+            issues_dir if (issues_dir / "execution-state.json").is_file() else feature_dir
+        )
+    )
+    exec_state = load_execution_state(state_dir) if load_execution_state else None
+    if not exec_state and (state_dir / "execution-state.json").is_file():
+        try:
+            raw_s = json.loads((state_dir / "execution-state.json").read_text(encoding="utf-8"))
+            if isinstance(raw_s, dict):
+                exec_state = raw_s
+        except Exception:
+            exec_state = None
+
+    if not exec_state:
+        return ResolutionResult(
+            1,
+            f"Error: execution-state.json not found in '{state_dir}'. "
+            f"Ticket resolution requires active execution state machine at {STAGE_5_COMMIT_AND_RESOLVE} [RUN-02].",
+        )
+
+    active_stage = str(exec_state.get("activeStage") or "").strip()
+    if active_stage != STAGE_5_COMMIT_AND_RESOLVE:
+        return ResolutionResult(
+            1,
+            f"Error: Invalid activeStage '{active_stage}' in execution-state.json. "
+            f"Ticket resolution requires activeStage == '{STAGE_5_COMMIT_AND_RESOLVE}' [RUN-02].",
+        )
+
     # [IDEMP-01] Commit-Based Idempotency Guard (ADR 0027):
     # Idempotency is anchored strictly to verified git commit SHAs in session.json (reviewedCommits),
     # rather than mutable on-disk markdown frontmatter.
@@ -309,6 +378,7 @@ def resolve_ticket_atomic(
             f"ℹ️ Commit '{clean_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
             f"ConnectRPC completion signal dispatch skipped (idempotent).{completion_extra}"
         )
+        _mark_execution_state_completed(state_dir)
         return ResolutionResult(0, idemp_msg, dispatched=False, suppressed=True)
 
     try:
@@ -362,6 +432,7 @@ def resolve_ticket_atomic(
                 f"Please return to your Command Center session (/to-tickets) and report completion manually:\n"
                 f"  Ticket {canonical_id} completed"
             )
+            _mark_execution_state_completed(state_dir)
             return ResolutionResult(0, msg, dispatched=False, suppressed=True)
 
     current_cid = (
@@ -380,6 +451,7 @@ def resolve_ticket_atomic(
             f"ConnectRPC completion signal dispatch bypassed.\n"
             f"Ticket '{canonical_id}' is safely committed (commit: '{clean_sha}') and resolved on disk.{completion_extra}"
         )
+        _mark_execution_state_completed(state_dir)
         return ResolutionResult(0, msg, dispatched=False, suppressed=True)
 
     signal_summary = summary or (f"Ticket {canonical_id} has been resolved and committed (commit: {clean_sha}). Status: resolved.")
@@ -462,6 +534,7 @@ def resolve_ticket_atomic(
             f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').\n"
             f"Completion signal successfully dispatched to Command Center ({target_cid}).{completion_extra}"
         )
+        _mark_execution_state_completed(state_dir)
         return ResolutionResult(0, confirm_msg, dispatched=True, suppressed=False)
     else:
         # [RES-02] [DISC-02] Graceful degradation: Client error, unreachable server, non-zero exit code
@@ -473,6 +546,7 @@ def resolve_ticket_atomic(
             f"Please return to your Command Center session (/to-tickets) and report completion manually:\n"
             f"  Ticket {canonical_id} completed{completion_extra}"
         )
+        _mark_execution_state_completed(state_dir)
         return ResolutionResult(0, fallback_msg, dispatched=False, suppressed=False)
 
 
