@@ -101,23 +101,46 @@ def format_ticket_resolved_signal(
     """
     [SIG-01] Formats cross-conversation ticket completion notification strictly
     as a standardized Key-Value block starting with header 'TICKET_RESOLVED_SIGNAL'.
+    Guarantees deterministic line-by-line parsing for Command Center automation.
     """
-    clean_id = str(ticket_id).strip()
-    if clean_id.startswith("#"):
-        clean_id = clean_id[1:].strip()
-    elif clean_id.lower().startswith("ticket-"):
-        clean_id = clean_id[7:].strip()
-    elif clean_id.lower().startswith("issue-"):
-        clean_id = clean_id[6:].strip()
+    if ticket_id is None:
+        raise ValueError("ticket_id must be a non-empty string")
+    raw_id = str(ticket_id).strip()
+    if not raw_id or raw_id.lower() in ("none", "null"):
+        raise ValueError("ticket_id must be a non-empty string")
 
+    if commit_sha is None:
+        raise ValueError("commit_sha must be a non-empty string")
     clean_sha = str(commit_sha).strip()
-    clean_branch = str(branch).strip()
-    is_complete = (
-        dag_complete is True
-        or (isinstance(dag_complete, str) and dag_complete.strip().lower() in ("true", "1", "yes"))
-    )
-    dag_str = "true" if is_complete else "false"
+    if not clean_sha or clean_sha.lower() in ("none", "null"):
+        raise ValueError("commit_sha must be a non-empty string")
+
+    # Normalize ticket ID: strip extension and coerce numeric prefixes to canonical 2-digit format
+    id_without_ext = raw_id[:-3].strip() if raw_id.lower().endswith(".md") else raw_id
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})(?:-.*)?$", id_without_ext, re.IGNORECASE)
+    if m:
+        clean_id = f"{int(m.group(1)):02d}"
+    else:
+        if id_without_ext.startswith("#"):
+            clean_id = id_without_ext[1:].strip()
+        elif id_without_ext.lower().startswith("ticket-"):
+            clean_id = id_without_ext[7:].strip()
+        elif id_without_ext.lower().startswith("issue-"):
+            clean_id = id_without_ext[6:].strip()
+        else:
+            clean_id = id_without_ext
+
+    # Collapse internal whitespace into single-line tokens to prevent Key-Value line corruption
+    clean_branch = " ".join(str(branch).strip().split()) if branch is not None else ""
     clean_summary = " ".join(str(summary).strip().split()) if summary is not None else ""
+
+    if isinstance(dag_complete, str):
+        is_complete = dag_complete.strip().lower() in ("true", "1", "yes")
+    elif isinstance(dag_complete, (bool, int)):
+        is_complete = bool(dag_complete)
+    else:
+        is_complete = bool(dag_complete)
+    dag_str = "true" if is_complete else "false"
 
     return (
         "TICKET_RESOLVED_SIGNAL\n"
@@ -139,22 +162,7 @@ def find_agentapi_client(
       Tier 3: Path.home() / ".gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py" if exists
     Returns resolved Path if found; None if all tiers fail to locate an existing binary.
     """
-    if client_path_arg and str(client_path_arg).strip():
-        p1 = Path(str(client_path_arg).strip()).expanduser()
-        if p1.exists():
-            return p1.resolve()
-
-    env_path = os.environ.get("AGENTAPI_CLIENT_PATH")
-    if env_path and env_path.strip():
-        p2 = Path(env_path.strip()).expanduser()
-        if p2.exists():
-            return p2.resolve()
-
-    p3 = Path.home() / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts" / "agentapi_client.py"
-    if p3.exists():
-        return p3.resolve()
-
-    return None
+    return ManifestValidator.find_agentapi_client(client_path_arg)
 
 
 def resolve_ticket_atomic(
@@ -307,6 +315,21 @@ def resolve_ticket_atomic(
         or validator._detect_active_branch(Path.cwd())
         or ""
     )
+
+    if not active_branch:
+        try:
+            cwd_target = feature_dir if feature_dir.is_dir() else feature_dir.parent
+            res = subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                cwd=str(cwd_target),
+            )
+            if res.returncode == 0 and res.stdout.strip() and res.stdout.strip() != "HEAD":
+                active_branch = res.stdout.strip()
+        except Exception:
+            pass
 
     signal_payload = format_ticket_resolved_signal(
         ticket_id=canonical_id,

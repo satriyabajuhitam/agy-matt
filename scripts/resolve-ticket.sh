@@ -30,6 +30,7 @@ Arguments:
 
 Options:
   --summary <text>            Optional 1-sentence summary of the completed work
+  --branch <name>             Active git branch name (default: auto-detected)
   --root <path>               Repository or workspace root directory (default: auto-detected)
   --tracker-dir <path>        Explicit path to issues tracker directory
   --client-path <path>        Path to agentapi_client.py executable

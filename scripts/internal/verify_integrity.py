@@ -2263,7 +2263,10 @@ class ManifestValidator:
                 if git_entry.is_file():
                     content = git_entry.read_text(encoding="utf-8").strip()
                     if content.startswith("gitdir:"):
-                        gitdir_path = Path(content[7:].strip())
+                        raw_gitdir = content[7:].strip()
+                        gitdir_path = Path(raw_gitdir)
+                        if not gitdir_path.is_absolute():
+                            gitdir_path = (curr / gitdir_path).resolve()
                         head_file = gitdir_path / "HEAD"
                         if head_file.is_file():
                             head_content = head_file.read_text(encoding="utf-8").strip()
@@ -2892,6 +2895,38 @@ class ManifestValidator:
             )
         return msg
 
+    @classmethod
+    def find_agentapi_client(
+        cls,
+        client_path_arg: str | Path | None = None,
+    ) -> Path | None:
+        """
+        [DISC-01] Resolves the location of agentapi_client.py using a 3-tier cascade:
+          Tier 1: Explicit CLI option / parameter (--client-path) if provided and exists
+          Tier 2: AGENTAPI_CLIENT_PATH environment variable if set and exists
+          Tier 3: Path.home() / ".gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py" if exists
+        Returns resolved Path if found; None if all tiers fail to locate an existing binary.
+        """
+        if client_path_arg and str(client_path_arg).strip():
+            p1 = Path(str(client_path_arg).strip()).expanduser()
+            if p1.exists():
+                return p1.resolve()
+
+        env_path = os.environ.get("AGENTAPI_CLIENT_PATH")
+        if env_path and env_path.strip():
+            p2 = Path(env_path.strip()).expanduser()
+            if p2.exists():
+                return p2.resolve()
+
+        try:
+            p3 = Path.home() / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts" / "agentapi_client.py"
+            if p3.exists():
+                return p3.resolve()
+        except (RuntimeError, KeyError):
+            pass
+
+        return None
+
     def dispatch_completion_signal(
         self,
         tracker_dir_or_feature_dir: Path | str | None,
@@ -2940,29 +2975,18 @@ class ManifestValidator:
                 return False, f"Failed to build completion signal payload: {exc}"
 
         # [DISC-01] 3-tier cascade client discovery: CLI option -> AGENTAPI_CLIENT_PATH -> standard user home
-        resolved_client = None
-        if client_path and str(client_path).strip():
-            p_arg = Path(str(client_path).strip()).expanduser()
-            if p_arg.exists():
-                resolved_client = p_arg.resolve()
-            elif not os.environ.get("AGENTAPI_CLIENT_PATH"):
-                resolved_client = p_arg
-
+        resolved_client = self.find_agentapi_client(client_path)
         if not resolved_client:
-            env_client = os.environ.get("AGENTAPI_CLIENT_PATH")
-            if env_client and env_client.strip():
-                p_env = Path(env_client.strip()).expanduser()
-                if p_env.exists():
-                    resolved_client = p_env.resolve()
-                else:
-                    resolved_client = p_env
-
-        if not resolved_client:
-            home_client = Path.home() / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts" / "agentapi_client.py"
-            if home_client.exists():
-                resolved_client = home_client.resolve()
+            # Fallback to declared path if client does not exist on disk (mock test compatibility)
+            if client_path and str(client_path).strip():
+                resolved_client = Path(str(client_path).strip()).expanduser()
+            elif os.environ.get("AGENTAPI_CLIENT_PATH") and os.environ["AGENTAPI_CLIENT_PATH"].strip():
+                resolved_client = Path(os.environ["AGENTAPI_CLIENT_PATH"].strip()).expanduser()
             else:
-                resolved_client = home_client
+                try:
+                    resolved_client = Path.home() / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts" / "agentapi_client.py"
+                except (RuntimeError, KeyError):
+                    resolved_client = Path("/home/agyuser/.gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py")
 
         cmd = [sys.executable, str(resolved_client), "send", target_cid, resolved_payload]
 

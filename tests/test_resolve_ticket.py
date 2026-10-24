@@ -1859,6 +1859,130 @@ Ticket details.
                 os.environ.pop("AGENTAPI_CLIENT_PATH", None)
 
 
+    def test_sig_01_payload_validation_and_edge_case_sanitization(self):
+        """
+        [SIG-01] Validates deterministic input validation and newline sanitization:
+        - Raises ValueError on missing or empty ticket_id / commit_sha
+        - Normalizes numeric tickets (int 2 -> "02", "02-feature.md" -> "02")
+        - Sanitizes embedded newlines in branch and summary to preserve Key-Value syntax
+        - Parses heterogeneous dag_complete tokens (1/0, yes/no, true/false)
+        """
+        from scripts.internal.resolve_ticket import format_ticket_resolved_signal
+
+        # Validate mandatory non-empty ticket_id
+        for bad_id in (None, "", "   ", "none", "null", "NULL"):
+            with self.assertRaises(ValueError):
+                format_ticket_resolved_signal(
+                    ticket_id=bad_id,
+                    commit_sha="c0ffee",
+                    branch="main",
+                    dag_complete=False,
+                )
+
+        # Validate mandatory non-empty commit_sha
+        for bad_sha in (None, "", "   ", "none", "null", "NULL"):
+            with self.assertRaises(ValueError):
+                format_ticket_resolved_signal(
+                    ticket_id="01",
+                    commit_sha=bad_sha,
+                    branch="main",
+                    dag_complete=False,
+                )
+
+        # Ensure embedded newlines in branch are collapsed to prevent Key-Value line corruption
+        multiline_branch = "feature/wt-02\ncorrupt\nlines"
+        signal = format_ticket_resolved_signal(
+            ticket_id="02-feature.md",
+            commit_sha="c0ffee999",
+            branch=multiline_branch,
+            dag_complete=1,
+            summary="Multi\nline\tsummary",
+        )
+        lines = signal.strip().splitlines()
+        self.assertEqual(lines[0], "TICKET_RESOLVED_SIGNAL")
+        parsed = dict(line.split(": ", 1) for line in lines[1:])
+        self.assertEqual(parsed["ticket_id"], "02")
+        self.assertEqual(parsed["commit_sha"], "c0ffee999")
+        self.assertEqual(parsed["branch"], "feature/wt-02 corrupt lines")
+        self.assertEqual(parsed["dag_complete"], "true")
+        self.assertEqual(parsed["summary"], "Multi line summary")
+
+        # Non-numeric custom ticket identifier is preserved
+        custom_signal = format_ticket_resolved_signal(
+            ticket_id="infra-setup",
+            commit_sha="c0ffee000",
+            branch="main",
+            dag_complete="no",
+        )
+        self.assertIn("ticket_id: infra-setup", custom_signal)
+        self.assertIn("dag_complete: false", custom_signal)
+
+    def test_disc_01_worktree_relative_gitdir_resolution(self):
+        """
+        [DISC-01] Validates active branch detection in git worktrees with relative gitdir pointers.
+        """
+        wt_dir = self.test_root / "worktree_root"
+        wt_dir.mkdir(parents=True, exist_ok=True)
+        main_git = self.test_root / "main_repo" / ".git" / "worktrees" / "wt_root"
+        main_git.mkdir(parents=True, exist_ok=True)
+        (main_git / "HEAD").write_text("ref: refs/heads/feature/worktree-branch\n", encoding="utf-8")
+
+        # Write relative gitdir pointer as git does in linked worktrees
+        rel_pointer = Path("../main_repo/.git/worktrees/wt_root")
+        (wt_dir / ".git").write_text(f"gitdir: {rel_pointer}\n", encoding="utf-8")
+
+        from scripts.internal.verify_integrity import ManifestValidator
+        validator = ManifestValidator()
+        detected = validator._detect_active_branch(wt_dir)
+        self.assertEqual(detected, "feature/worktree-branch")
+
+    def test_disc_01_nonexistent_cli_path_falls_through_to_tier3_in_dispatch(self):
+        """
+        [DISC-01] GIVEN dispatch_completion_signal called with non-existent client_path
+        WHEN AGENTAPI_CLIENT_PATH is unset and standard user home client exists
+        THEN discovery successfully falls through to Tier 3 instead of aborting.
+        """
+        from scripts.internal.verify_integrity import ManifestValidator
+        fake_home = self.test_root / "fake_home_tier3"
+        tier3_dir = fake_home / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts"
+        tier3_dir.mkdir(parents=True, exist_ok=True)
+        tier3_client = tier3_dir / "agentapi_client.py"
+        tier3_client.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        tier3_client.chmod(0o755)
+
+        validator = ManifestValidator()
+        feature_dir = self.test_root / "tier3-fallback-feature"
+        validator.persist_session_anchor(
+            tracker_dir_or_feature_dir=feature_dir,
+            conversation_id="conv-cc-fallback-01",
+            feature_slug="tier3-fallback-feature",
+        )
+
+        from unittest.mock import patch
+        orig_env = os.environ.get("AGENTAPI_CLIENT_PATH")
+        try:
+            os.environ.pop("AGENTAPI_CLIENT_PATH", None)
+            with patch("pathlib.Path.home", return_value=fake_home):
+                with patch("subprocess.run") as mock_subproc:
+                    import subprocess
+                    mock_subproc.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+                    success, msg = validator.dispatch_completion_signal(
+                        tracker_dir_or_feature_dir=feature_dir,
+                        ticket_ref="02",
+                        commit_sha="c0ffeefallback",
+                        client_path="/nonexistent/cli/client.py",
+                    )
+                    self.assertTrue(success)
+                    # Verify the executed command targeted Tier 3 client
+                    invoked_cmd = mock_subproc.call_args[0][0]
+                    self.assertEqual(Path(invoked_cmd[1]).resolve(), tier3_client.resolve())
+        finally:
+            if orig_env is not None:
+                os.environ["AGENTAPI_CLIENT_PATH"] = orig_env
+            else:
+                os.environ.pop("AGENTAPI_CLIENT_PATH", None)
+
+
 if __name__ == "__main__":
     unittest.main()
 
