@@ -534,14 +534,13 @@ Implementation details here.
         self.assertIn("DAG Status: unresolved_tickets_remain", res.stdout)
         self.assertEqual(res.returncode, 1)
 
-    def test_suppress_signal_when_all_tickets_resolved_multi_ticket(self):
+    def test_signal_dispatch_proceeds_when_all_tickets_resolved_multi_ticket(self):
         """
-        [SUPP-01] GIVEN an active worker session resolving the final ticket in .scratch/<feature-slug>/issues/
+        [PRUNE-01] [PRUNE-02] GIVEN an active worker session resolving the final ticket in .scratch/<feature-slug>/issues/
         such that all tickets in the feature DAG reach Status: resolved,
         WHEN scripts/resolve-ticket.sh processes ticket resolution,
-        THEN it updates ticket status on disk to resolved, detects zero uncompleted frontier tickets,
-        suppresses ConnectRPC signal dispatch to the Command Center,
-        and outputs a completion summary directing operator to /code-review or /pr.
+        THEN it updates ticket status on disk to resolved, legacy signal suppression is excised,
+        and ConnectRPC signal dispatch proceeds cleanly to the Command Center.
         """
         ticket1 = self._create_sample_ticket(
             ticket_filename="01-sample.md",
@@ -574,25 +573,16 @@ Implementation details here.
         updated_content = ticket2.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", updated_content)
 
-        # Invariant [SUPP-01]: ConnectRPC mock client must NOT be invoked
-        self.assertFalse(self.invocation_log.exists(), "ConnectRPC signal must be suppressed on DAG completion")
+        # Invariant [PRUNE-01]: ConnectRPC mock client MUST be invoked (signal dispatch proceeds)
+        self.assertTrue(self.invocation_log.exists(), "ConnectRPC signal dispatch must proceed on DAG completion")
+        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
+        self.assertEqual(len(invocations), 1)
+        self.assertEqual(invocations[0]["argv"][1], "conv-cc-supp-multi")
 
-        # Invariant [SUPP-01]: Output directs operator to /code-review or /pr
-        combined_output = res.stdout + res.stderr
-        self.assertIn("resolved", combined_output.lower())
-        self.assertTrue(
-            "/code-review" in combined_output or "/pr" in combined_output,
-            f"Completion summary must direct operator to /code-review or /pr, got:\n{combined_output}",
-        )
-        self.assertTrue(
-            "suppress" in combined_output.lower() or "dormant" in combined_output.lower() or "100%" in combined_output,
-            f"Output must indicate suppression or 100% completion, got:\n{combined_output}",
-        )
-
-    def test_suppress_signal_when_single_ticket_dag_resolved(self):
+    def test_signal_dispatch_proceeds_when_single_ticket_dag_resolved(self):
         """
-        [SUPP-01] Single-ticket DAG: resolving ticket 01 makes all tickets in DAG resolved.
-        Suppresses ConnectRPC signal and outputs completion summary directing to /code-review or /pr.
+        [PRUNE-01] [PRUNE-02] Single-ticket DAG: resolving ticket 01 makes all tickets in DAG resolved.
+        Signal dispatch proceeds cleanly to Command Center without legacy suppression.
         """
         ticket1 = self._create_sample_ticket(
             ticket_filename="01-solo.md",
@@ -617,13 +607,14 @@ Implementation details here.
 
         self.assertEqual(res.returncode, 0)
         self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
-        self.assertFalse(self.invocation_log.exists(), "ConnectRPC signal must be suppressed for single-ticket completion")
-        combined_output = res.stdout + res.stderr
-        self.assertTrue("/code-review" in combined_output or "/pr" in combined_output)
+        self.assertTrue(self.invocation_log.exists(), "ConnectRPC signal must proceed for single-ticket completion")
+        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
+        self.assertEqual(len(invocations), 1)
+        self.assertEqual(invocations[0]["argv"][1], "conv-cc-supp-solo")
 
-    def test_suppress_signal_updates_session_anchor_active_phase(self):
+    def test_dag_complete_updates_session_anchor_active_phase(self):
         """
-        [SUPP-01] On DAG completion, session.json activePhase transitions to 'code-review'
+        On DAG completion, session.json activePhase transitions to 'code-review'
         and reviewedCommits includes the slice commit SHA.
         """
         ticket1 = self._create_sample_ticket(
@@ -757,11 +748,11 @@ Implementation details here.
         self.assertEqual(res2.returncode, 1)
         self.assertIn("DAG Status: unresolved_tickets_remain", res2.stdout)
 
-    def test_suppress_signal_preserves_existing_reviewed_commits_in_session_anchor(self):
+    def test_final_ticket_resolution_preserves_existing_reviewed_commits_in_session_anchor(self):
         """
-        [SUPP-01] When resolving the final ticket in a multi-ticket DAG, any previously
+        [PRUNE-02] When resolving the final ticket in a multi-ticket DAG, any previously
         recorded commit SHAs in session.json reviewedCommits must be preserved, and the new
-        commit SHA must be appended without overwriting existing history.
+        commit SHA must be appended without overwriting existing history, while signal dispatch proceeds.
         """
         ticket1 = self._create_sample_ticket(
             ticket_filename="01-sample.md",
@@ -795,7 +786,10 @@ Implementation details here.
         )
 
         self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
-        self.assertFalse(self.invocation_log.exists(), "ConnectRPC signal must be suppressed on DAG completion")
+        self.assertTrue(self.invocation_log.exists(), "ConnectRPC signal dispatch must proceed on DAG completion")
+        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
+        self.assertEqual(len(invocations), 1)
+        self.assertEqual(invocations[0]["argv"][1], "conv-cc-supp-multi-preserve")
 
         updated_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
         self.assertEqual(updated_anchor.get("activePhase"), "code-review")
@@ -1062,11 +1056,10 @@ sys.exit(0)
         self.assertEqual(invocations[0]["argv"][1], "conv-cc-heal-downstream")
         self.assertIn("01", invocations[0]["argv"][2])
 
-    def test_auto_healing_suppresses_signal_when_all_tickets_resolved(self):
+    def test_auto_healing_dispatches_signal_when_all_tickets_resolved(self):
         """
-        [HEAL-01] When git HEAD contains a slice commit for the final ticket in the DAG,
-        handle_stop marks the ticket resolved, detects zero uncompleted tickets remain,
-        and suppresses ConnectRPC signal conforming to Last-Ticket Signal Suppression Invariant.
+        [HEAL-01] [PRUNE-02] When git HEAD contains a slice commit for the final ticket in the DAG,
+        handle_stop marks the ticket resolved, and ConnectRPC signal dispatch proceeds cleanly.
         """
         from scripts.internal.adaptive_gate import handle_stop
 
@@ -1087,11 +1080,11 @@ sys.exit(0)
         self.assertTrue(res.get("healed"), f"Expected healed=True, got: {res}")
         self.assertEqual(res.get("ticket_id"), "02")
         self.assertEqual(res.get("commit_sha"), commit_sha)
-        self.assertFalse(res.get("dispatched"), "Expected dispatched=False when suppressed")
-        self.assertTrue(res.get("suppressed"), "Expected suppressed=True")
+        self.assertTrue(res.get("dispatched"), "Expected dispatched=True")
+        self.assertFalse(res.get("suppressed"), "Expected suppressed=False")
 
         self.assertIn("**Status:** resolved", ticket2.read_text(encoding="utf-8"))
-        self.assertFalse(self.invocation_log.exists(), "Signal dispatch must be suppressed")
+        self.assertTrue(self.invocation_log.exists(), "Signal dispatch must proceed")
 
         updated_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
         self.assertEqual(updated_anchor.get("activePhase"), "code-review")
@@ -1556,10 +1549,10 @@ sys.exit(0)
         self.assertEqual(res.returncode, 0, f"Expected 0 (all resolved), got {res.returncode}: {res.stderr}\n{res.stdout}")
         self.assertIn("DAG Status: all_resolved", res.stdout)
 
-    def test_suppress_signal_idempotent_dag_complete_directs_to_review(self):
+    def test_idempotent_dag_complete_directs_to_review(self):
         """
-        [SUPP-01] [IDEMP-01] When resolving an already resolved ticket and all DAG tickets are resolved,
-        idempotent output explicitly indicates signal suppression and directs operator to /code-review or /pr.
+        [IDEMP-01] When resolving an already resolved ticket and all DAG tickets are resolved,
+        idempotent output directs operator to /code-review or /pr without legacy suppression claims.
         """
         ticket1 = self._create_sample_ticket("01-sample.md", "01: Sample", status="resolved")
         self._create_session_anchor(conversation_id="conv-cc-idemp-supp")
@@ -1574,7 +1567,6 @@ sys.exit(0)
         )
         self.assertEqual(code, 0)
         self.assertIn("idempotent", msg.lower())
-        self.assertIn("suppressed", msg.lower())
         self.assertTrue("/code-review" in msg or "/pr" in msg)
         self.assertEqual(len(self._get_client_invocations()), 0)
 

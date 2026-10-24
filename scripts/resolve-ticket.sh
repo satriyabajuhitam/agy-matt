@@ -5,7 +5,7 @@
 # ==============================================================================
 # Coordinates ticket resolution arguments, on-disk metadata updates,
 # session anchor discovery, and asynchronous ConnectRPC signal dispatch.
-# Implements [RES-01], [RES-02], [SUPP-01], and [RUN-01].
+# Implements [RES-01], [RES-02], and [RUN-01].
 # ==============================================================================
 
 set -euo pipefail
@@ -39,7 +39,7 @@ Options:
 USAGE_EOF
 }
 
-# Seam for DAG completion evaluation implemented in Ticket 02 [SUPP-01]
+# Seam for DAG completion evaluation
 check_dag_completion() {
     local args=()
     local has_flag=false
@@ -77,7 +77,7 @@ main() {
         FORWARD_ARGS+=(--root "${REPO_ROOT}")
     fi
 
-    # [SUPP-01] Inspect DAG completion status directly without requiring positional arguments
+    # Inspect DAG completion status directly without requiring positional arguments
     for arg in "$@"; do
         if [[ "$arg" == "--check-dag-only" ]]; then
             check_dag_completion "${FORWARD_ARGS[@]}"

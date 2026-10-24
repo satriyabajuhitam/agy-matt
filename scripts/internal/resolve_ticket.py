@@ -30,7 +30,7 @@ def is_dag_completed(
     validator: ManifestValidator | None = None,
 ) -> bool:
     """
-    [SUPP-01] Evaluates whether all tickets in the target tracker directory or feature DAG
+    Evaluates whether all tickets in the target tracker directory or feature DAG
     have reached 'Status: resolved'. Returns True if at least one ticket exists and all
     tickets are resolved; returns False if unresolved tickets remain or no tickets exist.
     """
@@ -101,10 +101,8 @@ def resolve_ticket_atomic(
     summary: str = "",
 ) -> tuple[int, str]:
     """
-    [RES-01] [RES-02] [SUPP-01] [SIG-01] Atomically updates ticket status to resolved
-    on disk and dispatches a ConnectRPC completion signal to the Command Center session anchor
-    only when unresolved downstream tickets remain in the feature DAG.
-    Suppresses ConnectRPC dispatch when all tickets in the DAG reach resolution.
+    [RES-01] [RES-02] [SIG-01] Atomically updates ticket status to resolved
+    on disk and dispatches a ConnectRPC completion signal to the Command Center session anchor.
     Gracefully degrades if session.json is missing or the client fails.
     """
     if not ticket_ref or not str(ticket_ref).strip():
@@ -170,8 +168,7 @@ def resolve_ticket_atomic(
         )
         if dag_complete:
             completion_extra = (
-                "\n🎉 All tickets in the feature DAG are resolved (100% complete)!\n"
-                "ConnectRPC signal dispatch suppressed (Command Center preserved in dormant state).\n\n"
+                "\n🎉 All tickets in the feature DAG are resolved (100% complete)!\n\n"
                 "Next Steps:\n"
                 "Proceed directly to downstream review phases:\n"
                 "  /code-review\n"
@@ -190,30 +187,14 @@ def resolve_ticket_atomic(
     except Exception as exc:
         return 1, f"Error updating ticket status on disk for '{ticket_path}': {exc}"
 
-    # [SUPP-01] Last-Ticket Signal Suppression Invariant:
-    # Inspect DAG completion immediately after updating ticket status on disk.
-    # When zero uncompleted tickets remain in the DAG, autonomously suppress
-    # ConnectRPC signal dispatch without waking the dormant Command Center.
-    if is_dag_completed(issues_dir, validator=validator):
-        _record_verified_commit_in_anchor(
-            validator,
-            feature_dir,
-            clean_sha,
-            active_phase="code-review",
-        )
-        summary_msg = (
-            f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').\n"
-            f"🎉 All tickets in the feature DAG are resolved (100% complete)!\n"
-            f"ConnectRPC signal dispatch suppressed (Command Center preserved in dormant state).\n\n"
-            f"Next Steps:\n"
-            f"Proceed directly to downstream review phases:\n"
-            f"  /code-review\n"
-            f"  /pr"
-        )
-        return 0, summary_msg
-
-    # Record verified slice commit in session anchor for intermediate tickets
-    _record_verified_commit_in_anchor(validator, feature_dir, clean_sha)
+    # Record verified slice commit in session anchor and synchronize phase
+    dag_complete = is_dag_completed(issues_dir, validator=validator)
+    _record_verified_commit_in_anchor(
+        validator,
+        feature_dir,
+        clean_sha,
+        active_phase="code-review" if dag_complete else None,
+    )
 
     anchor_file = validator._resolve_session_anchor_path(feature_dir)
     anchor_exists = anchor_file is not None and anchor_file.is_file()
