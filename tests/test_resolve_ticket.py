@@ -1357,27 +1357,27 @@ sys.exit(0)
         p.write_text(f"# {title}\n\n**Status:** {status}\n\n## Content\nSample task description.\n", encoding="utf-8")
         return p
 
-    def _create_session_anchor(self, conversation_id: str = "conv-cc-test"):
+    def _create_session_anchor(self, conversation_id: str = "conv-cc-test", reviewed_commits: list[str] | None = None):
         anchor = self.feature_dir / "session.json"
         anchor.write_text(json.dumps({
             "feature": self.feature_slug,
             "commandCenterConversationId": conversation_id,
             "createdAt": "2026-10-23T16:00:00Z",
             "activePhase": "implement",
-            "reviewedCommits": [],
+            "reviewedCommits": reviewed_commits if reviewed_commits is not None else [],
         }, indent=2), encoding="utf-8")
         return anchor
 
     def test_stage_gated_single_dispatch_idempotent_atomic_skip(self):
         """
-        [IDEMP-01] When resolve_ticket_atomic is called for a ticket already marked 'Status: resolved' on disk,
+        [IDEMP-01] When resolve_ticket_atomic is called for a commit already recorded in session anchor,
         it skips ConnectRPC signal dispatch, outputs an idempotent confirmation message, and exits 0.
         """
         from scripts.internal.resolve_ticket import resolve_ticket_atomic
 
         ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
         self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
-        self._create_session_anchor(conversation_id="conv-cc-idemp-1")
+        self._create_session_anchor(conversation_id="conv-cc-idemp-1", reviewed_commits=["c0ffee1"])
 
         exit_code, msg = resolve_ticket_atomic(
             ticket_ref="01",
@@ -1393,12 +1393,12 @@ sys.exit(0)
 
     def test_stage_gated_single_dispatch_cli_idempotent_invocation(self):
         """
-        [IDEMP-01] When resolve-ticket.sh is invoked on a ticket already marked resolved,
+        [IDEMP-01] When resolve-ticket.sh is invoked on a commit already recorded in session anchor,
         it outputs an idempotent confirmation message and exits 0 without waking Command Center.
         """
         self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
         self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
-        self._create_session_anchor(conversation_id="conv-cc-idemp-cli")
+        self._create_session_anchor(conversation_id="conv-cc-idemp-cli", reviewed_commits=["deadbeef123"])
 
         cmd = [
             str(self.script_path),
@@ -1416,7 +1416,8 @@ sys.exit(0)
     def test_stage_gated_single_dispatch_second_invocation_is_idempotent(self):
         """
         [IDEMP-01] Resolving an in-progress ticket dispatches once; a second resolution invocation
-        for the same ticket is recognized as idempotent and skips dispatch.
+        for the same commit is recognized as idempotent and skips dispatch. A new commit SHA
+        proceeds to dispatch even if the ticket file on disk was already marked resolved.
         """
         from scripts.internal.resolve_ticket import resolve_ticket_atomic
 
@@ -1434,17 +1435,27 @@ sys.exit(0)
         self.assertEqual(exit_code_1, 0)
         self.assertEqual(len(self._get_client_invocations()), 1, "First resolution must dispatch completion signal")
 
-        # Repeated resolution recognizes on-disk resolution, skips dispatch, and appends slice commit ([IDEMP-01])
+        # Repeated resolution with same commit recognizes anchor recording, skips dispatch ([IDEMP-01])
         exit_code_2, msg_2 = resolve_ticket_atomic(
             ticket_ref="01",
-            commit_sha="c0ffee2",
+            commit_sha="c0ffee1",
             root_dir=self.test_root,
             client_path=self.mock_client_path,
         )
         self.assertEqual(exit_code_2, 0)
         self.assertIn("already marked resolved", msg_2.lower())
         self.assertIn("idempotent", msg_2.lower())
-        self.assertEqual(len(self._get_client_invocations()), 1, "Second resolution must not trigger additional dispatch")
+        self.assertEqual(len(self._get_client_invocations()), 1, "Second resolution of same commit must not trigger additional dispatch")
+
+        # Third resolution with a NEW commit on the already resolved ticket dispatches cleanly ([IDEMP-01])
+        exit_code_3, msg_3 = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="c0ffee2",
+            root_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+        self.assertEqual(exit_code_3, 0)
+        self.assertEqual(len(self._get_client_invocations()), 2, "New commit on resolved ticket must trigger dispatch")
 
         anchor_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
         self.assertIn("c0ffee1", anchor_data.get("reviewedCommits", []))
@@ -1459,7 +1470,7 @@ sys.exit(0)
 
         ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
         ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="resolved")
-        anchor = self._create_session_anchor(conversation_id="conv-cc-dag-complete")
+        anchor = self._create_session_anchor(conversation_id="conv-cc-dag-complete", reviewed_commits=["c0ffee99"])
 
         exit_code, msg = resolve_ticket_atomic(
             ticket_ref="02",
@@ -1471,7 +1482,7 @@ sys.exit(0)
         self.assertEqual(exit_code, 0)
         self.assertIn("already marked resolved", msg.lower())
         self.assertIn("100% complete", msg)
-        self.assertEqual(len(self._get_client_invocations()), 0, "No dispatch when all tickets resolved")
+        self.assertEqual(len(self._get_client_invocations()), 0, "No dispatch when commit is already recorded")
 
         anchor_data = json.loads(anchor.read_text(encoding="utf-8"))
         self.assertEqual(anchor_data.get("activePhase"), "code-review")
@@ -1479,14 +1490,14 @@ sys.exit(0)
 
     def test_stage_gated_single_dispatch_idempotent_with_emoji_and_casing_variations(self):
         """
-        [IDEMP-01] Idempotency detection correctly normalizes emojis (✅ resolved) and alternate
-        casing (Status: Completed) without false negatives.
+        [IDEMP-01] Idempotency detection correctly skips dispatch when commit is recorded,
+        regardless of emoji or casing variants on disk.
         """
         from scripts.internal.resolve_ticket import resolve_ticket_atomic
 
         ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="✅ resolved")
         ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
-        self._create_session_anchor(conversation_id="conv-cc-emoji-test")
+        self._create_session_anchor(conversation_id="conv-cc-emoji-test", reviewed_commits=["c0ffee_emoji"])
 
         exit_code, msg = resolve_ticket_atomic(
             ticket_ref="01",
@@ -1555,7 +1566,7 @@ sys.exit(0)
         idempotent output directs operator to /code-review or /pr without legacy suppression claims.
         """
         ticket1 = self._create_sample_ticket("01-sample.md", "01: Sample", status="resolved")
-        self._create_session_anchor(conversation_id="conv-cc-idemp-supp")
+        self._create_session_anchor(conversation_id="conv-cc-idemp-supp", reviewed_commits=["c0ffee_idemp"])
 
         from scripts.internal.resolve_ticket import resolve_ticket_atomic
         code, msg = resolve_ticket_atomic(
@@ -1568,6 +1579,125 @@ sys.exit(0)
         self.assertEqual(code, 0)
         self.assertIn("idempotent", msg.lower())
         self.assertTrue("/code-review" in msg or "/pr" in msg)
+        self.assertEqual(len(self._get_client_invocations()), 0)
+
+
+class TestCommitBasedIdempotency(TestStageGatedSingleDispatchInvariant):
+    """
+    [IDEMP-01] Tests for Commit-Based Idempotency anchored to session.json reviewedCommits.
+    Verifies that ticket resolution idempotency is decoupled from mutable markdown frontmatter,
+    ensuring duplicate commits skip dispatch, while new commits on already resolved tickets dispatch cleanly.
+    """
+
+    def test_commit_already_recorded_in_session_anchor_skips_dispatch(self):
+        """
+        [IDEMP-01] When resolve_ticket_atomic is called with a commit_sha already present in
+        session.json reviewedCommits, it skips ConnectRPC signal dispatch, returns exit code 0
+        with suppressed=True and dispatched=False, and emits an idempotent confirmation.
+        """
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        self._create_session_anchor(conversation_id="conv-cc-idemp-anchor", reviewed_commits=["c0ffee_recorded"])
+
+        res = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="c0ffee_recorded",
+            root_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertEqual(res.exit_code, 0)
+        self.assertTrue(res.suppressed)
+        self.assertFalse(res.dispatched)
+        self.assertIn("idempotent", res.message.lower())
+        self.assertEqual(len(self._get_client_invocations()), 0)
+
+    def test_new_commit_on_already_resolved_ticket_dispatches_signal(self):
+        """
+        [IDEMP-01] GIVEN a ticket file on disk is already marked 'Status: resolved' (e.g. subagent mutation),
+        WHEN resolve_ticket_atomic is called with a new commit_sha not yet in reviewedCommits,
+        THEN it updates/ensures ticket status is resolved, records the commit in reviewedCommits,
+        and proceeds to ConnectRPC signal dispatch (dispatched=True).
+        """
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        ticket = self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        anchor = self._create_session_anchor(conversation_id="conv-cc-new-commit", reviewed_commits=[])
+
+        res = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="commit_new_567",
+            root_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertEqual(res.exit_code, 0)
+        self.assertTrue(res.dispatched)
+        self.assertFalse(res.suppressed)
+        self.assertEqual(len(self._get_client_invocations()), 1)
+
+        anchor_data = json.loads(anchor.read_text(encoding="utf-8"))
+        self.assertIn("commit_new_567", anchor_data.get("reviewedCommits", []))
+        self.assertIn("resolved", ticket.read_text(encoding="utf-8").lower())
+
+    def test_consecutive_invocations_first_dispatches_second_idempotent(self):
+        """
+        [IDEMP-01] Resolving an in-progress ticket dispatches once; a second resolution invocation
+        with the same commit SHA is recognized as idempotent and skips dispatch.
+        """
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        anchor = self._create_session_anchor(conversation_id="conv-cc-consec", reviewed_commits=[])
+
+        # 1st call: new commit -> dispatches
+        res1 = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="sha_first_111",
+            root_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+        self.assertEqual(res1.exit_code, 0)
+        self.assertTrue(res1.dispatched)
+        self.assertFalse(res1.suppressed)
+        self.assertEqual(len(self._get_client_invocations()), 1)
+
+        # 2nd call: same commit -> idempotent skip
+        res2 = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="sha_first_111",
+            root_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+        self.assertEqual(res2.exit_code, 0)
+        self.assertFalse(res2.dispatched)
+        self.assertTrue(res2.suppressed)
+        self.assertIn("idempotent", res2.message.lower())
+        self.assertEqual(len(self._get_client_invocations()), 1)
+
+    def test_cli_commit_based_idempotency_flow(self):
+        """
+        [IDEMP-01] When resolve-ticket.sh is invoked via CLI with an already recorded commit,
+        it outputs an idempotent confirmation message and exits 0 without dispatching ConnectRPC.
+        """
+        self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
+        self._create_session_anchor(conversation_id="conv-cc-cli-idemp", reviewed_commits=["deadbeef_cli"])
+
+        cmd = [
+            str(self.script_path),
+            "01",
+            "deadbeef_cli",
+            "--root", str(self.test_root),
+            "--client-path", str(self.mock_client_path),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Expected 0, stderr: {proc.stderr}")
+        self.assertIn("idempotent", proc.stdout.lower())
         self.assertEqual(len(self._get_client_invocations()), 0)
 
 
