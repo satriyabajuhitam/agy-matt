@@ -119,8 +119,8 @@ The primary agent must evaluate user requests against these triggers and autonom
      | **Builder Fragility** | Builder achieved green within **<= 2 test iterations** / retry cycles. | Builder required **>= 3 retry cycles** (3 or more retry cycles) or test iterations before green. |
      | **Pipeline Action** | **Fast Path**: Automatically skip Stage 2 review; advance directly to Stage 3 Double-Verification Gate (2–3 minute turnaround). | **Escalation Path**: Automatically dispatch Stage 2 `code-reviewer` (`Workspace: "inherit"`) to break, patch in-place, and re-verify. |
 
-  3. **Stage 2: Adversarial Improvement Phase (Active Improvement Worker On Escalation) ([ADAPT-02])**:
-     - When review is escalated via the Adaptive Review Gate, the orchestrator dispatches `code-reviewer` (`TypeName: "self"` or `code-reviewer`, `Workspace: "inherit"`) as an **Active Improvement Worker**.
+  3. **Stage 2: Adversarial Improvement Phase & Dual-Mode Reviewer Invariant ([ADAPT-02], ADR 0025)**:
+     - **Dual-Mode Reviewer Invariant (ADR 0025)**: When Stage 2 Active Review escalation occurs, the Pipeline Coordinator dispatches the improvement worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`. This ensures the subagent inherits file mutation tools to patch defects in-place on the active workspace, while `agents/code-reviewer.md` remains strictly read-only for passive diff audits.
      - Provided with the original ticket context and `<prior_attempt>` (the builder's diff and skeptical report).
      - **The Active Improvement Worker Mandate**: The improvement worker is strictly instructed to **"understand independently, break the prior attempt, fix it, and re-verify"**:
        - *Understand independently*: Comprehend the required public behavior without assuming the Stage 1 implementation is correct.
@@ -130,6 +130,7 @@ The primary agent must evaluate user requests against these triggers and autonom
      - Emits Milestone 2 Notification:
        `> 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...`
      - For clean leaf tickets clearing the Fast Path ([ADAPT-01]), Stage 2 is skipped entirely and the coordinator advances directly to Stage 3 Double-Verification Gate.
+     - **Fail-Safe Escalation Degradation ([ESC-01], [ADR 0025](../docs/adr/0025-dual-mode-improvement-worker-and-graceful-degradation.md))**: When Stage 2 Active Review dispatch encounters an IPC timeout, rate limit error, or model quota exhaustion, the Pipeline Coordinator catches the error, marks the escalation status as `ESCALATION_BYPASSED_TIMEOUT`, appends an explicit risk advisory to the ticket completion record and summary, and advances directly to the Stage 3 Double-Verification Gate in the primary terminal without looping retries and without downgrading to low-reasoning models.
   4. **Stage 3: Double-Verification Gate (Anti-False-Green Invariant)**:
      - The primary orchestrator MUST independently execute the physical project verification command (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) via terminal command in the primary session after the worker pipeline finishes and before declaring the ticket resolved.
      - Emits Milestone 3 Notification:

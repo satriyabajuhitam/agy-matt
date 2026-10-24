@@ -209,7 +209,7 @@ flowchart TD
        1. **Public Attack Surface**: Staged changes modify sensitive public attack surfaces (e.g. `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, or database schema mutations).
        2. **Unverified Warnings / Gaps**: The builder's 3-Tier Verification Record contains Unverified warnings, untested edge cases, or mock boundaries.
        3. **High Fragility / Retries**: The builder required 3 or more retry cycles / test iterations to achieve green status.
-     - **Coordinator Action**: The Pipeline Coordinator automatically escalates to Stage 2 and dispatches Stage 2 `code-reviewer` ([`agents/code-reviewer.md`](../../agents/code-reviewer.md)) as an Active Improvement Worker (`Workspace: "inherit"`). The reviewer independently audits, stress-tests the implementation, breaks the prior attempt, patches defects and code smells in-place on the active workspace, and re-verifies tests before completion.
+     - **Coordinator Action**: The Pipeline Coordinator automatically escalates to Stage 2 and dispatches Stage 2 `code-reviewer` as an Active Improvement Worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`. Under the **Dual-Mode Reviewer Invariant (ADR 0025)**, dispatching via `TypeName: "self"` ensures the worker inherits file mutation tools to stress-test the implementation, break the prior attempt, patch defects and code smells in-place on the active workspace, and re-verify tests before completion, while [`agents/code-reviewer.md`](../../agents/code-reviewer.md) remains strictly read-only for passive diff audits.
 
 2. **Single-Notification Stream Invariant & Silent Pre-Call Dispatch ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
    - **Turn 1 (Silent Dispatch)**: When review escalation is triggered, execute `invoke_subagent` silently without pre-call chat announcements, status chatter, or speculative progress text. For clean leaf tickets where review is bypassed via the Fast Path, Step 3 is skipped entirely.
@@ -219,9 +219,10 @@ flowchart TD
      ```
    - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have dispatched Stage 2..."*, *"Here is the current status..."*) are strictly prohibited. The message must consist exclusively of the single blockquote line. Immediately conclude the turn in reactive standby.
 
-3. **Dispatch Active Improvement Worker (On Escalation)**:
-   When review is escalated, rather than a passive, read-only review, dispatch [`agents/code-reviewer.md`](../../agents/code-reviewer.md) as an **Active Improvement Worker**:
-   - **`TypeName`**: `"self"` (or `"code-reviewer"`)
+3. **Dispatch Active Improvement Worker (On Escalation) & Dual-Mode Reviewer Invariant (ADR 0025)**:
+   When review is escalated, rather than a passive, read-only review, the Pipeline Coordinator dispatches the improvement worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`:
+   - **Dual-Mode Reviewer Invariant (ADR 0025)**: While [`agents/code-reviewer.md`](../../agents/code-reviewer.md) remains strictly read-only for passive diff audits (with tools limited to `view_file`, `run_command`, `send_message`), Stage 2 in `/implement` requires active remediation. Dispatching via `TypeName: "self"` ensures the worker inherits file mutation tools (`write_to_file`, `replace_file_content`) to stress-test and patch defects in-place on the active workspace.
+   - **`TypeName`**: `"self"`
    - **`Role`**: `"Active Improvement Worker (<ticket-id>)"`
    - **`Workspace`**: `"inherit"` (Executes directly in the active workspace to patch issues in-place)
    - **`Prompt`**: Formatted with the Structured Subagent Brief containing `<original_task>` and `<prior_attempt>`:
@@ -257,9 +258,16 @@ flowchart TD
 4. **Receive Improvement Report**:
    The improvement worker patches any minor defects, smell violations, or unverified edge cases in-place, verifies the build, and reports back via `send_message`. The primary session wakes up reactively.
 
+5. **Fail-Safe Escalation Degradation Protocol ([ESC-01], [ADR 0025](../../docs/adr/0025-dual-mode-improvement-worker-and-graceful-degradation.md))**:
+   When Stage 2 Active Review subagent dispatch encounters an IPC timeout, rate limit error, or model quota exhaustion:
+   - **Degradation Status**: The Pipeline Coordinator marks the escalation status as `ESCALATION_BYPASSED_TIMEOUT`.
+   - **Explicit Risk Advisory**: Appends an explicit risk advisory to the ticket completion record and summary, highlighting that Stage 2 adversarial review was bypassed due to dispatch timeout / quota exhaustion and the implementation relies exclusively on Stage 1 builder verification and primary terminal double-verification.
+   - **Direct Advancement**: The Pipeline Coordinator advances directly to the Stage 3 Double-Verification Gate in the primary terminal (`./scripts/verify-build.sh` or targeted test command) without deadlocking the pipeline.
+   - **Anti-Thrash & Model Invariants**: The Pipeline Coordinator executes without infinite retry loops or looping retries, and strictly operates without downgrading to low-reasoning models.
+
 ### Step 4: Milestone 3 Notification & Double-Verification Gate ([GATE-01])
 
-Once worker execution has cleared either the **Fast Path** (clean leaf ticket with 100% deep verification, bypassing review) or the **Escalation Path** (Stage 2 active improvement worker completed in-place remediation), the primary orchestrator prepares to finalize the ticket through the Double-Verification Gate.
+Once worker execution has cleared either the **Fast Path** (clean leaf ticket with 100% deep verification, bypassing review), the **Escalation Path** (Stage 2 active improvement worker completed in-place remediation), or **Fail-Safe Escalation Degradation** (`ESCALATION_BYPASSED_TIMEOUT` when Stage 2 active review encounters timeout or quota exhaustion), the primary orchestrator prepares to finalize the ticket through the Double-Verification Gate.
 
 1. **Emit Milestone 3 Notification ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
    Output exactly one concise, single-line blockquote notification to the chat:
@@ -353,6 +361,7 @@ When executing assigned tickets, models and agents frequently rationalize shortc
 | *"I should inspect multiple source files and grep the codebase in the primary session to prepare a deeper prompt."* | **Bounded Pre-Flight File Reading & Fast Turn Dispatch ([PRE-02]).** The primary orchestrator is restricted to reading at most two files (the ticket Markdown and the anchored spec section) and must invoke `invoke_subagent` on Turn 1 or Turn 2. The background worker in `Workspace: "inherit"` performs deep code exploration. |
 | *"Now that this ticket is done and unblocks downstream tickets, I should just recalculate the DAG frontier and implement the next ticket in this same session."* | **Single-Ticket Termination Invariant & Anti-Frontier-Draining ([TERM-01], [TERM-02]).** Execution under `/implement` is strictly bounded to the assigned ticket. Recalculating the DAG frontier and claiming downstream tickets in the same session is categorically forbidden; multi-ticket frontier draining is exclusively reserved for `/implement-spec`. Conclude its turn immediately (Recommend-and-Stop) with the next-ticket handoff command. |
 | *"I can mark the ticket resolved or run `resolve-ticket.sh` as soon as the Stage 1 builder reports green."* | **Stage-Gated Single-Dispatch Invariant ([GATE-01]).** Subagents and intermediate stages are intermediate workers. Premature disk resolution or signal dispatch wakes the Command Center before independent double-verification passes, corrupting the feature DAG. Ticket resolution and signal dispatch are strictly reserved for Step 5 after Step 4 double-verification exits code 0. |
+| *"Stage 2 review dispatch timed out or hit a quota limit; I'll retry in a loop or downgrade to a cheaper model (`flash`)."* | **Fail-Safe Escalation Degradation ([ESC-01], [ADR 0025](../../docs/adr/0025-dual-mode-improvement-worker-and-graceful-degradation.md)).** Looping retries or downgrading to low-reasoning models causes pipeline deadlocks or hallucinated reviews. Mark `ESCALATION_BYPASSED_TIMEOUT`, append an explicit risk advisory to the ticket completion summary, and advance directly to the Stage 3 Double-Verification Gate in the primary terminal. |
 
 ---
 
@@ -372,6 +381,7 @@ Halt implementation immediately if any of these red flags are detected:
 - Declaring ticket completion without physically executing `./scripts/verify-build.sh` or `tsc --noEmit && npm test` with exit code 0 in the primary session (Double-Verification Gate).
 - Implementing code directly in the primary session without the explicit `--direct` flag (Anti-Monolithic Invariant).
 - Skipping the Stage 2 Active Improvement Worker when risk signals or unverified edge cases are detected, or treating Stage 2 as passive read-only commentary instead of in-place remediation.
+- Looping retries or downgrading to low-reasoning models (`flash`) upon Stage 2 review dispatch timeout, rate limit, or token quota exhaustion instead of marking `ESCALATION_BYPASSED_TIMEOUT` and advancing to Stage 3 (violates Fail-Safe Escalation Degradation [ESC-01]).
 - Allowing subagent retry loops after 2 consecutive failing test cycles instead of tripping the circuit breaker.
 - Polling in a loop instead of relying on reactive wakeup via `send_message`.
 - Emitting pre-call chat chatter or speculative progress text before tool execution, or adding conversational preambles to milestone blockquotes for Stage 1 (`🚀`), Stage 2 (`🔍`), or Stage 3 (`🛡️`) (violates the Single-Notification Stream Invariant).

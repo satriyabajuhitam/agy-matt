@@ -4045,6 +4045,71 @@ class TestAutonomousAdaptiveReviewGate(unittest.TestCase):
             "rules/subagent-orchestration.md must specify 3 or more retry cycles for Escalation Path",
         )
 
+    def test_adaptive_review_04_dual_mode_reviewer_dispatch_invariant(self):
+        """[ADAPT-02] Dual-Mode Reviewer Invariant (ADR 0025): Active Improvement Worker uses TypeName: 'self', Workspace: 'inherit', Role: 'Active Improvement Worker (<ticket-id>)', while code-reviewer.md remains strictly read-only."""
+        # 1. skills/implement/SKILL.md codifies Dual-Mode Reviewer Invariant
+        self.assertIn(
+            'TypeName: "self"',
+            self.imp_content,
+            "skills/implement/SKILL.md must specify TypeName: 'self' for Stage 2 Active Improvement Worker dispatch",
+        )
+        self.assertIn(
+            'Role: "Active Improvement Worker (<ticket-id>)"',
+            self.imp_content,
+            "skills/implement/SKILL.md must specify Role: 'Active Improvement Worker (<ticket-id>)'",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)Dual-Mode Reviewer (?:Dispatch )?Invariant",
+            "skills/implement/SKILL.md must document the Dual-Mode Reviewer Invariant",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)agents/code-reviewer\.md.*(?:remains|strictly)\s+(?:read-only|passive)",
+            "skills/implement/SKILL.md must state agents/code-reviewer.md remains strictly read-only for passive diff audits",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)inherits\s+file\s+(?:mutation|modification)\s+tools",
+            "skills/implement/SKILL.md must document that TypeName: 'self' ensures the worker inherits file mutation tools to patch defects in-place",
+        )
+
+        # 2. rules/subagent-orchestration.md codifies Dual-Mode Reviewer Invariant under Sub-Trigger A2
+        self.assertIn(
+            'TypeName: "self"',
+            self.orch_content,
+            "rules/subagent-orchestration.md must specify TypeName: 'self' for Stage 2 dispatch",
+        )
+        self.assertIn(
+            'Role: "Active Improvement Worker (<ticket-id>)"',
+            self.orch_content,
+            "rules/subagent-orchestration.md must specify Role: 'Active Improvement Worker (<ticket-id>)'",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)Dual-Mode Reviewer (?:Dispatch )?Invariant",
+            "rules/subagent-orchestration.md must document Dual-Mode Reviewer Invariant",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)agents/code-reviewer\.md.*(?:remains|strictly)\s+(?:read-only|passive)",
+            "rules/subagent-orchestration.md must state agents/code-reviewer.md remains strictly read-only for passive diff audits",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)inherits\s+file\s+(?:mutation|modification)\s+tools",
+            "rules/subagent-orchestration.md must specify inheriting file mutation tools to patch defects in-place",
+        )
+
+        # 3. agents/code-reviewer.md remains strictly read-only
+        reviewer_path = REPO_ROOT / "agents" / "code-reviewer.md"
+        self.assertTrue(reviewer_path.is_file(), "agents/code-reviewer.md must exist")
+        rev_content = reviewer_path.read_text(encoding="utf-8")
+        self.assertNotIn("write_to_file", rev_content, "agents/code-reviewer.md must not include write_to_file tool")
+        self.assertNotIn("replace_file_content", rev_content, "agents/code-reviewer.md must not include replace_file_content tool")
+        self.assertIn("view_file", rev_content, "agents/code-reviewer.md must include view_file tool")
+
+
 
 class TestSingleHopBuilderAndAdaptiveReviewGateIntegrity(unittest.TestCase):
     """Verifies Track 22 Ticket 04: Living Spec Reconciliation & Integrity Suite Integration ([RECON-01], [EVAL-01])."""
@@ -4054,7 +4119,7 @@ class TestSingleHopBuilderAndAdaptiveReviewGateIntegrity(unittest.TestCase):
         self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
 
     def test_recon_01_living_spec_reconciliation_and_scenario_integrity(self):
-        """[RECON-01] docs/specs/implement/spec.md contains reconciled Adaptive Review Gate, modified ORCH-01 and GATE-01, and preserved baselines."""
+        """[RECON-01] docs/specs/implement/spec.md contains reconciled Adaptive Review Gate, Fail-Safe Degradation, modified ORCH-01 and GATE-01, and preserved baselines."""
         self.assertTrue(self.living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
         content = self.living_spec_path.read_text(encoding="utf-8")
 
@@ -4064,26 +4129,37 @@ class TestSingleHopBuilderAndAdaptiveReviewGateIntegrity(unittest.TestCase):
         self.assertIn("[ADAPT-02]", content)
         self.assertIn("Fast path bypass of Stage 2 review", content)
         self.assertIn("Autonomous review escalation on risk signals", content)
+        self.assertIn('TypeName: "self"', content)
+        self.assertIn("Active Improvement Worker", content)
+        self.assertIn('`agents/code-reviewer.md` remains strictly read-only', content)
 
-        # 2. Reconciled MODIFIED Scenario: [ORCH-01]
+        # 2. Reconciled ADDED Requirement: Fail-Safe Escalation Degradation ([ESC-01])
+        self.assertIn("### Requirement: Fail-Safe Escalation Degradation", content)
+        self.assertIn("[ESC-01]", content)
+        self.assertIn("Graceful escalation bypass on Stage 2 timeout or quota exhaustion", content)
+        self.assertIn("ESCALATION_BYPASSED_TIMEOUT", content)
+        self.assertIn("Stage 3 Double-Verification Gate", content)
+        self.assertIn("unbounded retry loops", content)
+
+        # 3. Reconciled MODIFIED Scenario: [ORCH-01]
         self.assertIn("[ORCH-01]", content)
         self.assertIn("Single-hop subagent builder delegation on ticket execution", content)
         self.assertIn("auto-compaction", content)
 
-        # 3. Preserved baseline Scenario: [ORCH-02] (Additive Scenario Discipline)
+        # 4. Preserved baseline Scenario: [ORCH-02] (Additive Scenario Discipline)
         self.assertIn("[ORCH-02]", content)
         self.assertIn("Single-turn direct execution escape hatch", content)
 
-        # 4. Reconciled MODIFIED Scenario: [GATE-01]
+        # 5. Reconciled MODIFIED Scenario: [GATE-01]
         self.assertIn("[GATE-01]", content)
         self.assertIn("Primary orchestrator targeted seam verification", content)
 
-        # 5. Preserved baseline requirements
+        # 6. Preserved baseline requirements
         self.assertIn("### Requirement: Builder Subagent Skeptical Reporting Protocol", content)
         self.assertIn("### Requirement: Token-Preserving Milestone Notification Stream", content)
         self.assertIn("### Requirement: Hierarchical Subagent Delegation and Depth Limit", content)
 
-        # 6. Validates 100% cleanly against SpecValidator
+        # 7. Validates 100% cleanly against SpecValidator
         from scripts.internal.verify_spec import SpecValidator
         spec_validator = SpecValidator()
         res = spec_validator.validate_file(self.living_spec_path, strict=True, workspace_root=REPO_ROOT)
@@ -4093,10 +4169,10 @@ class TestSingleHopBuilderAndAdaptiveReviewGateIntegrity(unittest.TestCase):
         """[EVAL-01] validate_single_hop_builder_invariants reports 0 errors on clean workspace."""
         scanned, errors = self.validator.validate_single_hop_builder_invariants(REPO_ROOT)
         self.assertEqual(len(errors), 0, f"Expected 0 errors on clean repo, got: {errors}")
-        self.assertEqual(scanned, 5, f"Expected 5 invariants scanned, got {scanned}")
+        self.assertEqual(scanned, 7, f"Expected 7 invariants scanned, got {scanned}")
 
     def test_eval_02_validate_single_hop_builder_invariants_catches_violations(self):
-        """[EVAL-01] validate_single_hop_builder_invariants detects missing builder, gate, adaptive paths, and living spec invariants."""
+        """[EVAL-01] validate_single_hop_builder_invariants detects missing builder, gate, adaptive paths, dual-mode reviewer, fail-safe degradation, and living spec invariants."""
         with tempfile.TemporaryDirectory() as tmpdir:
             temp_root = Path(tmpdir)
             # Create minimal valid structure in temp_root
@@ -4141,12 +4217,191 @@ class TestSingleHopBuilderAndAdaptiveReviewGateIntegrity(unittest.TestCase):
             _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
             self.assertTrue(any(e.category == "LIVING_SPEC_RECONCILIATION_VIOLATION" for e in errs))
 
+            # 6. Corrupt Dual-Mode Reviewer Invariant in skills/implement/SKILL.md (remove TypeName: "self")
+            spec_file.write_text(orig_spec, encoding="utf-8")
+            imp_file.write_text(orig_imp.replace('TypeName: "self"', 'TypeName: "other"'), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "DUAL_MODE_REVIEWER_VIOLATION" for e in errs))
+
+            # 7. Corrupt Dual-Mode Reviewer Invariant in rules/subagent-orchestration.md (remove Active Improvement Worker)
+            imp_file.write_text(orig_imp, encoding="utf-8")
+            orch_file.write_text(orig_orch.replace('Active Improvement Worker', 'Passive Observer'), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "DUAL_MODE_REVIEWER_VIOLATION" for e in errs))
+
+            # 8. Corrupt Fail-Safe Escalation Degradation in skills/implement/SKILL.md (remove ESCALATION_BYPASSED_TIMEOUT)
+            orch_file.write_text(orig_orch, encoding="utf-8")
+            imp_file.write_text(orig_imp.replace('ESCALATION_BYPASSED_TIMEOUT', 'TIMEOUT_IGNORED'), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "FAIL_SAFE_DEGRADATION_VIOLATION" for e in errs))
+
+            # 9. Corrupt Fail-Safe Escalation Degradation in rules/subagent-orchestration.md (remove [ESC-01])
+            imp_file.write_text(orig_imp, encoding="utf-8")
+            orch_file.write_text(orig_orch.replace('[ESC-01]', '[MUTATED-ESC-01]'), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "FAIL_SAFE_DEGRADATION_VIOLATION" for e in errs))
+
+            # 10. Corrupt living spec (remove Fail-Safe Escalation Degradation requirement)
+            orch_file.write_text(orig_orch, encoding="utf-8")
+            spec_file.write_text(orig_spec.replace('[ESC-01]', '[MUTATED-ESC-01]'), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "LIVING_SPEC_RECONCILIATION_VIOLATION" for e in errs))
+
     def test_eval_03_integrity_runner_includes_single_hop_builder_invariants(self):
         """[EVAL-01] scripts/internal/verify_integrity.py runner calls validate_single_hop_builder_invariants."""
         verify_path = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
         content = verify_path.read_text(encoding="utf-8")
         self.assertIn("validate_single_hop_builder_invariants", content)
         self.assertIn("single-hop builder & adaptive review gate invariants", content)
+
+
+class TestFailSafeEscalationDegradation(unittest.TestCase):
+    """Verifies Ticket 02: Fail-Safe Escalation Degradation ([ESC-01])."""
+
+    def setUp(self):
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.imp_content = self.skill_path.read_text(encoding="utf-8")
+
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+
+    def test_esc_01_skills_implement_fail_safe_escalation_degradation(self):
+        """[ESC-01] skills/implement/SKILL.md codifies Fail-Safe Escalation Degradation on Stage 2 timeout or quota exhaustion."""
+        self.assertIn("[ESC-01]", self.imp_content, "skills/implement/SKILL.md must reference scenario [ESC-01]")
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)Fail-Safe Escalation Degradation",
+            "skills/implement/SKILL.md must document Fail-Safe Escalation Degradation protocol",
+        )
+        self.assertIn(
+            "ESCALATION_BYPASSED_TIMEOUT",
+            self.imp_content,
+            "skills/implement/SKILL.md must specify ESCALATION_BYPASSED_TIMEOUT status marker",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)(?:IPC\s+timeout|timeout).*?(?:rate\s+limit|quota)",
+            "skills/implement/SKILL.md must specify triggers (IPC timeout, rate limit, quota exhaustion)",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)(?:explicit\s+)?risk\s+advisory.*?(?:ticket\s+completion|summary|record)",
+            "skills/implement/SKILL.md must mandate appending an explicit risk advisory to the ticket completion record",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)advances?\s+directly\s+to.*?(?:Stage\s+3|Double-Verification Gate)",
+            "skills/implement/SKILL.md must specify advancing directly to Stage 3 Double-Verification Gate",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)(?:no|without|prohibit\w*)\s+(?:infinite|unbounded|looping)?\s*(?:retry\s+loops?|retries)",
+            "skills/implement/SKILL.md must prohibit looping retries / infinite retry loops",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)(?:no|without|prohibit\w*)\s+(?:downgrading|downgrade)\s+to\s+(?:low-reasoning|cheaper|smaller)\s+models",
+            "skills/implement/SKILL.md must prohibit downgrading to low-reasoning models",
+        )
+
+    def test_esc_02_rules_subagent_orchestration_fail_safe_escalation_degradation(self):
+        """[ESC-01] rules/subagent-orchestration.md codifies Fail-Safe Escalation Degradation under Sub-Trigger A2."""
+        self.assertIn("[ESC-01]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [ESC-01]")
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)Fail-Safe Escalation Degradation",
+            "rules/subagent-orchestration.md must document Fail-Safe Escalation Degradation",
+        )
+        self.assertIn(
+            "ESCALATION_BYPASSED_TIMEOUT",
+            self.orch_content,
+            "rules/subagent-orchestration.md must specify ESCALATION_BYPASSED_TIMEOUT status marker",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)(?:IPC\s+timeout|timeout).*?(?:rate\s+limit|quota)",
+            "rules/subagent-orchestration.md must specify triggers (timeout, rate limit, quota exhaustion)",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)(?:explicit\s+)?risk\s+advisory.*?(?:ticket\s+completion|summary|record)",
+            "rules/subagent-orchestration.md must mandate appending an explicit risk advisory to the ticket completion record",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)advances?\s+directly\s+to.*?(?:Stage\s+3|Double-Verification Gate)",
+            "rules/subagent-orchestration.md must specify advancing directly to Stage 3 Double-Verification Gate",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)(?:no|without|prohibit\w*)\s+(?:infinite|unbounded|looping)?\s*(?:retry\s+loops?|retries)",
+            "rules/subagent-orchestration.md must prohibit looping retries",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)(?:no|without|prohibit\w*)\s+(?:downgrading|downgrade)\s+to\s+(?:low-reasoning|cheaper|smaller)\s+models",
+            "rules/subagent-orchestration.md must prohibit downgrading to low-reasoning models",
+        )
+
+    def test_esc_03_rules_agents_and_operational_invariants_fail_safe_escalation_degradation(self):
+        """[ESC-01] rules/AGENTS.md and rules/operational-invariants.md summarize Fail-Safe Escalation Degradation."""
+        agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        agents_content = agents_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "Fail-Safe Escalation Degradation",
+            agents_content,
+            "rules/AGENTS.md must summarize Fail-Safe Escalation Degradation",
+        )
+        self.assertIn("[ESC-01]", agents_content, "rules/AGENTS.md must reference scenario [ESC-01]")
+
+        ops_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        ops_content = ops_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "Fail-Safe Escalation Degradation",
+            ops_content,
+            "rules/operational-invariants.md must document Fail-Safe Escalation Degradation",
+        )
+        self.assertIn(
+            "ESCALATION_BYPASSED_TIMEOUT",
+            ops_content,
+            "rules/operational-invariants.md must record ESCALATION_BYPASSED_TIMEOUT status marker",
+        )
+
+    def test_esc_04_glossary_and_adr_fail_safe_escalation_degradation(self):
+        """[ESC-01] GLOSSARY.md and ADR 0025 define Fail-Safe Escalation Degradation protocol."""
+        glossary_path = REPO_ROOT / "GLOSSARY.md"
+        glossary_content = glossary_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "Fail-Safe Escalation Degradation",
+            glossary_content,
+            "GLOSSARY.md must define Fail-Safe Escalation Degradation",
+        )
+        self.assertIn(
+            "ESCALATION_BYPASSED_TIMEOUT",
+            glossary_content,
+            "GLOSSARY.md must define ESCALATION_BYPASSED_TIMEOUT",
+        )
+
+        adr_path = REPO_ROOT / "docs" / "adr" / "0025-dual-mode-improvement-worker-and-graceful-degradation.md"
+        self.assertTrue(adr_path.is_file(), "ADR 0025 must exist")
+        adr_content = adr_path.read_text(encoding="utf-8")
+        self.assertIn("Fail-Safe Escalation Degradation", adr_content)
+        self.assertIn("ESCALATION_BYPASSED_TIMEOUT", adr_content)
+
+    def test_esc_05_skills_implement_common_rationalizations_and_red_flags(self):
+        """[ESC-01] skills/implement/SKILL.md Common Rationalizations and Red Flags ban retries and model downgrades."""
+        self.assertRegex(
+            self.imp_content,
+            r"(?is)Common Rationalizations.*?Stage 2 review dispatch timed out.*?ESCALATION_BYPASSED_TIMEOUT",
+            "skills/implement/SKILL.md Common Rationalizations must guard against Stage 2 dispatch timeout",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?is)Red Flags.*?Looping retries or downgrading to low-reasoning models.*?ESCALATION_BYPASSED_TIMEOUT",
+            "skills/implement/SKILL.md Red Flags must prohibit looping retries or downgrading models",
+        )
 
 
 if __name__ == "__main__":
