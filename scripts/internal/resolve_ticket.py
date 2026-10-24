@@ -174,9 +174,10 @@ def resolve_ticket_atomic(
     timeout_seconds: float = 15.0,
     summary: str = "",
     branch: str = "",
+    current_conversation_id: str | None = None,
 ) -> tuple[int, str]:
     """
-    [RES-01] [RES-02] [SIG-01] Atomically updates ticket status to resolved
+    [RES-01] [RES-02] [SIG-01] [GUARD-01] [WAKE-01] Atomically updates ticket status to resolved
     on disk and dispatches a ConnectRPC completion signal to the Command Center session anchor.
     Gracefully degrades if session.json is missing or the client fails.
     """
@@ -305,6 +306,30 @@ def resolve_ticket_atomic(
         )
         return 0, msg
 
+    current_cid = (
+        str(current_conversation_id).strip()
+        if current_conversation_id is not None
+        else os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    )
+
+    # [GUARD-01] Self-Conversation Guard: Single-Tab ConnectRPC Bypass
+    # When target_conv_id matches current_conv_id, bypass ConnectRPC invocation to avoid
+    # self-injecting external turns into the active session while recording commits on disk locally.
+    if target_cid and current_cid and target_cid == current_cid:
+        completion_extra = (
+            "\n🎉 All tickets in the feature DAG are resolved (100% complete)!\n\n"
+            "Next Steps:\n"
+            "Proceed directly to downstream review phases:\n"
+            "  /code-review\n"
+            "  /pr"
+        ) if dag_complete else ""
+        msg = (
+            f"ℹ️ Single-tab execution detected (commandCenterConversationId matches current session: '{target_cid}').\n"
+            f"ConnectRPC completion signal dispatch bypassed.\n"
+            f"Ticket '{canonical_id}' is safely committed (commit: '{clean_sha}') and resolved on disk.{completion_extra}"
+        )
+        return 0, msg
+
     signal_summary = summary or (f"Ticket {canonical_id} has been resolved and committed (commit: {clean_sha}). Status: resolved.")
 
     active_branch = (
@@ -352,11 +377,19 @@ def resolve_ticket_atomic(
         payload=signal_payload,
     )
 
+    completion_extra = (
+        "\n🎉 All tickets in the feature DAG are resolved (100% complete)!\n\n"
+        "Next Steps:\n"
+        "Proceed directly to downstream review phases:\n"
+        "  /code-review\n"
+        "  /pr"
+    ) if dag_complete else ""
+
     if success:
-        # [SIG-01] Successful dispatch to Command Center
+        # [SIG-01] [WAKE-01] Successful dispatch to Command Center
         confirm_msg = (
             f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').\n"
-            f"Completion signal successfully dispatched to Command Center ({target_cid})."
+            f"Completion signal successfully dispatched to Command Center ({target_cid}).{completion_extra}"
         )
         return 0, confirm_msg
     else:
@@ -365,7 +398,7 @@ def resolve_ticket_atomic(
             f"⚠️ Cross-conversation signal dispatch unreachable or failed: {dispatch_msg}\n"
             f"Ticket '{canonical_id}' is safely committed (commit: '{clean_sha}') and resolved on disk.\n"
             f"Please return to your Command Center session (/to-tickets) and report completion manually:\n"
-            f"  Ticket {canonical_id} completed"
+            f"  Ticket {canonical_id} completed{completion_extra}"
         )
         return 0, fallback_msg
 
@@ -383,6 +416,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--tracker-dir", default="", help="Explicit path to issues tracker directory")
     parser.add_argument("--client-path", default="", help="Path to agentapi_client.py executable")
     parser.add_argument("--timeout", type=float, default=15.0, help="ConnectRPC dispatch timeout in seconds")
+    parser.add_argument("--current-conversation-id", default=None, help="Current active conversation ID for self-guard evaluation")
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
 
     args = parser.parse_args(argv)
@@ -417,6 +451,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         timeout_seconds=args.timeout,
         summary=args.summary,
         branch=args.branch,
+        current_conversation_id=args.current_conversation_id,
     )
 
     if exit_code == 0:

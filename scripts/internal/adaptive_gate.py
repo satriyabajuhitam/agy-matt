@@ -650,8 +650,8 @@ def handle_stop(
         timeout_seconds=timeout_seconds,
     )
 
-    suppressed = (code == 0) and ("suppressed" in msg.lower() or "100%" in msg)
     dispatched = (code == 0) and ("successfully dispatched" in msg.lower())
+    suppressed = (code == 0) and not dispatched and ("suppressed" in msg.lower() or "skipped" in msg.lower() or "bypassed" in msg.lower())
 
     return {
         "healed": (code == 0),

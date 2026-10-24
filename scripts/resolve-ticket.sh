@@ -35,6 +35,7 @@ Options:
   --tracker-dir <path>        Explicit path to issues tracker directory
   --client-path <path>        Path to agentapi_client.py executable
   --timeout <seconds>         Timeout for ConnectRPC dispatch in seconds (default: 15.0)
+  --current-conversation-id <id> Active conversation ID for Self-Conversation Guard
   --check-dag-only            Inspect DAG completion status without resolving
   -h, --help                  Show this usage guide and exit
 USAGE_EOF

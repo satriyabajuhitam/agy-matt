@@ -1983,6 +1983,366 @@ Ticket details.
                 os.environ.pop("AGENTAPI_CLIENT_PATH", None)
 
 
+class TestWakeupAndSelfGuard(unittest.TestCase):
+    """
+    [WAKE-01] Last-Ticket Full Wakeup Invariant & [GUARD-01] Self-Conversation Guard.
+    Exercises full ConnectRPC dispatch with dag_complete: true on final DAG ticket,
+    and single-tab ConnectRPC bypass when target_conv_id == current_conv_id.
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+
+        self.feature_slug = "unified-swarm-signal"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+        self.bin_dir = self.test_root / "bin"
+        self.bin_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_client_path = self.bin_dir / "mock_agentapi_client.py"
+        self.invocation_log = self.test_root / "mock_client_invocations.json"
+
+        self._write_mock_client(exit_code=0)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _write_mock_client(self, exit_code: int = 0, stderr_msg: str = ""):
+        code = f"""#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+log_path = Path({repr(str(self.invocation_log))})
+invocations = []
+if log_path.exists():
+    try:
+        invocations = json.loads(log_path.read_text(encoding="utf-8"))
+    except Exception:
+        invocations = []
+
+invocations.append({{
+    "argv": sys.argv[1:],
+    "cwd": str(Path.cwd()),
+}})
+log_path.write_text(json.dumps(invocations, indent=2), encoding="utf-8")
+
+if {exit_code} != 0:
+    sys.stderr.write({repr(stderr_msg)} or "ConnectRPC error occurred\\n")
+    sys.exit({exit_code})
+
+sys.stdout.write('{{"status": "ok"}}\\n')
+sys.exit(0)
+"""
+        self.mock_client_path.write_text(code, encoding="utf-8")
+        self.mock_client_path.chmod(self.mock_client_path.stat().st_mode | stat.S_IXUSR | stat.S_IRUSR)
+
+    def _get_client_invocations(self) -> list[dict]:
+        if not self.invocation_log.exists():
+            return []
+        try:
+            return json.loads(self.invocation_log.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+
+    def _create_ticket(self, ticket_num: str, title: str, status: str = "ready-for-agent", blockers: str = "") -> Path:
+        num = f"{int(ticket_num):02d}" if ticket_num.isdigit() else ticket_num
+        slug = title.lower().replace(" ", "-")
+        ticket_file = self.issues_dir / f"{num}-{slug}.md"
+        content = (
+            f"# {num}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Context:** docs/spec.md#L1-L10\n"
+            f"**Seam:** src/feature.py#run\n"
+            f"**Verification:** pytest tests/\n"
+            f"**Guardrails:** Zero any.\n\n"
+            f"## Acceptance Criteria\n"
+            f"- [ ] AC1\n"
+        )
+        ticket_file.write_text(content, encoding="utf-8")
+        return ticket_file
+
+    def _persist_session_anchor(self, conv_id: str = "conv-cc-001", active_phase: str = "implementation") -> Path:
+        anchor_path = self.feature_dir / "session.json"
+        data = {
+            "feature": self.feature_slug,
+            "commandCenterConversationId": conv_id,
+            "createdAt": "2026-10-24T00:00:00Z",
+            "activePhase": active_phase,
+            "reviewedCommits": [],
+        }
+        anchor_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return anchor_path
+
+    def test_wake_01_final_ticket_dispatches_signal_with_dag_complete_true(self):
+        """
+        [WAKE-01] GIVEN an active worker session resolving the final ticket in .scratch/<slug>/issues/
+        such that all tickets in the feature DAG reach Status: resolved
+        WHEN scripts/resolve-ticket.sh processes ticket resolution
+        THEN it updates ticket status on disk to Status: resolved, detects dag_complete: true,
+        and dispatches agentapi_client.py send <commandCenterConversationId> with dag_complete: true.
+        """
+        # Ticket 01 is already resolved, Ticket 02 is in-progress
+        self._create_ticket("01", "Core Protocol", status="resolved")
+        t2 = self._create_ticket("02", "Lifecycle Sync", status="in-progress", blockers="01")
+        self._persist_session_anchor(conv_id="conv-cc-target-wake01", active_phase="implementation")
+
+        cmd = [
+            str(self.script_path),
+            "02",
+            "c0ffeefinal999",
+            "--root", str(self.test_root),
+            "--client-path", str(self.mock_client_path),
+            "--summary", "Final ticket completed",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
+
+        # Verify ticket 02 status on disk is resolved
+        self.assertIn("**Status:** resolved", t2.read_text(encoding="utf-8"))
+
+        # Verify ConnectRPC invocation
+        invocations = self._get_client_invocations()
+        self.assertEqual(len(invocations), 1)
+        args = invocations[0]["argv"]
+        self.assertEqual(args[0], "send")
+        self.assertEqual(args[1], "conv-cc-target-wake01")
+
+        payload = args[2]
+        lines = payload.strip().splitlines()
+        self.assertEqual(lines[0], "TICKET_RESOLVED_SIGNAL")
+        parsed = dict(line.split(": ", 1) for line in lines[1:])
+        self.assertEqual(parsed["ticket_id"], "02")
+        self.assertEqual(parsed["commit_sha"], "c0ffeefinal999")
+        self.assertEqual(parsed["dag_complete"], "true")
+        self.assertEqual(parsed["summary"], "Final ticket completed")
+
+        # Verify session anchor recorded verified slice and transitioned phase
+        anchor_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertIn("c0ffeefinal999", anchor_data.get("reviewedCommits", []))
+        self.assertEqual(anchor_data.get("activePhase"), "code-review")
+
+        # Verify completion output includes celebration
+        self.assertIn("100% complete", res.stdout)
+        self.assertIn("/code-review", res.stdout)
+
+    def test_wake_01_non_final_ticket_dispatches_signal_with_dag_complete_false(self):
+        """
+        [WAKE-01] GIVEN a worker session resolving a ticket where unresolved tickets remain
+        WHEN scripts/resolve-ticket.sh processes ticket resolution
+        THEN it dispatches ConnectRPC signal with dag_complete: false.
+        """
+        t1 = self._create_ticket("01", "Core Protocol", status="in-progress")
+        self._create_ticket("02", "Lifecycle Sync", status="ready-for-agent", blockers="01")
+        self._persist_session_anchor(conv_id="conv-cc-target-wake01", active_phase="implementation")
+
+        cmd = [
+            str(self.script_path),
+            "01",
+            "c0ffeeearly111",
+            "--root", str(self.test_root),
+            "--client-path", str(self.mock_client_path),
+            "--summary", "First slice completed",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
+
+        # Ticket 01 resolved on disk
+        self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
+
+        invocations = self._get_client_invocations()
+        self.assertEqual(len(invocations), 1)
+        payload = invocations[0]["argv"][2]
+        lines = payload.strip().splitlines()
+        parsed = dict(line.split(": ", 1) for line in lines[1:])
+        self.assertEqual(parsed["ticket_id"], "01")
+        self.assertEqual(parsed["dag_complete"], "false")
+
+        # Phase remains implementation
+        anchor_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(anchor_data.get("activePhase"), "implementation")
+
+    def test_guard_01_single_tab_bypasses_connectrpc_when_target_matches_env_conv_id(self):
+        """
+        [GUARD-01] GIVEN an active worker session where commandCenterConversationId matches
+        the current session ID via $ANTIGRAVITY_CONVERSATION_ID (target_conv_id == current_conv_id)
+        WHEN scripts/resolve-ticket.sh evaluates signal dispatch
+        THEN it detects single-tab execution and bypasses ConnectRPC invocation,
+        updates ticket status on disk, records commits in session.json locally,
+        and outputs confirmation with exit code 0.
+        """
+        single_tab_id = "conv-tab-single-12345"
+        t1 = self._create_ticket("01", "Single Tab Slice", status="in-progress")
+        self._persist_session_anchor(conv_id=single_tab_id, active_phase="implementation")
+
+        old_env = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+        try:
+            os.environ["ANTIGRAVITY_CONVERSATION_ID"] = single_tab_id
+
+            cmd = [
+                str(self.script_path),
+                "01",
+                "c0ffeesingletab01",
+                "--root", str(self.test_root),
+                "--client-path", str(self.mock_client_path),
+                "--summary", "Single tab execution test",
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
+
+            # ConnectRPC dispatch MUST be completely bypassed (zero client invocations)
+            invocations = self._get_client_invocations()
+            self.assertEqual(len(invocations), 0, f"Expected 0 invocations, got: {invocations}")
+
+            # Ticket on disk is updated to resolved
+            self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
+
+            # session.json records verified commit locally
+            anchor_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+            self.assertIn("c0ffeesingletab01", anchor_data.get("reviewedCommits", []))
+
+            # Output informs operator that single-tab execution was detected and RPC bypassed
+            self.assertIn("Single-tab execution detected", res.stdout)
+            self.assertIn("bypassed", res.stdout.lower())
+        finally:
+            if old_env is not None:
+                os.environ["ANTIGRAVITY_CONVERSATION_ID"] = old_env
+            else:
+                os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+
+    def test_guard_01_single_tab_bypasses_connectrpc_via_cli_flag(self):
+        """
+        [GUARD-01] Validates that --current-conversation-id CLI argument enables
+        Self-Conversation Guard detection even when environment variable is unset.
+        """
+        flag_conv_id = "conv-flag-custom-777"
+        t1 = self._create_ticket("01", "CLI Flag Slice", status="in-progress")
+        self._persist_session_anchor(conv_id=flag_conv_id, active_phase="implementation")
+
+        old_env = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+        try:
+            os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+
+            cmd = [
+                str(self.script_path),
+                "01",
+                "c0ffeeflag001",
+                "--root", str(self.test_root),
+                "--client-path", str(self.mock_client_path),
+                "--current-conversation-id", flag_conv_id,
+                "--summary", "CLI flag single tab test",
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
+
+            # Zero RPC calls
+            self.assertEqual(len(self._get_client_invocations()), 0)
+
+            # Ticket marked resolved on disk
+            self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
+
+            # session.json updated
+            anchor_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+            self.assertIn("c0ffeeflag001", anchor_data.get("reviewedCommits", []))
+
+            self.assertIn("Single-tab execution detected", res.stdout)
+        finally:
+            if old_env is not None:
+                os.environ["ANTIGRAVITY_CONVERSATION_ID"] = old_env
+            else:
+                os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+
+    def test_guard_01_multi_tab_dispatches_when_conversation_ids_differ(self):
+        """
+        [GUARD-01] Validates that when target_conv_id != current_conv_id (multi-tab workflow),
+        ConnectRPC signal dispatch proceeds normally.
+        """
+        target_id = "conv-cmd-center-leader"
+        current_id = "conv-worker-subagent-01"
+        t1 = self._create_ticket("01", "Multi Tab Slice", status="in-progress")
+        self._persist_session_anchor(conv_id=target_id, active_phase="implementation")
+
+        old_env = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+        try:
+            os.environ["ANTIGRAVITY_CONVERSATION_ID"] = current_id
+
+            cmd = [
+                str(self.script_path),
+                "01",
+                "c0ffeemultitab222",
+                "--root", str(self.test_root),
+                "--client-path", str(self.mock_client_path),
+                "--summary", "Multi tab normal dispatch",
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
+
+            # ConnectRPC dispatch DID occur targeting target_id
+            invocations = self._get_client_invocations()
+            self.assertEqual(len(invocations), 1)
+            self.assertEqual(invocations[0]["argv"][0], "send")
+            self.assertEqual(invocations[0]["argv"][1], target_id)
+            self.assertIn("c0ffeemultitab222", invocations[0]["argv"][2])
+        finally:
+            if old_env is not None:
+                os.environ["ANTIGRAVITY_CONVERSATION_ID"] = old_env
+            else:
+                os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+
+    def test_guard_01_single_tab_final_ticket_bypasses_rpc_and_synchronizes_review_phase(self):
+        """
+        [GUARD-01] + [WAKE-01] Validates that when resolving the final ticket in single-tab mode:
+        1. ConnectRPC invocation is bypassed (0 invocations).
+        2. Ticket is marked resolved on disk.
+        3. DAG is detected 100% complete, transitioning session.json activePhase to code-review.
+        4. stdout outputs single-tab confirmation and guides operator to downstream /code-review.
+        """
+        tab_id = "conv-tab-final-allcomplete"
+        self._create_ticket("01", "Core Engine", status="resolved")
+        t2 = self._create_ticket("02", "Final Polish", status="in-progress", blockers="01")
+        self._persist_session_anchor(conv_id=tab_id, active_phase="implementation")
+
+        old_env = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+        try:
+            os.environ["ANTIGRAVITY_CONVERSATION_ID"] = tab_id
+
+            cmd = [
+                str(self.script_path),
+                "02",
+                "c0ffeefinalsingle99",
+                "--root", str(self.test_root),
+                "--client-path", str(self.mock_client_path),
+                "--summary", "Final slice completed in single tab",
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
+
+            # Zero RPC calls
+            self.assertEqual(len(self._get_client_invocations()), 0)
+
+            # Ticket 02 resolved
+            self.assertIn("**Status:** resolved", t2.read_text(encoding="utf-8"))
+
+            # session.json transitioned to code-review with commit recorded
+            anchor_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+            self.assertEqual(anchor_data.get("activePhase"), "code-review")
+            self.assertIn("c0ffeefinalsingle99", anchor_data.get("reviewedCommits", []))
+
+            # Terminal output celebration
+            self.assertIn("Single-tab execution detected", res.stdout)
+            self.assertIn("100% complete", res.stdout)
+            self.assertIn("/code-review", res.stdout)
+        finally:
+            if old_env is not None:
+                os.environ["ANTIGRAVITY_CONVERSATION_ID"] = old_env
+            else:
+                os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+
+
 if __name__ == "__main__":
     unittest.main()
 
