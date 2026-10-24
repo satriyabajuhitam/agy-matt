@@ -348,3 +348,27 @@ _Avoid_: Mandatory review on every ticket, manual review flag
 The practice of scoping the primary session Double-Verification Gate strictly to the ticket's tested architectural seam and compiler check (`tsc --noEmit` and focused test command) rather than executing the entire project-wide test suite on individual ticket commits.
 _Avoid_: Full regression run on every ticket, blind skip
 
+**Unified Swarm Signal Protocol**:
+The standardized, machine-readable Key-Value payload specification governing all asynchronous cross-conversation communications via ConnectRPC (`TICKET_RESOLVED_SIGNAL`, `CODE_REVIEW_RESULT`, `SECURITY_AUDIT_RESULT`, `PR_RESULT`), eliminating ambiguous natural language prose and ensuring deterministic parsing across Command Center and Worker sessions.
+_Avoid_: Free-form prose signaling, unstructured chat messages
+
+**Last-Ticket Full Wakeup Invariant**:
+The lifecycle orchestration rule requiring that resolving the final ticket in a task graph DAG dispatches a full ConnectRPC completion signal (`dag_complete: true`) to the Command Center, superseding legacy suppression ([SUPP-01]) to enable autonomous 100% dashboard completion updates, milestone celebration, and immediate generation of the Structured Session Brief for `/code-review`.
+_Avoid_: Last-ticket signal suppression, dormant Command Center, human courier handoff
+
+**Self-Conversation Guard**:
+The defensive runtime mechanism inside ticket resolution helpers that inspects target and current conversation IDs (`target_conv_id == current_conv_id`), automatically bypassing ConnectRPC dispatch during single-tab workflows to prevent duplicate turn injection and race conditions while synchronizing disk state locally in-place.
+_Avoid_: Self-signaling loop, single-tab race condition, duplicate turn collision
+
+**Macro Phase Synchronization**:
+The architectural separation of concerns where individual ticket markdown files (`.scratch/<feature-slug>/issues/*.md`) strictly track micro-level implementation resolution (`Status: resolved`), while macro-level feature readiness across SDLC phases (`implementation` $\to$ `code-review` $\to$ `security-audit` $\to$ `pr`) is synchronized exclusively within the session anchor (`.scratch/<feature-slug>/session.json`).
+_Avoid_: Mass ticket status mutation, phase leakage into ticket metadata
+
+**Dynamic Client Discovery**:
+The 3-tier resolution cascade (`--client-path` argument $\to$ `AGENTAPI_CLIENT_PATH` environment variable $\to$ `Path.home() / .gemini/config/...` default) used by CLI resolution helpers to locate ConnectRPC execution binaries across diverse developer hosts, environments, and container runtimes without hardcoding absolute user home paths.
+_Avoid_: Hardcoded user home path, brittle client lookup
+
+**Non-Blocking Graceful Degradation**:
+The reliability design principle treating cross-conversation IPC signals strictly as non-essential ergonomic accelerators, ensuring that Language Server outages, daemon restarts, or network timeouts never revert Git commits, corrupt on-disk ticket resolutions, or fail the execution CLI with non-zero exit codes.
+_Avoid_: Hard failure on IPC timeout, commit rollback on signal error
+

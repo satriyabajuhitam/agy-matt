@@ -1310,7 +1310,7 @@ class TestDecentralizedTicketLifecycle(unittest.TestCase):
             self.assertTrue(any("in-progress" in e.message for e in errors_m))
 
             # Missing resolution in Step 5
-            (mock_skill_dir / "SKILL.md").write_text(real_skill.replace("resolved", "closed_custom"), encoding="utf-8")
+            (mock_skill_dir / "SKILL.md").write_text(re.sub(r"(?i)resolved", "closed_custom", real_skill), encoding="utf-8")
             scanned_m, errors_m = self.validator.validate_ticket_lifecycle_invariants(tmp_root)
             self.assertTrue(any("resolved" in e.message for e in errors_m))
 

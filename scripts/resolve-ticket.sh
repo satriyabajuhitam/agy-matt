@@ -5,7 +5,7 @@
 # ==============================================================================
 # Coordinates ticket resolution arguments, on-disk metadata updates,
 # session anchor discovery, and asynchronous ConnectRPC signal dispatch.
-# Implements [RES-01], [RES-02], [SUPP-01], and [RUN-01].
+# Implements [RES-01], [RES-02], and [RUN-01].
 # ==============================================================================
 
 set -euo pipefail
@@ -30,16 +30,18 @@ Arguments:
 
 Options:
   --summary <text>            Optional 1-sentence summary of the completed work
+  --branch <name>             Active git branch name (default: auto-detected)
   --root <path>               Repository or workspace root directory (default: auto-detected)
   --tracker-dir <path>        Explicit path to issues tracker directory
   --client-path <path>        Path to agentapi_client.py executable
   --timeout <seconds>         Timeout for ConnectRPC dispatch in seconds (default: 15.0)
+  --current-conversation-id <id> Active conversation ID for Self-Conversation Guard
   --check-dag-only            Inspect DAG completion status without resolving
   -h, --help                  Show this usage guide and exit
 USAGE_EOF
 }
 
-# Seam for DAG completion evaluation implemented in Ticket 02 [SUPP-01]
+# Seam for DAG completion evaluation
 check_dag_completion() {
     local args=()
     local has_flag=false
@@ -77,7 +79,7 @@ main() {
         FORWARD_ARGS+=(--root "${REPO_ROOT}")
     fi
 
-    # [SUPP-01] Inspect DAG completion status directly without requiring positional arguments
+    # Inspect DAG completion status directly without requiring positional arguments
     for arg in "$@"; do
         if [[ "$arg" == "--check-dag-only" ]]; then
             check_dag_completion "${FORWARD_ARGS[@]}"

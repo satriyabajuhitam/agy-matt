@@ -2255,16 +2255,31 @@ class ManifestValidator:
         return spec_path, "\n".join(selected)
 
     def _detect_active_branch(self, target_dir: Path) -> str:
-        """Inspects .git/HEAD to detect current branch name without subprocess overhead."""
+        """Inspects .git/HEAD or worktree .git pointer to detect current branch name without subprocess overhead."""
         try:
             curr = target_dir if target_dir.is_dir() else target_dir.parent
             for _ in range(5):
-                head_file = curr / ".git" / "HEAD"
-                if head_file.is_file():
-                    head_content = head_file.read_text(encoding="utf-8").strip()
-                    if head_content.startswith("ref: refs/heads/"):
-                        return head_content[16:].strip()
-                    return head_content
+                git_entry = curr / ".git"
+                if git_entry.is_file():
+                    content = git_entry.read_text(encoding="utf-8").strip()
+                    if content.startswith("gitdir:"):
+                        raw_gitdir = content[7:].strip()
+                        gitdir_path = Path(raw_gitdir)
+                        if not gitdir_path.is_absolute():
+                            gitdir_path = (curr / gitdir_path).resolve()
+                        head_file = gitdir_path / "HEAD"
+                        if head_file.is_file():
+                            head_content = head_file.read_text(encoding="utf-8").strip()
+                            if head_content.startswith("ref: refs/heads/"):
+                                return head_content[16:].strip()
+                            return head_content
+                elif git_entry.is_dir():
+                    head_file = git_entry / "HEAD"
+                    if head_file.is_file():
+                        head_content = head_file.read_text(encoding="utf-8").strip()
+                        if head_content.startswith("ref: refs/heads/"):
+                            return head_content[16:].strip()
+                        return head_content
                 if curr.parent == curr:
                     break
                 curr = curr.parent
@@ -2880,6 +2895,38 @@ class ManifestValidator:
             )
         return msg
 
+    @classmethod
+    def find_agentapi_client(
+        cls,
+        client_path_arg: str | Path | None = None,
+    ) -> Path | None:
+        """
+        [DISC-01] Resolves the location of agentapi_client.py using a 3-tier cascade:
+          Tier 1: Explicit CLI option / parameter (--client-path) if provided and exists
+          Tier 2: AGENTAPI_CLIENT_PATH environment variable if set and exists
+          Tier 3: Path.home() / ".gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py" if exists
+        Returns resolved Path if found; None if all tiers fail to locate an existing binary.
+        """
+        if client_path_arg and str(client_path_arg).strip():
+            p1 = Path(str(client_path_arg).strip()).expanduser()
+            if p1.exists():
+                return p1.resolve()
+
+        env_path = os.environ.get("AGENTAPI_CLIENT_PATH")
+        if env_path and env_path.strip():
+            p2 = Path(env_path.strip()).expanduser()
+            if p2.exists():
+                return p2.resolve()
+
+        try:
+            p3 = Path.home() / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts" / "agentapi_client.py"
+            if p3.exists():
+                return p3.resolve()
+        except (RuntimeError, KeyError):
+            pass
+
+        return None
+
     def dispatch_completion_signal(
         self,
         tracker_dir_or_feature_dir: Path | str | None,
@@ -2891,6 +2938,7 @@ class ManifestValidator:
         client_path: Path | str | None = None,
         timeout_seconds: float = 15.0,
         as_json: bool = False,
+        payload: str | None = None,
     ) -> tuple[bool, str]:
         """
         [SIG-01][SIG-02] Dispatches asynchronous completion notification via ConnectRPC to the Command Center.
@@ -2912,24 +2960,35 @@ class ManifestValidator:
         if any(c.isspace() for c in target_cid):
             return False, f"Session anchor contains invalid commandCenterConversationId with whitespace: {target_cid!r}"
 
-        try:
-            payload = self.build_completion_signal(
-                ticket_ref=ticket_ref,
-                commit_sha=commit_sha,
-                summary=summary,
-                status=status,
-                as_json=as_json,
-            )
-        except Exception as exc:
-            return False, f"Failed to build completion signal payload: {exc}"
+        if payload is not None:
+            resolved_payload = payload
+        else:
+            try:
+                resolved_payload = self.build_completion_signal(
+                    ticket_ref=ticket_ref,
+                    commit_sha=commit_sha,
+                    summary=summary,
+                    status=status,
+                    as_json=as_json,
+                )
+            except Exception as exc:
+                return False, f"Failed to build completion signal payload: {exc}"
 
-        resolved_client = (
-            Path(client_path)
-            if client_path
-            else Path(os.environ.get("AGENTAPI_CLIENT_PATH", "/home/agyuser/.gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py"))
-        )
+        # [DISC-01] 3-tier cascade client discovery: CLI option -> AGENTAPI_CLIENT_PATH -> standard user home
+        resolved_client = self.find_agentapi_client(client_path)
+        if not resolved_client:
+            # Fallback to declared path if client does not exist on disk (mock test compatibility)
+            if client_path and str(client_path).strip():
+                resolved_client = Path(str(client_path).strip()).expanduser()
+            elif os.environ.get("AGENTAPI_CLIENT_PATH") and os.environ["AGENTAPI_CLIENT_PATH"].strip():
+                resolved_client = Path(os.environ["AGENTAPI_CLIENT_PATH"].strip()).expanduser()
+            else:
+                try:
+                    resolved_client = Path.home() / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts" / "agentapi_client.py"
+                except (RuntimeError, KeyError):
+                    resolved_client = Path("/home/agyuser/.gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py")
 
-        cmd = [sys.executable, str(resolved_client), "send", target_cid, payload]
+        cmd = [sys.executable, str(resolved_client), "send", target_cid, resolved_payload]
 
         # Guard against invalid or negative timeout values that cause subprocess to raise an immediate TimeoutExpired
         effective_timeout = timeout_seconds if (timeout_seconds is not None and timeout_seconds > 0) else 15.0
