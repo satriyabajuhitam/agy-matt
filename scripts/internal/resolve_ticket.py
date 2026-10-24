@@ -91,6 +91,72 @@ def _record_verified_commit_in_anchor(
 
 
 
+def format_ticket_resolved_signal(
+    ticket_id: str,
+    commit_sha: str,
+    branch: str,
+    dag_complete: bool,
+    summary: str = "",
+) -> str:
+    """
+    [SIG-01] Formats cross-conversation ticket completion notification strictly
+    as a standardized Key-Value block starting with header 'TICKET_RESOLVED_SIGNAL'.
+    """
+    clean_id = str(ticket_id).strip()
+    if clean_id.startswith("#"):
+        clean_id = clean_id[1:].strip()
+    elif clean_id.lower().startswith("ticket-"):
+        clean_id = clean_id[7:].strip()
+    elif clean_id.lower().startswith("issue-"):
+        clean_id = clean_id[6:].strip()
+
+    clean_sha = str(commit_sha).strip()
+    clean_branch = str(branch).strip()
+    is_complete = (
+        dag_complete is True
+        or (isinstance(dag_complete, str) and dag_complete.strip().lower() in ("true", "1", "yes"))
+    )
+    dag_str = "true" if is_complete else "false"
+    clean_summary = " ".join(str(summary).strip().split()) if summary is not None else ""
+
+    return (
+        "TICKET_RESOLVED_SIGNAL\n"
+        f"ticket_id: {clean_id}\n"
+        f"commit_sha: {clean_sha}\n"
+        f"branch: {clean_branch}\n"
+        f"dag_complete: {dag_str}\n"
+        f"summary: {clean_summary}"
+    )
+
+
+def find_agentapi_client(
+    client_path_arg: str | Path | None = None,
+) -> Path | None:
+    """
+    [DISC-01] Resolves the location of agentapi_client.py using a 3-tier cascade:
+      Tier 1: Explicit CLI option / parameter (--client-path) if provided and exists
+      Tier 2: AGENTAPI_CLIENT_PATH environment variable if set and exists
+      Tier 3: Path.home() / ".gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py" if exists
+    Returns resolved Path if found; None if all tiers fail to locate an existing binary.
+    """
+    if client_path_arg and str(client_path_arg).strip():
+        p1 = Path(str(client_path_arg).strip()).expanduser()
+        if p1.exists():
+            return p1.resolve()
+
+    env_path = os.environ.get("AGENTAPI_CLIENT_PATH")
+    if env_path and env_path.strip():
+        p2 = Path(env_path.strip()).expanduser()
+        if p2.exists():
+            return p2.resolve()
+
+    p3 = Path.home() / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts" / "agentapi_client.py"
+    if p3.exists():
+        return p3.resolve()
+
+    return None
+
+
 def resolve_ticket_atomic(
     ticket_ref: str,
     commit_sha: str,
@@ -99,6 +165,7 @@ def resolve_ticket_atomic(
     client_path: Path | str | None = None,
     timeout_seconds: float = 15.0,
     summary: str = "",
+    branch: str = "",
 ) -> tuple[int, str]:
     """
     [RES-01] [RES-02] [SIG-01] Atomically updates ticket status to resolved
@@ -232,13 +299,34 @@ def resolve_ticket_atomic(
 
     signal_summary = summary or (f"Ticket {canonical_id} has been resolved and committed (commit: {clean_sha}). Status: resolved.")
 
+    active_branch = (
+        (str(branch).strip() if branch else "")
+        or validator._detect_active_branch(feature_dir)
+        or validator._detect_active_branch(search_dir)
+        or validator._detect_active_branch(REPO_ROOT)
+        or validator._detect_active_branch(Path.cwd())
+        or ""
+    )
+
+    signal_payload = format_ticket_resolved_signal(
+        ticket_id=canonical_id,
+        commit_sha=clean_sha,
+        branch=active_branch,
+        dag_complete=dag_complete,
+        summary=signal_summary,
+    )
+
+    discovered_client = find_agentapi_client(client_path)
+    effective_client = discovered_client or client_path
+
     success, dispatch_msg = validator.dispatch_completion_signal(
         tracker_dir_or_feature_dir=feature_dir,
         ticket_ref=canonical_id,
         commit_sha=clean_sha,
         summary=signal_summary,
-        client_path=client_path,
+        client_path=effective_client,
         timeout_seconds=timeout_seconds,
+        payload=signal_payload,
     )
 
     if success:
@@ -267,6 +355,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("ticket_id", nargs="?", default="", help="Ticket identifier (e.g. '01', '#01', '01-name.md')")
     parser.add_argument("commit_sha", nargs="?", default="", help="Git commit SHA of the verified slice")
     parser.add_argument("--summary", default="", help="Optional summary of completed work")
+    parser.add_argument("--branch", default="", help="Active git branch (auto-detected if omitted)")
     parser.add_argument("--root", default="", help="Repository or workspace root directory")
     parser.add_argument("--tracker-dir", default="", help="Explicit path to issues tracker directory")
     parser.add_argument("--client-path", default="", help="Path to agentapi_client.py executable")
@@ -304,6 +393,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         client_path=client_path_arg,
         timeout_seconds=args.timeout,
         summary=args.summary,
+        branch=args.branch,
     )
 
     if exit_code == 0:

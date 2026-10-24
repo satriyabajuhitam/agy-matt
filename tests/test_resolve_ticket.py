@@ -1571,6 +1571,294 @@ sys.exit(0)
         self.assertEqual(len(self._get_client_invocations()), 0)
 
 
+
+class TestSignalProtocolAndDiscovery(unittest.TestCase):
+    """
+    Given/When/Then scenario tests for Ticket 02:
+    - [SIG-01]: Standardized Key-Value Swarm Signal Protocol (TICKET_RESOLVED_SIGNAL)
+    - [DISC-01]: 3-tier Dynamic Discovery of agentapi_client.py
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+
+        self.feature_slug = "unified-swarm-signal"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+        self.bin_dir = self.test_root / "bin"
+        self.bin_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_client_path = self.bin_dir / "mock_agentapi_client.py"
+        self.invocation_log = self.test_root / "mock_client_invocations.json"
+
+        self._write_mock_client(exit_code=0)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _write_mock_client(self, exit_code: int = 0):
+        code = f"""#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+log_path = Path({repr(str(self.invocation_log))})
+invocations = []
+if log_path.exists():
+    try:
+        invocations = json.loads(log_path.read_text(encoding="utf-8"))
+    except Exception:
+        invocations = []
+
+invocations.append({{
+    "argv": sys.argv[1:],
+    "cwd": str(Path.cwd()),
+}})
+log_path.write_text(json.dumps(invocations, indent=2), encoding="utf-8")
+
+if {exit_code} != 0:
+    sys.stderr.write("ConnectRPC error\\n")
+    sys.exit({exit_code})
+
+sys.stdout.write('{{"status": "ok"}}\\n')
+sys.exit(0)
+"""
+        self.mock_client_path.write_text(code, encoding="utf-8")
+        self.mock_client_path.chmod(self.mock_client_path.stat().st_mode | stat.S_IXUSR | stat.S_IRUSR)
+
+    def _get_client_invocations(self) -> list[dict]:
+        if not self.invocation_log.exists():
+            return []
+        try:
+            return json.loads(self.invocation_log.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+
+    def _create_sample_ticket(
+        self,
+        ticket_filename: str,
+        title: str,
+        status: str = "in-progress",
+        blocked_by: str = "None (Frontier - can start immediately)",
+    ) -> Path:
+        content = f"""# {title}
+
+**Status:** {status}
+**Blocked by:** {blocked_by}
+**Context:** .scratch/{self.feature_slug}/spec.md#L48-L77
+**Seam:** scripts/internal/resolve_ticket.py#format_ticket_resolved_signal
+**Verification:** python3 -m unittest tests/test_resolve_ticket.py -k "TestSignalProtocolAndDiscovery"
+
+## What to build:
+Ticket details.
+"""
+        p = self.issues_dir / ticket_filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_session_anchor(self, conversation_id: str = "conv-cc-signal-01") -> Path:
+        data = {
+            "feature": self.feature_slug,
+            "commandCenterConversationId": conversation_id,
+            "createdAt": "2026-10-24T10:00:00Z",
+        }
+        anchor_path = self.feature_dir / "session.json"
+        anchor_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return anchor_path
+
+    def test_sig_01_structured_key_value_ticket_resolution_payload(self):
+        """
+        [SIG-01] GIVEN a worker session resolving a ticket via scripts/resolve-ticket.sh
+        WHEN the ConnectRPC signal payload is generated
+        THEN it strictly formats the message as a Key-Value block starting with header TICKET_RESOLVED_SIGNAL
+        AND includes ticket_id:, commit_sha:, branch:, dag_complete:, and summary: fields
+        AND the Command Center parses these fields deterministically.
+        """
+        from scripts.internal.resolve_ticket import format_ticket_resolved_signal
+
+        # 1. Direct unit verification of formatting and normalization
+        signal = format_ticket_resolved_signal(
+            ticket_id="02",
+            commit_sha="c0ffee123456",
+            branch="ticket/02-signal-protocol-and-dynamic-discovery",
+            dag_complete=False,
+            summary="Implemented standardized swarm signal protocol",
+        )
+
+        expected_lines = [
+            "TICKET_RESOLVED_SIGNAL",
+            "ticket_id: 02",
+            "commit_sha: c0ffee123456",
+            "branch: ticket/02-signal-protocol-and-dynamic-discovery",
+            "dag_complete: false",
+            "summary: Implemented standardized swarm signal protocol",
+        ]
+        self.assertEqual(signal.strip(), "\n".join(expected_lines))
+
+        # Check normalization: shorthand stripping (#02 -> 02), boolean conversion, multiline summary collapse
+        norm_signal = format_ticket_resolved_signal(
+            ticket_id="#02",
+            commit_sha="c0ffee789",
+            branch="main",
+            dag_complete=True,
+            summary="Line 1\nLine 2   extra spaces\nLine 3",
+        )
+        self.assertIn("ticket_id: 02", norm_signal)
+        self.assertIn("dag_complete: true", norm_signal)
+        self.assertIn("summary: Line 1 Line 2 extra spaces Line 3", norm_signal)
+
+        # 2. End-to-end verification via resolve-ticket.sh execution
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent", blocked_by="01: Task One")
+        self._create_session_anchor(conversation_id="conv-cc-sig01")
+
+        cmd = [
+            str(self.script_path),
+            "01",
+            "c0ffee111222",
+            "--root", str(self.test_root),
+            "--client-path", str(self.mock_client_path),
+            "--summary", "Completed Ticket 01",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
+
+        invocations = self._get_client_invocations()
+        self.assertEqual(len(invocations), 1)
+        payload = invocations[0]["argv"][2]
+
+        # Verify strict Key-Value format
+        lines = payload.strip().splitlines()
+        self.assertEqual(lines[0], "TICKET_RESOLVED_SIGNAL")
+        parsed_kv = {}
+        for line in lines[1:]:
+            key, sep, val = line.partition(":")
+            if sep:
+                parsed_kv[key.strip()] = val.strip()
+
+        self.assertEqual(parsed_kv.get("ticket_id"), "01")
+        self.assertEqual(parsed_kv.get("commit_sha"), "c0ffee111222")
+        self.assertIn("branch", parsed_kv)
+        self.assertEqual(parsed_kv.get("dag_complete"), "false")
+        self.assertEqual(parsed_kv.get("summary"), "Completed Ticket 01")
+
+        # 3. Final ticket in DAG emits dag_complete: true
+        cmd_final = [
+            str(self.script_path),
+            "02",
+            "c0ffee333444",
+            "--root", str(self.test_root),
+            "--client-path", str(self.mock_client_path),
+            "--summary", "Completed Ticket 02 - Final ticket",
+        ]
+        res_final = subprocess.run(cmd_final, capture_output=True, text=True)
+        self.assertEqual(res_final.returncode, 0, f"Script failed: {res_final.stderr}\n{res_final.stdout}")
+
+        invocations_all = self._get_client_invocations()
+        self.assertEqual(len(invocations_all), 2)
+        payload_final = invocations_all[1]["argv"][2]
+        lines_final = payload_final.strip().splitlines()
+        self.assertEqual(lines_final[0], "TICKET_RESOLVED_SIGNAL")
+        parsed_final_kv = {}
+        for line in lines_final[1:]:
+            key, sep, val = line.partition(":")
+            if sep:
+                parsed_final_kv[key.strip()] = val.strip()
+
+        self.assertEqual(parsed_final_kv.get("ticket_id"), "02")
+        self.assertEqual(parsed_final_kv.get("commit_sha"), "c0ffee333444")
+        self.assertEqual(parsed_final_kv.get("dag_complete"), "true")
+
+    def test_disc_01_three_tier_cascade_resolution_of_connectrpc_client(self):
+        """
+        [DISC-01] GIVEN an invocation of scripts/resolve-ticket.sh on an arbitrary host environment
+        WHEN the script resolves the location of agentapi_client.py
+        THEN it checks --client-path first, AGENTAPI_CLIENT_PATH second, and standard home third.
+        """
+        from scripts.internal.resolve_ticket import find_agentapi_client
+
+        tier1_client = self.bin_dir / "tier1_client.py"
+        tier1_client.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        tier1_client.chmod(0o755)
+
+        tier2_client = self.bin_dir / "tier2_client.py"
+        tier2_client.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        tier2_client.chmod(0o755)
+
+        fake_home = self.test_root / "fake_home"
+        tier3_dir = fake_home / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts"
+        tier3_dir.mkdir(parents=True, exist_ok=True)
+        tier3_client = tier3_dir / "agentapi_client.py"
+        tier3_client.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        tier3_client.chmod(0o755)
+
+        orig_env = os.environ.get("AGENTAPI_CLIENT_PATH")
+        try:
+            # Case 1: Tier 1 takes precedence even when Tier 2 and Tier 3 exist
+            os.environ["AGENTAPI_CLIENT_PATH"] = str(tier2_client)
+            from unittest.mock import patch
+            with patch("pathlib.Path.home", return_value=fake_home):
+                resolved = find_agentapi_client(client_path_arg=str(tier1_client))
+                self.assertEqual(resolved, tier1_client.resolve())
+
+            # Case 2: Tier 1 omitted -> Tier 2 is selected
+            with patch("pathlib.Path.home", return_value=fake_home):
+                resolved = find_agentapi_client(client_path_arg=None)
+                self.assertEqual(resolved, tier2_client.resolve())
+
+            # Case 3: Tier 1 non-existent path -> falls through to Tier 2
+            with patch("pathlib.Path.home", return_value=fake_home):
+                resolved = find_agentapi_client(client_path_arg="/nonexistent/path/agentapi.py")
+                self.assertEqual(resolved, tier2_client.resolve())
+
+            # Case 4: Tier 1 and Tier 2 unset -> Tier 3 selected
+            os.environ.pop("AGENTAPI_CLIENT_PATH", None)
+            with patch("pathlib.Path.home", return_value=fake_home):
+                resolved = find_agentapi_client(client_path_arg=None)
+                self.assertEqual(resolved, tier3_client.resolve())
+
+            # Case 5: All tiers fail -> returns None
+            tier3_client.unlink()
+            with patch("pathlib.Path.home", return_value=fake_home):
+                resolved = find_agentapi_client(client_path_arg=None)
+                self.assertIsNone(resolved)
+        finally:
+            if orig_env is not None:
+                os.environ["AGENTAPI_CLIENT_PATH"] = orig_env
+            else:
+                os.environ.pop("AGENTAPI_CLIENT_PATH", None)
+
+        # End-to-end CLI execution using AGENTAPI_CLIENT_PATH environment variable (without --client-path)
+        ticket = self._create_sample_ticket("03-disc.md", "03: Discovery Task", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-disc-e2e")
+
+        old_env = os.environ.get("AGENTAPI_CLIENT_PATH")
+        try:
+            os.environ["AGENTAPI_CLIENT_PATH"] = str(self.mock_client_path)
+            cmd = [
+                str(self.script_path),
+                "03",
+                "c0ffee555666",
+                "--root", str(self.test_root),
+                "--summary", "Discovered via AGENTAPI_CLIENT_PATH",
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"CLI failed: {res.stderr}\n{res.stdout}")
+            invocations = self._get_client_invocations()
+            self.assertGreater(len(invocations), 0)
+            last_payload = invocations[-1]["argv"][2]
+            self.assertIn("TICKET_RESOLVED_SIGNAL", last_payload)
+            self.assertIn("c0ffee555666", last_payload)
+        finally:
+            if old_env is not None:
+                os.environ["AGENTAPI_CLIENT_PATH"] = old_env
+            else:
+                os.environ.pop("AGENTAPI_CLIENT_PATH", None)
+
+
 if __name__ == "__main__":
     unittest.main()
 
