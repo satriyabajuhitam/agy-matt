@@ -613,9 +613,10 @@ def handle_stop(
     issues_dir = feature_dir / "issues" if (feature_dir / "issues").is_dir() else feature_dir
 
     # Idempotency check: prevent duplicate signal dispatch if this slice commit was already signaled
-    anchor_file = feature_dir / "session.json"
+    v = ManifestValidator() if ManifestValidator else None
+    anchor_file = v._resolve_session_anchor_path(feature_dir) if v else (feature_dir / "session.json")
     anchor_data: Optional[Dict[str, Any]] = None
-    if anchor_file.is_file():
+    if anchor_file and anchor_file.is_file():
         try:
             anchor_data = json.loads(anchor_file.read_text(encoding="utf-8"))
         except Exception:

@@ -1532,6 +1532,53 @@ sys.exit(0)
         self.assertIn("[GATE-01]", content)
 
 
+    def test_check_dag_only_with_root_markdown_docs(self):
+        """
+        [SUPP-01] When repository root contains project markdown documentation (e.g. AGENTS.md),
+        --check-dag-only does not treat root docs as tickets and correctly evaluates .scratch/<feature-slug>/issues/.
+        """
+        (self.test_root / "AGENTS.md").write_text("# Project Agents\nStatus: active\n", encoding="utf-8")
+        (self.test_root / "PROJECT_STATE.md").write_text("# State\nStatus: in-flight\n", encoding="utf-8")
+
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        self._create_session_anchor(conversation_id="conv-cc-root-docs")
+
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "--check-dag-only",
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"Expected 0 (all resolved), got {res.returncode}: {res.stderr}\n{res.stdout}")
+        self.assertIn("DAG Status: all_resolved", res.stdout)
+
+    def test_suppress_signal_idempotent_dag_complete_directs_to_review(self):
+        """
+        [SUPP-01] [IDEMP-01] When resolving an already resolved ticket and all DAG tickets are resolved,
+        idempotent output explicitly indicates signal suppression and directs operator to /code-review or /pr.
+        """
+        ticket1 = self._create_sample_ticket("01-sample.md", "01: Sample", status="resolved")
+        self._create_session_anchor(conversation_id="conv-cc-idemp-supp")
+
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+        code, msg = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="c0ffee_idemp",
+            root_dir=self.test_root,
+            tracker_dir=self.issues_dir,
+            client_path=self.mock_client_path,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("idempotent", msg.lower())
+        self.assertIn("suppressed", msg.lower())
+        self.assertTrue("/code-review" in msg or "/pr" in msg)
+        self.assertEqual(len(self._get_client_invocations()), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 

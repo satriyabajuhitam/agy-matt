@@ -36,25 +36,59 @@ def is_dag_completed(
     """
     v = validator or ManifestValidator()
     base_path = Path(tracker_dir_or_feature_dir).resolve()
-    tickets = v.scan_tickets_from_tracker(base_path)
 
-    if not tickets:
-        scratch_dir = base_path / ".scratch" if (base_path / ".scratch").is_dir() else (base_path if base_path.name == ".scratch" else None)
-        if scratch_dir and scratch_dir.is_dir():
-            feature_issue_dirs = [p for p in sorted(scratch_dir.glob("*/issues")) if p.is_dir()]
-            active_branch = v._detect_active_branch(base_path)
-            if active_branch:
-                matched = [d for d in feature_issue_dirs if d.parent.name in active_branch]
-                if len(matched) == 1:
-                    feature_issue_dirs = matched
-            for feature_issues in feature_issue_dirs:
-                sub_tickets = v.scan_tickets_from_tracker(feature_issues)
-                if sub_tickets:
-                    tickets.extend(sub_tickets)
+    tickets: list[dict] = []
+    scratch_dir = base_path / ".scratch" if (base_path / ".scratch").is_dir() else (base_path if base_path.name == ".scratch" else None)
+    if scratch_dir and scratch_dir.is_dir() and not (base_path / "issues").is_dir() and base_path.name != "issues":
+        feature_issue_dirs = [p for p in sorted(scratch_dir.glob("*/issues")) if p.is_dir()]
+        active_branch = v._detect_active_branch(base_path)
+        if active_branch:
+            matched = [d for d in feature_issue_dirs if d.parent.name in active_branch]
+            if len(matched) == 1:
+                feature_issue_dirs = matched
+        for feature_issues in feature_issue_dirs:
+            sub_tickets = v.scan_tickets_from_tracker(feature_issues)
+            if sub_tickets:
+                tickets.extend(sub_tickets)
+    else:
+        tickets = v.scan_tickets_from_tracker(base_path)
 
     return len(tickets) > 0 and all(
         v._is_status_resolved(t.get("status", "")) for t in tickets
     )
+def _record_verified_commit_in_anchor(
+    validator: ManifestValidator,
+    feature_dir: Path,
+    clean_sha: str,
+    active_phase: str | None = None,
+) -> None:
+    """
+    [STATE-01] Records verified slice commit SHA and synchronizes phase in session.json.
+    Non-fatal if anchor is absent or malformed.
+    """
+    try:
+        anchor_file = validator._resolve_session_anchor_path(feature_dir)
+        if not anchor_file or not anchor_file.is_file():
+            return
+        existing_anchor = validator.read_session_anchor(feature_dir)
+        existing_commits: list[str] = []
+        if existing_anchor and isinstance(existing_anchor.get("reviewedCommits"), list):
+            existing_commits = list(existing_anchor.get("reviewedCommits"))
+        needs_update = False
+        if clean_sha and clean_sha not in existing_commits:
+            existing_commits.append(clean_sha)
+            needs_update = True
+        if active_phase is not None and (not existing_anchor or existing_anchor.get("activePhase") != active_phase):
+            needs_update = True
+        if needs_update:
+            validator.update_session_anchor(
+                feature_dir,
+                active_phase=active_phase,
+                reviewed_commits=existing_commits,
+            )
+    except Exception:
+        pass
+
 
 
 def resolve_ticket_atomic(
@@ -123,35 +157,28 @@ def resolve_ticket_atomic(
     except OSError:
         pass
 
-    if validator._is_status_resolved(current_status):
-        issues_dir = ticket_path.parent
-        feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
-        dag_complete = is_dag_completed(issues_dir, validator=validator)
-        try:
-            anchor_file = validator._resolve_session_anchor_path(feature_dir)
-            if anchor_file and anchor_file.is_file():
-                existing_anchor = validator.read_session_anchor(feature_dir)
-                existing_commits: list[str] = []
-                if existing_anchor and isinstance(existing_anchor.get("reviewedCommits"), list):
-                    existing_commits = list(existing_anchor.get("reviewedCommits"))
-                needs_update = False
-                if clean_sha and clean_sha not in existing_commits:
-                    existing_commits.append(clean_sha)
-                    needs_update = True
-                target_phase = "code-review" if dag_complete else None
-                if dag_complete and existing_anchor.get("activePhase") != "code-review":
-                    needs_update = True
-                if needs_update:
-                    validator.update_session_anchor(
-                        feature_dir,
-                        active_phase=target_phase,
-                        reviewed_commits=existing_commits,
-                    )
-        except Exception:
-            # Session anchor might be absent or malformed in isolated runs; non-fatal for idempotent skip
-            pass
+    issues_dir = ticket_path.parent
+    feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
 
-        completion_extra = "\n🎉 All tickets in the feature DAG are resolved (100% complete)!" if dag_complete else ""
+    if validator._is_status_resolved(current_status):
+        dag_complete = is_dag_completed(issues_dir, validator=validator)
+        _record_verified_commit_in_anchor(
+            validator,
+            feature_dir,
+            clean_sha,
+            active_phase="code-review" if dag_complete else None,
+        )
+        if dag_complete:
+            completion_extra = (
+                "\n🎉 All tickets in the feature DAG are resolved (100% complete)!\n"
+                "ConnectRPC signal dispatch suppressed (Command Center preserved in dormant state).\n\n"
+                "Next Steps:\n"
+                "Proceed directly to downstream review phases:\n"
+                "  /code-review\n"
+                "  /pr"
+            )
+        else:
+            completion_extra = ""
         idemp_msg = (
             f"ℹ️ Ticket '{canonical_id}' is already marked resolved on disk (commit: '{clean_sha}').\n"
             f"ConnectRPC completion signal dispatch skipped (idempotent).{completion_extra}"
@@ -163,31 +190,17 @@ def resolve_ticket_atomic(
     except Exception as exc:
         return 1, f"Error updating ticket status on disk for '{ticket_path}': {exc}"
 
-    issues_dir = ticket_path.parent
-    feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
-
     # [SUPP-01] Last-Ticket Signal Suppression Invariant:
     # Inspect DAG completion immediately after updating ticket status on disk.
     # When zero uncompleted tickets remain in the DAG, autonomously suppress
     # ConnectRPC signal dispatch without waking the dormant Command Center.
     if is_dag_completed(issues_dir, validator=validator):
-        try:
-            anchor_file = validator._resolve_session_anchor_path(feature_dir)
-            if anchor_file and anchor_file.is_file():
-                existing_anchor = validator.read_session_anchor(feature_dir)
-                existing_commits: list[str] = []
-                if existing_anchor and isinstance(existing_anchor.get("reviewedCommits"), list):
-                    existing_commits = list(existing_anchor.get("reviewedCommits"))
-                if clean_sha and clean_sha not in existing_commits:
-                    existing_commits.append(clean_sha)
-                validator.update_session_anchor(
-                    feature_dir,
-                    active_phase="code-review",
-                    reviewed_commits=existing_commits,
-                )
-        except Exception:
-            pass
-
+        _record_verified_commit_in_anchor(
+            validator,
+            feature_dir,
+            clean_sha,
+            active_phase="code-review",
+        )
         summary_msg = (
             f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').\n"
             f"🎉 All tickets in the feature DAG are resolved (100% complete)!\n"
@@ -199,6 +212,9 @@ def resolve_ticket_atomic(
         )
         return 0, summary_msg
 
+    # Record verified slice commit in session anchor for intermediate tickets
+    _record_verified_commit_in_anchor(validator, feature_dir, clean_sha)
+
     anchor_file = validator._resolve_session_anchor_path(feature_dir)
     anchor_exists = anchor_file is not None and anchor_file.is_file()
     anchor_err: str | None = None
@@ -207,21 +223,6 @@ def resolve_ticket_atomic(
     except Exception as exc:
         anchor_data = None
         anchor_err = str(exc)
-
-    # Accumulate verified commit SHA into session anchor for intermediate tickets
-    if anchor_exists and anchor_data:
-        try:
-            mid_commits: list[str] = []
-            if isinstance(anchor_data.get("reviewedCommits"), list):
-                mid_commits = list(anchor_data.get("reviewedCommits"))
-            if clean_sha and clean_sha not in mid_commits:
-                mid_commits.append(clean_sha)
-                validator.update_session_anchor(
-                    feature_dir,
-                    reviewed_commits=mid_commits,
-                )
-        except Exception:
-            pass
 
     # [RES-02] Graceful degradation: Missing or malformed session anchor
     if not anchor_data:
