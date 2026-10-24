@@ -3829,6 +3829,16 @@ class TestPruneMultiWorkerSplitAndMandatoryReview(unittest.TestCase):
             self.content,
             "skills/implement/SKILL.md must not document the obsolete --split flag",
         )
+        self.assertNotIn(
+            "Red Worker",
+            self.content,
+            "skills/implement/SKILL.md must not contain references to Red Worker",
+        )
+        self.assertNotIn(
+            "Green Worker",
+            self.content,
+            "skills/implement/SKILL.md must not contain references to Green Worker",
+        )
 
     def test_prune_02_excise_mandatory_review_on_every_ticket(self):
         """[PRUNE-01] Mandatory Stage 2 review on every ticket is excised in favor of adaptive gating."""

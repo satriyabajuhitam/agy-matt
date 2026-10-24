@@ -11,7 +11,7 @@ description: >-
 
 Execute and deliver the work described in a ticket, specification, or settled implementation slice.
 
-Instead of running implementation and code review sequentially within a degrading monolithic chat session, `/implement` transitions the primary session into a **Pipeline Coordinator** (Single-Ticket Two-Stage Micro-Swarm): dispatching an isolated background builder subagent ([`agents/spec-implementer.md`](../../agents/spec-implementer.md) with `Workspace: "inherit"`), routing the staged slice to an adversarial active improvement worker ([`agents/code-reviewer.md`](../../agents/code-reviewer.md)), executing a physical Double-Verification Gate in the primary terminal, and delivering a clean, committed slice.
+Instead of running implementation and code review sequentially within a degrading monolithic chat session, `/implement` transitions the primary session into a **Pipeline Coordinator** (Single-Ticket Two-Stage Micro-Swarm): dispatching an isolated background builder subagent ([`agents/spec-implementer.md`](../../agents/spec-implementer.md) with `Workspace: "inherit"`), adaptively routing the staged slice to an adversarial active improvement worker ([`agents/code-reviewer.md`](../../agents/code-reviewer.md)) upon risk escalation, executing a physical Double-Verification Gate in the primary terminal, and delivering a clean, committed slice.
 
 > **Operational Invariant: Never Reopen the Plan**
 > When `/implement` is invoked, the planning phase is sealed. Do not interview the user, reopen settled architecture decisions, or propose alternative designs. Turn the upstream requirements into clean, committed, verified code.

@@ -5424,9 +5424,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if "flowchart TD" not in content:
             errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must contain a mermaid flowchart TD"))
 
-        # 5. [PRUNE-01] Obsolete Stage 1A and Stage 1B decomposition must be excised
+        # 5. [PRUNE-01] Obsolete Stage 1A/1B decomposition, --split flag, and mandatory review must be excised
         if "Stage 1A" in content or "Stage 1B" in content:
             errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must not contain obsolete Stage 1A or Stage 1B decomposition"))
+        if "--split" in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must not contain obsolete --split flag"))
+        if "Two-Stage Micro-Swarm is mandatory" in content or "Every commit requires review" in content:
+            errors.append(ValidationError(skill_file, "ADAPTIVE_PIPELINE_VIOLATION", "skills/implement/SKILL.md must not claim Stage 2 review is mandatory on every ticket"))
 
         return invariants_scanned, errors
 

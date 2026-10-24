@@ -57,6 +57,13 @@ class TestAdaptiveRedGreenPipelineDocs(unittest.TestCase):
         self.assertNotIn("Stage 1B", self.content, "skills/implement/SKILL.md must not contain Stage 1B")
         self.assertNotIn("### Stage 1A Red Report", self.content, "skills/implement/SKILL.md must not contain Stage 1A Red Report")
         self.assertNotIn("--split", self.content, "skills/implement/SKILL.md must not contain --split flag")
+        self.assertNotIn("Red Worker", self.content, "skills/implement/SKILL.md must not contain Red Worker")
+        self.assertNotIn("Green Worker", self.content, "skills/implement/SKILL.md must not contain Green Worker")
+
+    def test_prune_02_excise_mandatory_review(self):
+        """[PRUNE-01] Mandatory Stage 2 review on every ticket is excised in favor of adaptive gating."""
+        self.assertNotIn("Two-Stage Micro-Swarm is mandatory", self.content)
+        self.assertNotIn("Every commit requires review", self.content)
 
     def test_orch_flowchart_mermaid_single_hop_pipeline(self):
         """Flowchart in SKILL.md reflects Single-Hop Builder Pipeline without obsolete Stage 1A/1B."""
@@ -149,7 +156,7 @@ flowchart TD
             self.assertTrue(any("--direct" in e.message for e in errors))
 
     def test_validate_adaptive_pipeline_detects_obsolete_stage_1a(self):
-        """Validator reports error when obsolete Stage 1A or Stage 1B is detected."""
+        """Validator reports error when obsolete Stage 1A is detected."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skill_dir = tmppath / "skills" / "implement"
@@ -168,6 +175,69 @@ flowchart TD
             (skill_dir / "SKILL.md").write_text(dummy_content, encoding="utf-8")
             scanned, errors = self.validator.validate_adaptive_pipeline_invariants(tmppath)
             self.assertTrue(any("Stage 1A" in e.message for e in errors))
+
+    def test_validate_adaptive_pipeline_detects_obsolete_stage_1b(self):
+        """Validator reports error when obsolete Stage 1B is detected."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "implement"
+            skill_dir.mkdir(parents=True)
+            dummy_content = """---
+name: implement
+description: Test
+---
+# Implement
+[ORCH-01] Pipeline Coordinator Workspace: "inherit" Anti-Monolithic Invariant
+[ORCH-02] --direct trivial 1-line
+Stage 1B Green Worker
+> 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background
+flowchart TD
+"""
+            (skill_dir / "SKILL.md").write_text(dummy_content, encoding="utf-8")
+            scanned, errors = self.validator.validate_adaptive_pipeline_invariants(tmppath)
+            self.assertTrue(any("Stage 1B" in e.message for e in errors))
+
+    def test_validate_adaptive_pipeline_detects_obsolete_split_flag(self):
+        """Validator reports error when obsolete --split flag is detected."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "implement"
+            skill_dir.mkdir(parents=True)
+            dummy_content = """---
+name: implement
+description: Test
+---
+# Implement
+[ORCH-01] Pipeline Coordinator Workspace: "inherit" Anti-Monolithic Invariant
+[ORCH-02] --direct trivial 1-line
+Option --split complex tickets
+> 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background
+flowchart TD
+"""
+            (skill_dir / "SKILL.md").write_text(dummy_content, encoding="utf-8")
+            scanned, errors = self.validator.validate_adaptive_pipeline_invariants(tmppath)
+            self.assertTrue(any("--split" in e.message for e in errors))
+
+    def test_validate_adaptive_pipeline_detects_mandatory_review_claim(self):
+        """Validator reports error when mandatory review on every ticket is claimed."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "implement"
+            skill_dir.mkdir(parents=True)
+            dummy_content = """---
+name: implement
+description: Test
+---
+# Implement
+[ORCH-01] Pipeline Coordinator Workspace: "inherit" Anti-Monolithic Invariant
+[ORCH-02] --direct trivial 1-line
+Two-Stage Micro-Swarm is mandatory
+> 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background
+flowchart TD
+"""
+            (skill_dir / "SKILL.md").write_text(dummy_content, encoding="utf-8")
+            scanned, errors = self.validator.validate_adaptive_pipeline_invariants(tmppath)
+            self.assertTrue(any("Stage 2 review is mandatory" in e.message for e in errors))
 
 
 if __name__ == "__main__":
