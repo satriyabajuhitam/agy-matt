@@ -8,6 +8,7 @@ Zero third-party dependencies; implements [RES-01] and [RES-02].
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -87,9 +88,45 @@ def _record_verified_commit_in_anchor(
                 active_phase=active_phase,
                 reviewed_commits=existing_commits,
             )
-    except Exception:
+    except (OSError, json.JSONDecodeError, ValueError):
         pass
+class ResolutionResult(tuple):
+    """
+    Structured outcome of resolve_ticket_atomic.
+    Subclasses 2-tuple (exit_code, message) for backward compatibility with tuple unpacking,
+    while exposing structured status attributes to eliminate string-matching Fowler smells.
+    """
+    exit_code: int
+    message: str
+    dispatched: bool
+    suppressed: bool
 
+    def __new__(
+        cls,
+        exit_code: int,
+        message: str,
+        dispatched: bool = False,
+        suppressed: bool = False,
+    ) -> ResolutionResult:
+        instance = super().__new__(cls, (exit_code, message))
+        instance.exit_code = exit_code
+        instance.message = message
+        instance.dispatched = dispatched
+        instance.suppressed = suppressed
+        return instance
+
+
+def format_dag_completion_notice(dag_complete: bool) -> str:
+    """Returns downstream review phase guidance when the entire DAG is complete."""
+    if not dag_complete:
+        return ""
+    return (
+        "\n🎉 All tickets in the feature DAG are resolved (100% complete)!\n\n"
+        "Next Steps:\n"
+        "Proceed directly to downstream review phases:\n"
+        "  /code-review\n"
+        "  /pr"
+    )
 
 
 def format_ticket_resolved_signal(
@@ -137,8 +174,6 @@ def format_ticket_resolved_signal(
 
     if isinstance(dag_complete, str):
         is_complete = dag_complete.strip().lower() in ("true", "1", "yes")
-    elif isinstance(dag_complete, (bool, int)):
-        is_complete = bool(dag_complete)
     else:
         is_complete = bool(dag_complete)
     dag_str = "true" if is_complete else "false"
@@ -176,21 +211,21 @@ def resolve_ticket_atomic(
     summary: str = "",
     branch: str = "",
     current_conversation_id: str | None = None,
-) -> tuple[int, str]:
+) -> ResolutionResult:
     """
     [RES-01] [RES-02] [SIG-01] [GUARD-01] [WAKE-01] Atomically updates ticket status to resolved
     on disk and dispatches a ConnectRPC completion signal to the Command Center session anchor.
     Gracefully degrades if session.json is missing or the client fails.
     """
     if not ticket_ref or not str(ticket_ref).strip():
-        return 1, "Error: ticket-id must be a non-empty string."
+        return ResolutionResult(1, "Error: ticket-id must be a non-empty string.")
 
     clean_ref = str(ticket_ref).strip()
     clean_sha = str(commit_sha).strip()
 
     # Reject placeholder, undefined, empty, or whitespace-corrupted commit references before disk mutation
     if not clean_sha or clean_sha.lower() in ("none", "null", "undefined") or re.search(r"\s", clean_sha):
-        return 1, f"Error: Invalid commit-sha '{commit_sha}'. A valid non-empty git commit SHA or reference is required."
+        return ResolutionResult(1, f"Error: Invalid commit-sha '{commit_sha}'. A valid non-empty git commit SHA or reference is required.")
 
     validator = ManifestValidator()
 
@@ -209,14 +244,14 @@ def resolve_ticket_atomic(
             search_dir = cwd
 
     if not search_dir.exists():
-        return 1, f"Error: Search directory does not exist: {search_dir}"
+        return ResolutionResult(1, f"Error: Search directory does not exist: {search_dir}")
 
     try:
         ticket_path = validator.resolve_ticket_shorthand(search_dir, clean_ref)
     except FileNotFoundError as fnf_err:
-        return 1, f"Error: Ticket '{clean_ref}' not found in {search_dir}: {fnf_err}"
+        return ResolutionResult(1, f"Error: Ticket '{clean_ref}' not found in {search_dir}: {fnf_err}")
     except Exception as exc:
-        return 1, f"Error resolving ticket shorthand '{clean_ref}': {exc}"
+        return ResolutionResult(1, f"Error resolving ticket shorthand '{clean_ref}': {exc}")
 
     m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", ticket_path.stem)
     canonical_id = f"{int(m.group(1)):02d}" if m else ticket_path.stem
@@ -243,28 +278,18 @@ def resolve_ticket_atomic(
             clean_sha,
             active_phase="code-review" if dag_complete else None,
         )
-        if dag_complete:
-            completion_extra = (
-                "\n🎉 All tickets in the feature DAG are resolved (100% complete)!\n\n"
-                "Next Steps:\n"
-                "Proceed directly to downstream review phases:\n"
-                "  /code-review\n"
-                "  /pr"
-            )
-        else:
-            completion_extra = ""
+        completion_extra = format_dag_completion_notice(dag_complete)
         idemp_msg = (
             f"ℹ️ Ticket '{canonical_id}' is already marked resolved on disk (commit: '{clean_sha}').\n"
             f"ConnectRPC completion signal dispatch skipped (idempotent).{completion_extra}"
         )
-        return 0, idemp_msg
+        return ResolutionResult(0, idemp_msg, dispatched=False, suppressed=True)
 
     try:
         validator.update_ticket_status(ticket_path, "resolved")
     except Exception as exc:
-        return 1, f"Error updating ticket status on disk for '{ticket_path}': {exc}"
+        return ResolutionResult(1, f"Error updating ticket status on disk for '{ticket_path}': {exc}")
 
-    # Record verified slice commit in session anchor and synchronize phase
     dag_complete = is_dag_completed(issues_dir, validator=validator)
     _record_verified_commit_in_anchor(
         validator,
@@ -295,7 +320,7 @@ def resolve_ticket_atomic(
             f"Please return to your Command Center session (/to-tickets) and report completion manually:\n"
             f"  Ticket {canonical_id} completed"
         )
-        return 0, msg
+        return ResolutionResult(0, msg, dispatched=False, suppressed=True)
 
     target_cid = str(anchor_data.get("commandCenterConversationId") or "").strip()
     if not target_cid:
@@ -305,7 +330,7 @@ def resolve_ticket_atomic(
             f"Please return to your Command Center session (/to-tickets) and report completion manually:\n"
             f"  Ticket {canonical_id} completed"
         )
-        return 0, msg
+        return ResolutionResult(0, msg, dispatched=False, suppressed=True)
 
     current_cid = (
         str(current_conversation_id).strip()
@@ -317,19 +342,13 @@ def resolve_ticket_atomic(
     # When target_conv_id matches current_conv_id, bypass ConnectRPC invocation to avoid
     # self-injecting external turns into the active session while recording commits on disk locally.
     if target_cid and current_cid and target_cid == current_cid:
-        completion_extra = (
-            "\n🎉 All tickets in the feature DAG are resolved (100% complete)!\n\n"
-            "Next Steps:\n"
-            "Proceed directly to downstream review phases:\n"
-            "  /code-review\n"
-            "  /pr"
-        ) if dag_complete else ""
+        completion_extra = format_dag_completion_notice(dag_complete)
         msg = (
             f"ℹ️ Single-tab execution detected (commandCenterConversationId matches current session: '{target_cid}').\n"
             f"ConnectRPC completion signal dispatch bypassed.\n"
             f"Ticket '{canonical_id}' is safely committed (commit: '{clean_sha}') and resolved on disk.{completion_extra}"
         )
-        return 0, msg
+        return ResolutionResult(0, msg, dispatched=False, suppressed=True)
 
     signal_summary = summary or (f"Ticket {canonical_id} has been resolved and committed (commit: {clean_sha}). Status: resolved.")
 
@@ -354,7 +373,7 @@ def resolve_ticket_atomic(
             )
             if res.returncode == 0 and res.stdout.strip() and res.stdout.strip() != "HEAD":
                 active_branch = res.stdout.strip()
-        except Exception:
+        except (subprocess.SubprocessError, OSError):
             pass
 
     signal_payload = format_ticket_resolved_signal(
@@ -378,13 +397,7 @@ def resolve_ticket_atomic(
         payload=signal_payload,
     )
 
-    completion_extra = (
-        "\n🎉 All tickets in the feature DAG are resolved (100% complete)!\n\n"
-        "Next Steps:\n"
-        "Proceed directly to downstream review phases:\n"
-        "  /code-review\n"
-        "  /pr"
-    ) if dag_complete else ""
+    completion_extra = format_dag_completion_notice(dag_complete)
 
     if success:
         # [SIG-01] [WAKE-01] Successful dispatch to Command Center
@@ -392,7 +405,7 @@ def resolve_ticket_atomic(
             f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').\n"
             f"Completion signal successfully dispatched to Command Center ({target_cid}).{completion_extra}"
         )
-        return 0, confirm_msg
+        return ResolutionResult(0, confirm_msg, dispatched=True, suppressed=False)
     else:
         # [RES-02] Graceful degradation: Client error, unreachable server, non-zero exit code
         fallback_msg = (
@@ -401,7 +414,7 @@ def resolve_ticket_atomic(
             f"Please return to your Command Center session (/to-tickets) and report completion manually:\n"
             f"  Ticket {canonical_id} completed{completion_extra}"
         )
-        return 0, fallback_msg
+        return ResolutionResult(0, fallback_msg, dispatched=False, suppressed=False)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

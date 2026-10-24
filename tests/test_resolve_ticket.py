@@ -2741,6 +2741,47 @@ sys.exit(0)
         self.assertIn("Ticket 01 completed", combined_output)
         self.assertIn("report completion manually", combined_output.lower())
 
+    def test_fix_01_and_02_resolution_result_and_dag_completion_notice(self):
+        """
+        [FIX-01] [FIX-02] Verifies ResolutionResult 2-tuple unpacking, status attributes,
+        format_dag_completion_notice output, and simplified dag_complete parsing.
+        """
+        from scripts.internal.resolve_ticket import (
+            ResolutionResult,
+            format_dag_completion_notice,
+            format_ticket_resolved_signal,
+        )
+
+        # ResolutionResult tuple behavior and status attributes
+        res_dispatched = ResolutionResult(0, "All good", dispatched=True, suppressed=False)
+        self.assertIsInstance(res_dispatched, tuple)
+        self.assertEqual(len(res_dispatched), 2)
+        code, msg = res_dispatched
+        self.assertEqual(code, 0)
+        self.assertEqual(msg, "All good")
+        self.assertTrue(res_dispatched.dispatched)
+        self.assertFalse(res_dispatched.suppressed)
+
+        res_suppressed = ResolutionResult(0, "Suppressed", dispatched=False, suppressed=True)
+        self.assertFalse(res_suppressed.dispatched)
+        self.assertTrue(res_suppressed.suppressed)
+
+        # format_dag_completion_notice
+        self.assertEqual(format_dag_completion_notice(False), "")
+        notice = format_dag_completion_notice(True)
+        self.assertIn("/code-review", notice)
+        self.assertIn("/pr", notice)
+
+        # format_ticket_resolved_signal with various dag_complete representations
+        sig_true = format_ticket_resolved_signal("01", "abc1234", "main", True)
+        self.assertIn("dag_complete: true", sig_true)
+        sig_false = format_ticket_resolved_signal("01", "abc1234", "main", False)
+        self.assertIn("dag_complete: false", sig_false)
+        sig_str_true = format_ticket_resolved_signal("01", "abc1234", "main", "true")
+        self.assertIn("dag_complete: true", sig_str_true)
+        sig_str_false = format_ticket_resolved_signal("01", "abc1234", "main", "false")
+        self.assertIn("dag_complete: false", sig_str_false)
+
 
 if __name__ == "__main__":
     unittest.main()

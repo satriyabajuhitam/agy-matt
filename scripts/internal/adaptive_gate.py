@@ -559,7 +559,7 @@ def _find_active_ticket(
 
 def check_unsignaled_ticket_commits(
     repo_dir: Optional[Union[Path, str]] = None,
-    payload: Optional[Dict[str, Any]] = None,
+    payload: Optional[Dict[str, object]] = None,
     client_path: Optional[Union[Path, str]] = None,
     timeout_seconds: float = 15.0,
     current_conversation_id: Optional[str] = None,
@@ -659,7 +659,7 @@ def check_unsignaled_ticket_commits(
             anchor_data = None
 
     if anchor_data and isinstance(anchor_data.get("reviewedCommits"), list):
-        reviewed_commits: List[Any] = anchor_data.get("reviewedCommits", [])
+        reviewed_commits: List[str] = anchor_data.get("reviewedCommits", [])
         if any(
             str(c) == head_sha
             or (len(str(c)) >= 7 and head_sha.startswith(str(c)))
@@ -689,7 +689,7 @@ def check_unsignaled_ticket_commits(
     env_client_path = os.environ.get("AGENTAPI_CLIENT_PATH", "").strip()
     effective_client_path = client_path or (Path(env_client_path) if env_client_path else None)
 
-    code, msg = resolve_ticket_atomic(
+    res = resolve_ticket_atomic(
         ticket_ref=ticket_id,
         commit_sha=head_sha,
         root_dir=target_dir,
@@ -699,10 +699,11 @@ def check_unsignaled_ticket_commits(
         branch=branch_name,
         current_conversation_id=curr_conv_id,
     )
+    code, msg = res[0], res[1]
 
     dag_complete = is_dag_completed(issues_dir) if is_dag_completed else False
-    dispatched = (code == 0) and ("successfully dispatched" in msg.lower())
-    suppressed = (code == 0) and not dispatched and ("suppressed" in msg.lower() or "skipped" in msg.lower() or "bypassed" in msg.lower())
+    dispatched = bool(getattr(res, "dispatched", False))
+    suppressed = bool(getattr(res, "suppressed", False))
 
     return {
         "healed": (code == 0),
@@ -717,7 +718,7 @@ def check_unsignaled_ticket_commits(
 
 def handle_stop(
     repo_dir: Optional[Union[Path, str]] = None,
-    payload: Optional[Dict[str, Any]] = None,
+    payload: Optional[Dict[str, object]] = None,
     client_path: Optional[Union[Path, str]] = None,
     timeout_seconds: float = 15.0,
     current_conversation_id: Optional[str] = None,
