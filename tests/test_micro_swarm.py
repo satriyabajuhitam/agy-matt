@@ -4517,8 +4517,128 @@ class TestSubagentGuardrailsAndCoordinatorExclusivity(unittest.TestCase):
         self.assertIn("[GATE-01]", self.ops_content, "rules/operational-invariants.md must reference [GATE-01]")
 
 
+class TestWorkerReportResilienceIntegrity(unittest.TestCase):
+    """Verifies Track 26 Ticket 04: Living Spec Reconciliation & Mechanical Integrity Verification ([RECON-01], [EVAL-01])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+
+    def test_recon_01_living_spec_reconciliation_and_scenario_integrity(self):
+        """[RECON-01] docs/specs/implement/spec.md contains reconciled Dynamic Session Health, modified Stage-Gated Single-Dispatch, and preserved baselines."""
+        self.assertTrue(self.living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
+        content = self.living_spec_path.read_text(encoding="utf-8")
+
+        # 1. Reconciled ADDED Requirement: Dynamic Session Health and Structural Discovery ([DISC-01], [DISC-02])
+        self.assertIn("### Requirement: Dynamic Session Health and Structural Discovery", content)
+        self.assertIn("[DISC-01]", content)
+        self.assertIn("[DISC-02]", content)
+        self.assertIn("Brain artifact fingerprint discovery on stale session anchor", content)
+        self.assertIn("Command history inspection fallback and conspicuous manual banner", content)
+        self.assertIn("task-graph.md", content)
+        self.assertIn("conversations_fts", content)
+
+        # 2. Reconciled MODIFIED Requirement: Stage-Gated Single-Dispatch Invariant ([GATE-01], [IDEMP-01])
+        self.assertIn("### Requirement: Stage-Gated Single-Dispatch Invariant", content)
+        self.assertIn("[GATE-01]", content)
+        self.assertIn("Prohibition of premature ticket resolution and signal dispatch across intermediate stages", content)
+        self.assertIn("explicitly forbids editing ticket markdown files in `.scratch/` or setting `Status: resolved`", content)
+        self.assertIn("primary Pipeline Coordinator is strictly barred from concluding its turn upon receiving `send_message`", content)
+        self.assertIn("independently executes the Double-Verification Gate and Step 5 `resolve-ticket.sh`", content)
+
+        self.assertIn("[IDEMP-01]", content)
+        self.assertIn("Commit-based ticket resolution idempotency and duplicate dispatch prevention", content)
+        self.assertIn("reviewedCommits", content)
+        self.assertIn("skips ConnectRPC signal dispatch and outputs an idempotent confirmation message with exit code 0", content)
+
+        # 3. Preserved baseline requirements and scenarios
+        self.assertIn("### Requirement: Two-Stage Micro-Swarm Orchestration", content)
+        self.assertIn("[ORCH-01]", content)
+        self.assertIn("[ORCH-02]", content)
+        self.assertIn("### Requirement: Builder Subagent Skeptical Reporting Protocol", content)
+        self.assertIn("### Requirement: Active Improvement Worker Adversarial Review", content)
+        self.assertIn("### Requirement: Double-Verification Terminal Gate", content)
+        self.assertIn("### Requirement: Adaptive Review Gate", content)
+        self.assertIn("### Requirement: Fail-Safe Escalation Degradation", content)
+
+        # 4. Validates 100% cleanly against SpecValidator
+        from scripts.internal.verify_spec import SpecValidator
+        spec_validator = SpecValidator()
+        res = spec_validator.validate_file(self.living_spec_path, strict=True, workspace_root=REPO_ROOT)
+        self.assertTrue(res["valid"], f"Living spec validation failed: {res.get('errors')}")
+
+    def test_eval_01_validate_worker_report_resilience_invariants_clean(self):
+        """[EVAL-01] validate_worker_report_resilience_invariants reports 0 errors on clean workspace."""
+        self.assertTrue(hasattr(self.validator, "validate_worker_report_resilience_invariants"), "ManifestValidator must define validate_worker_report_resilience_invariants")
+        scanned, errors = self.validator.validate_worker_report_resilience_invariants(REPO_ROOT)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors on clean repo, got: {errors}")
+        self.assertEqual(scanned, 5, f"Expected 5 invariants scanned, got {scanned}")
+
+    def test_eval_02_validate_worker_report_resilience_invariants_catches_violations(self):
+        """[EVAL-01] validate_worker_report_resilience_invariants detects missing idempotency, guardrails, structural discovery, and living spec invariants."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_root = Path(tmpdir)
+            (temp_root / "scripts" / "internal").mkdir(parents=True)
+            (temp_root / "skills" / "implement").mkdir(parents=True)
+            (temp_root / "rules").mkdir(parents=True)
+            (temp_root / "docs" / "specs" / "implement").mkdir(parents=True)
+
+            shutil.copy(REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py", temp_root / "scripts" / "internal" / "resolve_ticket.py")
+            shutil.copy(REPO_ROOT / "scripts" / "internal" / "verify_integrity.py", temp_root / "scripts" / "internal" / "verify_integrity.py")
+            shutil.copy(REPO_ROOT / "skills" / "implement" / "SKILL.md", temp_root / "skills" / "implement" / "SKILL.md")
+            shutil.copy(REPO_ROOT / "rules" / "subagent-orchestration.md", temp_root / "rules" / "subagent-orchestration.md")
+            shutil.copy(self.living_spec_path, temp_root / "docs" / "specs" / "implement" / "spec.md")
+
+            # 1. Corrupt [IDEMP-01] Commit-based Idempotency in scripts/internal/resolve_ticket.py
+            resolve_file = temp_root / "scripts" / "internal" / "resolve_ticket.py"
+            orig_resolve = resolve_file.read_text(encoding="utf-8")
+            resolve_file.write_text(orig_resolve.replace("reviewedCommits", "corruptedCommits"), encoding="utf-8")
+            _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
+            self.assertTrue(any(e.category == "COMMIT_IDEMPOTENCY_VIOLATION" for e in errs))
+
+            # 2. Corrupt [GATE-01] Coordinator Exclusivity in skills/implement/SKILL.md
+            resolve_file.write_text(orig_resolve, encoding="utf-8")
+            imp_file = temp_root / "skills" / "implement" / "SKILL.md"
+            orig_imp = imp_file.read_text(encoding="utf-8")
+            imp_file.write_text(orig_imp.replace("Pipeline Coordinator Exclusivity", "Corrupted Exclusivity"), encoding="utf-8")
+            _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
+            self.assertTrue(any(e.category == "COORDINATOR_EXCLUSIVITY_VIOLATION" for e in errs))
+
+            # 3. Corrupt [GATE-01] in rules/subagent-orchestration.md
+            imp_file.write_text(orig_imp, encoding="utf-8")
+            orch_file = temp_root / "rules" / "subagent-orchestration.md"
+            orig_orch = orch_file.read_text(encoding="utf-8")
+            orch_file.write_text(orig_orch.replace("Pipeline Coordinator Exclusivity", "Corrupted Invariant"), encoding="utf-8")
+            _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
+            self.assertTrue(any(e.category == "COORDINATOR_EXCLUSIVITY_VIOLATION" for e in errs))
+
+            # 4. Corrupt [DISC-01] / [DISC-02] Structural Discovery in scripts/internal/verify_integrity.py
+            orch_file.write_text(orig_orch, encoding="utf-8")
+            verify_file = temp_root / "scripts" / "internal" / "verify_integrity.py"
+            orig_verify = verify_file.read_text(encoding="utf-8")
+            verify_file.write_text(orig_verify.replace("discover_command_center", "corrupted_discovery"), encoding="utf-8")
+            _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
+            self.assertTrue(any(e.category == "STRUCTURAL_DISCOVERY_VIOLATION" for e in errs))
+
+            # 5. Corrupt living spec (remove Dynamic Session Health requirement)
+            verify_file.write_text(orig_verify, encoding="utf-8")
+            spec_file = temp_root / "docs" / "specs" / "implement" / "spec.md"
+            orig_spec = spec_file.read_text(encoding="utf-8")
+            spec_file.write_text(orig_spec.replace("### Requirement: Dynamic Session Health and Structural Discovery", "### Requirement: Corrupted"), encoding="utf-8")
+            _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
+            self.assertTrue(any(e.category == "LIVING_SPEC_RECONCILIATION_VIOLATION" for e in errs))
+
+    def test_eval_03_integrity_runner_includes_worker_report_resilience_invariants(self):
+        """[EVAL-01] scripts/internal/verify_integrity.py runner calls validate_worker_report_resilience_invariants."""
+        verify_path = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        content = verify_path.read_text(encoding="utf-8")
+        self.assertIn("validate_worker_report_resilience_invariants", content)
+        self.assertIn("worker report resilience", content)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

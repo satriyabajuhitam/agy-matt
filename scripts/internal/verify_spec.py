@@ -672,10 +672,30 @@ class SpecCoverageChecker:
             for fname, text in issue_texts.items():
                 if req.name.lower() in text.lower():
                     matched_files.append(fname)
+            if not matched_files and req.scenarios:
+                all_scenarios_mapped = True
+                covering_files: Set[str] = set()
+                for sc in req.scenarios:
+                    sc_terms = [sc.name.lower()]
+                    if sc.tag:
+                        sc_terms.append(sc.tag.lower())
+                        sc_terms.append(f"[{sc.tag.lower()}]")
+                    sc_matched = []
+                    for fname, text in issue_texts.items():
+                        text_lower = text.lower()
+                        if any(term in text_lower for term in sc_terms):
+                            sc_matched.append(fname)
+                            covering_files.add(fname)
+                    if not sc_matched:
+                        all_scenarios_mapped = False
+                        break
+                if all_scenarios_mapped:
+                    matched_files = sorted(list(covering_files))
             if matched_files:
                 req_mapping[req.name] = matched_files
             else:
                 uncovered_reqs.append(req.name)
+
 
         scenario_mapping: Dict[str, List[str]] = {}
         uncovered_scenarios: List[str] = []

@@ -334,17 +334,18 @@ The implementation engine SHALL enforce strict stage-gated signal boundaries pro
 
 #### Scenario: [GATE-01] Prohibition of premature ticket resolution and signal dispatch across intermediate stages
 - GIVEN an active worker session executing Stage 1 (Builder) or Stage 2 (Active Improvement Worker)
-- WHEN a subagent or intermediate stage finishes its execution pass
-- THEN the subagent reports stage completion without ticket-level resolution status
-- AND the primary worker session does NOT mark the ticket resolved on disk
-- AND the primary worker session does NOT execute `resolve-ticket.sh` or dispatch ConnectRPC signals before the Double-Verification Gate passes
+- WHEN a subagent or intermediate stage receives its task brief
+- THEN the brief's `<strict_guardrails>` explicitly forbids editing ticket markdown files in `.scratch/` or setting `Status: resolved`
+- AND the subagent reports stage completion without ticket-level resolution status
+- AND the primary Pipeline Coordinator is strictly barred from concluding its turn upon receiving `send_message`
+- AND the primary Pipeline Coordinator independently executes the Double-Verification Gate and Step 5 `resolve-ticket.sh`
 
-#### Scenario: [IDEMP-01] Idempotent ticket resolution and duplicate dispatch prevention
-- GIVEN a ticket resolution invocation via `scripts/resolve-ticket.sh` for a ticket that has already been resolved or signaled in the current session
+#### Scenario: [IDEMP-01] Commit-based ticket resolution idempotency and duplicate dispatch prevention
+- GIVEN a ticket resolution invocation via `scripts/resolve-ticket.sh <ticket-id> <commit-sha>`
 - WHEN `scripts/resolve-ticket.sh` evaluates the resolution request
-- THEN it detects that the ticket is already marked resolved on disk
-- AND it prevents redundant ConnectRPC completion signals to the Command Center
-- AND it outputs an idempotent confirmation message with exit code 0
+- THEN it inspects `session.json` to determine whether the exact `commit-sha` is already recorded in `reviewedCommits`
+- AND if the commit SHA is already recorded, it skips ConnectRPC signal dispatch and outputs an idempotent confirmation message with exit code 0
+- AND if the commit SHA is NOT yet recorded, it updates on-disk ticket status to `Status: resolved`, records the commit SHA in `session.json`, and executes ConnectRPC signal dispatch to the Command Center even if the ticket file on disk was already marked resolved
 
 ### Requirement: Adaptive Review Gate
 The `/implement` execution engine SHALL autonomously evaluate empirical risk signals from builder completion reports and ticket metadata to route execution between a Fast Path (skipping Stage 2 review for clean leaf tickets) and an Escalation Path, dispatching Stage 2 `code-reviewer` as an Active Improvement Worker using `TypeName: "self"` with `Workspace: "inherit"` to inherit full write capabilities for in-place patching while keeping `agents/code-reviewer.md` strictly read-only for passive audits.
@@ -423,3 +424,20 @@ The `/implement` execution engine SHALL handle Stage 2 review worker dispatch ti
 - AND the coordinator appends an explicit risk advisory to the ticket completion record
 - AND the coordinator advances directly to the Stage 3 Double-Verification Gate in the primary terminal (`./scripts/verify-build.sh` or targeted test command)
 - AND the coordinator does NOT execute unbounded retry loops or downgrade to low-reasoning models
+
+### Requirement: Dynamic Session Health and Structural Discovery
+The ticket resolution engine SHALL actively verify the health of the target Command Center conversation ID via ConnectRPC metadata inspection and autonomously discover active Command Center sessions using structural evidence rather than fragile conversation titles if the target conversation ID returns HTTP 404.
+
+#### Scenario: [DISC-01] Brain artifact fingerprint discovery on stale session anchor
+- GIVEN an active worker session executing `resolve-ticket.sh <ticket-id> <commit-sha>` where `commandCenterConversationId` in `session.json` returns HTTP 404
+- WHEN the helper initiates ConnectRPC signal dispatch
+- THEN the helper inspects local brain artifact paths (`<appDataDir>/brain/<id>/task-graph.md`) to discover the most recent active conversation that physically authored or updated the feature task dashboard
+- AND the helper automatically updates `commandCenterConversationId` in `.scratch/<feature-slug>/session.json` with the discovered ID
+- AND the helper dispatches `agentapi_client.py send <discovered_id>` with the completion signal payload
+
+#### Scenario: [DISC-02] Command history inspection fallback and conspicuous manual banner
+- GIVEN a worker session resolving a ticket where `commandCenterConversationId` returns HTTP 404 and no matching brain artifact is discoverable
+- WHEN the helper evaluates structural discovery fallbacks
+- THEN the helper queries the SQLite full-text index (`conversations_fts`) for the most recent conversation executing `/to-tickets` or `/implement-spec` in the same workspace
+- AND if structural discovery succeeds, it updates `session.json` and routes dispatch to the discovered session
+- AND if all structural discovery attempts fail, it prints a conspicuous copy-pasteable manual report block in the terminal and chat without throwing unhandled exceptions
