@@ -447,5 +447,17 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [x] [**`04-living-spec-reconciliation-and-integrity-evals.md`**](./.scratch/single-hop-builder/issues/04-living-spec-reconciliation-and-integrity-evals.md) *(Completed)*: Reconciled delta specification `.scratch/single-hop-builder/spec.md` into living specification `docs/specs/implement/spec.md` with `verify-spec.sh --reconcile`, enforcing Additive Scenario Discipline to preserve unmentioned baseline scenarios ([RECON-01]). Implemented `validate_single_hop_builder_invariants` in `scripts/internal/verify_integrity.py` and integrated it into `./scripts/verify-plugin-integrity.sh` ([EVAL-01]). Authored 4 comprehensive unit tests in `tests/test_micro_swarm.py#TestSingleHopBuilderAndAdaptiveReviewGateIntegrity` (135/135 tests passing in micro-swarm suite, 100% clean exit code 0 across plugin integrity). Verified slice commit `259fc93`.
 - [x] [**`fix-code-review-remediation`**](./.scratch/single-hop-builder/issues/): Excised dead scenario `[ORCH-03]` from `docs/specs/implement/spec.md:27-32` and obsolete Stage 1A/1B split rules and preambles from `rules/subagent-orchestration.md:87-115`, passing two-axis code review with zero findings (`verdict: PASS`). Verified slice commit `6639831`.
 
+---
+
+### Track 23: Unified Swarm Signal Protocol & Lifecycle Synchronization (ADR 0024) — In Progress (1/5 Tickets) 🚀
+- **Status**: 🚀 Track 23 In Progress (1/5 Tickets Completed). Unifying swarm signaling across single-ticket and multi-session workflows with Last-Ticket Full Wakeup Invariant, standardized machine-readable signal payloads, self-conversation guard, dynamic client discovery, and non-blocking resilience.
+  - Architectural decisions locked in [`docs/adr/0024-unified-swarm-signal-protocol-and-lifecycle-synchronization.md`](./docs/adr/0024-unified-swarm-signal-protocol-and-lifecycle-synchronization.md).
+  - Formal Delta Spec authored at [`.scratch/unified-swarm-signal/spec.md`](./.scratch/unified-swarm-signal/spec.md) (`Status: ready-for-agent`, 5 Requirements, 5 Given/When/Then Scenarios).
+  - Issue tracker: [`.scratch/unified-swarm-signal/issues/`](./.scratch/unified-swarm-signal/issues/).
+  - Session anchor: [`.scratch/unified-swarm-signal/session.json`](./.scratch/unified-swarm-signal/session.json).
+  - Active Frontier: Ticket 01 completed. Ticket 02 unblocked (`02-dynamic-client-discovery.md`).
+- [x] [**`01-prune-signal-suppression.md`**](./.scratch/unified-swarm-signal/issues/01-prune-signal-suppression.md) *(Completed & Verified)*: Excised the legacy Last-Ticket Signal Suppression invariant ([SUPP-01]) from `scripts/internal/resolve_ticket.py` and pruned obsolete suppression assertions in `tests/test_resolve_ticket.py` ([PRUNE-01], [PRUNE-02]). Cleaned obsolete `[SUPP-01]` tags and comments across `scripts/resolve-ticket.sh` and `scripts/internal/resolve_ticket.py`. Resolving the final ticket now records verified slice commits into the session anchor and cleanly proceeds to ConnectRPC signal dispatch. Passed 21/21 targeted tests in `tests/test_resolve_ticket.py -k "TestAtomicTicketResolution"`, 43/43 full resolve-ticket tests, and 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`. Verified slice commit `e8bc437`.
+
+
 
 
