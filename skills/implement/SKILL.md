@@ -52,10 +52,10 @@ flowchart TD
     subgraph SingleHopPipeline["Single-Hop Builder Pipeline"]
         S_CHECK -- No --> M1["Milestone 1: Dispatch Stage 1 Builder Subagent"]
         M1 --> W1["spec-implementer (Workspace: inherit)"]
-        W1 -->|send_message with Skeptical Report| ReviewGate{"Adaptive Review Gate<br/>(Risk Signals / Attack Surface?)"}
-        ReviewGate -- "Risk Detected" --> M2["Milestone 2: Dispatch Stage 2 Improvement Worker"]
+        W1 -->|send_message with Skeptical Report| ReviewGate{"Adaptive Review Gate<br/>([ADAPT-01], [ADAPT-02])"}
+        ReviewGate -- "Risk Detected (Escalation Path)" --> M2["Milestone 2: Dispatch Stage 2 Improvement Worker"]
         M2 --> W2["code-reviewer (Workspace: inherit, Break-and-Fix)"]
-        ReviewGate -- "Clean Leaf" --> M3["Enter Double-Verification Gate"]
+        ReviewGate -- "Clean Leaf (Fast Path)" --> M3["Enter Double-Verification Gate"]
         W2 -->|send_message with Clean Audit| M3
     end
 
@@ -192,19 +192,34 @@ flowchart TD
    - **Circuit Breaker Activation**: If the builder subagent experiences 2 consecutive failing test cycles or an insurmountable architectural contradiction, it halts retries immediately (Attack the Premise) and returns a failure diagnostic (`<shared_premise>`, `<falsification_test>`) to the orchestrator for developer consultation.
    - **Reactive Wakeup**: Do NOT poll in a loop. The primary session resumes execution automatically when `send_message` arrives.
 
-- **Adaptive Review Routing**: Upon builder subagent completion via `send_message`, the Pipeline Coordinator evaluates empirical risk signals (security boundaries, unverified edge cases, retry count). If risk is detected, execution proceeds to Step 3 (Stage 2 Active Improvement Worker). For clean leaf tickets, Step 3 is skipped and execution advances directly to Step 4 (Double-Verification Gate).
+### Step 3: Adaptive Review Gate & Milestone 2 Notification (Stage 2 Improvement Worker On Escalation)
 
-### Step 3: Milestone 2 Notification & Stage 2 Active Improvement Worker Dispatch (On Escalation)
+1. **Autonomous Adaptive Review Routing Protocol ([ADAPT-01], [ADAPT-02])**:
+   Upon receiving the builder subagent's completion report via `send_message`, the Pipeline Coordinator autonomously evaluates empirical risk signals (attack surface changes, unverified 3-tier report hunks, or high retry counts) to route between the **Fast Path** and the **Escalation Path**:
 
-1. **Single-Notification Stream Invariant & Silent Pre-Call Dispatch ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
-   - **Turn 1 (Silent Dispatch)**: When review escalation is triggered, execute `invoke_subagent` silently without pre-call chat announcements, status chatter, or speculative progress text. For clean leaf tickets where review is bypassed, Step 3 is skipped entirely.
+   - **Fast Path (~80% Clean Leaf Tickets) ([ADAPT-01])**:
+     - **Evaluation Criteria**:
+       1. **Verification Integrity**: 100% Deep Verification reported in the builder's 3-Tier Verification Record with zero Unverified warnings or untested edge cases.
+       2. **Low Fragility / Iteration Count**: The builder completed the implementation in at most 2 test iterations / retry cycles.
+       3. **Zero Public Attack Surface**: The staged diff touches no public attack surfaces (no `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, or schema mutations).
+     - **Coordinator Action**: The Pipeline Coordinator automatically skips Stage 2 review, bypasses Stage 2 subagent dispatch, and advances directly to Step 4 (Double-Verification Gate) and ticket resolution within 2 to 3 minutes turnaround.
+
+   - **Escalation Path (Risk-Triggered Active Review) ([ADAPT-02])**:
+     - **Trigger Criteria (Any of the following)**:
+       1. **Public Attack Surface**: Staged changes modify sensitive public attack surfaces (e.g. `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, or database schema mutations).
+       2. **Unverified Warnings / Gaps**: The builder's 3-Tier Verification Record contains Unverified warnings, untested edge cases, or mock boundaries.
+       3. **High Fragility / Retries**: The builder required 3 or more retry cycles / test iterations to achieve green status.
+     - **Coordinator Action**: The Pipeline Coordinator automatically escalates to Stage 2 and dispatches Stage 2 `code-reviewer` ([`agents/code-reviewer.md`](../../agents/code-reviewer.md)) as an Active Improvement Worker (`Workspace: "inherit"`). The reviewer independently audits, stress-tests the implementation, breaks the prior attempt, patches defects and code smells in-place on the active workspace, and re-verifies tests before completion.
+
+2. **Single-Notification Stream Invariant & Silent Pre-Call Dispatch ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
+   - **Turn 1 (Silent Dispatch)**: When review escalation is triggered, execute `invoke_subagent` silently without pre-call chat announcements, status chatter, or speculative progress text. For clean leaf tickets where review is bypassed via the Fast Path, Step 3 is skipped entirely.
    - **Turn 2 (Post-Dispatch Milestone 2 Notification)**: Once `invoke_subagent` returns the confirmed subagent ID, emit exactly one concise, single-line blockquote notification to the chat:
      ```markdown
      > 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...
      ```
    - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have dispatched Stage 2..."*, *"Here is the current status..."*) are strictly prohibited. The message must consist exclusively of the single blockquote line. Immediately conclude the turn in reactive standby.
 
-2. **Dispatch Active Improvement Worker**:
+3. **Dispatch Active Improvement Worker (On Escalation)**:
    When review is escalated, rather than a passive, read-only review, dispatch [`agents/code-reviewer.md`](../../agents/code-reviewer.md) as an **Active Improvement Worker**:
    - **`TypeName`**: `"self"` (or `"code-reviewer"`)
    - **`Role`**: `"Active Improvement Worker (<ticket-id>)"`
@@ -239,7 +254,7 @@ flowchart TD
      </completion_protocol>
      ````
 
-3. **Receive Improvement Report**:
+4. **Receive Improvement Report**:
    The improvement worker patches any minor defects, smell violations, or unverified edge cases in-place, verifies the build, and reports back via `send_message`. The primary session wakes up reactively.
 
 ### Step 4: Milestone 3 Notification & Double-Verification Gate ([GATE-01])

@@ -3926,7 +3926,128 @@ class TestSingleHopSubagentBuilderAndTargetedSeamGate(unittest.TestCase):
         )
 
 
+class TestAutonomousAdaptiveReviewGate(unittest.TestCase):
+    """Verifies Track 22 Ticket 03: Autonomous Adaptive Review Gate ([ADAPT-01], [ADAPT-02])."""
+
+    def setUp(self):
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.imp_content = self.skill_path.read_text(encoding="utf-8")
+
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+
+    def test_adaptive_review_01_adapt_01_fast_path_bypass(self):
+        """[ADAPT-01] Fast path bypasses Stage 2 review for clean leaf tickets (<2 retries, 100% deep verification, no attack surfaces)."""
+        # 1. Scenario tag [ADAPT-01] present in skills/implement/SKILL.md and rules/subagent-orchestration.md
+        self.assertIn("[ADAPT-01]", self.imp_content, "skills/implement/SKILL.md must reference scenario [ADAPT-01]")
+        self.assertIn("[ADAPT-01]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [ADAPT-01]")
+
+        # 2. Fast Path criteria documented in skills/implement/SKILL.md
+        self.assertIn("Fast Path", self.imp_content, "skills/implement/SKILL.md must document Fast Path")
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)100%\s+Deep\s+Verification.*(?:zero|0)\s+Unverified",
+            "skills/implement/SKILL.md must require 100% Deep Verification with zero Unverified warnings for Fast Path",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)(?:at most 2|<= 2|\b2\b)\s+(?:test iterations|retry cycles|iterations)",
+            "skills/implement/SKILL.md must require at most 2 test iterations / retry cycles for Fast Path",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)(?:no|zero)\s+public attack surfaces",
+            "skills/implement/SKILL.md must specify diff touches no public attack surfaces for Fast Path",
+        )
+
+        # 3. Fast Path coordinator actions
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)skips?\s+(?:Stage\s+2|review)",
+            "skills/implement/SKILL.md must specify Pipeline Coordinator skips Stage 2 review on Fast Path",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)(?:2\s*–\s*3|2\s*to\s*3|2-3)\s+minute",
+            "skills/implement/SKILL.md must state 2 to 3 minute turnaround for Fast Path",
+        )
+
+    def test_adaptive_review_02_adapt_02_escalation_path_dispatch(self):
+        """[ADAPT-02] Autonomous review escalation dispatches code-reviewer on attack surfaces, unverified edge cases, or high retry count."""
+        # 1. Scenario tag [ADAPT-02] present in skills/implement/SKILL.md and rules/subagent-orchestration.md
+        self.assertIn("[ADAPT-02]", self.imp_content, "skills/implement/SKILL.md must reference scenario [ADAPT-02]")
+        self.assertIn("[ADAPT-02]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [ADAPT-02]")
+
+        # 2. Escalation Path criteria: attack surfaces, unverified warnings, >= 3 retries
+        self.assertIn("Escalation Path", self.imp_content, "skills/implement/SKILL.md must document Escalation Path")
+        self.assertIn("**/api/**", self.imp_content, "skills/implement/SKILL.md must specify **/api/** attack surface")
+        self.assertIn("**/routes/**", self.imp_content, "skills/implement/SKILL.md must specify **/routes/** attack surface")
+        self.assertIn("'use server'", self.imp_content, "skills/implement/SKILL.md must specify 'use server' attack surface")
+        self.assertIn("auth.ts", self.imp_content, "skills/implement/SKILL.md must specify auth.ts attack surface")
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)schema\s+mutations",
+            "skills/implement/SKILL.md must specify schema mutations as risk signal",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)Unverified\s+(?:edge cases|warnings)",
+            "skills/implement/SKILL.md must specify Unverified edge cases / warnings as risk signal",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)(?:3 or more|>= 3)\s+retry cycles",
+            "skills/implement/SKILL.md must specify 3 or more retry cycles as risk signal",
+        )
+
+        # 3. Escalation action: dispatches Stage 2 code-reviewer with Workspace: "inherit"
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)dispatches\s+Stage\s+2\s+`?code-reviewer`?",
+            "skills/implement/SKILL.md must specify dispatching Stage 2 code-reviewer upon escalation",
+        )
+        self.assertIn(
+            'Workspace: "inherit"',
+            self.imp_content,
+            "skills/implement/SKILL.md must specify Workspace: 'inherit' for code-reviewer",
+        )
+        self.assertIn(
+            "stress-test",
+            self.imp_content.lower(),
+            "skills/implement/SKILL.md must specify reviewer stress-tests the implementation",
+        )
+
+    def test_adaptive_review_03_orchestration_rules_decision_table(self):
+        """[ADAPT-01, ADAPT-02] rules/subagent-orchestration.md codifies empirical evaluation criteria and decision table."""
+        # 1. Decision criteria in rules/subagent-orchestration.md
+        self.assertIn("Adaptive Review Gate", self.orch_content, "rules/subagent-orchestration.md must document Adaptive Review Gate")
+        self.assertIn("Fast Path", self.orch_content, "rules/subagent-orchestration.md must document Fast Path")
+        self.assertIn("Escalation Path", self.orch_content, "rules/subagent-orchestration.md must document Escalation Path")
+        self.assertIn("**/api/**", self.orch_content, "rules/subagent-orchestration.md must specify **/api/** attack surface")
+        self.assertIn("**/routes/**", self.orch_content, "rules/subagent-orchestration.md must specify **/routes/** attack surface")
+        self.assertIn("'use server'", self.orch_content, "rules/subagent-orchestration.md must specify 'use server' attack surface")
+        self.assertIn("auth.ts", self.orch_content, "rules/subagent-orchestration.md must specify auth.ts attack surface")
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)schema\s+mutations",
+            "rules/subagent-orchestration.md must specify schema mutations risk signal",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)100%\s+Deep\s+Verification",
+            "rules/subagent-orchestration.md must specify 100% Deep Verification for Fast Path",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)(?:3 or more|>= 3)\s+retry cycles",
+            "rules/subagent-orchestration.md must specify 3 or more retry cycles for Escalation Path",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
