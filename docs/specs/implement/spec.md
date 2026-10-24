@@ -209,14 +209,14 @@ The `/to-tickets` task deconstruction engine SHALL persist a session anchor file
 - AND individual ticket markdown files remain clean domain specifications without hardcoded conversation identifiers
 
 ### Requirement: ConnectRPC Cross-Conversation Signal Dispatch
-The `/implement` execution engine SHALL resolve the Command Center session anchor upon Stage 3 Double-Verification clearance and commit creation, and dispatch an asynchronous completion notification via ConnectRPC (`agentapi_client.py send`) to wake up the Command Center session.
+The `/implement` execution engine SHALL execute the atomic resolution helper `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` upon Stage 3 Double-Verification clearance and commit creation, resolving the Command Center session anchor and dispatching an asynchronous completion notification via ConnectRPC only when downstream tickets remain unblocked.
 
-#### Scenario: [SIG-01] Autonomous ConnectRPC turn injection on ticket resolution
-- GIVEN an active worker session executing `/implement <NN>` that has achieved exit code 0 on the Double-Verification Gate, created the slice git commit, and marked the ticket `Status: resolved` on disk
+#### Scenario: [SIG-01] Unified ticket resolution via atomic helper
+- GIVEN an active worker session executing `/implement <NN>` that has achieved exit code 0 on the Double-Verification Gate and created the slice git commit
 - WHEN the worker session concludes Step 5
-- THEN the worker reads `.scratch/<feature-slug>/session.json` to resolve `commandCenterConversationId`
-- AND the worker executes `agentapi_client.py send <commandCenterConversationId>` with a structured completion payload containing the ticket number and commit SHA
-- AND the dispatch injects a `USER_INPUT` turn into the Command Center conversation, triggering the model planner without human operator typing
+- THEN the worker executes `./scripts/resolve-ticket.sh <NN> <commit-sha>`
+- AND the helper atomically marks the ticket `Status: resolved` on disk
+- AND the helper evaluates DAG frontier status, dispatching `agentapi_client.py send <commandCenterConversationId>` if uncompleted tickets remain
 - AND the worker session immediately enforces the Single-Ticket Termination Invariant (Recommend-and-Stop)
 
 #### Scenario: [SIG-02] Graceful degradation on unreachable language server or missing anchor
@@ -296,3 +296,68 @@ The Command Center session SHALL persist its active phase, commit tracking list,
 - WHEN a new phase is initiated or a verdict signal is processed
 - THEN the Command Center updates `.scratch/<feature-slug>/session.json` with `activePhase`, `fixLoopCount`, and `reviewedCommits`
 - AND the updated state is persisted on disk immediately
+
+### Requirement: Atomic Ticket Resolution CLI Helper
+The system SHALL provide a dedicated executable CLI helper (`scripts/resolve-ticket.sh`) that executes ticket status updates, session anchor resolution, and conditional ConnectRPC signal dispatch in a single atomic invocation (`./scripts/resolve-ticket.sh <ticket-id> <commit-sha>`).
+
+#### Scenario: [RES-01] Atomic ticket status update and signal dispatch
+- GIVEN a valid ticket ID and commit SHA passed to `scripts/resolve-ticket.sh` where uncompleted downstream tickets remain in the feature DAG
+- WHEN the script executes
+- THEN it marks the ticket `Status: resolved` in `.scratch/<feature-slug>/issues/` preserving metadata formatting
+- AND it resolves `commandCenterConversationId` from `.scratch/<feature-slug>/session.json`
+- AND it dispatches `agentapi_client.py send <commandCenterConversationId>` with the structured completion payload
+- AND it outputs confirmation to stdout with exit code 0
+
+#### Scenario: [RES-02] Graceful fallback on missing session anchor or unreachable server
+- GIVEN a ticket resolution invocation where `.scratch/<feature-slug>/session.json` is missing or ConnectRPC returns a non-zero exit code
+- WHEN `scripts/resolve-ticket.sh` executes
+- THEN it persists the `Status: resolved` update on disk without failing the script exit code
+- AND it outputs a clear terminal message instructing the operator to report completion manually to the Command Center
+
+### Requirement: Last-Ticket Signal Suppression Invariant
+The ticket resolution engine SHALL inspect the active feature's issue tracker before dispatching any signal, and SHALL autonomously suppress ConnectRPC signal dispatch to the Command Center if the resolved ticket is the final uncompleted ticket in the DAG.
+
+#### Scenario: [SUPP-01] Autonomous signal suppression on DAG completion
+- GIVEN an active worker session resolving the final ticket in `.scratch/<feature-slug>/issues/` such that all tickets in the feature DAG reach `Status: resolved`
+- WHEN `scripts/resolve-ticket.sh` processes ticket resolution
+- THEN it updates the ticket status on disk to `Status: resolved`
+- AND it detects that zero uncompleted frontier tickets remain in the DAG
+- AND it suppresses ConnectRPC signal dispatch to the Command Center without waking the dormant conversation
+- AND it outputs a completion summary directly in the worker session directing the operator to `/code-review` or `/pr`
+
+### Requirement: Runbook Resolution Command Mandate in Implementation Flow
+The `/implement` execution runbook at Step 5 SHALL mandate `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as the canonical, unified resolution procedure replacing separate manual steps for status editing, anchor reading, and signal formulation.
+
+#### Scenario: [RUN-01] Mandatory single-step resolution command in Step 5
+- GIVEN a worker session reaching Step 5 after passing Double-Verification Gate and creating the slice git commit
+- WHEN the agent executes the ticket resolution procedure
+- THEN the agent executes `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single command
+- AND the agent does NOT perform separate manual edits to ticket files or manual `agentapi_client.py send` calls
+
+### Requirement: Auto-Healing Stop Gate Signal Fallback
+The Antigravity lifecycle Stop gate (`scripts/internal/adaptive_gate.py`) SHALL inspect on-disk ticket commits and session anchor status before session conclusion, and autonomously dispatch any missing ConnectRPC completion signal if a ticket commit was created but signal dispatch was skipped or interrupted.
+
+#### Scenario: [HEAL-01] Auto-healing signal dispatch on unsignaled ticket commit
+- GIVEN a worker session concluding execution where a slice commit for an active ticket exists in git HEAD but the ticket remains unsignaled to the Command Center
+- WHEN the Stop hook in `scripts/internal/adaptive_gate.py` evaluates the session state
+- THEN it detects the unsignaled ticket commit
+- AND it verifies whether unresolved downstream tickets remain in the DAG
+- AND if downstream tickets remain, it autonomously dispatches `agentapi_client.py send` to the Command Center session anchor
+- AND if all tickets are resolved, it suppresses dispatch conforming to the Last-Ticket Signal Suppression Invariant
+
+### Requirement: Stage-Gated Single-Dispatch Invariant
+The implementation engine SHALL enforce strict stage-gated signal boundaries prohibiting subagents and intermediate worker stages from resolving tickets or dispatching ConnectRPC completion signals, guaranteeing that `./scripts/resolve-ticket.sh` and completion signals are invoked exactly once per ticket at the final conclusion of Step 5 after the Double-Verification Gate exits with code 0.
+
+#### Scenario: [GATE-01] Prohibition of premature ticket resolution and signal dispatch across intermediate stages
+- GIVEN an active worker session executing Stage 1 (Builder) or Stage 2 (Active Improvement Worker)
+- WHEN a subagent or intermediate stage finishes its execution pass
+- THEN the subagent reports stage completion without ticket-level resolution status
+- AND the primary worker session does NOT mark the ticket resolved on disk
+- AND the primary worker session does NOT execute `resolve-ticket.sh` or dispatch ConnectRPC signals before the Double-Verification Gate passes
+
+#### Scenario: [IDEMP-01] Idempotent ticket resolution and duplicate dispatch prevention
+- GIVEN a ticket resolution invocation via `scripts/resolve-ticket.sh` for a ticket that has already been resolved or signaled in the current session
+- WHEN `scripts/resolve-ticket.sh` evaluates the resolution request
+- THEN it detects that the ticket is already marked resolved on disk
+- AND it prevents redundant ConnectRPC completion signals to the Command Center
+- AND it outputs an idempotent confirmation message with exit code 0

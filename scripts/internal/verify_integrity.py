@@ -1619,6 +1619,10 @@ class ManifestValidator:
                     errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/gemini-behavior-guardrails.md must classify Observable Empirical Facts vs Subjective Preferences"))
                 if "/prototype" not in g_content and "prototype-builder" not in g_content:
                     errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/gemini-behavior-guardrails.md must reference autonomous prototype escalation"))
+                if not re.search(r"(?m)^##\s+9\.\s+Nested Code Block Fencing Invariant", g_content):
+                    errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/gemini-behavior-guardrails.md missing Section 9 'Nested Code Block Fencing Invariant'"))
+                if "4-backtick" not in g_content.lower() and "4 backtick" not in g_content.lower():
+                    errors.append(ValidationError(guardrails_path, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/gemini-behavior-guardrails.md must mandate 4-backtick enclosing for nested code blocks"))
             except Exception as exc:
                 errors.append(ValidationError(guardrails_path, "FILE_READ_ERROR", f"Could not read {guardrails_path.name}: {exc}"))
 
@@ -1628,6 +1632,8 @@ class ManifestValidator:
                 a_content = agents_rule.read_text(encoding="utf-8")
                 if "Empirical Question Classification Invariant" not in a_content:
                     errors.append(ValidationError(agents_rule, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/AGENTS.md must summarize Empirical Question Classification Invariant"))
+                if "Nested Code Block Fencing Invariant" not in a_content:
+                    errors.append(ValidationError(agents_rule, "TRACK10_EMPIRICAL_GATE_VIOLATION", "rules/AGENTS.md must summarize Nested Code Block Fencing Invariant"))
             except Exception as exc:
                 errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
 
@@ -2333,6 +2339,12 @@ class ManifestValidator:
                     f"{num_val:02d}.md",
                     f"{num_val:03d}.md",
                     f"{num_val}.md",
+                    f"ticket-{num_val:02d}*.md",
+                    f"ticket-{num_val:03d}*.md",
+                    f"ticket-{num_val}*.md",
+                    f"issue-{num_val:02d}*.md",
+                    f"issue-{num_val:03d}*.md",
+                    f"issue-{num_val}*.md",
                 ]
                 for pat in pats:
                     for match in sorted(sdir.glob(pat)):
@@ -2953,6 +2965,7 @@ class ManifestValidator:
         branch: str = "",
         seam: str = "",
         conversation_id: str = "",
+        as_fenced_block: bool = False,
     ) -> str:
         """
         [BRIEF-01] Builds the complete Structured Session Brief for downstream phases (/code-review, /security-audit, /pr).
@@ -3010,7 +3023,10 @@ class ManifestValidator:
             ])
 
         lines.append("```")
-        return "\n".join(lines)
+        body = "\n".join(lines)
+        if as_fenced_block:
+            return f"````markdown\n{body}\n````"
+        return body
 
     def validate_session_brief_content(self, content: str) -> tuple[bool, list[str]]:
         """
@@ -3178,6 +3194,7 @@ class ManifestValidator:
         branch: str = "",
         attack_surfaces: list[str] | str = "",
         conversation_id: str = "",
+        as_fenced_block: bool = False,
     ) -> str:
         """
         [BRIEF-02] Builds the complete Structured Session Brief for /security-audit phase.
@@ -3197,6 +3214,7 @@ class ManifestValidator:
             branch=branch,
             seam=seam_str or "public attack surface",
             conversation_id=conversation_id,
+            as_fenced_block=as_fenced_block,
         )
 
     def fallback_scan_verdict(self, payload: str | dict[str, Any]) -> str:
@@ -3471,6 +3489,7 @@ class ManifestValidator:
         ticket_id: str | int = "fix",
         conversation_id: str = "",
         branch: str = "",
+        as_fenced_block: bool = False,
     ) -> str:
         """
         [FIX-01] Synthesizes a structured Fix Brief for /implement <NN> worker sessions:
@@ -3566,7 +3585,10 @@ class ManifestValidator:
             f"commits_reviewed: {commits_str or '<sha>'}",
             "```",
         ]
-        return "\n".join(lines)
+        body = "\n".join(lines)
+        if as_fenced_block:
+            return f"````markdown\n{body}\n````"
+        return body
 
     def evaluate_circuit_breaker(
         self,
@@ -3675,6 +3697,7 @@ class ManifestValidator:
         delta_spec_path: str = "",
         seam: str = "",
         conversation_id: str = "",
+        as_fenced_block: bool = False,
     ) -> str:
         """
         [ROUTE-01] Synthesizes the Structured Session Brief for /pr phase with target spec,
@@ -3730,7 +3753,10 @@ class ManifestValidator:
             "pr_url: <github-pr-url or \"none\">",
             "```",
         ]
-        return "\n".join(lines)
+        body = "\n".join(lines)
+        if as_fenced_block:
+            return f"````markdown\n{body}\n````"
+        return body
 
     def validate_fix_brief_invariants(self, brief_content: str) -> tuple[bool, list[str]]:
         """
@@ -3778,6 +3804,7 @@ class ManifestValidator:
         ticket_id: str | int = "fix",
         conversation_id: str = "",
         branch: str = "",
+        as_fenced_block: bool = False,
     ) -> dict[str, Any]:
         """
         [FIX-01] Processes review or audit failure signal:
@@ -3933,6 +3960,7 @@ class ManifestValidator:
             ticket_id=resolved_tid,
             conversation_id=cid,
             branch=branch,
+            as_fenced_block=as_fenced_block,
         )
 
         tid_str = str(resolved_tid).strip() if resolved_tid is not None else ""
@@ -3962,6 +3990,7 @@ class ManifestValidator:
         conversation_id: str = "",
         repo_path: Path | str | None = None,
         ticket_id: str | int = "fix",
+        as_fenced_block: bool = False,
     ) -> dict[str, Any]:
         """
         [ROUTE-01] Phase Routing State Machine evaluation on code-review verdict:
@@ -4049,6 +4078,7 @@ class ManifestValidator:
                     branch=branch,
                     attack_surfaces=attack_surfaces,
                     conversation_id=cid,
+                    as_fenced_block=as_fenced_block,
                 )
             else:
                 next_phase = "pr"
@@ -4061,6 +4091,7 @@ class ManifestValidator:
                     delta_spec_path=resolved_delta,
                     seam="skills/pr/SKILL.md",
                     conversation_id=cid,
+                    as_fenced_block=as_fenced_block,
                 )
             circuit_breaker_tripped = False
             diagnostic_alert = ""
@@ -4076,6 +4107,7 @@ class ManifestValidator:
                 ticket_id=ticket_id,
                 conversation_id=cid,
                 branch=branch,
+                as_fenced_block=as_fenced_block,
             )
             next_phase = fix_res["next_phase"]
             active_phase = fix_res["active_phase"]

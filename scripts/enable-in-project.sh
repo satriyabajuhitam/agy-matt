@@ -110,6 +110,7 @@ if [[ ! -d "$TARGET_DIR" ]]; then
 fi
 
 RESOLVED_DIR="$(cd "$TARGET_DIR" && pwd)"
+RESOLVED_SOURCE="$(cd "$SOURCE_DIR" 2>/dev/null && pwd || echo "$SOURCE_DIR")"
 AGENTS_DIR="${RESOLVED_DIR}/.agents"
 PLUGINS_DIR="${AGENTS_DIR}/plugins"
 PLUGIN_TARGET="${PLUGINS_DIR}/agy-matt"
@@ -168,7 +169,7 @@ if [[ -d "${SKILLS_DIR}" ]]; then
   for f in "${SKILLS_DIR}"/*; do
     if [[ -L "$f" ]]; then
       target="$(readlink "$f" || true)"
-      if [[ "$target" == *"agy-matt/skills"* ]]; then
+      if [[ "$target" == *"agy-matt/skills"* || "$target" == "${RESOLVED_SOURCE}/skills"* || "$target" == "${DEFAULT_SOURCE_DIR}/skills"* ]]; then
         rm -f "$f"
       fi
     fi

@@ -231,6 +231,9 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
         axis_spec: PASS | FAIL
         findings: <bulleted summary or "none">
         commits_reviewed: <failing-sha>
+        ```
+        ````
+
   - **Fix Loop Circuit Breaker Escalation ([FIX-02])**:
     - **Threshold Evaluation**:
       - The Command Center tracks `fixLoopCount` per evaluation phase in `.scratch/<feature-slug>/session.json`.
