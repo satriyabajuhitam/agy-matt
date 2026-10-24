@@ -26,6 +26,7 @@ Operational guardrails countering negative behavioral tendencies.
 
 - **Categorical Inception Airgap**: Inception, shaping, and review skills observe Recommend-and-Stop. Conclude turns after recommendations without editing code. Wait for `/to-spec` or `/implement`.
 - **Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**: In single-ticket `/implement <ticket>`, execution is bounded to the ticket. On `Status: resolved`, render completion artifact and conclude turn (**Recommend-and-Stop**). Frontier draining is exclusively permitted under `/implement-spec` ([TERM-02]).
+- **Pipeline Coordinator Exclusivity & Coordinator Continuation Mandate**: Receiving `send_message` from a worker subagent (Stage 1 Builder or Stage 2 Active Improvement Worker) is an intermediate milestone, NOT a termination trigger. The primary Pipeline Coordinator is strictly prohibited from concluding its turn upon receiving `send_message`; the coordinator must proceed to execute the Stage 3 Double-Verification Gate and Step 5 `resolve-ticket.sh` directly. Worker subagents are strictly barred from mutating ticket files in `.scratch/` or setting `Status: resolved`; subagents report stage completion without ticket-level resolution status.
 
 ---
 

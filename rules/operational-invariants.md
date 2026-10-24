@@ -19,6 +19,7 @@ Single-ticket execution invokes Sub-Trigger A2 adaptively and Sub-Trigger A3:
 1. **Stage 1 Builder**: Dispatches `spec-implementer` at ticket seams.
 2. **Stage 2 Active Improvement Worker**: Dispatches `code-reviewer` to break, patch in-place, and re-verify.
 - **Fail-Safe Escalation Degradation ([ESC-01])**: On Stage 2 timeout or quota exhaustion, records `ESCALATION_BYPASSED_TIMEOUT`, logs risk advisory, and advances to Stage 3 Double-Verification Gate without looping retries or model downgrading.
+- **Pipeline Coordinator Exclusivity & Stage-Gated Single-Dispatch Invariant ([GATE-01])**: Subagents report stage completion without ticket-level resolution status, and are barred from mutating ticket files or setting `Status: resolved`. Coordinator is strictly barred from concluding turn on `send_message` and independently executes Stage 3 Double-Verification and Step 5 `resolve-ticket.sh`.
 - **Milestone Notification Stream**: Emits 1-line progress updates post-dispatch without polling.
 
 ---

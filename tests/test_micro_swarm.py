@@ -4404,8 +4404,122 @@ class TestFailSafeEscalationDegradation(unittest.TestCase):
         )
 
 
+class TestSubagentGuardrailsAndCoordinatorExclusivity(unittest.TestCase):
+    """Verifies Ticket 02: Subagent Brief Guardrails & Pipeline Coordinator Exclusivity ([GATE-01])."""
+
+    def setUp(self):
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.imp_content = self.skill_path.read_text(encoding="utf-8")
+
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+
+        self.guardrails_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.assertTrue(self.guardrails_path.is_file(), "rules/gemini-behavior-guardrails.md must exist")
+        self.guardrails_content = self.guardrails_path.read_text(encoding="utf-8")
+
+        self.ops_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.assertTrue(self.ops_path.is_file(), "rules/operational-invariants.md must exist")
+        self.ops_content = self.ops_path.read_text(encoding="utf-8")
+
+    def test_gate_01_skills_implement_builder_brief_guardrails(self):
+        """[GATE-01] skills/implement/SKILL.md Step 2 brief template <strict_guardrails> forbids ticket mutation and mandates stage-only reporting."""
+        self.assertRegex(
+            self.imp_content,
+            r"(?is)Ticket Mutation Prohibition.*?NEVER edit ticket files in \.scratch/.*?Status: resolved.*?Only the Pipeline Coordinator executes resolve-ticket\.sh",
+            "skills/implement/SKILL.md Step 2 <strict_guardrails> must forbid editing ticket files or setting Status: resolved",
+        )
+        self.assertIn(
+            "Subagents report stage completion without ticket-level resolution status",
+            self.imp_content,
+            "skills/implement/SKILL.md Step 2 must instruct subagents to report stage completion without ticket resolution status",
+        )
+
+    def test_gate_01_skills_implement_improvement_worker_brief_guardrails(self):
+        """[GATE-01] skills/implement/SKILL.md Step 3 improvement worker brief template includes <strict_guardrails> barring ticket mutation."""
+        self.assertRegex(
+            self.imp_content,
+            r"(?is)Active Improvement Worker.*?<strict_guardrails>.*?Ticket Mutation Prohibition",
+            "skills/implement/SKILL.md Step 3 improvement worker brief must include <strict_guardrails> with ticket mutation prohibition",
+        )
+
+    def test_gate_01_skills_implement_coordinator_continuation_mandate(self):
+        """[GATE-01] skills/implement/SKILL.md Step 4 bars Pipeline Coordinator from concluding turn on send_message."""
+        self.assertRegex(
+            self.imp_content,
+            r"(?is)(?:Coordinator Continuation Mandate|Pipeline Coordinator Exclusivity).*?strictly (?:barred|prohibited) from concluding its turn upon receiving [`]?send_message",
+            "skills/implement/SKILL.md Step 4 must bar coordinator from concluding turn on send_message",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?is)receiving [`]?send_message.*?intermediate milestone.*?NOT a termination trigger",
+            "skills/implement/SKILL.md Step 4 must define receiving send_message as intermediate milestone, not termination trigger",
+        )
+
+    def test_gate_01_skills_implement_step5_coordinator_exclusivity_and_commit_idempotency(self):
+        """[GATE-01] skills/implement/SKILL.md Step 5 codifies coordinator exclusivity and commit-based idempotency."""
+        self.assertRegex(
+            self.imp_content,
+            r"(?is)Stage-Gated Single-Dispatch Invariant.*?Pipeline Coordinator holds exclusive authority",
+            "skills/implement/SKILL.md Step 5 must state Pipeline Coordinator holds exclusive authority over resolution",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?is)Commit-Based Idempotency.*?session\.json.*?reviewedCommits",
+            "skills/implement/SKILL.md Step 5 [IDEMP-01] must describe commit-based idempotency via reviewedCommits in session.json",
+        )
+
+    def test_gate_01_rules_subagent_orchestration_coordinator_exclusivity_and_guardrails(self):
+        """[GATE-01] rules/subagent-orchestration.md codifies coordinator continuation mandate and ticket mutation prohibition."""
+        self.assertRegex(
+            self.orch_content,
+            r"(?is)Ticket Mutation Prohibition.*?NEVER edit ticket files in \.scratch/.*?Status: resolved",
+            "rules/subagent-orchestration.md brief template must prohibit ticket mutation",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?is)strictly (?:barred|prohibited) from concluding its turn upon receiving [`]?send_message",
+            "rules/subagent-orchestration.md must bar coordinator from concluding turn upon receiving send_message",
+        )
+        self.assertIn(
+            "Subagents report stage completion without ticket-level resolution status",
+            self.orch_content,
+            "rules/subagent-orchestration.md must require subagents to report stage completion without ticket resolution status",
+        )
+
+    def test_gate_01_rules_gemini_behavior_guardrails_coordinator_exclusivity(self):
+        """[GATE-01] rules/gemini-behavior-guardrails.md Section 4 bars turn conclusion on send_message and bars subagents from ticket mutation."""
+        self.assertRegex(
+            self.guardrails_content,
+            r"(?is)(?:Pipeline Coordinator Exclusivity|Coordinator Continuation Mandate).*?strictly (?:barred|prohibited) from concluding its turn upon receiving [`]?send_message",
+            "rules/gemini-behavior-guardrails.md Section 4 must bar coordinator from concluding turn upon receiving send_message",
+        )
+        self.assertRegex(
+            self.guardrails_content,
+            r"(?is)subagents.*?strictly barred from mutating ticket files in [`]?\.scratch/.*?Status: resolved",
+            "rules/gemini-behavior-guardrails.md Section 4 must bar subagents from mutating ticket files in .scratch/",
+        )
+
+    def test_gate_01_rules_operational_invariants_coordinator_exclusivity(self):
+        """[GATE-01] rules/operational-invariants.md summarizes Pipeline Coordinator Exclusivity and Stage-Gated Single-Dispatch Invariant."""
+        self.assertIn(
+            "Pipeline Coordinator Exclusivity",
+            self.ops_content,
+            "rules/operational-invariants.md must include Pipeline Coordinator Exclusivity",
+        )
+        self.assertIn(
+            "Stage-Gated Single-Dispatch Invariant",
+            self.ops_content,
+            "rules/operational-invariants.md must include Stage-Gated Single-Dispatch Invariant",
+        )
+        self.assertIn("[GATE-01]", self.ops_content, "rules/operational-invariants.md must reference [GATE-01]")
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
