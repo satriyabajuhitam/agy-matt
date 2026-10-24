@@ -5204,6 +5204,126 @@ class TestWorkerReportResilienceIntegrity(unittest.TestCase):
         self.assertIn("validate_worker_report_resilience_invariants", content)
         self.assertIn("worker report resilience", content)
 
+class TestDualDomainSecurityGateIntegrity(unittest.TestCase):
+    """Verifies Track 27 Ticket 03: Living Spec Reconciliation & Mechanical Integrity Verification ([RECON-01], [EVAL-01])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+
+    def test_recon_01_living_spec_reconciliation_dual_domain_gate(self):
+        """[RECON-01] docs/specs/implement/spec.md contains reconciled Dual-Domain Attack Surface Matrix, Single-line Audit Trail, Manual Override, and preserved baselines."""
+        living_spec_path = self.living_spec_path
+        self.assertTrue(living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
+        content = living_spec_path.read_text(encoding="utf-8")
+
+        # 1. Reconciled MODIFIED Scenario: [ROUTE-01] with Dual-Domain Attack Surface Matrix
+        self.assertIn("[ROUTE-01]", content)
+        self.assertIn("Dual-Domain Attack Surface Matrix", content)
+        self.assertIn("Domain A (Web & Application Endpoints", content)
+        self.assertIn("Domain B (CLI, Tooling & Platform Infrastructure", content)
+        self.assertIn("scripts/**/*.sh", content)
+        self.assertIn("agentapi_client.py", content)
+
+        # 2. Reconciled MODIFIED Scenario: [BRIEF-02] with Dual-Domain Trigger H match
+        self.assertIn("[BRIEF-02]", content)
+        self.assertIn("Structured security-audit session brief generation on Dual-Domain Trigger H match", content)
+
+        # 3. Reconciled ADDED Requirement: Security Decision Audit Trail and Transparency ([ROUTE-03])
+        self.assertIn("### Requirement: Security Decision Audit Trail and Transparency", content)
+        self.assertIn("[ROUTE-03]", content)
+        self.assertIn("Single-line audit trail emission on review phase routing", content)
+        self.assertIn("single-line blockquote log in chat", content)
+
+        # 4. Reconciled ADDED Requirement: Explicit Manual Audit Override ([ROUTE-04])
+        self.assertIn("### Requirement: Explicit Manual Audit Override", content)
+        self.assertIn("[ROUTE-04]", content)
+        self.assertIn("Manual security audit enforcement via payload or CLI flag", content)
+        self.assertIn("audit_required: true", content)
+        self.assertIn("--force-audit", content)
+
+        # 5. Preserved baseline requirements and scenarios
+        self.assertIn("[BRIEF-01]", content)
+        self.assertIn("[ROUTE-02]", content)
+        self.assertIn("[FIX-01]", content)
+        self.assertIn("[FIX-02]", content)
+        self.assertIn("[STATE-01]", content)
+        self.assertIn("[RES-01]", content)
+        self.assertIn("[RES-02]", content)
+        self.assertIn("[RUN-01]", content)
+        self.assertIn("[HEAL-01]", content)
+        self.assertIn("[DISC-01]", content)
+        self.assertIn("[DISC-02]", content)
+        self.assertIn("[ORCH-01]", content)
+        self.assertIn("[ORCH-02]", content)
+        self.assertIn("[GATE-01]", content)
+        self.assertIn("[ADAPT-01]", content)
+        self.assertIn("[ADAPT-02]", content)
+        self.assertIn("[ESC-01]", content)
+
+        # 6. Validates 100% cleanly against SpecValidator
+        from scripts.internal.verify_spec import SpecValidator
+        spec_validator = SpecValidator()
+        res = spec_validator.validate_file(living_spec_path, strict=True, workspace_root=REPO_ROOT)
+        self.assertTrue(res["valid"], f"Living spec validation failed: {res.get('errors')}")
+
+    def test_eval_01_validate_dual_domain_security_gate_invariants_clean(self):
+        """[EVAL-01] validate_dual_domain_security_gate_invariants reports 0 errors on clean workspace."""
+        self.assertTrue(hasattr(self.validator, "validate_dual_domain_security_gate_invariants"), "ManifestValidator must define validate_dual_domain_security_gate_invariants")
+        scanned, errors = self.validator.validate_dual_domain_security_gate_invariants(REPO_ROOT)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors on clean repo, got: {errors}")
+        self.assertGreaterEqual(scanned, 4, f"Expected at least 4 invariants scanned, got {scanned}")
+
+    def test_eval_02_validate_dual_domain_security_gate_invariants_catches_violations(self):
+        """[EVAL-01] validate_dual_domain_security_gate_invariants detects missing matrix, audit trail, override, and living spec invariants."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_root = Path(tmpdir)
+            (temp_root / "scripts" / "internal").mkdir(parents=True)
+            (temp_root / "skills" / "to-tickets").mkdir(parents=True)
+            (temp_root / "rules").mkdir(parents=True)
+            (temp_root / "docs" / "specs" / "implement").mkdir(parents=True)
+
+            living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+            shutil.copy(REPO_ROOT / "scripts" / "internal" / "verify_integrity.py", temp_root / "scripts" / "internal" / "verify_integrity.py")
+            shutil.copy(REPO_ROOT / "skills" / "to-tickets" / "SKILL.md", temp_root / "skills" / "to-tickets" / "SKILL.md")
+            shutil.copy(REPO_ROOT / "rules" / "subagent-orchestration.md", temp_root / "rules" / "subagent-orchestration.md")
+            shutil.copy(living_spec_path, temp_root / "docs" / "specs" / "implement" / "spec.md")
+
+            # 1. Corrupt Dual-Domain Attack Surface Matrix in skills/to-tickets/SKILL.md
+            to_tickets_file = temp_root / "skills" / "to-tickets" / "SKILL.md"
+            orig_to_tickets = to_tickets_file.read_text(encoding="utf-8")
+            to_tickets_file.write_text(orig_to_tickets.replace("Dual-Domain", "Corrupted-Domain"), encoding="utf-8")
+            _, errs = self.validator.validate_dual_domain_security_gate_invariants(temp_root)
+            self.assertTrue(any("DUAL_DOMAIN" in e.category or "ATTACK_SURFACE" in e.category for e in errs))
+
+            # 2. Corrupt Single-line Audit Trail in skills/to-tickets/SKILL.md
+            to_tickets_file.write_text(orig_to_tickets.replace("[ROUTE-03]", "[CORRUPT-03]"), encoding="utf-8")
+            _, errs = self.validator.validate_dual_domain_security_gate_invariants(temp_root)
+            self.assertTrue(any("AUDIT_TRAIL" in e.category or "ROUTE-03" in e.message for e in errs))
+
+            # 3. Corrupt Manual Override in rules/subagent-orchestration.md
+            to_tickets_file.write_text(orig_to_tickets, encoding="utf-8")
+            orch_file = temp_root / "rules" / "subagent-orchestration.md"
+            orig_orch = orch_file.read_text(encoding="utf-8")
+            orch_file.write_text(orig_orch.replace("Trigger H", "Trigger Corrupted"), encoding="utf-8")
+            _, errs = self.validator.validate_dual_domain_security_gate_invariants(temp_root)
+            self.assertTrue(any("TRIGGER_H" in e.category or "ORCHESTRATION" in e.category for e in errs))
+
+            # 4. Corrupt living spec (remove [ROUTE-04])
+            orch_file.write_text(orig_orch, encoding="utf-8")
+            spec_file = temp_root / "docs" / "specs" / "implement" / "spec.md"
+            orig_spec = spec_file.read_text(encoding="utf-8")
+            spec_file.write_text(orig_spec.replace("[ROUTE-04]", "[CORRUPTED-04]"), encoding="utf-8")
+            _, errs = self.validator.validate_dual_domain_security_gate_invariants(temp_root)
+            self.assertTrue(any("LIVING_SPEC" in e.category for e in errs))
+
+    def test_eval_03_integrity_runner_includes_dual_domain_security_gate_invariants(self):
+        """[EVAL-01] scripts/internal/verify_integrity.py runner calls validate_dual_domain_security_gate_invariants."""
+        verify_path = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        content = verify_path.read_text(encoding="utf-8")
+        self.assertIn("validate_dual_domain_security_gate_invariants", content)
+        self.assertIn("dual-domain security gate", content.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

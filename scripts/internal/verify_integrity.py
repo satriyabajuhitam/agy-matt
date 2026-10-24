@@ -7136,6 +7136,121 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_dual_domain_security_gate_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 27 Dual-Domain Security Gate & Routing Transparency invariants (ADR 0028):
+        1. Dual-Domain Attack Surface Matrix in skills/to-tickets/SKILL.md ([ROUTE-01], [BRIEF-02])
+        2. Security Decision Audit Trail single-line log in skills/to-tickets/SKILL.md ([ROUTE-03])
+        3. Explicit Manual Audit Override in skills/to-tickets/SKILL.md and rules/subagent-orchestration.md ([ROUTE-04])
+        4. Dual-Domain Attack Surface Matrix & Audit Trail in rules/subagent-orchestration.md Trigger H ([ROUTE-01], [ROUTE-03], [ROUTE-04])
+        5. Living Specification Reconciliation & Additive Scenario integrity ([RECON-01])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 5
+
+        root = Path(root_dir)
+        to_tickets_skill = root / "skills" / "to-tickets" / "SKILL.md"
+        orch_rule = root / "rules" / "subagent-orchestration.md"
+        verify_script = root / "scripts" / "internal" / "verify_integrity.py"
+        living_spec = root / "docs" / "specs" / "implement" / "spec.md"
+
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+            return invariants_scanned, errors
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "ORCHESTRATION_TRIGGER_H_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+            return invariants_scanned, errors
+        if not verify_script.is_file():
+            errors.append(ValidationError(verify_script, "DUAL_DOMAIN_VERIFIER_VIOLATION", "Missing required script 'scripts/internal/verify_integrity.py'"))
+            return invariants_scanned, errors
+        if not living_spec.is_file():
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "Missing required living spec 'docs/specs/implement/spec.md'"))
+            return invariants_scanned, errors
+
+        try:
+            to_tickets_content = to_tickets_skill.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+            return invariants_scanned, errors
+
+        try:
+            orch_content = orch_rule.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+            return invariants_scanned, errors
+
+        try:
+            verify_content = verify_script.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(verify_script, "FILE_READ_ERROR", f"Could not read {verify_script.name}: {exc}"))
+            return invariants_scanned, errors
+
+        try:
+            spec_content = living_spec.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(living_spec, "FILE_READ_ERROR", f"Could not read {living_spec.name}: {exc}"))
+            return invariants_scanned, errors
+
+        # Invariant 1: [ROUTE-01], [BRIEF-02] Dual-Domain Attack Surface Matrix in skills/to-tickets/SKILL.md
+        if "Dual-Domain" not in to_tickets_content:
+            errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "skills/to-tickets/SKILL.md must document Dual-Domain Attack Surface Matrix"))
+        if "Domain A" not in to_tickets_content or "Domain B" not in to_tickets_content:
+            errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "skills/to-tickets/SKILL.md must specify Domain A and Domain B in attack surface evaluation"))
+        if "[ROUTE-01]" not in to_tickets_content:
+            errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [ROUTE-01]"))
+        if "[BRIEF-02]" not in to_tickets_content:
+            errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [BRIEF-02]"))
+
+        # Invariant 2: [ROUTE-03] Security Decision Audit Trail in skills/to-tickets/SKILL.md
+        if "[ROUTE-03]" not in to_tickets_content:
+            errors.append(ValidationError(to_tickets_skill, "SECURITY_AUDIT_TRAIL_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [ROUTE-03]"))
+        if "Security Decision Audit Trail" not in to_tickets_content:
+            errors.append(ValidationError(to_tickets_skill, "SECURITY_AUDIT_TRAIL_VIOLATION", "skills/to-tickets/SKILL.md must document Security Decision Audit Trail"))
+        if "🛡️ Security Gate:" not in to_tickets_content:
+            errors.append(ValidationError(to_tickets_skill, "SECURITY_AUDIT_TRAIL_VIOLATION", "skills/to-tickets/SKILL.md must specify single-line blockquote log with '🛡️ Security Gate:'"))
+
+        # Invariant 3: [ROUTE-04] Explicit Manual Override in skills/to-tickets/SKILL.md
+        if "[ROUTE-04]" not in to_tickets_content:
+            errors.append(ValidationError(to_tickets_skill, "MANUAL_OVERRIDE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [ROUTE-04]"))
+        if "audit_required" not in to_tickets_content:
+            errors.append(ValidationError(to_tickets_skill, "MANUAL_OVERRIDE_VIOLATION", "skills/to-tickets/SKILL.md must document audit_required payload override"))
+        if "--force-audit" not in to_tickets_content and "--audit" not in to_tickets_content:
+            errors.append(ValidationError(to_tickets_skill, "MANUAL_OVERRIDE_VIOLATION", "skills/to-tickets/SKILL.md must document --audit / --force-audit CLI flag override"))
+
+        # Invariant 4: Trigger H Dual-Domain Matrix, Audit Trail & Manual Override in rules/subagent-orchestration.md
+        if "Trigger H" not in orch_content:
+            errors.append(ValidationError(orch_rule, "ORCHESTRATION_TRIGGER_H_VIOLATION", "rules/subagent-orchestration.md must declare Trigger H"))
+        if "Dual-Domain Attack Surface Matrix" not in orch_content:
+            errors.append(ValidationError(orch_rule, "ORCHESTRATION_TRIGGER_H_VIOLATION", "rules/subagent-orchestration.md must document Dual-Domain Attack Surface Matrix in Trigger H"))
+        if "Domain A" not in orch_content or "Domain B" not in orch_content:
+            errors.append(ValidationError(orch_rule, "ORCHESTRATION_TRIGGER_H_VIOLATION", "rules/subagent-orchestration.md must document Domain A and Domain B in Trigger H"))
+        if "[ROUTE-03]" not in orch_content or "Security Decision Audit Trail" not in orch_content:
+            errors.append(ValidationError(orch_rule, "ORCHESTRATION_TRIGGER_H_VIOLATION", "rules/subagent-orchestration.md must document Security Decision Audit Trail [ROUTE-03]"))
+        if "[ROUTE-04]" not in orch_content or "audit_required" not in orch_content:
+            errors.append(ValidationError(orch_rule, "ORCHESTRATION_TRIGGER_H_VIOLATION", "rules/subagent-orchestration.md must document Explicit Manual Override [ROUTE-04]"))
+
+        # Invariant 5: [RECON-01] Living Spec Reconciliation & Additive Scenario integrity
+        if "[ROUTE-01]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing modified scenario [ROUTE-01]"))
+        if "Dual-Domain Attack Surface Matrix" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md scenario [ROUTE-01] must reference Dual-Domain Attack Surface Matrix"))
+        if "[BRIEF-02]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing modified scenario [BRIEF-02]"))
+        if "### Requirement: Security Decision Audit Trail and Transparency" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing requirement '### Requirement: Security Decision Audit Trail and Transparency'"))
+        if "[ROUTE-03]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing added scenario [ROUTE-03]"))
+        if "### Requirement: Explicit Manual Audit Override" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing requirement '### Requirement: Explicit Manual Audit Override'"))
+        if "[ROUTE-04]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing added scenario [ROUTE-04]"))
+
+        for baseline_tag in ["[BRIEF-01]", "[ROUTE-02]", "[FIX-01]", "[FIX-02]", "[STATE-01]", "[RES-01]", "[RES-02]", "[RUN-01]", "[HEAL-01]", "[DISC-01]", "[DISC-02]", "[ORCH-01]", "[ORCH-02]", "[GATE-01]", "[ADAPT-01]", "[ADAPT-02]", "[ESC-01]"]:
+            if baseline_tag not in spec_content:
+                errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", f"docs/specs/implement/spec.md missing preserved baseline scenario {baseline_tag}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -7965,6 +8080,12 @@ def run_integrity_check(
     all_errors.extend(resil_errors)
     if verbose or not resil_errors:
         reporter.report_success("worker report resilience & structural discovery cascade invariants", resil_scanned)
+
+    # 3zb. Dual-domain security gate & routing transparency invariants (Track 27 [ROUTE-01], [BRIEF-02], [ROUTE-03], [ROUTE-04], [RECON-01])
+    dual_scanned, dual_errors = manifest_validator.validate_dual_domain_security_gate_invariants(root_dir)
+    all_errors.extend(dual_errors)
+    if verbose or not dual_errors:
+        reporter.report_success("dual-domain security gate & routing transparency invariants", dual_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

@@ -546,6 +546,15 @@ class SpecReconciler:
             mod_norm = mod_req.name.strip().lower()
             existing_req = next((r for r in retained_reqs if r.name.strip().lower() == mod_norm), None)
 
+            if existing_req is None:
+                incoming_tags = {sc.tag.lower() for sc in mod_req.scenarios if sc.tag}
+                if incoming_tags:
+                    for r in retained_reqs:
+                        r_tags = {sc.tag.lower() for sc in r.scenarios if sc.tag}
+                        if incoming_tags & r_tags:
+                            existing_req = r
+                            break
+
             if existing_req is not None:
                 if mod_req.description.strip():
                     existing_req.description = mod_req.description.strip()
