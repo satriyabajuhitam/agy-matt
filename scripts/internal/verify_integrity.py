@@ -5439,7 +5439,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         Validates Phase Boundary Specification Routing ([ROUT-01]) and Sub-Trigger A3 Hierarchical Worker Delegation:
         1. skills/grill-with-docs/SKILL.md enforces mandatory delta specification routing for living specs ([ROUT-01])
         2. skills/grill-with-docs/SKILL.md explicitly prohibits shortcuts directly to /implement or /to-tickets
-        3. rules/subagent-orchestration.md documents Sub-Trigger A2 adaptive pipeline thresholds ([ORCH-01], [ORCH-02], [ORCH-03])
+        3. rules/subagent-orchestration.md documents Sub-Trigger A2 single-hop builder & direct execution ([ORCH-01], [ORCH-02])
         4. rules/subagent-orchestration.md documents Sub-Trigger A3 hierarchical delegation & Level-2 depth limit ([DEPTH-01], [HIER-01], [HYG-01], [HYG-02])
         5. rules/operational-invariants.md and rules/AGENTS.md reflect Sub-Trigger A3 summary integrity
         6. Expanded rule size in rules/AGENTS.md remains <= 20,000 bytes
@@ -5487,14 +5487,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(orch_rules, "FILE_READ_ERROR", f"Could not read {orch_rules.name}: {exc}"))
             return invariants_scanned, errors
 
-        # Sub-Trigger A2 adaptive pipeline thresholds
-        for tag in ["[ORCH-01]", "[ORCH-02]", "[ORCH-03]"]:
+        # Sub-Trigger A2 single-hop builder & direct execution ([ORCH-01], [ORCH-02])
+        for tag in ["[ORCH-01]", "[ORCH-02]"]:
             if tag not in orch_content:
                 errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", f"rules/subagent-orchestration.md must reference scenario {tag} in Sub-Trigger A2"))
-        if "--split" not in orch_content:
-            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "rules/subagent-orchestration.md must document the --split flag in Sub-Trigger A2"))
-        if "Stage 1A" not in orch_content or "Stage 1B" not in orch_content:
-            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "rules/subagent-orchestration.md must document Stage 1A and Stage 1B in Sub-Trigger A2"))
+        if "Stage 1A" in orch_content or "Stage 1B" in orch_content:
+            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "rules/subagent-orchestration.md must not contain obsolete Stage 1A or Stage 1B decomposition"))
+        if "--split" in orch_content:
+            errors.append(ValidationError(orch_rules, "ORCHESTRATION_RULE_VIOLATION", "rules/subagent-orchestration.md must not contain obsolete --split flag"))
 
         # Sub-Trigger A3 hierarchical delegation & Level-2 depth limit
         if "Sub-Trigger A3" not in orch_content:

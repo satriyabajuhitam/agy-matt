@@ -84,38 +84,21 @@ The primary agent must evaluate user requests against these triggers and autonom
   - **Bounded Pre-Flight File Reading ([PRE-02])**: File reading in the primary session prior to subagent dispatch is strictly bounded to at most two files: the ticket Markdown file and the anchored specification section.
   - **Fast Turn Dispatch ([PRE-02])**: `invoke_subagent` must be executed on Turn 1 or Turn 2 of the primary session. Speculative pre-flight probing and conversational preambles before dispatch are strictly banned.
 - **Fast Workspace Mode**: `Workspace: "inherit"` (executes directly against the active repository workspace without the disk and setup overhead of `.worktrees/`, branch cloning, or dependency symlinking).
-- **Autonomous Complexity Assessment & Adaptive Pipeline Routing ([ORCH-01], [ORCH-02], [ORCH-03])**:
-  Before dispatching subagents, the orchestrator evaluates ticket complexity across 3 empirical dimensions:
-  1. **Scenario Count**: Does the ticket specify $\ge 3$ Given/When/Then scenarios?
-  2. **Architectural Scope**: Does the ticket touch $> 2$ distinct architectural modules?
-  3. **Explicit Split Flag**: Was `/implement` invoked with the `--split` flag (`/implement <ticket-ref> --split`)?
-
-  **Routing Decisions**:
+- **Single-Hop Subagent Builder Delegation & Direct Execution ([ORCH-01], [ORCH-02])**:
+  The orchestrator evaluates ticket execution routing before dispatch:
   - **Single-Turn Direct Execution Escape Hatch (`--direct`) ([ORCH-02])**:
     - For trivial 1-line maintenance tasks, simple docstrings, or minor typos where subagent dispatch introduces unnecessary overhead, the developer supplies `--direct` (`/implement <ticket-ref> --direct`).
     - The primary agent executes the change directly within the primary session with strict TDD and compiler verification, bypassing subagent spawning, and jumps to the Double-Verification Gate.
-  - **Standard Micro-Swarm (Lightweight Tickets: <3 scenarios, $\le 2$ modules, no `--split`) ([ORCH-01])**:
+  - **Single-Hop Subagent Builder Delegation ([ORCH-01])**:
     - The primary orchestrator transitions to the **Pipeline Coordinator** persona. Inline code editing in the primary session is prohibited (**Anti-Monolithic Invariant**).
     - Dispatches a single `spec-implementer` (`TypeName: "self"` or `spec-implementer`, `Workspace: "inherit"`) with the 6-field Structured Subagent Brief.
-    - The builder subagent executes the vertical slice TDD loop (Red $\to$ Green $\to$ Refactor) in the background, keeping heavy test runner traces and intermediate file modifications encapsulated away from the primary context window.
+    - The builder subagent executes the complete vertical slice TDD loop (Red $\to$ Green $\to$ Refactor) in the background, keeping heavy test runner traces and intermediate file modifications encapsulated away from the primary context window, preventing Antigravity auto-compaction.
     - Emits Milestone 1 Notification:
       `> 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...`
-  - **Decomposed Red-Green Pipeline (Complex Tickets: $\ge 3$ scenarios, $>2$ modules, or `--split`) ([ORCH-03])**:
-    - The Pipeline Coordinator automatically decomposes Stage 1 into two decoupled micro-workers:
-      - **Stage 1A: Test Builder (Red Worker)**:
-        - Dispatched with `spec-implementer` (`Workspace: "inherit"`). Reads ticket criteria, writes the failing behavior test at the architectural seam, verifies non-zero exit code, and reports back via `send_message` with the `### Stage 1A Red Report`.
-        - Lifetime is $<10\text{k}$ tokens; terminates immediately upon red exit confirmation.
-        - Emits Milestone 1A Notification:
-          `> 🔴 **Stage 1A (Red Worker)**: Subagent `spec-implementer` active in background. Standing by for failing behavior test...`
-      - **Stage 1B: Code Builder (Green Worker)**:
-        - Dispatched with a fresh context window containing only the Stage 1A Red Report and target module seam.
-        - Writes minimal implementation code until the test passes, completely unburdened by test-writing trajectory memory.
-        - Emits Milestone 1B Notification:
-          `> 🟢 **Stage 1B (Green Worker)**: Subagent `spec-implementer` active in background. Standing by for green pass...`
 
 - **Skeptical Reporting Protocol & Pipeline Completion**:
   1. **The Skeptical Reporting Protocol**:
-     - The builder subagent (Standard Stage 1 or Stage 1B) MUST report completion via `send_message` formatted with a mandatory skepticism disclaimer and a 3-tier verification breakdown:
+     - The builder subagent (Stage 1) MUST report completion via `send_message` formatted with a mandatory skepticism disclaimer and a 3-tier verification breakdown:
      ```markdown
      > [!WARNING] **Skepticism Disclaimer**
      > Self-reported green status may harbor subtle edge-case gaps, anchoring biases, or mock-leakage. All claims must be independently stress-tested.

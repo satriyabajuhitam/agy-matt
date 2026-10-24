@@ -24,13 +24,6 @@ The `/implement` execution engine SHALL operate as a Pipeline Coordinator, deleg
 - WHEN the user invokes `/implement <ticket-ref> --direct`
 - THEN the primary agent executes the change directly within the primary session without spawning background subagents
 
-#### Scenario: [ORCH-03] Adaptive Red-Green decomposition on complex tickets
-- GIVEN an implementation ticket with 3 or more Given/When/Then scenarios, modifications touching more than 2 architectural modules, or the `--split` flag
-- WHEN the user invokes `/implement <ticket-ref>`
-- THEN the Pipeline Coordinator automatically decomposes Stage 1 into Stage 1A (Red Worker) and Stage 1B (Green Worker)
-- AND Stage 1A authors the failing behavior test at the architectural seam and terminates upon exit code confirmation
-- AND Stage 1B is dispatched with a fresh context window to implement minimal code until the test passes
-
 ### Requirement: Builder Subagent Skeptical Reporting Protocol
 The `spec-implementer` builder subagent MUST report execution results back to the primary orchestrator using the Skeptical Reporting Protocol, explicitly providing a Skepticism Disclaimer and a 3-tier Verification Record.
 

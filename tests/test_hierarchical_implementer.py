@@ -388,13 +388,13 @@ class TestSubTriggerA3AndAdaptiveOrchestrationRules(unittest.TestCase):
         self.agents_content = self.agents_path.read_text(encoding="utf-8")
 
     def test_subtrigger_a2_documents_adaptive_pipeline_thresholds(self):
-        """Sub-Trigger A2 documents Hybrid Adaptive Pipeline thresholds ([ORCH-01], [ORCH-02], [ORCH-03])."""
+        """Sub-Trigger A2 documents Single-Hop Subagent Builder & Direct Execution ([ORCH-01], [ORCH-02])."""
         self.assertIn("[ORCH-01]", self.orch_content, "rules/subagent-orchestration.md must reference [ORCH-01]")
         self.assertIn("[ORCH-02]", self.orch_content, "rules/subagent-orchestration.md must reference [ORCH-02]")
-        self.assertIn("[ORCH-03]", self.orch_content, "rules/subagent-orchestration.md must reference [ORCH-03]")
-        self.assertIn("--split", self.orch_content, "rules/subagent-orchestration.md must document --split flag")
-        self.assertIn("Stage 1A", self.orch_content, "rules/subagent-orchestration.md must document Stage 1A (Red Worker)")
-        self.assertIn("Stage 1B", self.orch_content, "rules/subagent-orchestration.md must document Stage 1B (Green Worker)")
+        self.assertNotIn("[ORCH-03]", self.orch_content, "rules/subagent-orchestration.md must not reference [ORCH-03]")
+        self.assertNotIn("--split", self.orch_content, "rules/subagent-orchestration.md must not document --split flag")
+        self.assertNotIn("Stage 1A", self.orch_content, "rules/subagent-orchestration.md must not document Stage 1A")
+        self.assertNotIn("Stage 1B", self.orch_content, "rules/subagent-orchestration.md must not document Stage 1B")
 
     def test_subtrigger_a3_documents_hierarchical_worker_delegation(self):
         """Sub-Trigger A3 documents hierarchical worker delegation to bug-diagnoser ([HIER-01])."""
@@ -556,7 +556,7 @@ prohibit spawning another spec-implementer
             rules_dir.mkdir(parents=True)
             dummy_rules = """# Rules
 #### Sub-Trigger A2: Single-Ticket
-[ORCH-01] [ORCH-02] [ORCH-03] --split Stage 1A Stage 1B
+[ORCH-01] [ORCH-02]
 #### Sub-Trigger A3: Hierarchical Worker Delegation
 [HIER-01] bug-diagnoser
 [DEPTH-01] Level-2 depth limit allows child specialists.
@@ -581,7 +581,7 @@ prohibit spawning another spec-implementer
             rules_dir.mkdir(parents=True)
             valid_rules = """# Rules
 #### Sub-Trigger A2: Single-Ticket
-[ORCH-01] [ORCH-02] [ORCH-03] --split Stage 1A Stage 1B
+[ORCH-01] [ORCH-02]
 #### Sub-Trigger A3: Hierarchical Worker Delegation
 [HIER-01] bug-diagnoser
 [DEPTH-01] Level-2 depth limit strictly prohibits spawning another spec-implementer.
@@ -607,7 +607,7 @@ prohibit spawning another spec-implementer
             rules_dir.mkdir(parents=True)
             valid_rules = """# Rules
 #### Sub-Trigger A2: Single-Ticket
-[ORCH-01] [ORCH-02] [ORCH-03] --split Stage 1A Stage 1B
+[ORCH-01] [ORCH-02]
 #### Sub-Trigger A3: Hierarchical Worker Delegation
 [HIER-01] bug-diagnoser
 [DEPTH-01] Level-2 depth limit strictly prohibits spawning another spec-implementer.
@@ -618,6 +618,62 @@ prohibit spawning another spec-implementer
             (rules_dir / "AGENTS.md").write_text("# Master Composer\nLegacy summary\n", encoding="utf-8")
             scanned, errors = self.validator.validate_orchestration_routing_invariants(tmppath)
             self.assertTrue(any("AGENTS.md" in e.message and "Sub-Trigger A3" in e.message for e in errors))
+
+    def test_validate_orchestration_routing_detects_obsolete_stage_1a(self):
+        """Validator reports error when obsolete Stage 1A is present in subagent-orchestration.md."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "grill-with-docs"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                "[ROUT-01] docs/specs/<domain>/spec.md strictly recommend /to-spec --delta <domain>. Prohibit shortcuts to /implement or /to-tickets.",
+                encoding="utf-8",
+            )
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            obsolete_rules = """# Rules
+#### Sub-Trigger A2: Single-Ticket
+[ORCH-01] [ORCH-02]
+Stage 1A Red Worker
+#### Sub-Trigger A3: Hierarchical Worker Delegation
+[HIER-01] bug-diagnoser
+[DEPTH-01] Level-2 depth limit strictly prohibits spawning another spec-implementer.
+[HYG-01] --bail 1
+[HYG-02] StartLine EndLine
+"""
+            (rules_dir / "subagent-orchestration.md").write_text(obsolete_rules, encoding="utf-8")
+            (rules_dir / "operational-invariants.md").write_text("# Operational Invariants\nSub-Trigger A3\n", encoding="utf-8")
+            (rules_dir / "AGENTS.md").write_text("# Master Composer\nSub-Trigger A3\n", encoding="utf-8")
+            scanned, errors = self.validator.validate_orchestration_routing_invariants(tmppath)
+            self.assertTrue(any("obsolete Stage 1A" in e.message for e in errors))
+
+    def test_validate_orchestration_routing_detects_obsolete_split_flag(self):
+        """Validator reports error when obsolete --split flag is present in subagent-orchestration.md."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "grill-with-docs"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                "[ROUT-01] docs/specs/<domain>/spec.md strictly recommend /to-spec --delta <domain>. Prohibit shortcuts to /implement or /to-tickets.",
+                encoding="utf-8",
+            )
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            obsolete_rules = """# Rules
+#### Sub-Trigger A2: Single-Ticket
+[ORCH-01] [ORCH-02]
+--split flag
+#### Sub-Trigger A3: Hierarchical Worker Delegation
+[HIER-01] bug-diagnoser
+[DEPTH-01] Level-2 depth limit strictly prohibits spawning another spec-implementer.
+[HYG-01] --bail 1
+[HYG-02] StartLine EndLine
+"""
+            (rules_dir / "subagent-orchestration.md").write_text(obsolete_rules, encoding="utf-8")
+            (rules_dir / "operational-invariants.md").write_text("# Operational Invariants\nSub-Trigger A3\n", encoding="utf-8")
+            (rules_dir / "AGENTS.md").write_text("# Master Composer\nSub-Trigger A3\n", encoding="utf-8")
+            scanned, errors = self.validator.validate_orchestration_routing_invariants(tmppath)
+            self.assertTrue(any("obsolete --split flag" in e.message for e in errors))
 
 
 if __name__ == "__main__":
