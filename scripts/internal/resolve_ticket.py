@@ -188,6 +188,21 @@ def format_ticket_resolved_signal(
     )
 
 
+def format_manual_report_banner(ticket_id: str, commit_sha: str) -> str:
+    """
+    [DISC-02] Formats Tier 3 conspicuous boxed manual report banner
+    when cross-conversation signal dispatch and structural discovery fail.
+    """
+    border = "=" * 80
+    return (
+        f"{border}\n"
+        f"⚠️  Cross-conversation signal dispatch unreachable.\n"
+        f"Return to Command Center and paste:\n"
+        f"Ticket {ticket_id} completed (commit: {commit_sha})\n"
+        f"{border}"
+    )
+
+
 def find_agentapi_client(
     client_path_arg: str | Path | None = None,
 ) -> Path | None:
@@ -211,11 +226,12 @@ def resolve_ticket_atomic(
     summary: str = "",
     branch: str = "",
     current_conversation_id: str | None = None,
+    app_data_dir: Path | str | None = None,
 ) -> ResolutionResult:
     """
-    [RES-01] [RES-02] [SIG-01] [GUARD-01] [WAKE-01] Atomically updates ticket status to resolved
+    [RES-01] [RES-02] [SIG-01] [GUARD-01] [WAKE-01] [DISC-01] [DISC-02] Atomically updates ticket status to resolved
     on disk and dispatches a ConnectRPC completion signal to the Command Center session anchor.
-    Gracefully degrades if session.json is missing or the client fails.
+    Features 3-Tier Structural Discovery Cascade and Conspicuous Manual Banner fallback.
     """
     if not ticket_ref or not str(ticket_ref).strip():
         return ResolutionResult(1, "Error: ticket-id must be a non-empty string.")
@@ -317,30 +333,36 @@ def resolve_ticket_atomic(
         anchor_data = None
         anchor_err = str(exc)
 
-    # [RES-02] Graceful degradation: Missing or malformed session anchor
-    if not anchor_data:
-        reason = (
-            f"Session anchor ({anchor_file}) is malformed or invalid: {anchor_err}"
-            if anchor_exists and anchor_err
-            else f"Session anchor (.scratch/{feature_dir.name}/session.json) not found"
-        )
-        msg = (
-            f"⚠️ Cross-conversation signal dispatch skipped: {reason}.\n"
-            f"Ticket '{canonical_id}' is safely committed (commit: '{clean_sha}') and resolved on disk.\n"
-            f"Please return to your Command Center session (/to-tickets) and report completion manually:\n"
-            f"  Ticket {canonical_id} completed"
-        )
-        return ResolutionResult(0, msg, dispatched=False, suppressed=True)
+    target_cid = str(anchor_data.get("commandCenterConversationId") or "").strip() if anchor_data else ""
 
-    target_cid = str(anchor_data.get("commandCenterConversationId") or "").strip()
+    # [DISC-01] [DISC-02] Structural Discovery when target_cid is missing from session.json
     if not target_cid:
-        msg = (
-            f"⚠️ Cross-conversation signal dispatch skipped: Session anchor missing commandCenterConversationId.\n"
-            f"Ticket '{canonical_id}' is safely committed (commit: '{clean_sha}') and resolved on disk.\n"
-            f"Please return to your Command Center session (/to-tickets) and report completion manually:\n"
-            f"  Ticket {canonical_id} completed"
+        discovered_cid = validator.discover_command_center(
+            feature_dir=feature_dir,
+            workspace_root=search_dir,
+            app_data_dir=app_data_dir,
         )
-        return ResolutionResult(0, msg, dispatched=False, suppressed=True)
+        if discovered_cid:
+            try:
+                validator.persist_session_anchor(feature_dir, conversation_id=discovered_cid)
+            except Exception:
+                pass
+            target_cid = discovered_cid
+        else:
+            banner = format_manual_report_banner(canonical_id, clean_sha)
+            reason = (
+                f"Session anchor ({anchor_file}) is malformed or invalid: {anchor_err}"
+                if anchor_exists and anchor_err
+                else f"Session anchor (.scratch/{feature_dir.name}/session.json) missing commandCenterConversationId"
+            )
+            msg = (
+                f"{banner}\n"
+                f"⚠️ Cross-conversation signal dispatch skipped: {reason}.\n"
+                f"Ticket '{canonical_id}' is safely committed (commit: '{clean_sha}') and resolved on disk.\n"
+                f"Please return to your Command Center session (/to-tickets) and report completion manually:\n"
+                f"  Ticket {canonical_id} completed"
+            )
+            return ResolutionResult(0, msg, dispatched=False, suppressed=True)
 
     current_cid = (
         str(current_conversation_id).strip()
@@ -407,6 +429,32 @@ def resolve_ticket_atomic(
         payload=signal_payload,
     )
 
+    # [DISC-01] [DISC-02] Handle HTTP 404 / trajectory not found via Structural Discovery Cascade
+    if not success:
+        is_not_found = any(marker in dispatch_msg.lower() for marker in ["404", "not found", "trajectory not found", "notfound"])
+        if is_not_found:
+            discovered_cid = validator.discover_command_center(
+                feature_dir=feature_dir,
+                workspace_root=search_dir,
+                app_data_dir=app_data_dir,
+            )
+            if discovered_cid and discovered_cid != target_cid:
+                try:
+                    validator.persist_session_anchor(feature_dir, conversation_id=discovered_cid)
+                except Exception:
+                    pass
+                target_cid = discovered_cid
+                # Retry dispatch to discovered session
+                success, dispatch_msg = validator.dispatch_completion_signal(
+                    tracker_dir_or_feature_dir=feature_dir,
+                    ticket_ref=canonical_id,
+                    commit_sha=clean_sha,
+                    summary=signal_summary,
+                    client_path=effective_client,
+                    timeout_seconds=timeout_seconds,
+                    payload=signal_payload,
+                )
+
     completion_extra = format_dag_completion_notice(dag_complete)
 
     if success:
@@ -417,8 +465,10 @@ def resolve_ticket_atomic(
         )
         return ResolutionResult(0, confirm_msg, dispatched=True, suppressed=False)
     else:
-        # [RES-02] Graceful degradation: Client error, unreachable server, non-zero exit code
+        # [RES-02] [DISC-02] Graceful degradation: Client error, unreachable server, non-zero exit code
+        banner = format_manual_report_banner(canonical_id, clean_sha)
         fallback_msg = (
+            f"{banner}\n"
             f"⚠️ Cross-conversation signal dispatch unreachable or failed: {dispatch_msg}\n"
             f"Ticket '{canonical_id}' is safely committed (commit: '{clean_sha}') and resolved on disk.\n"
             f"Please return to your Command Center session (/to-tickets) and report completion manually:\n"
@@ -441,6 +491,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--client-path", default="", help="Path to agentapi_client.py executable")
     parser.add_argument("--timeout", type=float, default=15.0, help="ConnectRPC dispatch timeout in seconds")
     parser.add_argument("--current-conversation-id", default=None, help="Current active conversation ID for self-guard evaluation")
+    parser.add_argument("--app-data-dir", default=None, help="Custom app data directory for brain artifacts and sqlite index")
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
 
     args = parser.parse_args(argv)
@@ -449,6 +500,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     client_path_arg = Path(args.client_path) if args.client_path else None
     root_arg = Path(args.root) if args.root else None
     tracker_arg = Path(args.tracker_dir) if args.tracker_dir else None
+    app_data_dir_arg = Path(args.app_data_dir) if args.app_data_dir else None
 
     if args.check_dag_only:
         search_target = tracker_arg or root_arg or REPO_ROOT
@@ -476,6 +528,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary=args.summary,
         branch=args.branch,
         current_conversation_id=args.current_conversation_id,
+        app_data_dir=app_data_dir_arg,
     )
 
     if exit_code == 0:

@@ -2927,6 +2927,186 @@ class ManifestValidator:
 
         return None
 
+    @classmethod
+    def discover_command_center(
+        cls,
+        feature_dir: Path | str,
+        workspace_root: Path | str | None = None,
+        app_data_dir: Path | str | None = None,
+    ) -> str | None:
+        """
+        [DISC-01] [DISC-02] 3-Tier Structural Discovery Cascade for target Command Center sessions.
+        Tier 1 (Brain Artifact Fingerprint): Inspects <appDataDir>/brain/<id>/task-graph.md artifacts matching
+        'Feature: <feature_slug>', returning the conversation ID with the latest modification timestamp.
+        Tier 2 (SQLite FTS Command History): Queries SQLite index in <appDataDir>/conversation_summaries.db
+        table 'conversations_fts' for conversations executing /to-tickets or /implement-spec in the workspace path.
+        Returns the discovered conversation ID string, or None if structural discovery fails.
+        """
+        if not feature_dir or not str(feature_dir).strip():
+            return None
+
+        feature_slug = ""
+        feature_path: Path | None = None
+        raw_p = Path(str(feature_dir).strip())
+        if raw_p.name == "session.json":
+            feature_path = raw_p.parent
+            feature_slug = raw_p.parent.name
+        elif raw_p.name == "issues":
+            feature_path = raw_p.parent
+            feature_slug = raw_p.parent.name
+        elif (raw_p / "issues").is_dir() or (raw_p / "session.json").exists() or raw_p.parent.name == ".scratch":
+            feature_path = raw_p
+            feature_slug = raw_p.name
+        else:
+            feature_path = raw_p
+            feature_slug = raw_p.name
+
+        if feature_path and (feature_path / "session.json").is_file():
+            try:
+                s_data = json.loads((feature_path / "session.json").read_text(encoding="utf-8"))
+                if isinstance(s_data, dict) and s_data.get("feature"):
+                    feature_slug = str(s_data["feature"]).strip()
+            except Exception:
+                pass
+
+        if feature_slug in ("", ".", ".scratch", "issues"):
+            feature_slug = ""
+
+        # Resolve workspace_root to project/repo root
+        resolved_workspace = None
+        candidates = []
+        if workspace_root and str(workspace_root).strip():
+            candidates.append(Path(str(workspace_root).strip()))
+        if feature_path:
+            candidates.append(feature_path)
+
+        for candidate in candidates:
+            try:
+                p = candidate.resolve()
+                for ancestor in [p] + list(p.parents):
+                    if (ancestor / ".scratch").is_dir() or (ancestor / ".git").is_dir() or (ancestor / "plugin.json").is_file():
+                        resolved_workspace = ancestor
+                        break
+                if resolved_workspace:
+                    break
+            except Exception:
+                pass
+
+        if not resolved_workspace:
+            if candidates:
+                resolved_workspace = candidates[0].resolve()
+            else:
+                resolved_workspace = Path.cwd().resolve()
+
+        if app_data_dir and str(app_data_dir).strip():
+            app_dir = Path(str(app_data_dir).strip()).expanduser().resolve()
+        elif os.environ.get("ANTIGRAVITY_APP_DATA_DIR") and os.environ["ANTIGRAVITY_APP_DATA_DIR"].strip():
+            app_dir = Path(os.environ["ANTIGRAVITY_APP_DATA_DIR"].strip()).expanduser().resolve()
+        else:
+            try:
+                app_dir = (Path.home() / ".gemini" / "antigravity").resolve()
+            except (RuntimeError, KeyError):
+                app_dir = Path("/home/agyuser/.gemini/antigravity")
+
+        if not app_dir.is_dir():
+            return None
+
+        # Tier 1 (Brain Artifact Fingerprint)
+        brain_dir = app_dir / "brain"
+        if feature_slug and brain_dir.is_dir():
+            candidates_brain: list[tuple[float, str]] = []
+            try:
+                pattern = re.compile(
+                    rf"(?i)(?:\*\*)?feature(?:\*\*)?\s*:\s*[`*_'\"]*{re.escape(feature_slug)}[`*_'\"]*",
+                )
+                for entry in brain_dir.iterdir():
+                    if not entry.is_dir():
+                        continue
+                    task_graph = entry / "task-graph.md"
+                    if task_graph.is_file():
+                        try:
+                            content = task_graph.read_text(encoding="utf-8", errors="replace")
+                            if pattern.search(content):
+                                mtime = task_graph.stat().st_mtime
+                                candidates_brain.append((mtime, entry.name))
+                        except OSError:
+                            continue
+            except OSError:
+                pass
+
+            if candidates_brain:
+                candidates_brain.sort(key=lambda x: x[0], reverse=True)
+                return candidates_brain[0][1]
+
+        # Tier 2 (SQLite FTS Command History)
+        db_path = app_dir / "conversation_summaries.db"
+        if db_path.is_file():
+            try:
+                import sqlite3
+                conn = sqlite3.connect(str(db_path), timeout=5.0)
+                try:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT 1 FROM sqlite_master WHERE type in ('table', 'view') AND name = 'conversations_fts'")
+                    if cursor.fetchone():
+                        cursor.execute("SELECT 1 FROM sqlite_master WHERE type in ('table', 'view') AND name = 'conversation_summaries'")
+                        has_summaries = bool(cursor.fetchone())
+
+                        workspace_str = str(resolved_workspace)
+                        workspace_basename = resolved_workspace.name
+
+                        rows: list[tuple[str, Any]] = []
+                        if has_summaries:
+                            query = """
+                                SELECT f.conversation_id,
+                                       COALESCE(s.last_modified_time, f.last_modified_time, '') as mod_time
+                                FROM conversations_fts f
+                                LEFT JOIN conversation_summaries s ON f.conversation_id = s.conversation_id
+                                WHERE (f.user_body LIKE '%/to-tickets%' OR f.user_body LIKE '%/implement-spec%')
+                                  AND (f.workspace LIKE ? OR f.workspace LIKE ? OR (f.workspace != '' AND ? LIKE '%' || f.workspace || '%')
+                                       OR s.workspace_uris LIKE ? OR s.workspace_uris LIKE ?)
+                                ORDER BY mod_time DESC
+                            """
+                            cursor.execute(
+                                query,
+                                (
+                                    f"%{workspace_str}%",
+                                    f"%{workspace_basename}%",
+                                    workspace_str,
+                                    f"%{workspace_str}%",
+                                    f"%{workspace_basename}%",
+                                ),
+                            )
+                            rows = cursor.fetchall()
+                        else:
+                            query = """
+                                SELECT conversation_id, last_modified_time
+                                FROM conversations_fts
+                                WHERE (user_body LIKE '%/to-tickets%' OR user_body LIKE '%/implement-spec%')
+                                  AND (workspace LIKE ? OR workspace LIKE ? OR (workspace != '' AND ? LIKE '%' || workspace || '%'))
+                                ORDER BY last_modified_time DESC
+                            """
+                            cursor.execute(
+                                query,
+                                (
+                                    f"%{workspace_str}%",
+                                    f"%{workspace_basename}%",
+                                    workspace_str,
+                                ),
+                            )
+                            rows = cursor.fetchall()
+
+                        if rows:
+                            for cid, _ in rows:
+                                clean_cid = str(cid).strip()
+                                if clean_cid:
+                                    return clean_cid
+                finally:
+                    conn.close()
+            except (sqlite3.Error, OSError):
+                pass
+
+        return None
+
     def dispatch_completion_signal(
         self,
         tracker_dir_or_feature_dir: Path | str | None,
