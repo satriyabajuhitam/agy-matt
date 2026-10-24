@@ -258,7 +258,7 @@ flowchart TD
 4. **Receive Improvement Report**:
    The improvement worker patches any minor defects, smell violations, or unverified edge cases in-place, verifies the build, and reports back via `send_message`. The primary session wakes up reactively.
 
-5. **Fail-Safe Escalation Degradation Protocol ([ESC-01])**:
+5. **Fail-Safe Escalation Degradation Protocol ([ESC-01], [ADR 0025](../../docs/adr/0025-dual-mode-improvement-worker-and-graceful-degradation.md))**:
    When Stage 2 Active Review subagent dispatch encounters an IPC timeout, rate limit error, or model quota exhaustion:
    - **Degradation Status**: The Pipeline Coordinator marks the escalation status as `ESCALATION_BYPASSED_TIMEOUT`.
    - **Explicit Risk Advisory**: Appends an explicit risk advisory to the ticket completion record and summary, highlighting that Stage 2 adversarial review was bypassed due to dispatch timeout / quota exhaustion and the implementation relies exclusively on Stage 1 builder verification and primary terminal double-verification.
@@ -361,6 +361,7 @@ When executing assigned tickets, models and agents frequently rationalize shortc
 | *"I should inspect multiple source files and grep the codebase in the primary session to prepare a deeper prompt."* | **Bounded Pre-Flight File Reading & Fast Turn Dispatch ([PRE-02]).** The primary orchestrator is restricted to reading at most two files (the ticket Markdown and the anchored spec section) and must invoke `invoke_subagent` on Turn 1 or Turn 2. The background worker in `Workspace: "inherit"` performs deep code exploration. |
 | *"Now that this ticket is done and unblocks downstream tickets, I should just recalculate the DAG frontier and implement the next ticket in this same session."* | **Single-Ticket Termination Invariant & Anti-Frontier-Draining ([TERM-01], [TERM-02]).** Execution under `/implement` is strictly bounded to the assigned ticket. Recalculating the DAG frontier and claiming downstream tickets in the same session is categorically forbidden; multi-ticket frontier draining is exclusively reserved for `/implement-spec`. Conclude its turn immediately (Recommend-and-Stop) with the next-ticket handoff command. |
 | *"I can mark the ticket resolved or run `resolve-ticket.sh` as soon as the Stage 1 builder reports green."* | **Stage-Gated Single-Dispatch Invariant ([GATE-01]).** Subagents and intermediate stages are intermediate workers. Premature disk resolution or signal dispatch wakes the Command Center before independent double-verification passes, corrupting the feature DAG. Ticket resolution and signal dispatch are strictly reserved for Step 5 after Step 4 double-verification exits code 0. |
+| *"Stage 2 review dispatch timed out or hit a quota limit; I'll retry in a loop or downgrade to a cheaper model (`flash`)."* | **Fail-Safe Escalation Degradation ([ESC-01], [ADR 0025](../../docs/adr/0025-dual-mode-improvement-worker-and-graceful-degradation.md)).** Looping retries or downgrading to low-reasoning models causes pipeline deadlocks or hallucinated reviews. Mark `ESCALATION_BYPASSED_TIMEOUT`, append an explicit risk advisory to the ticket completion summary, and advance directly to the Stage 3 Double-Verification Gate in the primary terminal. |
 
 ---
 
@@ -380,6 +381,7 @@ Halt implementation immediately if any of these red flags are detected:
 - Declaring ticket completion without physically executing `./scripts/verify-build.sh` or `tsc --noEmit && npm test` with exit code 0 in the primary session (Double-Verification Gate).
 - Implementing code directly in the primary session without the explicit `--direct` flag (Anti-Monolithic Invariant).
 - Skipping the Stage 2 Active Improvement Worker when risk signals or unverified edge cases are detected, or treating Stage 2 as passive read-only commentary instead of in-place remediation.
+- Looping retries or downgrading to low-reasoning models (`flash`) upon Stage 2 review dispatch timeout, rate limit, or token quota exhaustion instead of marking `ESCALATION_BYPASSED_TIMEOUT` and advancing to Stage 3 (violates Fail-Safe Escalation Degradation [ESC-01]).
 - Allowing subagent retry loops after 2 consecutive failing test cycles instead of tripping the circuit breaker.
 - Polling in a loop instead of relying on reactive wakeup via `send_message`.
 - Emitting pre-call chat chatter or speculative progress text before tool execution, or adding conversational preambles to milestone blockquotes for Stage 1 (`🚀`), Stage 2 (`🔍`), or Stage 3 (`🛡️`) (violates the Single-Notification Stream Invariant).

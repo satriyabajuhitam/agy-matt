@@ -377,7 +377,39 @@ The dispatch discipline preserving `agents/code-reviewer.md` as a strictly read-
 _Avoid_: Write tool inflation on passive reviewer, lack of mutation tools on active worker, 9th subagent sprawl
 
 **Fail-Safe Escalation Degradation**:
-The resilience protocol activating when a Stage 2 review worker experiences IPC timeout or rate limit exhaustion, tagging the escalation as `ESCALATION_BYPASSED_TIMEOUT` and advancing directly to the physical Double-Verification Gate in the primary terminal rather than entering infinite retry loops.
-_Avoid_: Infinite retry loops on quota exhaustion, silent drop of escalation warnings
+The resilience protocol activating when a Stage 2 review worker experiences IPC timeout, rate limit error, or model quota exhaustion, tagging the escalation as `ESCALATION_BYPASSED_TIMEOUT`, appending an explicit risk advisory to the ticket completion record, and advancing directly to the physical Double-Verification Gate in the primary terminal without looping retries or downgrading to low-reasoning models.
+_Avoid_: Infinite retry loops on quota exhaustion, downgrading to low-reasoning models, silent drop of escalation warnings
+
+**Command Center-Scoped Swarm**:
+The operational constraint requiring that `/implement-spec` is invoked strictly within an active Command Center session that already houses a decomposed task graph (`.scratch/<feature-slug>/issues/`), decoupling specification validation and DAG confirmation from autonomous execution dispatch.
+_Avoid_: Direct unvetted spec execution, bypassing task graph inspection
+
+**Parallel Cross-Conversation Swarm**:
+The swarm orchestration architecture where the Command Center concurrently spawns separate top-level Antigravity conversation sessions for all currently unblocked DAG frontier tickets across isolated Git worktrees, achieving true parallel implementation without context window contamination or workspace file collisions.
+_Avoid_: Monolithic in-session multi-tasking, sequential single-tab blocking
+
+**Fail-Fast Swarm Halt**:
+The circuit breaker discipline in autonomous multi-ticket orchestration where any worker verification failure, build breakage, or unhandled exception immediately halts the entire swarm dispatch, preserves active ticket states on disk, and presents a structured diagnostic report to the operator rather than initiating speculative automated repair attempts.
+_Avoid_: Unbounded speculative auto-healing, cascading failure propagation, building on broken foundations
+
+**Dynamic Swarm Worker Pool**:
+The concurrency-bounded dispatch mechanism enforcing a hard limit of 2-3 active parallel worker conversation tabs across DAG frontier tickets, replenishing open execution slots dynamically as workers complete and merge slices into the integration branch.
+_Avoid_: Unbounded worker spawning, thread flooding, rate-limit starvation
+
+**Atomic Integration Merge**:
+The centralized procedure in the Command Center session where incoming verified worker branches (`ticket/<NN>-<slug>`) from isolated Git worktrees are non-fast-forward merged (`git merge --no-ff`) into the integration branch (`feat/spec-*`), followed by an immediate regression compiler/test check.
+_Avoid_: Worker-side uncoordinated merging, fast-forward history obliteration
+
+**Conflict Pause Invariant**:
+The fail-fast safety protocol triggering an immediate halt of the autonomous swarm if an integration merge encounters unresolvable Git conflicts or regression test failures, escalating git status and conflicted files to the operator without automated destructive rebasing.
+_Avoid_: Automated forced rebasing, silent conflict resolution, corrupted codebases
+
+**Bounded Review Fix Loop**:
+An autonomous error recovery protocol allowing the Command Center to dispatch at most one targeted fix worker session upon receiving a failing code review or security audit signal (`CODE_REVIEW_RESULT: FAIL`), halting immediately for human guidance if the subsequent re-review does not achieve full compliance.
+_Avoid_: Unbounded auto-fix cycles, infinite review loops, speculative code generation
+
+**Autonomous Swarm Teardown**:
+The end-of-lifecycle procedure executed by the Command Center following successful pull request publication, which reconciles living specifications, creates a remote draft pull request, and purges all ephemeral Git worktrees and temporary ticket branches via `scripts/prune-worktrees.sh --force`.
+_Avoid_: Lingering worktree disk pollution, orphan branch accumulation, manual PR creation
 
 

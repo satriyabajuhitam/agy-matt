@@ -4228,43 +4228,32 @@ class TestFailSafeEscalationDegradation(unittest.TestCase):
 
     def test_esc_01_skills_implement_fail_safe_escalation_degradation(self):
         """[ESC-01] skills/implement/SKILL.md codifies Fail-Safe Escalation Degradation on Stage 2 timeout or quota exhaustion."""
-        # 1. Scenario tag and protocol naming
         self.assertIn("[ESC-01]", self.imp_content, "skills/implement/SKILL.md must reference scenario [ESC-01]")
         self.assertRegex(
             self.imp_content,
             r"(?i)Fail-Safe Escalation Degradation",
             "skills/implement/SKILL.md must document Fail-Safe Escalation Degradation protocol",
         )
-
-        # 2. Status marker ESCALATION_BYPASSED_TIMEOUT
         self.assertIn(
             "ESCALATION_BYPASSED_TIMEOUT",
             self.imp_content,
             "skills/implement/SKILL.md must specify ESCALATION_BYPASSED_TIMEOUT status marker",
         )
-
-        # 3. Triggers: IPC timeout, rate limit error, model quota exhaustion
         self.assertRegex(
             self.imp_content,
             r"(?i)(?:IPC\s+timeout|timeout).*?(?:rate\s+limit|quota)",
             "skills/implement/SKILL.md must specify triggers (IPC timeout, rate limit, quota exhaustion)",
         )
-
-        # 4. Actions: explicit risk advisory appended to completion record/summary
         self.assertRegex(
             self.imp_content,
             r"(?i)(?:explicit\s+)?risk\s+advisory.*?(?:ticket\s+completion|summary|record)",
             "skills/implement/SKILL.md must mandate appending an explicit risk advisory to the ticket completion record",
         )
-
-        # 5. Advances directly to Stage 3 Double-Verification Gate in primary terminal
         self.assertRegex(
             self.imp_content,
             r"(?i)advances?\s+directly\s+to.*?(?:Stage\s+3|Double-Verification Gate)",
             "skills/implement/SKILL.md must specify advancing directly to Stage 3 Double-Verification Gate",
         )
-
-        # 6. Negative invariants: no infinite retry loops, no model downgrading
         self.assertRegex(
             self.imp_content,
             r"(?i)(?:no|without|prohibit\w*)\s+(?:infinite|unbounded|looping)?\s*(?:retry\s+loops?|retries)",
@@ -4278,29 +4267,22 @@ class TestFailSafeEscalationDegradation(unittest.TestCase):
 
     def test_esc_02_rules_subagent_orchestration_fail_safe_escalation_degradation(self):
         """[ESC-01] rules/subagent-orchestration.md codifies Fail-Safe Escalation Degradation under Sub-Trigger A2."""
-        # 1. Scenario tag and protocol naming under Sub-Trigger A2
         self.assertIn("[ESC-01]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [ESC-01]")
         self.assertRegex(
             self.orch_content,
             r"(?i)Fail-Safe Escalation Degradation",
             "rules/subagent-orchestration.md must document Fail-Safe Escalation Degradation",
         )
-
-        # 2. Status marker ESCALATION_BYPASSED_TIMEOUT
         self.assertIn(
             "ESCALATION_BYPASSED_TIMEOUT",
             self.orch_content,
             "rules/subagent-orchestration.md must specify ESCALATION_BYPASSED_TIMEOUT status marker",
         )
-
-        # 3. Triggers: IPC timeout, rate limit, quota exhaustion
         self.assertRegex(
             self.orch_content,
             r"(?i)(?:IPC\s+timeout|timeout).*?(?:rate\s+limit|quota)",
             "rules/subagent-orchestration.md must specify triggers (timeout, rate limit, quota exhaustion)",
         )
-
-        # 4. Actions: risk advisory and advance to Stage 3 Double-Verification Gate
         self.assertRegex(
             self.orch_content,
             r"(?i)(?:explicit\s+)?risk\s+advisory.*?(?:ticket\s+completion|summary|record)",
@@ -4311,8 +4293,6 @@ class TestFailSafeEscalationDegradation(unittest.TestCase):
             r"(?i)advances?\s+directly\s+to.*?(?:Stage\s+3|Double-Verification Gate)",
             "rules/subagent-orchestration.md must specify advancing directly to Stage 3 Double-Verification Gate",
         )
-
-        # 5. Negative invariants: no looping retries, no downgrading to low-reasoning models
         self.assertRegex(
             self.orch_content,
             r"(?i)(?:no|without|prohibit\w*)\s+(?:infinite|unbounded|looping)?\s*(?:retry\s+loops?|retries)",
@@ -4322,6 +4302,64 @@ class TestFailSafeEscalationDegradation(unittest.TestCase):
             self.orch_content,
             r"(?i)(?:no|without|prohibit\w*)\s+(?:downgrading|downgrade)\s+to\s+(?:low-reasoning|cheaper|smaller)\s+models",
             "rules/subagent-orchestration.md must prohibit downgrading to low-reasoning models",
+        )
+
+    def test_esc_03_rules_agents_and_operational_invariants_fail_safe_escalation_degradation(self):
+        """[ESC-01] rules/AGENTS.md and rules/operational-invariants.md summarize Fail-Safe Escalation Degradation."""
+        agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        agents_content = agents_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "Fail-Safe Escalation Degradation",
+            agents_content,
+            "rules/AGENTS.md must summarize Fail-Safe Escalation Degradation",
+        )
+        self.assertIn("[ESC-01]", agents_content, "rules/AGENTS.md must reference scenario [ESC-01]")
+
+        ops_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        ops_content = ops_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "Fail-Safe Escalation Degradation",
+            ops_content,
+            "rules/operational-invariants.md must document Fail-Safe Escalation Degradation",
+        )
+        self.assertIn(
+            "ESCALATION_BYPASSED_TIMEOUT",
+            ops_content,
+            "rules/operational-invariants.md must record ESCALATION_BYPASSED_TIMEOUT status marker",
+        )
+
+    def test_esc_04_glossary_and_adr_fail_safe_escalation_degradation(self):
+        """[ESC-01] GLOSSARY.md and ADR 0025 define Fail-Safe Escalation Degradation protocol."""
+        glossary_path = REPO_ROOT / "GLOSSARY.md"
+        glossary_content = glossary_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "Fail-Safe Escalation Degradation",
+            glossary_content,
+            "GLOSSARY.md must define Fail-Safe Escalation Degradation",
+        )
+        self.assertIn(
+            "ESCALATION_BYPASSED_TIMEOUT",
+            glossary_content,
+            "GLOSSARY.md must define ESCALATION_BYPASSED_TIMEOUT",
+        )
+
+        adr_path = REPO_ROOT / "docs" / "adr" / "0025-dual-mode-improvement-worker-and-graceful-degradation.md"
+        self.assertTrue(adr_path.is_file(), "ADR 0025 must exist")
+        adr_content = adr_path.read_text(encoding="utf-8")
+        self.assertIn("Fail-Safe Escalation Degradation", adr_content)
+        self.assertIn("ESCALATION_BYPASSED_TIMEOUT", adr_content)
+
+    def test_esc_05_skills_implement_common_rationalizations_and_red_flags(self):
+        """[ESC-01] skills/implement/SKILL.md Common Rationalizations and Red Flags ban retries and model downgrades."""
+        self.assertRegex(
+            self.imp_content,
+            r"(?is)Common Rationalizations.*?Stage 2 review dispatch timed out.*?ESCALATION_BYPASSED_TIMEOUT",
+            "skills/implement/SKILL.md Common Rationalizations must guard against Stage 2 dispatch timeout",
+        )
+        self.assertRegex(
+            self.imp_content,
+            r"(?is)Red Flags.*?Looping retries or downgrading to low-reasoning models.*?ESCALATION_BYPASSED_TIMEOUT",
+            "skills/implement/SKILL.md Red Flags must prohibit looping retries or downgrading models",
         )
 
 

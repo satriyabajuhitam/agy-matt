@@ -29,7 +29,7 @@ Render this artifact to the user upon completing a ticket in `/implement`.
 ## 3. Verification Proofs
 - **TypeScript Compiler (`tsc --noEmit`)**: Pass (0 errors)
 - **Unit & Integration Tests**: `{N} tests passed, 0 failures`
-- **Code Review**: Two-axis review passed (Standards + Spec conformance)
+- **Code Review**: Two-axis review passed (Standards + Spec conformance) [or Fast Path bypass [ADAPT-01] / `ESCALATION_BYPASSED_TIMEOUT` with explicit risk advisory [ESC-01]]
 
 ---
 
