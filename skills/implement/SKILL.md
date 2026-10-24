@@ -258,9 +258,16 @@ flowchart TD
 4. **Receive Improvement Report**:
    The improvement worker patches any minor defects, smell violations, or unverified edge cases in-place, verifies the build, and reports back via `send_message`. The primary session wakes up reactively.
 
+5. **Fail-Safe Escalation Degradation Protocol ([ESC-01])**:
+   When Stage 2 Active Review subagent dispatch encounters an IPC timeout, rate limit error, or model quota exhaustion:
+   - **Degradation Status**: The Pipeline Coordinator marks the escalation status as `ESCALATION_BYPASSED_TIMEOUT`.
+   - **Explicit Risk Advisory**: Appends an explicit risk advisory to the ticket completion record and summary, highlighting that Stage 2 adversarial review was bypassed due to dispatch timeout / quota exhaustion and the implementation relies exclusively on Stage 1 builder verification and primary terminal double-verification.
+   - **Direct Advancement**: The Pipeline Coordinator advances directly to the Stage 3 Double-Verification Gate in the primary terminal (`./scripts/verify-build.sh` or targeted test command) without deadlocking the pipeline.
+   - **Anti-Thrash & Model Invariants**: The Pipeline Coordinator executes without infinite retry loops or looping retries, and strictly operates without downgrading to low-reasoning models.
+
 ### Step 4: Milestone 3 Notification & Double-Verification Gate ([GATE-01])
 
-Once worker execution has cleared either the **Fast Path** (clean leaf ticket with 100% deep verification, bypassing review) or the **Escalation Path** (Stage 2 active improvement worker completed in-place remediation), the primary orchestrator prepares to finalize the ticket through the Double-Verification Gate.
+Once worker execution has cleared either the **Fast Path** (clean leaf ticket with 100% deep verification, bypassing review), the **Escalation Path** (Stage 2 active improvement worker completed in-place remediation), or **Fail-Safe Escalation Degradation** (`ESCALATION_BYPASSED_TIMEOUT` when Stage 2 active review encounters timeout or quota exhaustion), the primary orchestrator prepares to finalize the ticket through the Double-Verification Gate.
 
 1. **Emit Milestone 3 Notification ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
    Output exactly one concise, single-line blockquote notification to the chat:

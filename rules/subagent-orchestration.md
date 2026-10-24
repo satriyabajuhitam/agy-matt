@@ -130,6 +130,7 @@ The primary agent must evaluate user requests against these triggers and autonom
      - Emits Milestone 2 Notification:
        `> 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...`
      - For clean leaf tickets clearing the Fast Path ([ADAPT-01]), Stage 2 is skipped entirely and the coordinator advances directly to Stage 3 Double-Verification Gate.
+     - **Fail-Safe Escalation Degradation ([ESC-01])**: When Stage 2 Active Review dispatch encounters an IPC timeout, rate limit error, or model quota exhaustion, the Pipeline Coordinator catches the error, marks the escalation status as `ESCALATION_BYPASSED_TIMEOUT`, appends an explicit risk advisory to the ticket completion record and summary, and advances directly to the Stage 3 Double-Verification Gate in the primary terminal without looping retries and without downgrading to low-reasoning models.
   4. **Stage 3: Double-Verification Gate (Anti-False-Green Invariant)**:
      - The primary orchestrator MUST independently execute the physical project verification command (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) via terminal command in the primary session after the worker pipeline finishes and before declaring the ticket resolved.
      - Emits Milestone 3 Notification:
