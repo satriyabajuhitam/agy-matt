@@ -2343,6 +2343,405 @@ sys.exit(0)
                 os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
 
 
+class TestAtomicResolutionAndDegradation(unittest.TestCase):
+    """
+    Given/When/Then acceptance tests for Ticket 04:
+    Atomic Resolution CLI Harmonization & Non-Blocking Graceful Degradation.
+    Covers scenarios [RES-01] and [RES-02].
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+
+        # Initialize real git repository in test environment to test commit preservation
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(self.test_root), check=True, capture_output=True)
+
+        self.feature_slug = "unified-swarm-signal"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+        self.bin_dir = self.test_root / "bin"
+        self.bin_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_client_path = self.bin_dir / "mock_agentapi_client.py"
+        self.invocation_log = self.test_root / "mock_client_invocations.json"
+
+        # Create initial commit so HEAD is valid
+        readme = self.test_root / "README.md"
+        readme.write_text("# Test Repo\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Initial commit"], cwd=str(self.test_root), check=True, capture_output=True)
+
+        self._write_mock_client(exit_code=0)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _write_mock_client(self, exit_code: int = 0, sleep_seconds: float = 0.0, stderr_msg: str = ""):
+        code = f"""#!/usr/bin/env python3
+import json
+import sys
+import time
+from pathlib import Path
+
+log_path = Path({repr(str(self.invocation_log))})
+invocations = []
+if log_path.exists():
+    try:
+        invocations = json.loads(log_path.read_text(encoding="utf-8"))
+    except Exception:
+        invocations = []
+
+invocations.append({{
+    "argv": sys.argv[1:],
+    "cwd": str(Path.cwd()),
+}})
+log_path.write_text(json.dumps(invocations, indent=2), encoding="utf-8")
+
+if {sleep_seconds} > 0:
+    time.sleep({sleep_seconds})
+
+if {exit_code} != 0:
+    sys.stderr.write({repr(stderr_msg)} or "ConnectRPC error occurred\\n")
+    sys.exit({exit_code})
+
+sys.stdout.write('{{"status": "ok"}}\\n')
+sys.exit(0)
+"""
+        self.mock_client_path.write_text(code, encoding="utf-8")
+        self.mock_client_path.chmod(self.mock_client_path.stat().st_mode | stat.S_IXUSR | stat.S_IRUSR)
+
+    def _get_client_invocations(self) -> list[dict]:
+        if not self.invocation_log.exists():
+            return []
+        try:
+            return json.loads(self.invocation_log.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+
+    def _create_sample_ticket(
+        self,
+        ticket_filename: str,
+        title: str,
+        status: str = "in-progress",
+        blocked_by: str = "None (Frontier - can start immediately)",
+    ) -> Path:
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blocked_by}\n"
+            f"**Context:** .scratch/{self.feature_slug}/spec.md#L92-L109\n"
+            f"**Seam:** scripts/resolve-ticket.sh#main\n"
+            f"**Verification:** python3 -m unittest tests/test_resolve_ticket.py -k \"TestAtomicResolutionAndDegradation\"\n"
+            f"**Guardrails:** Follow strict TDD, zero any.\n\n"
+            f"## What to build:\n"
+            f"Sample description for {title}.\n\n"
+            f"## Acceptance Criteria\n"
+            f"- [ ] Scenario 1\n"
+            f"- [ ] Scenario 2\n"
+        )
+        p = self.issues_dir / ticket_filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_session_anchor(self, conversation_id: str = "conv-cc-res-target-001") -> Path:
+        data = {
+            "feature": self.feature_slug,
+            "commandCenterConversationId": conversation_id,
+            "createdAt": "2026-10-24T12:00:00Z",
+            "activePhase": "implementation",
+            "reviewedCommits": [],
+        }
+        anchor_path = self.feature_dir / "session.json"
+        anchor_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return anchor_path
+
+    def _create_verified_commit(self, filename: str, content: str, message: str) -> str:
+        file_path = self.test_root / filename
+        file_path.write_text(content, encoding="utf-8")
+        subprocess.run(["git", "add", filename], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", message], cwd=str(self.test_root), check=True, capture_output=True)
+        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True)
+        return proc.stdout.strip()
+
+    def test_res_01_atomic_resolution_and_structured_signal_dispatch(self):
+        """
+        [RES-01] GIVEN a valid ticket ID and commit SHA passed to scripts/resolve-ticket.sh
+        where uncompleted downstream tickets remain in the feature DAG,
+        WHEN the script executes,
+        THEN it marks the ticket Status: resolved in .scratch/<feature-slug>/issues/ preserving metadata formatting,
+        resolves commandCenterConversationId from .scratch/<feature-slug>/session.json,
+        and dispatches agentapi_client.py send <commandCenterConversationId> with the standardized
+        TICKET_RESOLVED_SIGNAL payload (dag_complete: false) with exit code 0.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-core-protocol.md",
+            title="01: Core Protocol Engine",
+            status="in-progress",
+            blocked_by="None (Frontier - can start immediately)",
+        )
+        self._create_sample_ticket(
+            ticket_filename="02-downstream-consumer.md",
+            title="02: Downstream Consumer",
+            status="ready-for-agent",
+            blocked_by="01: Core Protocol Engine",
+        )
+        target_conv_id = "conv-cc-res01-leader-1234"
+        self._create_session_anchor(conversation_id=target_conv_id)
+
+        commit_sha = self._create_verified_commit("feature.py", "def run(): return 42\n", "feat: implement ticket 01 (#01)")
+
+        cmd = [
+            str(self.script_path),
+            "01",
+            commit_sha,
+            "--root", str(self.test_root),
+            "--client-path", str(self.mock_client_path),
+            "--summary", "Completed core protocol engine implementation",
+            "--branch", "feat/unified-swarm-signal",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Script failed with exit code {res.returncode}:\n{res.stderr}\n{res.stdout}")
+
+        # 1. Verify on-disk ticket marked resolved and metadata formatting preserved
+        updated_content = ticket1.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", updated_content)
+        self.assertIn("**Blocked by:** None (Frontier - can start immediately)", updated_content)
+        self.assertIn(f"**Context:** .scratch/{self.feature_slug}/spec.md#L92-L109", updated_content)
+        self.assertIn("**Seam:** scripts/resolve-ticket.sh#main", updated_content)
+        self.assertIn("## What to build:", updated_content)
+        self.assertIn("## Acceptance Criteria", updated_content)
+
+        # 2. Verify ConnectRPC invocation targeting commandCenterConversationId
+        invocations = self._get_client_invocations()
+        self.assertEqual(len(invocations), 1, f"Expected 1 ConnectRPC invocation, got {len(invocations)}")
+        args = invocations[0]["argv"]
+        self.assertEqual(args[0], "send")
+        self.assertEqual(args[1], target_conv_id)
+
+        # 3. Verify standardized TICKET_RESOLVED_SIGNAL payload with dag_complete: false
+        payload = args[2]
+        lines = payload.strip().splitlines()
+        self.assertEqual(lines[0], "TICKET_RESOLVED_SIGNAL")
+        parsed = dict(line.split(": ", 1) for line in lines[1:])
+        self.assertEqual(parsed["ticket_id"], "01")
+        self.assertEqual(parsed["commit_sha"], commit_sha)
+        self.assertEqual(parsed["branch"], "feat/unified-swarm-signal")
+        self.assertEqual(parsed["dag_complete"], "false")
+        self.assertEqual(parsed["summary"], "Completed core protocol engine implementation")
+
+        # 4. Verify terminal output
+        self.assertIn("marked resolved on disk", res.stdout)
+        self.assertIn(target_conv_id, res.stdout)
+
+    def test_res_02_graceful_degradation_when_session_json_missing(self):
+        """
+        [RES-02] GIVEN a ticket resolution invocation where .scratch/<feature-slug>/session.json is missing,
+        WHEN scripts/resolve-ticket.sh executes,
+        THEN it persists the Status: resolved update on disk without failing the script exit code (exit code 0),
+        preserves the created git commit without rollback,
+        and outputs a clear terminal message instructing the operator to report completion manually to the Command Center.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-missing-anchor.md",
+            title="01: Missing Anchor Slice",
+            status="in-progress",
+        )
+        self._create_sample_ticket(
+            ticket_filename="02-downstream.md",
+            title="02: Downstream Slice",
+            status="ready-for-agent",
+        )
+        # Ensure session.json does not exist
+        anchor_path = self.feature_dir / "session.json"
+        if anchor_path.exists():
+            anchor_path.unlink()
+
+        commit_sha = self._create_verified_commit("anchor_test.py", "# test missing anchor\n", "feat: test missing anchor (#01)")
+
+        cmd = [
+            str(self.script_path),
+            "01",
+            commit_sha,
+            "--root", str(self.test_root),
+            "--client-path", str(self.mock_client_path),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Script must exit with code 0 on missing anchor, got {res.returncode}:\n{res.stderr}")
+
+        # 1. Status: resolved persisted on disk
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+        # 2. Git commit preserved without rollback
+        current_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(current_head, commit_sha, "Git commit was rolled back or modified")
+
+        # 3. ConnectRPC dispatch was skipped (0 invocations)
+        self.assertEqual(len(self._get_client_invocations()), 0)
+
+        # 4. Terminal message instructing manual report to Command Center
+        combined_output = res.stdout + res.stderr
+        self.assertIn("Command Center", combined_output)
+        self.assertIn("Ticket 01 completed", combined_output)
+        self.assertIn("report completion manually", combined_output.lower())
+
+    def test_res_02_graceful_degradation_when_connectrpc_returns_non_zero_exit(self):
+        """
+        [RES-02] GIVEN a ticket resolution invocation where ConnectRPC returns a non-zero exit code,
+        WHEN scripts/resolve-ticket.sh executes,
+        THEN it persists the Status: resolved update on disk without failing the script exit code (exit code 0),
+        preserves the created git commit without rollback,
+        and outputs a clear terminal message instructing the operator to report completion manually to the Command Center.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-rpc-fail.md",
+            title="01: RPC Failure Slice",
+            status="in-progress",
+        )
+        self._create_sample_ticket(
+            ticket_filename="02-downstream.md",
+            title="02: Downstream Slice",
+            status="ready-for-agent",
+        )
+        self._create_session_anchor(conversation_id="conv-cc-failing-endpoint")
+
+        # Configure mock client to exit with error code 2
+        self._write_mock_client(exit_code=2, stderr_msg="ConnectRPC daemon connection refused")
+
+        commit_sha = self._create_verified_commit("rpc_fail.py", "# test rpc failure\n", "feat: test rpc fail (#01)")
+
+        cmd = [
+            str(self.script_path),
+            "01",
+            commit_sha,
+            "--root", str(self.test_root),
+            "--client-path", str(self.mock_client_path),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Script must exit with code 0 on ConnectRPC failure, got {res.returncode}:\n{res.stderr}")
+
+        # 1. Status: resolved persisted on disk
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+        # 2. Git commit preserved without rollback
+        current_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(current_head, commit_sha, "Git commit was rolled back or modified")
+
+        # 3. Terminal output instructs manual reporting
+        combined_output = res.stdout + res.stderr
+        self.assertIn("Command Center", combined_output)
+        self.assertIn("Ticket 01 completed", combined_output)
+        self.assertIn("report completion manually", combined_output.lower())
+        self.assertTrue(
+            any(w in combined_output.lower() for w in ["unreachable", "failed", "refused", "error"]),
+            f"Expected error diagnosis in output: {combined_output}",
+        )
+
+    def test_res_02_graceful_degradation_when_connectrpc_times_out(self):
+        """
+        [RES-02] GIVEN a ticket resolution invocation where ConnectRPC times out,
+        WHEN scripts/resolve-ticket.sh executes,
+        THEN it persists the Status: resolved update on disk without failing the script exit code (exit code 0),
+        preserves the created git commit without rollback,
+        and outputs a clear terminal message instructing the operator to report completion manually to the Command Center.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-rpc-timeout.md",
+            title="01: RPC Timeout Slice",
+            status="in-progress",
+        )
+        self._create_sample_ticket(
+            ticket_filename="02-downstream.md",
+            title="02: Downstream Slice",
+            status="ready-for-agent",
+        )
+        self._create_session_anchor(conversation_id="conv-cc-timeout-endpoint")
+
+        # Configure mock client to sleep for 2.0s
+        self._write_mock_client(exit_code=0, sleep_seconds=2.0)
+
+        commit_sha = self._create_verified_commit("timeout_test.py", "# test timeout\n", "feat: test timeout (#01)")
+
+        cmd = [
+            str(self.script_path),
+            "01",
+            commit_sha,
+            "--root", str(self.test_root),
+            "--client-path", str(self.mock_client_path),
+            "--timeout", "0.3",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Script must exit with code 0 on ConnectRPC timeout, got {res.returncode}:\n{res.stderr}")
+
+        # 1. Status: resolved persisted on disk
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+        # 2. Git commit preserved without rollback
+        current_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(current_head, commit_sha, "Git commit was rolled back or modified")
+
+        # 3. Terminal output informs of timeout and instructs manual reporting
+        combined_output = res.stdout + res.stderr
+        self.assertIn("Command Center", combined_output)
+        self.assertIn("Ticket 01 completed", combined_output)
+        self.assertIn("report completion manually", combined_output.lower())
+        self.assertTrue(
+            any(w in combined_output.lower() for w in ["timed out", "timeout", "unreachable", "failed"]),
+            f"Expected timeout notice in output: {combined_output}",
+        )
+
+    def test_res_02_graceful_degradation_when_session_json_malformed(self):
+        """
+        [RES-02] GIVEN a ticket resolution invocation where .scratch/<feature-slug>/session.json is malformed,
+        WHEN scripts/resolve-ticket.sh executes,
+        THEN it persists the Status: resolved update on disk without failing the script exit code (exit code 0),
+        preserves the created git commit without rollback,
+        and outputs a clear terminal message instructing the operator to report completion manually to the Command Center.
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-malformed-anchor.md",
+            title="01: Malformed Anchor Slice",
+            status="in-progress",
+        )
+        self._create_sample_ticket(
+            ticket_filename="02-downstream.md",
+            title="02: Downstream Slice",
+            status="ready-for-agent",
+        )
+        # Write corrupted JSON
+        anchor_path = self.feature_dir / "session.json"
+        anchor_path.write_text("{ unclosed_json: true, ", encoding="utf-8")
+
+        commit_sha = self._create_verified_commit("malformed_test.py", "# test malformed anchor\n", "feat: test malformed anchor (#01)")
+
+        cmd = [
+            str(self.script_path),
+            "01",
+            commit_sha,
+            "--root", str(self.test_root),
+            "--client-path", str(self.mock_client_path),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Script must exit with code 0 on malformed anchor, got {res.returncode}:\n{res.stderr}")
+
+        # 1. Status: resolved persisted on disk
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+        # 2. Git commit preserved without rollback
+        current_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(current_head, commit_sha, "Git commit was rolled back or modified")
+
+        # 3. Terminal message instructing manual report
+        combined_output = res.stdout + res.stderr
+        self.assertIn("Command Center", combined_output)
+        self.assertIn("Ticket 01 completed", combined_output)
+        self.assertIn("report completion manually", combined_output.lower())
+
+
 if __name__ == "__main__":
     unittest.main()
 
