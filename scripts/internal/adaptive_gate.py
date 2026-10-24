@@ -523,7 +523,7 @@ def _find_active_ticket(
     return None, None
 
 
-def handle_stop(
+def check_unsignaled_ticket_commits(
     repo_dir: Optional[Union[Path, str]] = None,
     payload: Optional[Dict[str, Any]] = None,
     client_path: Optional[Union[Path, str]] = None,
@@ -535,9 +535,10 @@ def handle_stop(
     for an active ticket whose signal was skipped or interrupted:
     1. Detects unsignaled commit in git HEAD.
     2. Identifies the active ticket from commit message, branch name, or on-disk issues.
-    3. Checks whether unresolved downstream tickets remain in the DAG.
-    4. Dispatches agentapi_client.py send to the Command Center if downstream tickets remain,
-       or suppresses dispatch conforming to Last-Ticket Signal Suppression Invariant.
+    3. Verifies whether unresolved downstream tickets remain in the DAG.
+    4. Dispatches standardized TICKET_RESOLVED_SIGNAL to the Command Center:
+       - dag_complete: false if downstream tickets remain
+       - dag_complete: true if all tickets are resolved (Last-Ticket Full Wakeup Invariant)
     """
     target_dir = resolve_target_repo(Path(repo_dir).resolve() if repo_dir else None, payload or {})
 
@@ -648,8 +649,10 @@ def handle_stop(
         tracker_dir=issues_dir,
         client_path=effective_client_path,
         timeout_seconds=timeout_seconds,
+        branch=branch_name,
     )
 
+    dag_complete = is_dag_completed(issues_dir) if is_dag_completed else False
     dispatched = (code == 0) and ("successfully dispatched" in msg.lower())
     suppressed = (code == 0) and not dispatched and ("suppressed" in msg.lower() or "skipped" in msg.lower() or "bypassed" in msg.lower())
 
@@ -657,10 +660,26 @@ def handle_stop(
         "healed": (code == 0),
         "ticket_id": ticket_id,
         "commit_sha": head_sha,
+        "dag_complete": dag_complete,
         "dispatched": dispatched,
         "suppressed": suppressed,
         "message": msg,
     }
+
+
+def handle_stop(
+    repo_dir: Optional[Union[Path, str]] = None,
+    payload: Optional[Dict[str, Any]] = None,
+    client_path: Optional[Union[Path, str]] = None,
+    timeout_seconds: float = 15.0,
+) -> Dict[str, Any]:
+    """Alias for check_unsignaled_ticket_commits maintaining backward compatibility."""
+    return check_unsignaled_ticket_commits(
+        repo_dir=repo_dir,
+        payload=payload,
+        client_path=client_path,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 def format_gate_response(decision: Optional[str] = None, reason: Optional[str] = None) -> str:

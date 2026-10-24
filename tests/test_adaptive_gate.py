@@ -18,7 +18,9 @@ sys.path.insert(0, str(REPO_ROOT))
 try:
     from scripts.internal.adaptive_gate import (
         DEFAULT_TIMEOUT,
+        check_unsignaled_ticket_commits,
         format_gate_response,
+        handle_stop,
         load_constraints,
         parse_constraints,
         parse_hook_input,
@@ -28,7 +30,9 @@ try:
     )
 except ImportError:
     DEFAULT_TIMEOUT = 60
+    check_unsignaled_ticket_commits = None
     format_gate_response = None
+    handle_stop = None
     load_constraints = None
     parse_constraints = None
     parse_hook_input = None
@@ -717,8 +721,287 @@ class TestConstraintsQualityGate(unittest.TestCase):
             self.assertEqual(res, {})
 
 
+class TestStopGateSignalFallback(unittest.TestCase):
+    """
+    [HEAL-01] [SYNC-01] Auto-Healing Stop Gate Signal Fallback & Macro Phase Synchronization.
+    Verifies that the Antigravity Stop lifecycle gate detects unsignaled ticket commits in git HEAD,
+    evaluates DAG completion status, dispatches standardized TICKET_RESOLVED_SIGNAL Key-Value blocks
+    (dag_complete: false if downstream tickets remain, dag_complete: true if all tickets resolved),
+    and enforces macro phase synchronization without mass status mutations on ticket files.
+    """
+
+    def setUp(self):
+        if check_unsignaled_ticket_commits is None:
+            self.fail("check_unsignaled_ticket_commits is not available in scripts.internal.adaptive_gate (RED phase)")
+
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+
+        # Initialize real git repository for rev-parse and commit testing
+        subprocess.run(["git", "init"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test Agent"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "agent@example.com"], cwd=str(self.test_root), capture_output=True, check=True)
+
+        self.feature_slug = "unified-swarm-signal"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+        self.bin_dir = self.test_root / "bin"
+        self.bin_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_client_path = self.bin_dir / "mock_agentapi_client.py"
+        self.invocation_log = self.test_root / "mock_client_invocations.json"
+
+        self._write_mock_client(exit_code=0)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _write_mock_client(self, exit_code: int = 0, stderr_msg: str = ""):
+        code = f"""#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+log_path = Path({repr(str(self.invocation_log))})
+invocations = []
+if log_path.exists():
+    try:
+        invocations = json.loads(log_path.read_text(encoding="utf-8"))
+    except Exception:
+        invocations = []
+
+invocations.append({{
+    "argv": sys.argv[1:],
+    "cwd": str(Path.cwd()),
+}})
+log_path.write_text(json.dumps(invocations, indent=2), encoding="utf-8")
+
+if {exit_code} != 0:
+    sys.stderr.write({repr(stderr_msg)} or "ConnectRPC error occurred\\n")
+    sys.exit({exit_code})
+
+sys.stdout.write('{{"status": "ok"}}\\n')
+sys.exit(0)
+"""
+        self.mock_client_path.write_text(code, encoding="utf-8")
+        self.mock_client_path.chmod(0o755)
+
+    def _git_commit(self, message: str) -> str:
+        dummy = self.test_root / "work.txt"
+        content = dummy.read_text(encoding="utf-8") if dummy.exists() else ""
+        dummy.write_text(content + f"Commit: {message}\n", encoding="utf-8")
+        subprocess.run(["git", "add", "work.txt"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", message], cwd=str(self.test_root), capture_output=True, check=True)
+        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), capture_output=True, text=True, check=True)
+        return proc.stdout.strip()
+
+    def _create_sample_ticket(
+        self,
+        ticket_filename: str,
+        title: str,
+        status: str = "in-progress",
+        blocked_by: str = "None",
+    ) -> Path:
+        content = f"""# {title}
+
+**Status:** {status}
+**Blocked by:** {blocked_by}
+**Context:** .scratch/unified-swarm-signal/spec.md
+**Seam:** scripts/internal/adaptive_gate.py#check_unsignaled_ticket_commits
+**Verification:** python3 -m unittest tests/test_adaptive_gate.py -k "TestStopGateSignalFallback"
+**Guardrails:** Follow strict TDD, zero any.
+
+## What to build:
+Ticket details here.
+
+## Acceptance Criteria
+- [ ] Criterion 1
+"""
+        p = self.issues_dir / ticket_filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_session_anchor(self, conversation_id: str = "conv-cc-heal-test", active_phase: str = "implementation") -> Path:
+        data = {
+            "feature": self.feature_slug,
+            "commandCenterConversationId": conversation_id,
+            "createdAt": "2026-10-24T12:00:00Z",
+            "activePhase": active_phase,
+            "fixLoopCount": 0,
+            "reviewedCommits": [],
+        }
+        anchor_path = self.feature_dir / "session.json"
+        anchor_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return anchor_path
+
+    def test_heal_01_auto_healing_signal_fallback_downstream_remain(self):
+        """
+        [HEAL-01] When an unsignaled ticket commit exists in git HEAD and uncompleted downstream
+        tickets remain in the DAG, check_unsignaled_ticket_commits detects the unsignaled commit,
+        updates ticket status to resolved on disk, and dispatches TICKET_RESOLVED_SIGNAL with dag_complete: false.
+        """
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent", blocked_by="01: Task One")
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-heal-downstream")
+
+        commit_sha = self._git_commit("feat(signal): Task One implementation (#01)")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertTrue(res.get("healed"), f"Expected healed=True, got: {res}")
+        self.assertEqual(res.get("ticket_id"), "01")
+        self.assertEqual(res.get("commit_sha"), commit_sha)
+        self.assertFalse(res.get("dag_complete"), "dag_complete must be False when downstream tickets remain")
+        self.assertTrue(res.get("dispatched"), "Expected dispatched=True")
+        self.assertFalse(res.get("suppressed"), "Expected suppressed=False")
+
+        # Ticket 01 status updated on disk to resolved
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        # Downstream ticket untouched
+        self.assertIn("**Status:** ready-for-agent", ticket2.read_text(encoding="utf-8"))
+
+        # ConnectRPC invocation verification
+        self.assertTrue(self.invocation_log.exists(), "ConnectRPC client must be invoked")
+        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
+        self.assertEqual(len(invocations), 1)
+        self.assertEqual(invocations[0]["argv"][0], "send")
+        self.assertEqual(invocations[0]["argv"][1], "conv-cc-heal-downstream")
+
+        payload = invocations[0]["argv"][2]
+        self.assertTrue(payload.startswith("TICKET_RESOLVED_SIGNAL"), f"Payload must start with header, got: {payload}")
+        self.assertIn("ticket_id: 01", payload)
+        self.assertIn(f"commit_sha: {commit_sha}", payload)
+        self.assertIn("dag_complete: false", payload)
+
+    def test_heal_01_auto_healing_signal_fallback_all_tickets_resolved_wakeup(self):
+        """
+        [HEAL-01] When an unsignaled ticket commit exists for the final ticket in the DAG,
+        check_unsignaled_ticket_commits marks the ticket resolved, detects 100% DAG completion,
+        and dispatches TICKET_RESOLVED_SIGNAL with dag_complete: true, waking the Command Center
+        conforming to the Last-Ticket Full Wakeup Invariant.
+        """
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="in-progress")
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-heal-final")
+
+        commit_sha = self._git_commit("feat(signal): Task Two final (#02)")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertTrue(res.get("healed"), f"Expected healed=True, got: {res}")
+        self.assertEqual(res.get("ticket_id"), "02")
+        self.assertEqual(res.get("commit_sha"), commit_sha)
+        self.assertTrue(res.get("dag_complete"), "dag_complete must be True when all tickets are resolved")
+        self.assertTrue(res.get("dispatched"), "Expected dispatched=True")
+        self.assertFalse(res.get("suppressed"), "Expected suppressed=False")
+
+        # Ticket 02 status updated on disk to resolved
+        self.assertIn("**Status:** resolved", ticket2.read_text(encoding="utf-8"))
+
+        # Session anchor activePhase updated to code-review
+        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
+        self.assertEqual(anchor_data.get("activePhase"), "code-review")
+        self.assertIn(commit_sha, anchor_data.get("reviewedCommits", []))
+
+        # ConnectRPC invocation verification
+        self.assertTrue(self.invocation_log.exists(), "ConnectRPC client must be invoked")
+        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
+        self.assertEqual(len(invocations), 1)
+        self.assertEqual(invocations[0]["argv"][1], "conv-cc-heal-final")
+
+        payload = invocations[0]["argv"][2]
+        self.assertTrue(payload.startswith("TICKET_RESOLVED_SIGNAL"), f"Payload must start with header, got: {payload}")
+        self.assertIn("ticket_id: 02", payload)
+        self.assertIn(f"commit_sha: {commit_sha}", payload)
+        self.assertIn("dag_complete: true", payload)
+
+    def test_heal_01_auto_healing_skips_when_commit_already_reviewed(self):
+        """
+        [HEAL-01] When git HEAD commit is already recorded in session.json reviewedCommits,
+        check_unsignaled_ticket_commits detects it has already been processed and skips dispatch.
+        """
+        self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        commit_sha = self._git_commit("feat(scope): Task One (#01)")
+
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-heal-skip")
+        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
+        anchor_data["reviewedCommits"] = [commit_sha]
+        anchor_path.write_text(json.dumps(anchor_data, indent=2) + "\n", encoding="utf-8")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertFalse(res.get("healed"))
+        self.assertIn("already recorded in session anchor", res.get("reason", ""))
+        self.assertFalse(self.invocation_log.exists(), "No ConnectRPC invocation when already recorded")
+
+    def test_sync_01_macro_phase_synchronization_preserves_ticket_status(self):
+        """
+        [SYNC-01] GIVEN a feature workflow progressing across implementation, review, audit, and PR phases,
+        WHEN a phase transition occurs in the Command Center, THEN individual ticket markdown files remain
+        locked at Status: resolved without mass status mutation, and activePhase in session.json reflects the active phase.
+        """
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        t1 = self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
+        t2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="resolved")
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-sync", active_phase="implementation")
+
+        validator = ManifestValidator()
+
+        # Phase progression: implementation -> code-review
+        validator.update_session_anchor(self.feature_dir, active_phase="code-review")
+        a1 = json.loads(anchor_path.read_text(encoding="utf-8"))
+        self.assertEqual(a1.get("activePhase"), "code-review")
+        self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
+        self.assertIn("**Status:** resolved", t2.read_text(encoding="utf-8"))
+
+        # Phase progression: code-review -> security-audit
+        validator.update_session_anchor(self.feature_dir, active_phase="security-audit")
+        a2 = json.loads(anchor_path.read_text(encoding="utf-8"))
+        self.assertEqual(a2.get("activePhase"), "security-audit")
+        self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
+        self.assertIn("**Status:** resolved", t2.read_text(encoding="utf-8"))
+
+        # Phase progression: security-audit -> pr
+        validator.update_session_anchor(self.feature_dir, active_phase="pr")
+        a3 = json.loads(anchor_path.read_text(encoding="utf-8"))
+        self.assertEqual(a3.get("activePhase"), "pr")
+        self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
+        self.assertIn("**Status:** resolved", t2.read_text(encoding="utf-8"))
+
+    def test_sync_01_runbooks_formalize_macro_phase_synchronization(self):
+        """
+        [SYNC-01] Runbooks in skills/to-tickets/SKILL.md and skills/implement/SKILL.md must
+        reference scenario tag [SYNC-01] and document Macro Phase Synchronization.
+        """
+        to_tickets = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        implement = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+
+        self.assertTrue(to_tickets.is_file())
+        self.assertTrue(implement.is_file())
+
+        to_tickets_txt = to_tickets.read_text(encoding="utf-8")
+        implement_txt = implement.read_text(encoding="utf-8")
+
+        self.assertIn("[SYNC-01]", to_tickets_txt, "skills/to-tickets/SKILL.md must reference [SYNC-01]")
+        self.assertIn("[SYNC-01]", implement_txt, "skills/implement/SKILL.md must reference [SYNC-01]")
+        self.assertIn("Macro Phase Synchronization", to_tickets_txt)
+        self.assertIn("Macro Phase Synchronization", implement_txt)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
