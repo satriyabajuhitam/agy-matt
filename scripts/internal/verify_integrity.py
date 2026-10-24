@@ -3329,9 +3329,12 @@ class ManifestValidator:
         self,
         files_or_diff: list[str] | str | None,
         repo_path: Path | str | None = None,
+        force_audit: bool = False,
+        audit: bool = False,
+        manual_override: bool = False,
     ) -> tuple[bool, list[str]]:
         """
-        [BRIEF-02][ROUTE-01] Evaluates files or raw diff against Dual-Domain Trigger H attack surface patterns:
+        [BRIEF-02][ROUTE-01][ROUTE-04] Evaluates files or raw diff against Dual-Domain Trigger H attack surface patterns:
         - Domain A (Web & Application Endpoints):
           - **/api/**, **/api.*
           - **/routes/**, **/route.*
@@ -3346,10 +3349,12 @@ class ManifestValidator:
           - hooks.json
           - agentapi_client.py
           - scripts/internal/**/*.py using subprocess or sqlite3
+        Explicit manual overrides (force_audit, audit, manual_override) unconditionally force matched = True ([ROUTE-04]).
         Returns (is_matched, matched_files).
         """
+        is_override = bool(force_audit or audit or manual_override)
         if not files_or_diff:
-            return False, []
+            return (True, []) if is_override else (False, [])
 
         matched_files: list[str] = []
 
@@ -3502,7 +3507,31 @@ class ManifestValidator:
             if is_match and f_clean not in matched_files:
                 matched_files.append(f_clean)
 
-        return len(matched_files) > 0, matched_files
+        return (len(matched_files) > 0 or is_override), matched_files
+
+    def format_security_audit_decision_log(
+        self,
+        trigger_matched: bool,
+        attack_surfaces: list[str] | None = None,
+        manual_override: bool = False,
+    ) -> str:
+        """
+        [ROUTE-03][ROUTE-04] Emits explicit single-line blockquote log for security gate decisions.
+        - If manual override requested: notes explicit manual override.
+        - If activated via patterns: lists detected attack surface files.
+        - If bypassed: explicitly declares 0 attack surface files detected.
+        """
+        if manual_override:
+            if attack_surfaces:
+                files_str = ", ".join(attack_surfaces)
+                return f"> 🛡️ Security Gate: Trigger H Activated (Explicit manual override requested; Attack surfaces detected: {files_str}). Advancing to /security-audit."
+            return "> 🛡️ Security Gate: Trigger H Activated (Explicit manual override requested). Advancing to /security-audit."
+
+        if trigger_matched:
+            files_str = ", ".join(attack_surfaces or [])
+            return f"> 🛡️ Security Gate: Trigger H Activated (Attack surfaces detected: {files_str}). Advancing to /security-audit."
+
+        return "> 🛡️ Security Gate: Bypassed (0 attack surface files detected in diff). Advancing directly to /pr."
 
     def build_security_audit_brief(
         self,
@@ -3658,6 +3687,7 @@ class ManifestValidator:
         findings = ""
         commits_reviewed: list[str] = []
         is_fallback = False
+        audit_required = False
 
         if not payload:
             verdict = "UNRESOLVED"
@@ -3698,6 +3728,18 @@ class ManifestValidator:
                     axis_spec = str(dict_payload["axis_spec"]).strip().upper() or None
 
                 findings = dict_payload.get("findings", "")
+
+                audit_val = dict_payload.get("audit_required")
+                if audit_val is None:
+                    audit_val = dict_payload.get("force_audit")
+                if audit_val is None:
+                    audit_val = dict_payload.get("audit")
+                if isinstance(audit_val, bool):
+                    audit_required = audit_val
+                elif isinstance(audit_val, str):
+                    audit_required = audit_val.strip().lower() in ("true", "yes", "1")
+                elif audit_val is not None:
+                    audit_required = bool(audit_val)
 
                 c_val = dict_payload.get("commits_reviewed", [])
                 if isinstance(c_val, list):
@@ -3763,6 +3805,13 @@ class ManifestValidator:
                 if m_commits:
                     commits_reviewed = [x.strip() for x in m_commits.group(1).split() if x.strip() and x.strip() != "<sha>"]
 
+                m_audit = re.search(
+                    r"(?im)(?:^|\n|\r)\s*(?:[-*#>]\s*)*[*`\"'\s]*(?:audit_required|force_audit|audit)[*`\"'\s]*[:=]\s*[*`\"'\s]*(true|yes|1)\b",
+                    raw_str,
+                )
+                if m_audit:
+                    audit_required = True
+
                 if not verdict and fallback:
                     fb = self.fallback_scan_verdict(raw_str)
                     if fb in ("PASS", "FAIL"):
@@ -3794,6 +3843,7 @@ class ManifestValidator:
             "findings": findings,
             "commits_reviewed": commits_reviewed,
             "is_fallback": is_fallback,
+            "audit_required": audit_required,
             "requires_operator_confirmation": requires_operator_confirmation,
             "operator_prompt": operator_prompt,
             "raw_payload": raw_str,
@@ -4311,12 +4361,20 @@ class ManifestValidator:
         repo_path: Path | str | None = None,
         ticket_id: str | int = "fix",
         as_fenced_block: bool = False,
+        force_audit: bool = False,
+        audit: bool = False,
+        manual_override: bool = False,
+        cli_args: list[str] | str | None = None,
+        cli_flags: list[str] | str | None = None,
+        flags: list[str] | str | None = None,
     ) -> dict[str, Any]:
         """
-        [ROUTE-01] Phase Routing State Machine evaluation on code-review verdict:
+        [ROUTE-01][ROUTE-03][ROUTE-04] Phase Routing State Machine evaluation on code-review verdict:
         - Parses verdict (PASS | FAIL) with strict two-axis validation.
+        - Checks explicit manual overrides (audit_required: true, --audit, --force-audit) ([ROUTE-04]).
         - If PASS: checks Trigger H attack surface predicate on modified files/diff.
-          - If attack surface files modified: transitions activePhase to 'security-audit'
+          - Emits single-line blockquote audit trail log to chat ([ROUTE-03]).
+          - If attack surface files modified or override requested: transitions activePhase to 'security-audit'
             and outputs Structured Session Brief for /security-audit ([BRIEF-02]).
           - If no attack surface files modified: transitions activePhase to 'pr'
             and outputs Structured Session Brief for /pr ([ROUTE-01]).
@@ -4332,6 +4390,34 @@ class ManifestValidator:
 
         if verdict not in ("PASS", "FAIL"):
             raise ValueError(f"Payload missing valid verdict (PASS | FAIL): {payload}")
+
+        flag_sources: list[str] = []
+        if isinstance(cli_args, list):
+            flag_sources.extend(str(x) for x in cli_args)
+        elif isinstance(cli_args, str):
+            flag_sources.extend(cli_args.split())
+
+        if isinstance(cli_flags, list):
+            flag_sources.extend(str(x) for x in cli_flags)
+        elif isinstance(cli_flags, str):
+            flag_sources.extend(cli_flags.split())
+
+        if isinstance(flags, list):
+            flag_sources.extend(str(x) for x in flags)
+        elif isinstance(flags, str):
+            flag_sources.extend(flags.split())
+
+        has_cli_override = any(arg in ("--audit", "--force-audit") for arg in flag_sources)
+        if not has_cli_override and any(arg in ("--audit", "--force-audit") for arg in sys.argv):
+            has_cli_override = True
+
+        effective_override = bool(
+            force_audit
+            or audit
+            or manual_override
+            or parsed.get("audit_required", False)
+            or has_cli_override
+        )
 
         effective_commits: list[str] = []
         if commits:
@@ -4381,11 +4467,22 @@ class ManifestValidator:
             cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
 
         trigger_matched, attack_surfaces = False, []
+        effective_repo = repo_path
+        if not effective_repo and tracker_dir_or_feature_dir:
+            effective_repo = tracker_dir_or_feature_dir
+
         if modified_files is not None:
-            effective_repo = repo_path
-            if not effective_repo and tracker_dir_or_feature_dir:
-                effective_repo = tracker_dir_or_feature_dir
-            trigger_matched, attack_surfaces = self.evaluate_trigger_h(modified_files, repo_path=effective_repo)
+            trigger_matched, attack_surfaces = self.evaluate_trigger_h(
+                modified_files,
+                repo_path=effective_repo,
+                manual_override=effective_override,
+            )
+        elif effective_override:
+            trigger_matched, attack_surfaces = self.evaluate_trigger_h(
+                None,
+                repo_path=effective_repo,
+                manual_override=True,
+            )
 
         if verdict == "PASS":
             if trigger_matched:
@@ -4413,6 +4510,12 @@ class ManifestValidator:
                     conversation_id=cid,
                     as_fenced_block=as_fenced_block,
                 )
+            audit_trail_log = self.format_security_audit_decision_log(
+                trigger_matched=trigger_matched,
+                attack_surfaces=attack_surfaces,
+                manual_override=effective_override,
+            )
+            chat_response = f"{audit_trail_log}\n\n{brief}"
             circuit_breaker_tripped = False
             diagnostic_alert = ""
             handoff_command = None
@@ -4432,6 +4535,8 @@ class ManifestValidator:
             next_phase = fix_res["next_phase"]
             active_phase = fix_res["active_phase"]
             brief = fix_res["brief"]
+            audit_trail_log = ""
+            chat_response = brief
             circuit_breaker_tripped = fix_res.get("circuit_breaker_tripped", False)
             diagnostic_alert = fix_res.get("diagnostic_alert", "")
             handoff_command = fix_res.get("handoff_command")
@@ -4456,6 +4561,9 @@ class ManifestValidator:
             "circuit_breaker_tripped": circuit_breaker_tripped,
             "diagnostic_alert": diagnostic_alert,
             "handoff_command": handoff_command,
+            "audit_trail_log": audit_trail_log,
+            "chat_response": chat_response,
+            "manual_override": effective_override,
         }
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
