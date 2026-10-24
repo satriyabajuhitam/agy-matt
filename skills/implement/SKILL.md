@@ -118,7 +118,7 @@ flowchart TD
 8. **Autonomous Execution Routing & Builder Delegation ([ORCH-01], [ORCH-02])**:
    Before initiating implementation, evaluate the execution routing:
    - **Direct Execution (`--direct`) ([ORCH-02])**: If the user explicitly provided the `--direct` flag (`/implement <ticket-ref> --direct`) for trivial 1-line maintenance, simple docstrings, or minor typos, execute the change directly within the primary session using strict TDD at the seam ([TDD Skill](../tdd/SKILL.md)), then jump to Step 4 (Double-Verification Gate). Background subagents are not spawned.
-   - **Single-Hop Subagent Builder Delegation ([ORCH-01])**: Transitions to the **Pipeline Coordinator** persona. Do NOT write implementation code directly in the primary session (**Anti-Monolithic Invariant**). Proceeds to Step 2 to dispatch a single `spec-implementer` builder subagent (`Workspace: "inherit"`). Single-ticket implementation delegates the entire vertical slice TDD loop (Red $\to$ Green $\to$ Refactor) and compiler check (`tsc --noEmit`) to this single subagent in an isolated context.
+   - **Single-Hop Subagent Builder Delegation ([ORCH-01])**: Transitions to the **Pipeline Coordinator** persona. Do NOT write implementation code directly in the primary session (**Anti-Monolithic Invariant**). Proceeds to Step 2 to dispatch a single `spec-implementer` builder subagent (`Workspace: "inherit"`). Single-ticket implementation delegates the entire vertical slice TDD loop (Red $\to$ Green $\to$ Refactor) and compiler check (`tsc --noEmit`) to this single subagent in an isolated context, ensuring the primary chat session context window remains free from raw test runner logs and intermediate file edits, preventing Antigravity auto-compaction.
 
 ### Step 2: Milestone 1 Notification & Stage 1 Builder Subagent Dispatch ([ORCH-01])
 
@@ -130,8 +130,8 @@ flowchart TD
      ```
    - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have initiated Stage 1 of the implementation pipeline..."*, *"Here is the current status..."*) are strictly prohibited. The message must consist exclusively of the single blockquote line. Immediately conclude the turn in reactive standby.
 
-2. **Autonomous Brief Construction & Dispatch ([ING-02])**:
-   Autonomously construct the canonical 6-field **Structured Subagent Brief** internally from the extracted ticket metadata (`Context`, `Seam`, `Verification`, `Guardrails`) without prompting the operator for context strings, and dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using `invoke_subagent` configured for fast local execution:
+2. **Autonomous Brief Construction & Dispatch ([ING-02], [ORCH-01])**:
+   Autonomously construct the canonical 6-field **Structured Subagent Brief** internally from the extracted ticket metadata (`Context`, `Seam`, `Verification`, `Guardrails`) without prompting the operator for context strings, and dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using `invoke_subagent` configured for fast local execution (`Workspace: "inherit"`). The primary orchestrator delegates the complete vertical slice TDD loop (Red $\to$ Green $\to$ Refactor) to this single builder subagent, ensuring the primary chat session context window remains free from raw test runner logs, compiler output, and intermediate file edits, preventing Antigravity auto-compaction:
    - **`TypeName`**: `"self"` (or `"spec-implementer"`)
    - **`Role`**: `"Single-Ticket Implementer (<ticket-id>)"`
    - **`Workspace`**: `"inherit"` (Fast Workspace Mode: executes directly against the active repository workspace without the disk and setup overhead of `.worktrees/`, branch cloning, or dependency symlinking)
@@ -242,7 +242,9 @@ flowchart TD
 3. **Receive Improvement Report**:
    The improvement worker patches any minor defects, smell violations, or unverified edge cases in-place, verifies the build, and reports back via `send_message`. The primary session wakes up reactively.
 
-### Step 4: Milestone 3 Notification & Double-Verification Gate
+### Step 4: Milestone 3 Notification & Double-Verification Gate ([GATE-01])
+
+Once worker execution has cleared either the **Fast Path** (clean leaf ticket with 100% deep verification, bypassing review) or the **Escalation Path** (Stage 2 active improvement worker completed in-place remediation), the primary orchestrator prepares to finalize the ticket through the Double-Verification Gate.
 
 1. **Emit Milestone 3 Notification ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
    Output exactly one concise, single-line blockquote notification to the chat:
@@ -250,16 +252,20 @@ flowchart TD
    > 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary session...
    ```
    - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"Now running double verification..."*, *"Here is the current status..."*) are strictly prohibited. The notification must consist exclusively of the single blockquote line before executing the physical verification command.
-2. **Execute Physical Double-Verification Command**:
-   To enforce the **Anti-False-Green Invariant** and eliminate subagent hallucination risk, the primary orchestrator MUST independently execute the physical verification command in the primary terminal session:
+
+2. **Execute Targeted Seam Double-Verification Command ([GATE-01])**:
+   To enforce the **Anti-False-Green Invariant** and eliminate subagent hallucination risk without polluting the primary context window with whole-repo test outputs, the primary orchestrator MUST independently execute targeted test commands isolating the ticket seam combined with a TypeScript compiler check in the primary terminal session:
    ```bash
-   ./scripts/verify-build.sh
+   tsc --noEmit && npm test -- <targeted-test-file>
    ```
-   *(or `tsc --noEmit && npm test` depending on project structure).*
+   *(or `./scripts/verify-build.sh` or targeted test runner command like `pytest <test-file> -k "<scenario-tag>"` / `python3 -m unittest <test-file> -k "<scenario-tag>"` based on project repository conventions).*
+   - **Targeted Seam Isolation**: Keep verification scoped strictly to the ticket seam to protect context tokens. Full repository-wide regression suites are deferred to pull request creation.
+
 3. **Verify Terminal Output as Ground Truth**:
+   - The orchestrator must verify exit code 0 before updating ticket status to resolved or proceeding to commit creation.
    - The command must exit with status code 0 and zero diagnostic warnings.
    - **Prohibition of Premature Victory**: Verbal declarations of success without recent, verifiable tool execution output in the primary session are treated as hallucinations.
-   - If the verification fails, do NOT declare completion. Diagnose the failure, dispatch a targeted fix, or escalate to the operator if an architectural contradiction is detected.
+   - If the verification fails, do NOT declare completion or update ticket status to resolved. Diagnose the failure, dispatch a targeted fix, or escalate to the operator if an architectural contradiction is detected.
 
 ### Step 5: Completion Artifact & Branch Commit
 

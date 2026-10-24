@@ -3854,6 +3854,79 @@ class TestPruneMultiWorkerSplitAndMandatoryReview(unittest.TestCase):
         )
 
 
+class TestSingleHopSubagentBuilderAndTargetedSeamGate(unittest.TestCase):
+    """Verifies Track 22 Ticket 02: Single-Hop Subagent Builder & Targeted Seam Double-Verification Gate."""
+
+    def setUp(self):
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.content = self.skill_path.read_text(encoding="utf-8")
+
+    def test_single_hop_01_orch_01_builder_delegation(self):
+        """[ORCH-01] Primary orchestrator transitions to Pipeline Coordinator, dispatches single spec-implementer."""
+        # 1. Pipeline Coordinator persona transition
+        self.assertIn(
+            "Pipeline Coordinator",
+            self.content,
+            "skills/implement/SKILL.md must specify Pipeline Coordinator persona transition",
+        )
+        # 2. Single spec-implementer subagent with Workspace: "inherit"
+        self.assertIn(
+            'Workspace: "inherit"',
+            self.content,
+            "skills/implement/SKILL.md must dispatch builder in Workspace: 'inherit'",
+        )
+        self.assertIn(
+            "spec-implementer",
+            self.content,
+            "skills/implement/SKILL.md must dispatch spec-implementer subagent",
+        )
+        # 3. Context window shielding against auto-compaction and raw logs
+        self.assertRegex(
+            self.content,
+            r"(?i)free from raw test.*runner logs.*(?:intermediate file edits|compiler output)",
+            "skills/implement/SKILL.md must state primary session remains free from raw test runner logs and intermediate edits",
+        )
+        self.assertIn(
+            "auto-compaction",
+            self.content,
+            "skills/implement/SKILL.md must explicitly reference preventing Antigravity auto-compaction",
+        )
+
+    def test_single_hop_02_gate_01_targeted_seam_double_verification(self):
+        """[GATE-01] Targeted seam double-verification gate with compiler check and exit code 0."""
+        # 1. Cleared Fast Path or Escalation Path
+        self.assertIn(
+            "Fast Path",
+            self.content,
+            "skills/implement/SKILL.md Step 4 must reference clearing Fast Path",
+        )
+        self.assertIn(
+            "Escalation Path",
+            self.content,
+            "skills/implement/SKILL.md Step 4 must reference clearing Escalation Path",
+        )
+        # 2. Targeted test commands isolating ticket seam combined with compiler check
+        self.assertRegex(
+            self.content,
+            r"tsc --noEmit && npm test -- <targeted-test-file>",
+            "skills/implement/SKILL.md Step 4 must document targeted test command isolating ticket seam with tsc --noEmit",
+        )
+        # 3. Verifies exit code 0 before updating ticket status to resolved
+        self.assertRegex(
+            self.content,
+            r"(?i)exit(?: code| status) 0 before (?:updating ticket status to resolved|resolving the ticket)",
+            "skills/implement/SKILL.md Step 4 must require verifying exit code 0 before resolving ticket",
+        )
+        # 4. Full repository-wide regression suites deferred to PR creation
+        self.assertIn(
+            "pull request creation",
+            self.content,
+            "skills/implement/SKILL.md Step 4 must defer full repository regression suites to pull request creation",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
