@@ -519,6 +519,22 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [x] [**`03-structural-discovery-cascade-and-manual-banner.md`**](./.scratch/worker-report-resilience/issues/03-structural-discovery-cascade-and-manual-banner.md) *(Completed & Verified)*: Implemented 3-Tier Structural Discovery Cascade (Tier 1 Brain `task-graph.md` artifact fingerprint, Tier 2 SQLite FTS command history) in `scripts/internal/verify_integrity.py#ManifestValidator.discover_command_center` and `scripts/internal/resolve_ticket.py#resolve_ticket_atomic`, with self-healing `session.json` updates and conspicuous copy-pasteable manual banner fallback on signal unreachable. Verified slice commit `3bf5d1e`.
 - [x] [**`04-living-spec-reconciliation-and-integrity-evals.md`**](./.scratch/worker-report-resilience/issues/04-living-spec-reconciliation-and-integrity-evals.md) *(Completed & Verified)*: Reconciled `.scratch/worker-report-resilience/spec.md` into `docs/specs/implement/spec.md` using Additive Scenario Discipline (`./scripts/verify-spec.sh --reconcile`) and expanded mechanical integrity evaluators in `scripts/internal/verify_integrity.py` asserting 5 worker report resilience and structural discovery cascade invariants. Verified slice commit `2f8f333`.
 
+---
+
+### Track 27: Dual-Domain Attack Surface Matrix & Routing Transparency (ADR 0028) — In Progress (1/3 Tickets Resolved) 🛡️
+- **Status**: 🔄 In Progress (1/3 Tickets Resolved). Generalizing Trigger H from web-only patterns into the Dual-Domain Attack Surface Matrix (covering CLI scripts, subprocess callers, SQLite query parameters, and IPC handlers), enforcing the single-line Security Decision Audit Trail in Command Center chat, and supporting explicit manual audit overrides (`--audit`, `audit_required: true`).
+  - Architectural decisions locked in [`docs/adr/0028-dual-domain-attack-surface-matrix-and-routing-transparency.md`](./docs/adr/0028-dual-domain-attack-surface-matrix-and-routing-transparency.md).
+  - Formal Delta Spec authored at [`.scratch/dual-domain-security-gate/spec.md`](./.scratch/dual-domain-security-gate/spec.md) (`Status: ready-for-agent`, 4 Requirements, 4 BDD Scenarios verified via `./scripts/verify-spec.sh validate`).
+  - Target living spec: [`docs/specs/implement/spec.md`](./docs/specs/implement/spec.md).
+  - Issue tracker: [`.scratch/dual-domain-security-gate/issues/`](./.scratch/dual-domain-security-gate/issues/).
+  - Task Dashboard: [`.scratch/dual-domain-security-gate/task-graph.md`](./.scratch/dual-domain-security-gate/task-graph.md).
+  - Active Frontier: **Ticket 02 (Security Decision Audit Trail & Explicit Manual Override)**.
+- [x] [**`01-dual-domain-attack-surface-matrix-and-brief.md`**](./.scratch/dual-domain-security-gate/issues/01-dual-domain-attack-surface-matrix-and-brief.md) *(Completed & Hardened)*: Implemented Dual-Domain Attack Surface Matrix in `evaluate_trigger_h` and structured brief generation in `build_security_audit_brief` ([ROUTE-01], [BRIEF-02]). Hardened by Stage 2 Active Improvement Worker: eliminated pure unit test false positives for API/auth/route endpoints (preserving lean bypass to `/pr`), isolated multi-file unified diff hunks with timestamp stripping to prevent cross-file contamination, expanded process execution detection to `os.popen`/`shlex`/`os.exec*`, and hardened brief generation fallbacks for `None`/empty iterables. 9 dedicated unit tests passing in `tests/test_micro_swarm.py` (165 total micro-swarm tests green, plugin integrity 100% clean). Slice commit `de7c9c95`.
+- [ ] [**`02-security-decision-audit-trail-and-override.md`**](./.scratch/dual-domain-security-gate/issues/02-security-decision-audit-trail-and-override.md): Single-line Security Decision Audit Trail in chat and explicit manual override support via payload or CLI flag ([ROUTE-03], [ROUTE-04]).
+- [ ] [**`03-living-spec-reconciliation-and-integrity-evals.md`**](./.scratch/dual-domain-security-gate/issues/03-living-spec-reconciliation-and-integrity-evals.md): Additive living specification reconciliation (`verify-spec.sh --reconcile`) and mechanical integrity evaluations across skills, rules, and tests ([RECON-01], [EVAL-01]).
+
+
+
 
 
 

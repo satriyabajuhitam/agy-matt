@@ -3208,7 +3208,9 @@ class ManifestValidator:
         phase_cmd = phase if phase.startswith("/") else f"/{phase}"
         clean_phase = phase_cmd.lstrip("/").lower()
 
-        if isinstance(commits, list):
+        if not commits:
+            commits_str = ""
+        elif isinstance(commits, (list, tuple, set)):
             commits_str = " ".join(str(c).strip() for c in commits if str(c).strip())
         else:
             commits_str = str(commits).strip()
@@ -3312,6 +3314,17 @@ class ManifestValidator:
 
     TRIGGER_H_PATTERNS: tuple[str, ...] = TRIGGER_H_DOMAIN_A_PATTERNS + TRIGGER_H_DOMAIN_B_PATTERNS
 
+    @staticmethod
+    def is_pure_test_file(path_str: str) -> bool:
+        """Determines whether a file is an isolated unit test or test suite (non-attack surface)."""
+        norm = path_str.replace("\\", "/")
+        if re.search(r"(?:^|/)(?:tests?|__tests__|evals)/", norm, re.IGNORECASE):
+            return True
+        filename = Path(norm).name
+        if re.search(r"(?:\.test\.|\.spec\.|^test_|_test\.)[a-zA-Z0-9]+$", filename, re.IGNORECASE):
+            return True
+        return False
+
     def evaluate_trigger_h(
         self,
         files_or_diff: list[str] | str | None,
@@ -3355,7 +3368,6 @@ class ManifestValidator:
 
         if isinstance(files_or_diff, str):
             diff_text = files_or_diff.strip()
-            # If input is a diff (contains git diff headers or patch hunk markers)
             if "\n" in diff_text and ("diff --git" in diff_text or "--- " in diff_text or "+++ " in diff_text):
                 # Parse diff into per-file sections to prevent cross-file contamination
                 sections: list[tuple[list[str], str]] = []
@@ -3363,13 +3375,16 @@ class ManifestValidator:
                 current_lines: list[str] = []
 
                 for line in diff_text.splitlines():
-                    m_git = re.match(r"^diff --git a/(.+?) b/(.+?)$", line)
+                    m_git_quoted = re.match(r"^diff --git \"(?:a/)?(.*?)\" \"(?:b/)?(.*?)\"$", line)
+                    m_git_unquoted = re.match(r"^diff --git (?:a/)?(\S+)\s+(?:b/)?(\S+)$", line)
+                    m_git = m_git_quoted or m_git_unquoted
                     if m_git:
                         if current_files or current_lines:
                             sections.append((current_files, "\n".join(current_lines)))
                             current_files = []
                             current_lines = []
-                        f1, f2 = m_git.group(1).strip(), m_git.group(2).strip()
+                        f1 = m_git.group(1).strip("\"' \t")
+                        f2 = m_git.group(2).strip("\"' \t")
                         if f2 and f2 not in ("/dev/null", "dev/null"):
                             current_files.append(f2)
                         if f1 and f1 not in ("/dev/null", "dev/null") and f1 not in current_files:
@@ -3377,16 +3392,26 @@ class ManifestValidator:
                         current_lines.append(line)
                         continue
 
-                    m_plus = re.match(r"^\+\+\+ (?:b/)?(.+?)$", line)
-                    m_minus = re.match(r"^--- (?:a/)?(.+?)$", line)
+                    m_minus = re.match(r"^--- (?:\"?a/)?(.*?)(?:\"|\t|$)", line)
+                    if m_minus:
+                        fn = m_minus.group(1).strip("\"' \t")
+                        # In multi-file unified diffs without diff --git, seeing a new --- after a +++ indicates the next file
+                        if current_files and any(l.startswith("+++ ") for l in current_lines):
+                            sections.append((current_files, "\n".join(current_lines)))
+                            current_files = []
+                            current_lines = []
+                        if fn and fn not in ("/dev/null", "dev/null") and fn not in current_files:
+                            current_files.append(fn)
+                        current_lines.append(line)
+                        continue
+
+                    m_plus = re.match(r"^\+\+\+ (?:\"?b/)?(.*?)(?:\"|\t|$)", line)
                     if m_plus:
-                        fn = m_plus.group(1).strip()
+                        fn = m_plus.group(1).strip("\"' \t")
                         if fn and fn not in ("/dev/null", "dev/null") and fn not in current_files:
                             current_files.append(fn)
-                    elif m_minus:
-                        fn = m_minus.group(1).strip()
-                        if fn and fn not in ("/dev/null", "dev/null") and fn not in current_files:
-                            current_files.append(fn)
+                        current_lines.append(line)
+                        continue
 
                     current_lines.append(line)
 
@@ -3394,15 +3419,18 @@ class ManifestValidator:
                     sections.append((current_files, "\n".join(current_lines)))
 
                 for sec_files, sec_diff in sections:
-                    has_domain_b_tokens = bool(re.search(r"\b(subprocess|sqlite3|os\.system|shlex)\b", sec_diff))
+                    has_domain_b_tokens = bool(re.search(r"\b(subprocess|sqlite3|shlex|os\.(?:system|popen|exec[a-z]*))\b", sec_diff))
                     for f in sec_files:
                         norm = f.replace("\\", "/")
-                        is_pattern_match = any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_PATTERNS)
+                        is_test = self.is_pure_test_file(norm)
 
-                        is_server_candidate = norm.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")) and not re.search(r"(?:^|/)(?:tests?|__tests__)/", norm, re.IGNORECASE)
+                        is_domain_b_pattern = any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_B_PATTERNS)
+                        is_domain_a_pattern = not is_test and any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_A_PATTERNS)
+
+                        is_server_candidate = not is_test and norm.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"))
                         has_use_server = is_server_candidate and bool(re.search(r"['\"]use server['\"]", sec_diff))
 
-                        is_script_py = bool(re.search(r"(?:^|/)scripts/(?:internal/)?.*\.py$", norm, re.IGNORECASE))
+                        is_script_py = not is_test and bool(re.search(r"(?:^|/)scripts/(?:internal/)?.*\.py$", norm, re.IGNORECASE))
                         has_py_surface = False
                         if is_script_py:
                             if has_domain_b_tokens:
@@ -3413,13 +3441,13 @@ class ManifestValidator:
                                     if cand_path.is_file():
                                         try:
                                             content = cand_path.read_text(encoding="utf-8", errors="replace")
-                                            if re.search(r"\b(subprocess|sqlite3|os\.system|shlex)\b", content):
+                                            if re.search(r"\b(subprocess|sqlite3|shlex|os\.(?:system|popen|exec[a-z]*))\b", content):
                                                 has_py_surface = True
                                                 break
                                         except Exception:
                                             pass
 
-                        if not (is_pattern_match or has_use_server or has_py_surface) and is_server_candidate and repo_candidates:
+                        if not (is_domain_a_pattern or is_domain_b_pattern or has_use_server or has_py_surface) and is_server_candidate and repo_candidates:
                             for base in repo_candidates:
                                 cand_path = base / f if not Path(f).is_absolute() else Path(f)
                                 if cand_path.is_file():
@@ -3431,7 +3459,7 @@ class ManifestValidator:
                                     except Exception:
                                         pass
 
-                        if (is_pattern_match or has_use_server or has_py_surface) and f not in matched_files:
+                        if (is_domain_a_pattern or is_domain_b_pattern or has_use_server or has_py_surface) and f not in matched_files:
                             matched_files.append(f)
 
                 # Fallback for headless inline diff snippets containing 'use server'
@@ -3440,7 +3468,6 @@ class ManifestValidator:
 
                 return len(matched_files) > 0, matched_files
             else:
-                # String representing one or more delimited file paths (semicolon, comma, newline)
                 raw_entries = re.split(r"[;\n,]+", diff_text)
                 file_list = [e.strip() for e in raw_entries if e.strip()]
         else:
@@ -3448,13 +3475,15 @@ class ManifestValidator:
 
         for f_clean in file_list:
             norm = f_clean.replace("\\", "/")
+            is_test = self.is_pure_test_file(norm)
 
-            is_match = False
-            if any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_PATTERNS):
-                is_match = True
+            is_domain_b_pattern = any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_B_PATTERNS)
+            is_domain_a_pattern = not is_test and any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_A_PATTERNS)
 
-            is_script_py = bool(re.search(r"(?:^|/)scripts/(?:internal/)?.*\.py$", norm, re.IGNORECASE))
-            is_server_candidate = norm.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")) and not re.search(r"(?:^|/)(?:tests?|__tests__)/", norm, re.IGNORECASE)
+            is_server_candidate = not is_test and norm.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"))
+            is_script_py = not is_test and bool(re.search(r"(?:^|/)scripts/(?:internal/)?.*\.py$", norm, re.IGNORECASE))
+
+            is_match = is_domain_a_pattern or is_domain_b_pattern
             if not is_match and repo_candidates:
                 for base in repo_candidates:
                     cand_path = base / f_clean if not Path(f_clean).is_absolute() else Path(f_clean)
@@ -3464,7 +3493,7 @@ class ManifestValidator:
                             if is_server_candidate and re.search(r"['\"]use server['\"]", content):
                                 is_match = True
                                 break
-                            if is_script_py and re.search(r"\b(subprocess|sqlite3|os\.system|shlex)\b", content):
+                            if is_script_py and re.search(r"\b(subprocess|sqlite3|shlex|os\.(?:system|popen|exec[a-z]*))\b", content):
                                 is_match = True
                                 break
                         except Exception:
@@ -3479,9 +3508,9 @@ class ManifestValidator:
         self,
         spec_path: str = "",
         delta_spec_path: str = "",
-        commits: list[str] | str = "",
+        commits: list[str] | str | None = "",
         branch: str = "",
-        attack_surfaces: list[str] | str = "",
+        attack_surfaces: list[str] | str | None = "",
         conversation_id: str = "",
         as_fenced_block: bool = False,
     ) -> str:
@@ -3490,7 +3519,9 @@ class ManifestValidator:
         Includes audited commit range, attack surface file paths as the seam, and ConnectRPC
         report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID.
         """
-        if isinstance(attack_surfaces, list):
+        if not attack_surfaces:
+            seam_str = ""
+        elif isinstance(attack_surfaces, (list, tuple, set)):
             seam_str = "; ".join(str(s).strip() for s in attack_surfaces if str(s).strip())
         else:
             seam_str = str(attack_surfaces).strip()

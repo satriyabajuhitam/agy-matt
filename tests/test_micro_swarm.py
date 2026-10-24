@@ -3317,6 +3317,108 @@ class TestDualDomainTriggerH(unittest.TestCase):
         is_valid, errors = self.validator.validate_session_brief_content(brief)
         self.assertTrue(is_valid, f"Security audit brief must pass validation: {errors}")
 
+    def test_route_01_pure_unit_test_files_lean_bypass_preservation(self):
+        """[ROUTE-01] Pure unit test files for APIs and endpoints are preserved as non-attack surfaces (Lean Bypass)."""
+        test_files = [
+            "tests/api/test_users.py",
+            "tests/auth/test_login.ts",
+            "tests/routes/test_routes.py",
+            "src/api/users.test.ts",
+            "src/routes/billing.spec.tsx",
+            "src/server-actions/mutate.test.ts",
+            "tests/test_micro_swarm.py",
+        ]
+        matched, files = self.validator.evaluate_trigger_h(test_files)
+        self.assertFalse(matched, f"Test files must not trigger security audit: {files}")
+        self.assertEqual(files, [])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-tests-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-tests-003",
+                feature_slug="test-tests-feature",
+                active_phase="code-review",
+            )
+            payload = "CODE_REVIEW_RESULT\nverdict: PASS\naxis_standards: PASS\naxis_spec: PASS\nfindings: none\ncommits_reviewed: abcd123\n"
+            res = self.validator.route_code_review_verdict(
+                payload=payload,
+                tracker_dir_or_feature_dir=feature_dir,
+                modified_files=["tests/api/test_users.py", "src/api/users.test.ts"],
+                commits=["abcd123"],
+                branch="feat/test-suite",
+            )
+            self.assertEqual(res["next_phase"], "pr")
+            self.assertEqual(res["active_phase"], "pr")
+            self.assertFalse(res["trigger_h_matched"])
+            self.assertEqual(res["attack_surfaces"], [])
+
+    def test_route_01_multi_file_unified_diff_cross_contamination_isolation(self):
+        """[ROUTE-01] Multi-file unified diffs with timestamps isolate hunks and prevent cross-file contamination."""
+        unified_diff = (
+            "--- scripts/internal/pure_math.py\t2026-10-24 12:00:00\n"
+            "+++ scripts/internal/pure_math.py\t2026-10-24 12:00:00\n"
+            "@@ -1,3 +1,3 @@\n"
+            "-def add(a, b): return a + b\n"
+            "+def add(a, b): return a + b + 0\n"
+            "--- scripts/internal/runner.py\t2026-10-24 12:00:00\n"
+            "+++ scripts/internal/runner.py\t2026-10-24 12:00:00\n"
+            "@@ -1,3 +1,4 @@\n"
+            "+import subprocess\n"
+            " def run(): pass\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(unified_diff)
+        self.assertTrue(matched)
+        self.assertEqual(files, ["scripts/internal/runner.py"])
+        self.assertNotIn("scripts/internal/pure_math.py", files)
+
+    def test_route_01_quoted_git_diff_and_os_process_detection(self):
+        """[ROUTE-01] Git diffs with quoted file paths and python scripts invoking os.popen/shlex/sqlite3 are detected."""
+        quoted_diff = (
+            'diff --git "a/scripts/prune-worktrees.sh" "b/scripts/prune-worktrees.sh"\n'
+            '--- "a/scripts/prune-worktrees.sh"\n'
+            '+++ "b/scripts/prune-worktrees.sh"\n'
+            "@@ -1,3 +1,3 @@\n"
+            "-echo old\n"
+            "+echo new\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(quoted_diff)
+        self.assertTrue(matched)
+        self.assertEqual(files, ["scripts/prune-worktrees.sh"])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            (tmp_root / "scripts" / "internal").mkdir(parents=True, exist_ok=True)
+            tool_py = tmp_root / "scripts" / "internal" / "tool.py"
+            tool_py.write_text("import os\npipe = os.popen('uname -a')\n", encoding="utf-8")
+
+            matched, files = self.validator.evaluate_trigger_h(["scripts/internal/tool.py"], repo_path=tmp_dir)
+            self.assertTrue(matched)
+            self.assertEqual(files, ["scripts/internal/tool.py"])
+
+    def test_brief_02_build_security_audit_brief_defensive_fallbacks(self):
+        """[BRIEF-02] build_security_audit_brief handles None, empty collections, and non-list iterables cleanly."""
+        brief_none = self.validator.build_security_audit_brief(
+            attack_surfaces=None,
+            commits=None,
+        )
+        self.assertNotIn("Seam:       None", brief_none)
+        self.assertNotIn("Commits:    None", brief_none)
+        self.assertIn("Seam:       public attack surface", brief_none)
+        self.assertIn("Commits:    <sha>", brief_none)
+
+        brief_tuple = self.validator.build_security_audit_brief(
+            attack_surfaces=("scripts/prune-worktrees.sh", "agentapi_client.py"),
+            commits=["c0ffee1"],
+            branch="feat/tuple-inputs",
+        )
+        self.assertIn("scripts/prune-worktrees.sh; agentapi_client.py", brief_tuple)
+        self.assertIn("c0ffee1 (branch: feat/tuple-inputs)", brief_tuple)
+
+        is_valid, errors = self.validator.validate_session_brief_content(brief_tuple)
+        self.assertTrue(is_valid, f"Brief must pass validation: {errors}")
+
 
 class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
     """Verifies Fallback Verdict Parser and Fix Brief Synthesis ([ROUTE-02], [FIX-01])."""
