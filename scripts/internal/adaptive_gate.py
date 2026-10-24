@@ -444,18 +444,51 @@ def _find_active_ticket(
     """
     def _ticket_exists_in_feature(feature_dir: Path, cand_id: str) -> bool:
         issues_dir = feature_dir / "issues" if (feature_dir / "issues").is_dir() else feature_dir
-        num = int(cand_id)
+        try:
+            num = int(cand_id)
+        except (ValueError, TypeError):
+            return False
         for tf in issues_dir.glob("*.md"):
             m = re.match(r"^(?:ticket-|issue-|#)?0*([0-9]{1,3})\b", tf.stem)
             if m and int(m.group(1)) == num:
                 return True
         return False
 
+    def _is_ticket_in_progress(feature_dir: Path, cand_id: str) -> bool:
+        issues_dir = feature_dir / "issues" if (feature_dir / "issues").is_dir() else feature_dir
+        try:
+            num = int(cand_id)
+        except (ValueError, TypeError):
+            return False
+        for tf in issues_dir.glob("*.md"):
+            m = re.match(r"^(?:ticket-|issue-|#)?0*([0-9]{1,3})\b", tf.stem)
+            if m and int(m.group(1)) == num:
+                try:
+                    txt = tf.read_text(encoding="utf-8")
+                    return bool(re.search(r"(?i)\*\*Status:\*\*\s*in-progress", txt))
+                except Exception:
+                    pass
+        return False
+
+    def _sort_candidates_for_ticket(fdirs: List[Path], cand_id: str) -> List[Path]:
+        def _score(d: Path) -> int:
+            score = 0
+            name_lower = d.name.lower()
+            if branch_name and name_lower in branch_name.lower():
+                score += 30
+            if commit_msg and name_lower in commit_msg.lower():
+                score += 20
+            if _is_ticket_in_progress(d, cand_id):
+                score += 10
+            return score
+        return sorted(fdirs, key=_score, reverse=True)
+
+    conventional_types = r"feat|fix|refactor|test|perf|docs|chore|style|build|ci"
     commit_patterns = [
-        r"(?i)\b(?:feat|fix)\((?:[^)]*?)\):\s*.*?\(#([0-9]{1,3})\)",
+        rf"(?i)\b(?:{conventional_types})\((?:[^)]*?)\):\s*.*?\(#([0-9]{{1,3}})\)",
         r"\(#([0-9]{1,3})\)",
-        r"(?i)\b(?:feat|fix)\((?:(?:ticket|issue|t)[-_ /]?)?#?([0-9]{1,3})\):",
-        r"(?i)\b(?:feat|fix)\((?:[^)]*?)\):\s*(?:(?:ticket|issue|t)[-_ /]?)?#?([0-9]{1,3})\b",
+        rf"(?i)\b(?:{conventional_types})\((?:(?:ticket|issue|t)[-_ /]?)?#?([0-9]{{1,3}})\):",
+        rf"(?i)\b(?:{conventional_types})\((?:[^)]*?)\):\s*(?:(?:ticket|issue|t)[-_ /]?)?#?([0-9]{{1,3}})\b",
         r"(?i)\b(?:ticket|issue)[-:\s#]+([0-9]{1,3})\b",
         r"(?<!\w)#([0-9]{1,3})\b",
     ]
@@ -463,7 +496,8 @@ def _find_active_ticket(
     for pattern in commit_patterns:
         for match in re.finditer(pattern, commit_msg):
             cand_id = f"{int(match.group(1)):02d}"
-            for fdir in candidate_dirs:
+            sorted_dirs = _sort_candidates_for_ticket(candidate_dirs, cand_id)
+            for fdir in sorted_dirs:
                 if _ticket_exists_in_feature(fdir, cand_id):
                     return fdir, cand_id
 
@@ -471,14 +505,15 @@ def _find_active_ticket(
         branch_patterns = [
             r"(?i)\b(?:ticket|issue)/([0-9]{1,3})\b",
             r"(?i)\b(?:ticket|issue)-([0-9]{1,3})\b",
-            r"(?i)\b(?:feat|fix)/(?:ticket|issue)-([0-9]{1,3})\b",
-            r"(?i)\b(?:feat|fix)/#?([0-9]{1,3})\b",
+            rf"(?i)\b(?:{conventional_types})/(?:ticket|issue)-([0-9]{{1,3}})\b",
+            rf"(?i)\b(?:{conventional_types})/#?([0-9]{{1,3}})\b",
         ]
         for bp in branch_patterns:
             bm = re.search(bp, branch_name)
             if bm:
                 cand_id = f"{int(bm.group(1)):02d}"
-                for fdir in candidate_dirs:
+                sorted_dirs = _sort_candidates_for_ticket(candidate_dirs, cand_id)
+                for fdir in sorted_dirs:
                     if _ticket_exists_in_feature(fdir, cand_id):
                         return fdir, cand_id
 
@@ -498,7 +533,7 @@ def _find_active_ticket(
             if len(title_clean) >= 6 and title_clean.lower() in commit_msg.lower():
                 return fdir, cand_id
 
-    if commit_msg.startswith(("feat", "fix")):
+    if any(commit_msg.lower().startswith(p) for p in ("feat", "fix", "refactor", "test", "perf", "docs", "chore")):
         in_progress_candidates: List[Tuple[Path, str]] = []
         for fdir in candidate_dirs:
             issues_dir = fdir / "issues" if (fdir / "issues").is_dir() else fdir
@@ -508,7 +543,6 @@ def _find_active_ticket(
                     if re.search(r"(?i)\*\*Status:\*\*\s*in-progress", txt):
                         stem_m = re.match(r"^(?:ticket-|issue-|#)?0*([0-9]{1,3})\b", tf.stem)
                         if stem_m:
-                            # Require topical keyword affinity between commit/branch and in-progress ticket
                             first_line = txt.splitlines()[0] if txt else ""
                             title_clean = re.sub(r"^#\s*(?:(?:ticket|issue)?[-:\s]*)?(?:[0-9]{1,3}:?\s*)?", "", first_line).strip()
                             words = [w.lower() for w in re.findall(r"\b[a-zA-Z]{4,}\b", title_clean + " " + tf.stem)]
@@ -528,6 +562,7 @@ def check_unsignaled_ticket_commits(
     payload: Optional[Dict[str, Any]] = None,
     client_path: Optional[Union[Path, str]] = None,
     timeout_seconds: float = 15.0,
+    current_conversation_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     [HEAL-01] Auto-Healing Stop Gate Signal Fallback.
@@ -640,7 +675,19 @@ def check_unsignaled_ticket_commits(
     if not resolve_ticket_atomic:
         return {"healed": False, "reason": "resolve_ticket_atomic engine unavailable"}
 
-    effective_client_path = client_path or (Path(os.environ["AGENTAPI_CLIENT_PATH"]) if "AGENTAPI_CLIENT_PATH" in os.environ else None)
+    # [GUARD-01] Resolve active conversation ID to enforce Self-Conversation Guard
+    effective_payload = payload or {}
+    curr_conv_id = (
+        current_conversation_id
+        or effective_payload.get("conversationId")
+        or effective_payload.get("conversation_id")
+        or effective_payload.get("conversationID")
+        or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+        or None
+    )
+
+    env_client_path = os.environ.get("AGENTAPI_CLIENT_PATH", "").strip()
+    effective_client_path = client_path or (Path(env_client_path) if env_client_path else None)
 
     code, msg = resolve_ticket_atomic(
         ticket_ref=ticket_id,
@@ -650,6 +697,7 @@ def check_unsignaled_ticket_commits(
         client_path=effective_client_path,
         timeout_seconds=timeout_seconds,
         branch=branch_name,
+        current_conversation_id=curr_conv_id,
     )
 
     dag_complete = is_dag_completed(issues_dir) if is_dag_completed else False
@@ -672,6 +720,7 @@ def handle_stop(
     payload: Optional[Dict[str, Any]] = None,
     client_path: Optional[Union[Path, str]] = None,
     timeout_seconds: float = 15.0,
+    current_conversation_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Alias for check_unsignaled_ticket_commits maintaining backward compatibility."""
     return check_unsignaled_ticket_commits(
@@ -679,6 +728,7 @@ def handle_stop(
         payload=payload,
         client_path=client_path,
         timeout_seconds=timeout_seconds,
+        current_conversation_id=current_conversation_id,
     )
 
 
@@ -768,13 +818,17 @@ def run_adaptive_gate(repo_dir: Optional[Union[Path, str]], stdin_text: str) -> 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Antigravity Adaptive Quality Gate")
     parser.add_argument("--root", type=str, default=None, help="Repository root path")
-    parser.add_argument("--handle-stop", action="store_true", help="Execute handle_stop auto-healing directly")
+    parser.add_argument("--handle-stop", "--check-unsignaled-ticket-commits", action="store_true", dest="handle_stop", help="Execute auto-healing Stop gate signal check directly")
+    parser.add_argument("--current-conversation-id", type=str, default=None, help="Current active conversation ID for self-guard evaluation")
     args, _ = parser.parse_known_args()
 
     explicit_root = Path(args.root).resolve() if args.root else None
 
     if getattr(args, "handle_stop", False):
-        heal_res = handle_stop(explicit_root)
+        heal_res = handle_stop(
+            explicit_root,
+            current_conversation_id=getattr(args, "current_conversation_id", None),
+        )
         print(json.dumps(heal_res, indent=2))
         sys.exit(0)
 

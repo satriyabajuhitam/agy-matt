@@ -859,12 +859,9 @@ Ticket details here.
         self.assertTrue(res.get("dispatched"), "Expected dispatched=True")
         self.assertFalse(res.get("suppressed"), "Expected suppressed=False")
 
-        # Ticket 01 status updated on disk to resolved
         self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
-        # Downstream ticket untouched
         self.assertIn("**Status:** ready-for-agent", ticket2.read_text(encoding="utf-8"))
 
-        # ConnectRPC invocation verification
         self.assertTrue(self.invocation_log.exists(), "ConnectRPC client must be invoked")
         invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
         self.assertEqual(len(invocations), 1)
@@ -902,15 +899,12 @@ Ticket details here.
         self.assertTrue(res.get("dispatched"), "Expected dispatched=True")
         self.assertFalse(res.get("suppressed"), "Expected suppressed=False")
 
-        # Ticket 02 status updated on disk to resolved
         self.assertIn("**Status:** resolved", ticket2.read_text(encoding="utf-8"))
 
-        # Session anchor activePhase updated to code-review
         anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
         self.assertEqual(anchor_data.get("activePhase"), "code-review")
         self.assertIn(commit_sha, anchor_data.get("reviewedCommits", []))
 
-        # ConnectRPC invocation verification
         self.assertTrue(self.invocation_log.exists(), "ConnectRPC client must be invoked")
         invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
         self.assertEqual(len(invocations), 1)
@@ -958,21 +952,18 @@ Ticket details here.
 
         validator = ManifestValidator()
 
-        # Phase progression: implementation -> code-review
         validator.update_session_anchor(self.feature_dir, active_phase="code-review")
         a1 = json.loads(anchor_path.read_text(encoding="utf-8"))
         self.assertEqual(a1.get("activePhase"), "code-review")
         self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
         self.assertIn("**Status:** resolved", t2.read_text(encoding="utf-8"))
 
-        # Phase progression: code-review -> security-audit
         validator.update_session_anchor(self.feature_dir, active_phase="security-audit")
         a2 = json.loads(anchor_path.read_text(encoding="utf-8"))
         self.assertEqual(a2.get("activePhase"), "security-audit")
         self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
         self.assertIn("**Status:** resolved", t2.read_text(encoding="utf-8"))
 
-        # Phase progression: security-audit -> pr
         validator.update_session_anchor(self.feature_dir, active_phase="pr")
         a3 = json.loads(anchor_path.read_text(encoding="utf-8"))
         self.assertEqual(a3.get("activePhase"), "pr")
@@ -997,6 +988,116 @@ Ticket details here.
         self.assertIn("[SYNC-01]", implement_txt, "skills/implement/SKILL.md must reference [SYNC-01]")
         self.assertIn("Macro Phase Synchronization", to_tickets_txt)
         self.assertIn("Macro Phase Synchronization", implement_txt)
+
+
+    def test_heal_01_auto_healing_self_conversation_guard_bypasses_signal(self):
+        """
+        [HEAL-01] [GUARD-01] When worker session payload provides conversationId matching
+        commandCenterConversationId in session.json (single-tab workflow), check_unsignaled_ticket_commits
+        resolves the ticket on disk and updates session anchor, while bypassing ConnectRPC dispatch.
+        """
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        anchor_path = self._create_session_anchor(conversation_id="conv-cc-heal-self")
+
+        commit_sha = self._git_commit("feat(signal): Task One self-tab (#01)")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            payload={"conversationId": "conv-cc-heal-self"},
+            client_path=self.mock_client_path,
+        )
+
+        self.assertTrue(res.get("healed"), f"Expected healed=True, got: {res}")
+        self.assertEqual(res.get("ticket_id"), "01")
+        self.assertEqual(res.get("commit_sha"), commit_sha)
+        self.assertTrue(res.get("suppressed"), "Expected suppressed=True under Self-Conversation Guard")
+        self.assertFalse(res.get("dispatched"), "Expected dispatched=False under Self-Conversation Guard")
+
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
+        self.assertIn(commit_sha, anchor_data.get("reviewedCommits", []))
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC invocation must be bypassed in single-tab mode")
+
+    def test_heal_01_auto_healing_disambiguates_conflicting_ticket_ids_across_features(self):
+        """
+        [HEAL-01] When multiple features in .scratch/ have overlapping ticket numeric identifiers,
+        check_unsignaled_ticket_commits prioritizes the active in-progress ticket matching branch/commit
+        over an already-resolved ticket in another feature.
+        """
+        feature_a = self.test_root / ".scratch" / "feature-alpha"
+        (feature_a / "issues").mkdir(parents=True, exist_ok=True)
+        ticket_a = feature_a / "issues" / "01-alpha.md"
+        ticket_a.write_text("# 01: Alpha Task\n\n**Status:** resolved\n", encoding="utf-8")
+        anchor_a = feature_a / "session.json"
+        anchor_a.write_text(json.dumps({
+            "feature": "feature-alpha",
+            "commandCenterConversationId": "conv-cc-alpha",
+            "createdAt": "2026-10-24T12:00:00Z",
+            "activePhase": "code-review",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["abc1234"],
+        }, indent=2) + "\n", encoding="utf-8")
+
+        ticket_b = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        anchor_b = self._create_session_anchor(conversation_id="conv-cc-beta-heal")
+
+        commit_sha = self._git_commit("feat(signal): Task One in beta feature (#01)")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertTrue(res.get("healed"))
+        self.assertEqual(res.get("ticket_id"), "01")
+        self.assertIn("**Status:** resolved", ticket_b.read_text(encoding="utf-8"))
+        self.assertIn("**Status:** resolved", ticket_a.read_text(encoding="utf-8"))
+
+        anchor_b_data = json.loads(anchor_b.read_text(encoding="utf-8"))
+        self.assertIn(commit_sha, anchor_b_data.get("reviewedCommits", []))
+
+    def test_heal_01_auto_healing_handles_refactor_and_test_commit_types(self):
+        """
+        [HEAL-01] Conventional commit scopes with types like refactor(01): or test(01):
+        are correctly parsed to resolve the corresponding active ticket.
+        """
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-refactor-type")
+
+        commit_sha = self._git_commit("refactor(01): clean architectural seams for ticket")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertTrue(res.get("healed"))
+        self.assertEqual(res.get("ticket_id"), "01")
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+    def test_heal_01_cli_check_unsignaled_ticket_commits_flag(self):
+        """
+        [HEAL-01] Running scripts/internal/adaptive_gate.py with --check-unsignaled-ticket-commits
+        triggers auto-healing and outputs JSON status with exit code 0.
+        """
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-cli-check")
+        commit_sha = self._git_commit("feat(signal): CLI Check Task (#01)")
+
+        gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+        proc = subprocess.run(
+            [sys.executable, str(gate_script), "--root", str(self.test_root), "--check-unsignaled-ticket-commits"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+        self.assertEqual(proc.returncode, 0, f"CLI exited non-zero: {proc.stderr}")
+        data = json.loads(proc.stdout.strip())
+        self.assertTrue(data.get("healed"))
+        self.assertEqual(data.get("ticket_id"), "01")
+        self.assertEqual(data.get("commit_sha"), commit_sha)
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
