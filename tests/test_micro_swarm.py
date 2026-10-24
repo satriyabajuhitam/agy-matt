@@ -5593,8 +5593,251 @@ class TestTicketExecutionStateMachine(unittest.TestCase):
             self.assertEqual(loaded["stages"]["2_builder"], "COMPLETED")
 
 
+class TestPhaseReportingCLI(unittest.TestCase):
+    """
+    Verifies Ticket 04: Dedicated Phase Reporting CLI & Strict PR Airgap ([REPT-01], [AIRGAP-01]).
+    Ensures scripts/report-phase.sh and scripts/internal/report_phase.py format standardized
+    Key-Value payloads, dispatch ConnectRPC signals, update session.json activePhase,
+    print a conspicuous STOP TURN banner, and enforce the Strict PR Airgap in skills and rules.
+    """
+
+    def setUp(self):
+        self.report_phase_sh = REPO_ROOT / "scripts" / "report-phase.sh"
+        self.report_phase_py = REPO_ROOT / "scripts" / "internal" / "report_phase.py"
+        self.security_audit_skill = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
+        self.guardrails_rules = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.validator = ManifestValidator()
+
+    def _create_test_session(self, tmpdir: Path, active_phase: str = "implementation") -> Path:
+        feat_dir = tmpdir / ".scratch" / "test-feature"
+        feat_dir.mkdir(parents=True, exist_ok=True)
+        session_file = feat_dir / "session.json"
+        data = {
+            "feature": "test-feature",
+            "commandCenterConversationId": "conv-cc-target-99",
+            "createdAt": "2026-10-24T16:06:00Z",
+            "activePhase": active_phase,
+            "fixLoopCount": 0,
+            "reviewedCommits": ["sha-test-01", "sha-test-02"],
+        }
+        session_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return feat_dir
+
+    def test_rept_01_code_review_pass_dispatch_and_stop_turn_banner(self):
+        """[REPT-01] report-phase.sh code-review PASS dispatches CODE_REVIEW_RESULT, updates session.json, prints STOP TURN banner."""
+        from unittest.mock import patch
+        import subprocess
+
+        try:
+            from scripts.internal.report_phase import report_phase_atomic
+        except ImportError:
+            self.fail("scripts/internal/report_phase.py could not be imported (RED phase)")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = self._create_test_session(Path(tmpdir))
+
+            mock_proc = subprocess.CompletedProcess(
+                args=["python3", "agentapi_client.py", "send", "conv-cc-target-99", "payload"],
+                returncode=0,
+                stdout="Signal dispatched\n",
+                stderr="",
+            )
+
+            with patch("subprocess.run", return_value=mock_proc) as mock_run:
+                exit_code, msg = report_phase_atomic(
+                    phase="code-review",
+                    verdict="PASS",
+                    feature_dir=feat_dir,
+                    summary="Standards and Spec conformant",
+                )
+
+                self.assertEqual(exit_code, 0, f"report_phase_atomic failed: {msg}")
+                self.assertIn("STOP TURN", msg)
+                self.assertIn("Recommend-and-Stop", msg)
+
+                # Check session.json updated activePhase
+                session_data = json.loads((feat_dir / "session.json").read_text(encoding="utf-8"))
+                self.assertEqual(session_data["activePhase"], "code-review")
+
+                # Verify mock_run called with agentapi_client.py send
+                self.assertTrue(mock_run.called)
+                cmd_args = mock_run.call_args[0][0]
+                self.assertIn("send", cmd_args)
+                self.assertIn("conv-cc-target-99", cmd_args)
+
+                # Verify payload format
+                payload = cmd_args[-1]
+                self.assertIn("CODE_REVIEW_RESULT", payload)
+                self.assertIn("verdict: PASS", payload)
+                self.assertIn("axis_standards: PASS", payload)
+                self.assertIn("axis_spec: PASS", payload)
+                self.assertIn("findings: Standards and Spec conformant", payload)
+                self.assertIn("commits_reviewed: sha-test-01 sha-test-02", payload)
+
+    def test_rept_02_security_audit_pass_and_fail_dispatch(self):
+        """[REPT-01] report-phase.sh security-audit formats SECURITY_AUDIT_RESULT for PASS and FAIL."""
+        from unittest.mock import patch
+        import subprocess
+
+        try:
+            from scripts.internal.report_phase import report_phase_atomic
+        except ImportError:
+            self.fail("scripts/internal/report_phase.py could not be imported (RED phase)")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = self._create_test_session(Path(tmpdir))
+
+            mock_proc = subprocess.CompletedProcess(
+                args=["cmd"],
+                returncode=0,
+                stdout="OK\n",
+                stderr="",
+            )
+
+            # Test PASS
+            with patch("subprocess.run", return_value=mock_proc) as mock_run:
+                exit_code, msg = report_phase_atomic(
+                    phase="security-audit",
+                    verdict="PASS",
+                    feature_dir=feat_dir,
+                    summary="0 Critical, 0 High findings",
+                )
+                self.assertEqual(exit_code, 0)
+                self.assertIn("STOP TURN", msg)
+                cmd_args = mock_run.call_args[0][0]
+                payload = cmd_args[-1]
+                self.assertIn("SECURITY_AUDIT_RESULT", payload)
+                self.assertIn("verdict: PASS", payload)
+                self.assertIn("critical_findings: 0", payload)
+                self.assertIn("high_findings: 0", payload)
+                self.assertIn("findings: 0 Critical, 0 High findings", payload)
+
+                session_data = json.loads((feat_dir / "session.json").read_text(encoding="utf-8"))
+                self.assertEqual(session_data["activePhase"], "security-audit")
+
+            # Test FAIL
+            with patch("subprocess.run", return_value=mock_proc) as mock_run:
+                exit_code, msg = report_phase_atomic(
+                    phase="security-audit",
+                    verdict="FAIL",
+                    feature_dir=feat_dir,
+                    critical_findings=1,
+                    high_findings=2,
+                    summary="IDOR vulnerability detected",
+                )
+                self.assertEqual(exit_code, 0)
+                self.assertIn("STOP TURN", msg)
+                cmd_args = mock_run.call_args[0][0]
+                payload = cmd_args[-1]
+                self.assertIn("SECURITY_AUDIT_RESULT", payload)
+                self.assertIn("verdict: FAIL", payload)
+                self.assertIn("critical_findings: 1", payload)
+                self.assertIn("high_findings: 2", payload)
+                self.assertIn("findings: IDOR vulnerability detected", payload)
+
+    def test_rept_03_argument_validation_and_error_handling(self):
+        """[REPT-01] Validates phase and verdict arguments, rejecting invalid options."""
+        try:
+            from scripts.internal.report_phase import report_phase_atomic
+        except ImportError:
+            self.fail("scripts/internal/report_phase.py could not be imported (RED phase)")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = self._create_test_session(Path(tmpdir))
+
+            # Invalid phase
+            exit_code, msg = report_phase_atomic(phase="invalid-phase", verdict="PASS", feature_dir=feat_dir)
+            self.assertNotEqual(exit_code, 0)
+            self.assertIn("Invalid phase", msg)
+
+            # Invalid verdict
+            exit_code, msg = report_phase_atomic(phase="code-review", verdict="MAYBE", feature_dir=feat_dir)
+            self.assertNotEqual(exit_code, 0)
+            self.assertIn("Invalid verdict", msg)
+
+            # Missing session.json
+            empty_dir = Path(tmpdir) / "empty"
+            empty_dir.mkdir()
+            exit_code, msg = report_phase_atomic(phase="code-review", verdict="PASS", feature_dir=empty_dir)
+            self.assertNotEqual(exit_code, 0)
+            self.assertIn("session.json", msg)
+
+    def test_rept_04_cli_script_permissions_and_execution(self):
+        """[REPT-01] scripts/report-phase.sh is executable and runs successfully with --help."""
+        import subprocess
+
+        self.assertTrue(self.report_phase_sh.is_file(), "scripts/report-phase.sh must exist")
+        mode = os.stat(self.report_phase_sh).st_mode
+        self.assertTrue(bool(mode & 0o111), "scripts/report-phase.sh must be executable (0755)")
+
+        content = self.report_phase_sh.read_text(encoding="utf-8")
+        self.assertTrue(content.startswith("#!/usr/bin/env bash"), "scripts/report-phase.sh must start with #!/usr/bin/env bash shebang")
+
+        proc = subprocess.run([str(self.report_phase_sh), "--help"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("report-phase.sh", proc.stdout)
+        self.assertIn("<phase>", proc.stdout)
+        self.assertIn("<verdict>", proc.stdout)
+
+    def test_airgap_01_security_audit_skill_bans_pr_drafting(self):
+        """[AIRGAP-01] skills/security-audit/SKILL.md Step 5 strictly bans drafting PR bodies or executing gh pr create."""
+        self.assertTrue(self.security_audit_skill.is_file(), "skills/security-audit/SKILL.md must exist")
+        content = self.security_audit_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[AIRGAP-01]", content, "skills/security-audit/SKILL.md must reference [AIRGAP-01]")
+        self.assertIn("scripts/report-phase.sh", content, "skills/security-audit/SKILL.md must direct to run scripts/report-phase.sh")
+        self.assertRegex(
+            content,
+            r"(?i)(?:ban(?:ned|s)?.*?pr|strictly (?:bar(?:red)?|prohibit(?:ed)?).*?(?:pr|pull request|gh pr create|\.scratch/pr-body\.md))",
+            "skills/security-audit/SKILL.md must strictly ban drafting PR bodies or executing gh pr create",
+        )
+
+    def test_airgap_02_gemini_behavior_guardrails_bans_pr_drafting_in_evaluation(self):
+        """[AIRGAP-01] rules/gemini-behavior-guardrails.md codifies the Strict PR Airgap Invariant."""
+        self.assertTrue(self.guardrails_rules.is_file(), "rules/gemini-behavior-guardrails.md must exist")
+        content = self.guardrails_rules.read_text(encoding="utf-8")
+
+        self.assertIn("[AIRGAP-01]", content, "rules/gemini-behavior-guardrails.md must reference [AIRGAP-01]")
+        self.assertRegex(
+            content,
+            r"(?i)strict pr airgap",
+            "rules/gemini-behavior-guardrails.md must document the Strict PR Airgap Invariant",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)(?:gh pr create|\.scratch/pr-body\.md)",
+            "rules/gemini-behavior-guardrails.md must explicitly prohibit gh pr create and .scratch/pr-body.md in evaluation sessions",
+        )
+
+    def test_airgap_03_execution_does_not_create_pr_body_or_execute_gh_pr(self):
+        """[AIRGAP-01] Running report_phase_atomic does not produce .scratch/pr-body.md."""
+        from unittest.mock import patch
+        import subprocess
+
+        try:
+            from scripts.internal.report_phase import report_phase_atomic
+        except ImportError:
+            self.fail("scripts/internal/report_phase.py could not be imported (RED phase)")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = self._create_test_session(Path(tmpdir))
+
+            mock_proc = subprocess.CompletedProcess(args=["cmd"], returncode=0, stdout="OK\n", stderr="")
+            with patch("subprocess.run", return_value=mock_proc):
+                report_phase_atomic(
+                    phase="security-audit",
+                    verdict="PASS",
+                    feature_dir=feat_dir,
+                    summary="Clean audit",
+                )
+
+            pr_body = feat_dir / "pr-body.md"
+            self.assertFalse(pr_body.exists(), ".scratch/pr-body.md must not be created by report_phase_atomic")
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

@@ -171,13 +171,28 @@ Synthesize the subagent's evaluation into the [Audit Report Template](./resource
   - The gate status is **PASSED (Advisory)**.
   - Advisory findings are logged in the audit report and propagated into the PR's `## Merge Danger (Blast Radius)` section.
 
-### Step 5: Recommend-and-Stop Protocol
+### Step 5: Phase Reporting & Strict PR Airgap ([REPT-01], [AIRGAP-01])
 After presenting the audit report and remediation diffs:
-1. Clearly state the recommended action:
-   - If blocked: *"Critical/High vulnerabilities detected. Recommended action: apply the remediation patch diffs below, then re-run `/security-audit` (or `/security-audit --staged`)."*
-   - If clean/advisory: *"Security audit passed. You may proceed with `/code-review` or `/pr`."*
-2. **STOP YOUR TURN IMMEDIATELY**.
-3. Do not unilaterally modify files, apply patches, or proceed to other workflow phases without human developer authorization.
+1. **Execute Phase Reporting CLI ([REPT-01])**:
+   Run the zero-dependency phase reporter to dispatch the standardized Key-Value signal (`SECURITY_AUDIT_RESULT`) to the Command Center and update `activePhase` in `.scratch/<feature-slug>/session.json`:
+   ```bash
+   # If PASSED (clean or advisory only):
+   ./scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings"
+
+   # If BLOCKED (one or more Critical or High findings):
+   ./scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected"
+   ```
+2. **Strict PR Airgap Invariant ([AIRGAP-01])**:
+   - The `/security-audit` session is an evaluation gate and is **strictly barred from drafting PR bodies** or outputting pull request descriptions.
+   - The agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`**.
+   - The agent is **strictly prohibited from executing `gh pr create`** or opening pull requests. Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session or autonomous Command Center delivery.
+3. **Recommend-and-Stop Protocol**:
+   - Clearly state the recommended action:
+     - If blocked: *"Critical/High vulnerabilities detected. Recommended action: apply the remediation patch diffs below, then re-run `/security-audit` (or `/security-audit --staged`)."*
+     - If clean/advisory: *"Security audit passed. Phase reported to Command Center via `./scripts/report-phase.sh`."*
+4. **STOP YOUR TURN IMMEDIATELY**:
+   - Conclude turn with Recommend-and-Stop upon observing the conspicuous STOP TURN banner emitted by `./scripts/report-phase.sh`.
+   - Do not unilaterally modify files, apply patches, draft PR bodies, or proceed to other workflow phases without developer authorization.
 
 ---
 
