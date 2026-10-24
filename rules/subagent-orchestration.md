@@ -56,11 +56,11 @@ The primary agent must evaluate user requests against these triggers and autonom
        </verification_gate>
 
        <strict_guardrails>
-       Strict TDD Red-Green-Refactor, zero unconstrained any, no internal mocking, preserve settled architecture, no lazy truncation. Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status. Host environment invariant: execute terminal commands with BypassSandbox: true.
+       Strict TDD Red-Green-Refactor, zero unconstrained any, no internal mocking, preserve settled architecture, no lazy truncation. Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status. Prohibition of Intermediate Commits [PRUNE-01]: Subagents MUST NOT execute git commit; report completion via send_message with changes staged or in the working tree without committing to HEAD. Host environment invariant: execute terminal commands with BypassSandbox: true.
        </strict_guardrails>
 
        <completion_protocol>
-       Report via send_message: status (COMPLETED), worktree branch ref, commit SHA, diff summary, and verification output.
+       Report via send_message: status (COMPLETED), worktree branch ref, diff summary, and verification output (without committing to HEAD).
        </completion_protocol>
        ```
   5. Upon receiving completion via `send_message`, merge the ticket branch into the integration branch, run `tsc --noEmit`, update the DAG frontier, and dispatch the next unblocked tickets.
@@ -310,11 +310,11 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 </verification_gate>
 
 <strict_guardrails>
-{Core invariants: zero any, no internal mocking, preserve settled architecture, no lazy truncation, Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status, and host environment invariant: execute terminal commands with BypassSandbox: true}
+{Core invariants: zero any, no internal mocking, preserve settled architecture, no lazy truncation, Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status, Prohibition of Intermediate Commits [PRUNE-01]: subagents report completion via send_message with changes staged or in the working tree without committing to HEAD, and host environment invariant: execute terminal commands with BypassSandbox: true}
 </strict_guardrails>
 
 <completion_protocol>
-{Reporting instructions via send_message: status, commit SHA, diff summary, and verification output}
+{Reporting instructions via send_message: status, diff summary, and verification output (without committing to HEAD)}
 </completion_protocol>
 ```
 
@@ -323,7 +323,7 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 2. `<context_pointers>`: High-signal pointers (`file.ts#L10-L50`) identifying relevant files without pasting file bodies.
 3. `<architectural_seam>`: The highest public boundary or seam where behavior is observed and verified.
 4. `<verification_gate>`: Deterministic shell command (`npm test`, `tsc --noEmit`, `./scripts/verify-plugin-integrity.sh`) providing indisputable proof.
-5. `<strict_guardrails>`: Mandatory engineering constraints (e.g. zero `any`, ban on mocking internals, anti-truncation, Ticket Mutation Prohibition: NEVER edit ticket files in `.scratch/` or set `Status: resolved`, subagents report stage completion without ticket-level resolution status, and host sandbox incompatibility: execute bash commands with `BypassSandbox: true`).
+5. `<strict_guardrails>`: Mandatory engineering constraints (e.g. zero `any`, ban on mocking internals, anti-truncation, Ticket Mutation Prohibition: NEVER edit ticket files in `.scratch/` or set `Status: resolved`, subagents report stage completion without ticket-level resolution status, Prohibition of Intermediate Commits [PRUNE-01] without committing to HEAD, and host sandbox incompatibility: execute bash commands with `BypassSandbox: true`).
 6. `<completion_protocol>`: Precise handover format for `send_message` so the parent orchestrator can reactively integrate without ambiguity.
 
 ---

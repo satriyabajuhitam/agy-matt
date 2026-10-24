@@ -539,6 +539,19 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [x] [**`03-living-spec-reconciliation-and-integrity-evals.md`**](./.scratch/dual-domain-security-gate/issues/03-living-spec-reconciliation-and-integrity-evals.md) *(Completed & Verified)*: Reconciled delta spec into `docs/specs/implement/spec.md` with Additive Scenario Discipline ([RECON-01]) and implemented `validate_dual_domain_security_gate_invariants` in `scripts/internal/verify_integrity.py` ([EVAL-01]), asserting Dual-Domain Attack Surface Matrix, Single-line Audit Trail, and Manual Override across rules, skills, and living specs. 4 dedicated unit tests passing in `tests/test_micro_swarm.py` (171 total micro-swarm tests green, plugin integrity 100% clean). Verified slice commit `b862807`.
 - [x] [**`fix-sec-01-override-unified-diff.md`**](./.scratch/dual-domain-security-gate/issues/fix-sec-01-override-unified-diff.md) *(Completed & Verified)*: Remediated SEC-01 in `scripts/internal/verify_integrity.py#evaluate_trigger_h` to ensure `is_override` returns `(True, [])` when unified diff input has zero pattern matches ([FIX-01]). 1 dedicated behavior test in `tests/test_micro_swarm.py` passing (172 total micro-swarm tests green, 782 repo unit tests passing, plugin integrity 100% clean). Verified slice commit `fe18073`.
 
+---
+
+### Track 28: Ticket Execution State Machine, State-Aware Stop Gate Disarm & Phase Reporting Airgap (ADR 0029) — In Flight 🚀
+- **Status**: 🔄 In Flight (Implementation Phase). Formalized ADR 0029 addressing premature ticket resolution and phase boundary contamination: establishes the persistent pre-implementation Task List / State Machine (`.scratch/<feature-slug>/execution-state.json`), actively disarms the auto-healing Stop gate (`scripts/internal/adaptive_gate.py`) during active worker stages, centralizes Git commit authority in the Pipeline Coordinator, introduces the zero-dependency CLI helper `./scripts/report-phase.sh` for review and audit phases, and enforces the Strict PR Airgap Invariant.
+  - Architectural decisions locked in [`docs/adr/0029-ticket-execution-state-machine-and-phase-airgap.md`](./docs/adr/0029-ticket-execution-state-machine-and-phase-airgap.md).
+  - Formal Delta Spec authored at [`.scratch/execution-state-and-phase-airgap/spec.md`](./.scratch/execution-state-and-phase-airgap/spec.md) (`Status: ready-for-agent`, 7 total scenarios validated).
+  - Target living spec: [`docs/specs/implement/spec.md`](./docs/specs/implement/spec.md).
+  - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md) (5 terms: `Ticket Execution State Machine`, `State-Aware Stop Gate Disarm`, `Phase Reporting CLI Helper`, `Strict PR Airgap Invariant`, `Coordinator Commit Authority`).
+  - Active Frontier: **Ticket 02 (Ticket Execution State Machine & Pre-Implementation Task List)** unblocked and ready for implementation.
+- [x] [**`01-prune-subagent-intermediate-commits.md`**](./.scratch/execution-state-and-phase-airgap/issues/01-prune-subagent-intermediate-commits.md) *(Completed & Verified)*: Excised intermediate git commit and git add instructions from `agents/spec-implementer.md` Step 5 and subagent prompt templates across `skills/implement/SKILL.md` (Step 2 and Step 3), `rules/subagent-orchestration.md`, and `rules/gemini-behavior-guardrails.md` ([PRUNE-01]). 4 dedicated unit tests in `TestSubagentIntermediateCommitPrune` in `tests/test_micro_swarm.py` passing (176 total micro-swarm tests green, plugin integrity 100% clean).
+
+
+
 
 
 

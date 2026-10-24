@@ -5351,8 +5351,105 @@ class TestDualDomainSecurityGateIntegrity(unittest.TestCase):
         self.assertIn("dual-domain security gate", content.lower())
 
 
+class TestSubagentIntermediateCommitPrune(unittest.TestCase):
+    """
+    Verifies Ticket 01: [PRUNE] Eliminate Subagent Intermediate Git Commits ([PRUNE-01]).
+    Ensures intermediate subagents in Workspace: "inherit" do not execute git commit or git add,
+    eliminating phantom HEAD commits and Stop gate auto-healing false triggers,
+    and reserving commit authority exclusively for the Pipeline Coordinator.
+    """
+
+    def setUp(self):
+        self.spec_implementer_path = REPO_ROOT / "agents" / "spec-implementer.md"
+        self.implement_skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.subagent_orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.guardrails_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+
+        self.assertTrue(self.spec_implementer_path.is_file(), "agents/spec-implementer.md must exist")
+        self.assertTrue(self.implement_skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.assertTrue(self.subagent_orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.assertTrue(self.guardrails_path.is_file(), "rules/gemini-behavior-guardrails.md must exist")
+
+        self.spec_implementer_content = self.spec_implementer_path.read_text(encoding="utf-8")
+        self.implement_skill_content = self.implement_skill_path.read_text(encoding="utf-8")
+        self.subagent_orch_content = self.subagent_orch_path.read_text(encoding="utf-8")
+        self.guardrails_content = self.guardrails_path.read_text(encoding="utf-8")
+
+    def test_prune_01_spec_implementer_step5_excises_git_commit_and_git_add(self):
+        """[PRUNE-01] agents/spec-implementer.md Step 5 excises git add and git commit, reporting completion without HEAD commits."""
+        step5_match = re.search(r"### Step 5:.*", self.spec_implementer_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "agents/spec-implementer.md must define Step 5")
+        step5_text = step5_match.group(0)
+
+        # 1. git commit and git add must be excised from Step 5
+        self.assertNotIn("git commit", step5_text, "agents/spec-implementer.md Step 5 must NOT instruct subagents to execute git commit")
+        self.assertNotIn("git add", step5_text, "agents/spec-implementer.md Step 5 must NOT instruct subagents to execute git add")
+
+        # 2. Subagent completion payload must not include commit SHA
+        self.assertNotIn('"commit": "<commit-sha>"', step5_text, "agents/spec-implementer.md Step 5 completion schema must not request commit SHA")
+        self.assertIn('"stage_status": "BUILDER_GREEN"', step5_text, "agents/spec-implementer.md Step 5 must retain stage_status: BUILDER_GREEN")
+
+        # 3. Explicit instruction to leave changes staged or in working tree without committing to HEAD
+        self.assertRegex(
+            step5_text,
+            r"(?i)(?:staged or in the working tree without committing to HEAD|without committing to HEAD)",
+            "agents/spec-implementer.md Step 5 must state changes remain staged or in working tree without committing to HEAD",
+        )
+
+    def test_prune_01_implement_skill_subagent_templates_excise_commits(self):
+        """[PRUNE-01] skills/implement/SKILL.md subagent prompt templates in Step 2 and Step 3 prohibit subagent git commits."""
+        # Step 2: Builder prompt template
+        step2_match = re.search(r"### Step 2:.*?(?=### Step 3:)", self.implement_skill_content, re.DOTALL)
+        self.assertIsNotNone(step2_match, "skills/implement/SKILL.md must define Step 2")
+        step2_text = step2_match.group(0)
+
+        self.assertIn("[PRUNE-01]", step2_text, "skills/implement/SKILL.md Step 2 must reference [PRUNE-01]")
+        self.assertRegex(
+            step2_text,
+            r"(?i)without committing to HEAD",
+            "skills/implement/SKILL.md Step 2 prompt template must mandate reporting without committing to HEAD",
+        )
+
+        # Step 3: Active Improvement Worker prompt template
+        step3_match = re.search(r"### Step 3:.*?(?=### Step 4:)", self.implement_skill_content, re.DOTALL)
+        self.assertIsNotNone(step3_match, "skills/implement/SKILL.md must define Step 3")
+        step3_text = step3_match.group(0)
+
+        self.assertIn("[PRUNE-01]", step3_text, "skills/implement/SKILL.md Step 3 must reference [PRUNE-01]")
+        self.assertRegex(
+            step3_text,
+            r"(?i)without committing to HEAD",
+            "skills/implement/SKILL.md Step 3 prompt template must mandate reporting without committing to HEAD",
+        )
+
+        # Step 5 must still contain centralized coordinator commit
+        step5_match = re.search(r"### Step 5:.*", self.implement_skill_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must define Step 5")
+        step5_text = step5_match.group(0)
+        self.assertIn("git commit -m", step5_text, "skills/implement/SKILL.md Step 5 must maintain coordinator git commit")
+
+    def test_prune_01_rules_subagent_orchestration_excises_subagent_commit(self):
+        """[PRUNE-01] rules/subagent-orchestration.md brief templates excise commit instructions from subagent completion protocol."""
+        self.assertIn("[PRUNE-01]", self.subagent_orch_content, "rules/subagent-orchestration.md must reference [PRUNE-01]")
+        self.assertRegex(
+            self.subagent_orch_content,
+            r"(?i)without committing to HEAD",
+            "rules/subagent-orchestration.md must mandate subagents report without committing to HEAD",
+        )
+
+    def test_prune_01_rules_gemini_behavior_guardrails_prohibits_subagent_commits(self):
+        """[PRUNE-01] rules/gemini-behavior-guardrails.md Section 4 prohibits subagent intermediate git commits."""
+        self.assertIn("[PRUNE-01]", self.guardrails_content, "rules/gemini-behavior-guardrails.md Section 4 must reference [PRUNE-01]")
+        self.assertRegex(
+            self.guardrails_content,
+            r"(?i)(?:intermediate git commits?|intermediate `git commit`|without committing to HEAD)",
+            "rules/gemini-behavior-guardrails.md Section 4 must prohibit intermediate git commits by subagents",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
