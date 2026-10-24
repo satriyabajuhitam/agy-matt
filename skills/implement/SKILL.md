@@ -66,7 +66,8 @@ flowchart TD
         M3 --> V1
         V1 --> V2{"Exit Code 0?"}
         V2 -- No --> V_ERR["Halt & Diagnose Failure"]
-        V2 -- Yes --> S5["5. Completion Artifact & Git Commit"]
+        V2 -- Yes --> V_COMMIT["Coordinator Slice Commit<br/>([ORCH-03])"]
+        V_COMMIT --> S5["5. Completion Artifact & Git Commit"]
     end
 ```
 
@@ -338,10 +339,18 @@ Once worker execution has cleared either the **Fast Path** (clean leaf ticket wi
    - **Prohibition of Premature Victory**: Verbal declarations of success without recent, verifiable tool execution output in the primary session are treated as hallucinations.
    - If the verification fails, do NOT declare completion or update ticket status to resolved. Diagnose the failure, dispatch a targeted fix, or escalate to the operator if an architectural contradiction is detected.
 
+4. **Coordinator Commit Authority on Verified Slices ([ORCH-03])**:
+   - Intermediate subagents (`spec-implementer` and active improvement workers) executing in `Workspace: "inherit"` are intermediate workers strictly barred from creating intermediate git commits on HEAD ([PRUNE-01]). All code and test edits remain staged or in the working tree without committing.
+   - Upon successful Double-Verification exit code 0 in the primary session, the **Pipeline Coordinator** holds exclusive authority to create the single verified slice git commit on HEAD before advancing to Step 5:
+     ```bash
+     git commit -m "feat(<scope>): <concise description of verified slice>"
+     ```
+   - Concentrating git commit authority exclusively in the Pipeline Coordinator in Stage 4 guarantees that HEAD contains a verified, cleanly committed slice before advancing to Step 5 ticket-level resolution (`./scripts/resolve-ticket.sh <ticket-id> <commit-sha>`).
+
 ### Step 5: Completion Artifact & Branch Commit
 
-1. **Commit Verified Changes**:
-   Commit the verified changes to the current branch:
+1. **Commit Verified Changes (Coordinator Commit Authority [ORCH-03])**:
+   Commit the verified changes to the current branch if not already committed at the conclusion of Step 4:
    ```bash
    git commit -m "feat(<scope>): <concise description of verified slice>"
    ```

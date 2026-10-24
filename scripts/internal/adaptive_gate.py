@@ -29,13 +29,23 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 try:
+    from scripts.internal.execution_state import (
+        STAGE_5_COMMIT_AND_RESOLVE,
+        load_execution_state,
+    )
     from scripts.internal.resolve_ticket import is_dag_completed, resolve_ticket_atomic
     from scripts.internal.verify_integrity import ManifestValidator
 except ImportError:
     try:
+        from execution_state import (  # type: ignore[no-redef]
+            STAGE_5_COMMIT_AND_RESOLVE,
+            load_execution_state,
+        )
         from resolve_ticket import is_dag_completed, resolve_ticket_atomic  # type: ignore[no-redef]
         from verify_integrity import ManifestValidator  # type: ignore[no-redef]
     except ImportError:
+        STAGE_5_COMMIT_AND_RESOLVE = "STAGE_5_COMMIT_AND_RESOLVE"
+        load_execution_state = None  # type: ignore[assignment]
         is_dag_completed = None  # type: ignore[assignment]
         resolve_ticket_atomic = None  # type: ignore[assignment]
         ManifestValidator = None  # type: ignore[assignment]
@@ -478,6 +488,15 @@ def _find_active_ticket(
                 score += 30
             if commit_msg and name_lower in commit_msg.lower():
                 score += 20
+            state_file = d / "execution-state.json"
+            if state_file.is_file():
+                score += 15
+                try:
+                    sdata = json.loads(state_file.read_text(encoding="utf-8"))
+                    if isinstance(sdata, dict) and str(sdata.get("ticketId", "")).strip() == cand_id:
+                        score += 25
+                except Exception:
+                    pass
             if _is_ticket_in_progress(d, cand_id):
                 score += 10
             return score
@@ -643,6 +662,60 @@ def check_unsignaled_ticket_commits(
         return {"healed": False, "reason": "No feature issue tracker found"}
 
     feature_dir, ticket_id = _find_active_ticket(candidate_dirs, commit_msg, branch_name)
+
+    # [DISARM-01] Active execution state disarms Stop gate auto-healing during intermediate worker stages.
+    state_dirs_to_check: List[Path] = []
+    if feature_dir and (feature_dir / "execution-state.json").is_file():
+        state_dirs_to_check.append(feature_dir)
+    else:
+        matching_dirs: List[Path] = []
+        other_dirs: List[Path] = []
+        for cd in candidate_dirs:
+            sf = cd / "execution-state.json"
+            if sf.is_file():
+                if ticket_id:
+                    try:
+                        raw = json.loads(sf.read_text(encoding="utf-8"))
+                        if isinstance(raw, dict) and str(raw.get("ticketId", "")).strip() == ticket_id:
+                            matching_dirs.append(cd)
+                            continue
+                    except Exception:
+                        pass
+                other_dirs.append(cd)
+        state_dirs_to_check = matching_dirs + other_dirs
+
+    for sdir in state_dirs_to_check:
+        sf = sdir / "execution-state.json"
+        if sf.is_file():
+            exec_state: Optional[Dict[str, Any]] = None
+            if load_execution_state:
+                try:
+                    exec_state = load_execution_state(sdir)
+                except Exception:
+                    exec_state = None
+            if not exec_state:
+                try:
+                    raw_data = json.loads(sf.read_text(encoding="utf-8"))
+                    if isinstance(raw_data, dict):
+                        exec_state = raw_data
+                except Exception:
+                    exec_state = None
+
+            if exec_state is None:
+                return {
+                    "healed": False,
+                    "disarmed": True,
+                    "reason": "Ticket execution pipeline actively in progress",
+                }
+
+            active_stage = str(exec_state.get("activeStage") or "").strip()
+            if active_stage != STAGE_5_COMMIT_AND_RESOLVE:
+                return {
+                    "healed": False,
+                    "disarmed": True,
+                    "reason": "Ticket execution pipeline actively in progress",
+                }
+
     if not feature_dir or not ticket_id:
         return {"healed": False, "reason": "No matching active ticket detected for commit"}
 
