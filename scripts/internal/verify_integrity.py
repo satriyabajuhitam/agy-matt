@@ -3294,7 +3294,7 @@ class ManifestValidator:
 
         return len(errors) == 0, errors
 
-    TRIGGER_H_PATTERNS: tuple[str, ...] = (
+    TRIGGER_H_DOMAIN_A_PATTERNS: tuple[str, ...] = (
         r"(?:^|/)api(?:/|\.|$)",
         r"(?:^|/)routes?(?:/|\.|$)",
         r"(?:^|/)server-actions?(?:/|\.|$)",
@@ -3303,20 +3303,36 @@ class ManifestValidator:
         r"(?:^|/)auth(?:/|\.|$)",
     )
 
+    TRIGGER_H_DOMAIN_B_PATTERNS: tuple[str, ...] = (
+        r"(?:^|/)scripts/.*\.sh$",
+        r"(?:^|/)hooks/.*\.sh$",
+        r"(?:^|/)hooks\.json$",
+        r"(?:^|/)agentapi_client\.py$",
+    )
+
+    TRIGGER_H_PATTERNS: tuple[str, ...] = TRIGGER_H_DOMAIN_A_PATTERNS + TRIGGER_H_DOMAIN_B_PATTERNS
+
     def evaluate_trigger_h(
         self,
         files_or_diff: list[str] | str | None,
         repo_path: Path | str | None = None,
     ) -> tuple[bool, list[str]]:
         """
-        [BRIEF-02][ROUTE-01] Evaluates files or raw diff against Trigger H attack surface patterns:
-        - **/api/**, **/api.*
-        - **/routes/**, **/route.*
-        - **/server-actions/**, **/server-action.*
-        - **/*.action.ts
-        - **/middleware.ts
-        - **/auth/**, **/auth.*
-        - Any file declaring 'use server'
+        [BRIEF-02][ROUTE-01] Evaluates files or raw diff against Dual-Domain Trigger H attack surface patterns:
+        - Domain A (Web & Application Endpoints):
+          - **/api/**, **/api.*
+          - **/routes/**, **/route.*
+          - **/server-actions/**, **/server-action.*
+          - **/*.action.ts
+          - **/middleware.ts
+          - **/auth/**, **/auth.*
+          - Any file declaring 'use server'
+        - Domain B (CLI, Tooling & Platform Infrastructure):
+          - scripts/**/*.sh
+          - hooks/**/*.sh
+          - hooks.json
+          - agentapi_client.py
+          - scripts/internal/**/*.py using subprocess or sqlite3
         Returns (is_matched, matched_files).
         """
         if not files_or_diff:
@@ -3334,12 +3350,14 @@ class ManifestValidator:
                 repo_candidates.append(Path(*p.parts[:idx]))
             if p.parent not in repo_candidates:
                 repo_candidates.append(p.parent)
+        else:
+            repo_candidates.append(Path.cwd().resolve())
 
         if isinstance(files_or_diff, str):
             diff_text = files_or_diff.strip()
             # If input is a diff (contains git diff headers or patch hunk markers)
             if "\n" in diff_text and ("diff --git" in diff_text or "--- " in diff_text or "+++ " in diff_text):
-                # Parse diff into per-file sections to prevent cross-file 'use server' contamination
+                # Parse diff into per-file sections to prevent cross-file contamination
                 sections: list[tuple[list[str], str]] = []
                 current_files: list[str] = []
                 current_lines: list[str] = []
@@ -3376,11 +3394,44 @@ class ManifestValidator:
                     sections.append((current_files, "\n".join(current_lines)))
 
                 for sec_files, sec_diff in sections:
-                    has_use_server = bool(re.search(r"['\"]use server['\"]", sec_diff))
+                    has_domain_b_tokens = bool(re.search(r"\b(subprocess|sqlite3|os\.system|shlex)\b", sec_diff))
                     for f in sec_files:
                         norm = f.replace("\\", "/")
                         is_pattern_match = any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_PATTERNS)
-                        if (is_pattern_match or has_use_server) and f not in matched_files:
+
+                        is_server_candidate = norm.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")) and not re.search(r"(?:^|/)(?:tests?|__tests__)/", norm, re.IGNORECASE)
+                        has_use_server = is_server_candidate and bool(re.search(r"['\"]use server['\"]", sec_diff))
+
+                        is_script_py = bool(re.search(r"(?:^|/)scripts/(?:internal/)?.*\.py$", norm, re.IGNORECASE))
+                        has_py_surface = False
+                        if is_script_py:
+                            if has_domain_b_tokens:
+                                has_py_surface = True
+                            elif repo_candidates:
+                                for base in repo_candidates:
+                                    cand_path = base / f if not Path(f).is_absolute() else Path(f)
+                                    if cand_path.is_file():
+                                        try:
+                                            content = cand_path.read_text(encoding="utf-8", errors="replace")
+                                            if re.search(r"\b(subprocess|sqlite3|os\.system|shlex)\b", content):
+                                                has_py_surface = True
+                                                break
+                                        except Exception:
+                                            pass
+
+                        if not (is_pattern_match or has_use_server or has_py_surface) and is_server_candidate and repo_candidates:
+                            for base in repo_candidates:
+                                cand_path = base / f if not Path(f).is_absolute() else Path(f)
+                                if cand_path.is_file():
+                                    try:
+                                        content = cand_path.read_text(encoding="utf-8", errors="replace")
+                                        if re.search(r"['\"]use server['\"]", content):
+                                            has_use_server = True
+                                            break
+                                    except Exception:
+                                        pass
+
+                        if (is_pattern_match or has_use_server or has_py_surface) and f not in matched_files:
                             matched_files.append(f)
 
                 # Fallback for headless inline diff snippets containing 'use server'
@@ -3402,13 +3453,18 @@ class ManifestValidator:
             if any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_PATTERNS):
                 is_match = True
 
+            is_script_py = bool(re.search(r"(?:^|/)scripts/(?:internal/)?.*\.py$", norm, re.IGNORECASE))
+            is_server_candidate = norm.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")) and not re.search(r"(?:^|/)(?:tests?|__tests__)/", norm, re.IGNORECASE)
             if not is_match and repo_candidates:
                 for base in repo_candidates:
                     cand_path = base / f_clean if not Path(f_clean).is_absolute() else Path(f_clean)
                     if cand_path.is_file():
                         try:
                             content = cand_path.read_text(encoding="utf-8", errors="replace")
-                            if re.search(r"['\"]use server['\"]", content):
+                            if is_server_candidate and re.search(r"['\"]use server['\"]", content):
+                                is_match = True
+                                break
+                            if is_script_py and re.search(r"\b(subprocess|sqlite3|os\.system|shlex)\b", content):
                                 is_match = True
                                 break
                         except Exception:

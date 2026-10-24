@@ -412,4 +412,17 @@ _Avoid_: Unbounded auto-fix cycles, infinite review loops, speculative code gene
 The end-of-lifecycle procedure executed by the Command Center following successful pull request publication, which reconciles living specifications, creates a remote draft pull request, and purges all ephemeral Git worktrees and temporary ticket branches via `scripts/prune-worktrees.sh --force`.
 _Avoid_: Lingering worktree disk pollution, orphan branch accumulation, manual PR creation
 
+**Dual-Domain Attack Surface Matrix**:
+The generalized Trigger H classification engine evaluating both Web attack surfaces (`**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, `middleware.ts`) and CLI / Tooling / Script attack surfaces (`scripts/**/*.sh`, `scripts/**/*.py` using `subprocess` or `sqlite3`, `hooks.json`, IPC `agentapi_client.py`), ensuring developer tooling and platform infrastructure diffs are evaluated for command injection, shell escapes, and path traversal prior to PR publication.
+_Avoid_: Web-only attack surface assumptions, static Next.js regex bias, blind CLI script bypass
+
+**Security Decision Audit Trail**:
+The mandatory, single-line explanatory log emitted to chat by the Command Center during post-code-review phase routing, explicitly declaring whether `/security-audit` was triggered or bypassed along with the matched file list or 0-match reason, eliminating silent phase jumps and operator ambiguity.
+_Avoid_: Silent security bypass, untracked phase jumping, hidden routing decisions
+
+**Explicit Audit Override**:
+The deterministic control mechanism allowing operators to force `/security-audit` execution regardless of automated pattern matching, activated via `audit_required: true` in review payloads or `--audit` / `--force-audit` flags in Command Center invocations.
+_Avoid_: Inflexible pattern-only routing, unconfigurable phase bypass, hardcoded trigger gates
+
+
 

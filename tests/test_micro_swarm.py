@@ -3101,6 +3101,223 @@ class TestSecurityAuditBriefAndVerdictRoutingStateMachine(unittest.TestCase):
             self.assertEqual(res["attack_surfaces"], ["src/user_action.ts"])
 
 
+class TestDualDomainTriggerH(unittest.TestCase):
+    """Verifies Dual-Domain Attack Surface Matrix and Security Audit Brief ([ROUTE-01], [BRIEF-02])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_route_01_dual_domain_attack_surface_detection(self):
+        """[ROUTE-01] evaluate_trigger_h classifies Domain A and Domain B attack surfaces while keeping non-attack surfaces clean."""
+        # Domain A (Web & Application Endpoints)
+        for pattern_file in [
+            "src/api/users.ts",
+            "app/routes/billing.tsx",
+            "src/server-actions/mutate.ts",
+            "lib/user.action.ts",
+            "middleware.ts",
+            "src/auth/provider.ts",
+        ]:
+            matched, files = self.validator.evaluate_trigger_h([pattern_file])
+            self.assertTrue(matched, f"Expected {pattern_file} to match Domain A")
+            self.assertEqual(files, [pattern_file])
+
+        # Domain B (CLI, Tooling & Platform Infrastructure)
+        for domain_b_file in [
+            "scripts/prune-worktrees.sh",
+            "scripts/verify-plugin-integrity.sh",
+            "hooks/pre-commit.sh",
+            "hooks.json",
+            "agentapi_client.py",
+        ]:
+            matched, files = self.validator.evaluate_trigger_h([domain_b_file])
+            self.assertTrue(matched, f"Expected {domain_b_file} to match Domain B")
+            self.assertEqual(files, [domain_b_file])
+
+        # Domain B: scripts/internal/**/*.py using subprocess or sqlite3
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            (tmp_root / "scripts" / "internal").mkdir(parents=True, exist_ok=True)
+            sub_py = tmp_root / "scripts" / "internal" / "runner.py"
+            sub_py.write_text("import subprocess\ndef run(): subprocess.run(['ls'])\n", encoding="utf-8")
+
+            db_py = tmp_root / "scripts" / "internal" / "db_helper.py"
+            db_py.write_text("import sqlite3\ndef query(): sqlite3.connect(':memory:')\n", encoding="utf-8")
+
+            clean_py = tmp_root / "scripts" / "internal" / "pure_math.py"
+            clean_py.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+
+            matched, files = self.validator.evaluate_trigger_h(["scripts/internal/runner.py"], repo_path=tmp_dir)
+            self.assertTrue(matched)
+            self.assertEqual(files, ["scripts/internal/runner.py"])
+
+            matched, files = self.validator.evaluate_trigger_h(["scripts/internal/db_helper.py"], repo_path=tmp_dir)
+            self.assertTrue(matched)
+            self.assertEqual(files, ["scripts/internal/db_helper.py"])
+
+            matched, files = self.validator.evaluate_trigger_h(["scripts/internal/pure_math.py"], repo_path=tmp_dir)
+            self.assertFalse(matched)
+            self.assertEqual(files, [])
+
+        # Non-attack surfaces (Lean Bypass: docs, specs, ADRs, glossary, skills, pure unit tests)
+        clean_files = [
+            "docs/specs/implement/spec.md",
+            "docs/adr/0028-dual-domain.md",
+            "GLOSSARY.md",
+            "skills/implement/SKILL.md",
+            "tests/test_micro_swarm.py",
+            "tests/test_unit.py",
+        ]
+        matched, files = self.validator.evaluate_trigger_h(clean_files)
+        self.assertFalse(matched)
+        self.assertEqual(files, [])
+
+    def test_route_01_dual_domain_diff_attack_surface_detection(self):
+        """[ROUTE-01] evaluate_trigger_h detects Domain B attack surfaces in raw diffs while preserving clean files."""
+        raw_diff_domain_b = (
+            "diff --git a/scripts/internal/exec_worker.py b/scripts/internal/exec_worker.py\n"
+            "--- a/scripts/internal/exec_worker.py\n"
+            "+++ b/scripts/internal/exec_worker.py\n"
+            "@@ -1,3 +1,4 @@\n"
+            "+import subprocess\n"
+            " def dispatch(): pass\n"
+            "diff --git a/docs/specs/implement/spec.md b/docs/specs/implement/spec.md\n"
+            "--- a/docs/specs/implement/spec.md\n"
+            "+++ b/docs/specs/implement/spec.md\n"
+            "@@ -10,3 +10,4 @@\n"
+            "+New specification detail\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(raw_diff_domain_b)
+        self.assertTrue(matched)
+        self.assertEqual(files, ["scripts/internal/exec_worker.py"])
+
+    def test_route_01_pass_verdict_transitions_to_security_audit_on_domain_b_match(self):
+        """[ROUTE-01] Command Center transitions activePhase to security-audit on review PASS when Domain B is modified."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-cli-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-domain-b-001",
+                feature_slug="test-cli-feature",
+                active_phase="code-review",
+            )
+
+            (issues_dir / "01-cli.md").write_text(
+                "# 01: CLI Ticket\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** docs/specs/implement/spec.md#L1-L20\n**Seam:** scripts/prune-worktrees.sh\n**Verification:** test\n**Guardrails:** none\n",
+                encoding="utf-8",
+            )
+
+            payload = (
+                "CODE_REVIEW_RESULT\n"
+                "verdict: PASS\n"
+                "axis_standards: PASS\n"
+                "axis_spec: PASS\n"
+                "findings: none\n"
+                "commits_reviewed: c0ffee1\n"
+            )
+
+            res = self.validator.route_code_review_verdict(
+                payload=payload,
+                tracker_dir_or_feature_dir=feature_dir,
+                modified_files=["scripts/prune-worktrees.sh"],
+                commits=["c0ffee1"],
+                branch="feat/cli-tooling",
+            )
+
+            self.assertEqual(res["next_phase"], "security-audit")
+            self.assertEqual(res["active_phase"], "security-audit")
+            self.assertTrue(res["trigger_h_matched"])
+            self.assertEqual(res["attack_surfaces"], ["scripts/prune-worktrees.sh"])
+
+            anchor = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(anchor["activePhase"], "security-audit")
+
+            brief = res["brief"]
+            self.assertIn("/security-audit", brief)
+            self.assertIn("scripts/prune-worktrees.sh", brief)
+            self.assertIn("SECURITY_AUDIT_RESULT", brief)
+            is_valid, errors = self.validator.validate_session_brief_content(brief)
+            self.assertTrue(is_valid, f"Brief must pass validation: {errors}")
+
+    def test_route_01_pass_verdict_transitions_to_pr_on_strictly_non_attack_surfaces(self):
+        """[ROUTE-01] Command Center transitions activePhase to pr on review PASS when modified files are strictly non-attack surfaces."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "test-clean-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-cc-clean-002",
+                feature_slug="test-clean-feature",
+                active_phase="code-review",
+            )
+
+            (issues_dir / "01-docs.md").write_text(
+                "# 01: Docs Ticket\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** docs/specs/implement/spec.md#L1-L20\n**Seam:** docs/specs/implement/spec.md\n**Verification:** test\n**Guardrails:** none\n",
+                encoding="utf-8",
+            )
+
+            payload = (
+                "CODE_REVIEW_RESULT\n"
+                "verdict: PASS\n"
+                "axis_standards: PASS\n"
+                "axis_spec: PASS\n"
+                "findings: none\n"
+                "commits_reviewed: badf00d\n"
+            )
+
+            res = self.validator.route_code_review_verdict(
+                payload=payload,
+                tracker_dir_or_feature_dir=feature_dir,
+                modified_files=["docs/adr/0028-dual-domain.md", "GLOSSARY.md", "tests/test_unit.py"],
+                commits=["badf00d"],
+                branch="feat/clean-docs",
+            )
+
+            self.assertEqual(res["next_phase"], "pr")
+            self.assertEqual(res["active_phase"], "pr")
+            self.assertFalse(res["trigger_h_matched"])
+            self.assertEqual(res["attack_surfaces"], [])
+
+            anchor = self.validator.read_session_anchor(feature_dir)
+            self.assertEqual(anchor["activePhase"], "pr")
+
+            brief = res["brief"]
+            self.assertIn("/pr", brief)
+            self.assertIn("PR_RESULT", brief)
+            is_valid, errors = self.validator.validate_session_brief_content(brief)
+            self.assertTrue(is_valid, f"PR brief must pass validation: {errors}")
+
+    def test_brief_02_structured_security_audit_brief_generation_dual_domain(self):
+        """[BRIEF-02] build_security_audit_brief generates Structured Session Brief for /security-audit with Domain B attack surfaces."""
+        brief = self.validator.build_security_audit_brief(
+            spec_path="docs/specs/implement/spec.md#L45-L62",
+            delta_spec_path=".scratch/dual-domain/spec.md",
+            commits=["c0ffee1", "badf00d"],
+            branch="feat/dual-domain",
+            attack_surfaces=["scripts/prune-worktrees.sh", "scripts/internal/resolve_ticket.py"],
+            conversation_id="conv-cc-brief-001",
+        )
+        self.assertIn("/security-audit", brief)
+        self.assertIn("docs/specs/implement/spec.md#L45-L62", brief)
+        self.assertIn(".scratch/dual-domain/spec.md", brief)
+        self.assertIn("c0ffee1 badf00d (branch: feat/dual-domain)", brief)
+        self.assertIn("scripts/prune-worktrees.sh; scripts/internal/resolve_ticket.py", brief)
+        self.assertIn("agentapi_client.py send conv-cc-brief-001", brief)
+        self.assertIn("SECURITY_AUDIT_RESULT", brief)
+        self.assertIn("critical_findings: <count>", brief)
+        self.assertIn("high_findings: <count>", brief)
+
+        is_valid, errors = self.validator.validate_session_brief_content(brief)
+        self.assertTrue(is_valid, f"Security audit brief must pass validation: {errors}")
+
+
 class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
     """Verifies Fallback Verdict Parser and Fix Brief Synthesis ([ROUTE-02], [FIX-01])."""
 
