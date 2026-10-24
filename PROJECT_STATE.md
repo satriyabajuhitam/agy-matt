@@ -455,7 +455,7 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
   - Formal Delta Spec authored at [`.scratch/unified-swarm-signal/spec.md`](./.scratch/unified-swarm-signal/spec.md) (`Status: ready-for-agent`, 5 Requirements, 5 Given/When/Then Scenarios).
   - Issue tracker: [`.scratch/unified-swarm-signal/issues/`](./.scratch/unified-swarm-signal/issues/).
   - Session anchor: [`.scratch/unified-swarm-signal/session.json`](./.scratch/unified-swarm-signal/session.json).
-  - Active Frontier: Ticket 01 completed. Ticket 02 unblocked (`02-dynamic-client-discovery.md`).
+  - Active Frontier: Ticket 01 completed. Ticket 02 unblocked (`02-signal-protocol-and-dynamic-discovery.md`).
 - [x] [**`01-prune-signal-suppression.md`**](./.scratch/unified-swarm-signal/issues/01-prune-signal-suppression.md) *(Completed & Verified)*: Excised the legacy Last-Ticket Signal Suppression invariant ([SUPP-01]) from `scripts/internal/resolve_ticket.py` and pruned obsolete suppression assertions in `tests/test_resolve_ticket.py` ([PRUNE-01], [PRUNE-02]). Cleaned obsolete `[SUPP-01]` tags and comments across `scripts/resolve-ticket.sh` and `scripts/internal/resolve_ticket.py`. Resolving the final ticket now records verified slice commits into the session anchor and cleanly proceeds to ConnectRPC signal dispatch. Passed 21/21 targeted tests in `tests/test_resolve_ticket.py -k "TestAtomicTicketResolution"`, 43/43 full resolve-ticket tests, and 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`. Verified slice commit `e8bc437`.
 
 
