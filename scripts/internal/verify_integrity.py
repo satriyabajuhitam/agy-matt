@@ -6506,15 +6506,17 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_single_hop_builder_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        Validates Track 22 Single-Hop Builder & Adaptive Review Gate invariants:
+        Validates Track 22/23 Single-Hop Builder & Adaptive Review Gate invariants:
         1. Single-Hop Subagent Builder delegation and context shielding ([ORCH-01])
         2. Double-Verification Terminal Gate targeted seam verification with exit code 0 ([GATE-01])
         3. Adaptive Review Gate Fast Path bypass for clean leaf tickets ([ADAPT-01])
         4. Adaptive Review Gate Escalation Path dispatch on attack surfaces and risk signals ([ADAPT-02])
-        5. Living Specification Reconciliation & Additive Scenario integrity ([RECON-01])
+        5. Dual-Mode Reviewer Invariant for Active Improvement Worker ([ADAPT-02], ADR 0025)
+        6. Fail-Safe Escalation Degradation on timeout or quota exhaustion ([ESC-01], ADR 0025)
+        7. Living Specification Reconciliation & Additive Scenario integrity ([RECON-01])
         """
         errors: list[ValidationError] = []
-        invariants_scanned = 5
+        invariants_scanned = 7
 
         root = Path(root_dir)
         implement_skill = root / "skills" / "implement" / "SKILL.md"
@@ -6598,11 +6600,39 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if not re.search(r"(?i)dispatches\s+Stage\s+2\s+`?code-reviewer`?", imp_content):
             errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must specify dispatching Stage 2 code-reviewer upon escalation"))
 
-        # Invariant 5: [RECON-01] Living Spec Reconciliation & Additive Scenario integrity
+        # Invariant 5: [ADAPT-02] Dual-Mode Reviewer Invariant (ADR 0025)
+        if 'TypeName: "self"' not in imp_content and "TypeName: 'self'" not in imp_content:
+            errors.append(ValidationError(implement_skill, "DUAL_MODE_REVIEWER_VIOLATION", "skills/implement/SKILL.md must specify Stage 2 dispatch with TypeName: 'self'"))
+        if "Active Improvement Worker" not in imp_content:
+            errors.append(ValidationError(implement_skill, "DUAL_MODE_REVIEWER_VIOLATION", "skills/implement/SKILL.md must designate Stage 2 as Active Improvement Worker"))
+        if 'TypeName: "self"' not in orch_content and "TypeName: 'self'" not in orch_content:
+            errors.append(ValidationError(orch_rule, "DUAL_MODE_REVIEWER_VIOLATION", "rules/subagent-orchestration.md must specify Stage 2 dispatch with TypeName: 'self'"))
+        if "Active Improvement Worker" not in orch_content:
+            errors.append(ValidationError(orch_rule, "DUAL_MODE_REVIEWER_VIOLATION", "rules/subagent-orchestration.md must designate Stage 2 as Active Improvement Worker"))
+
+        # Invariant 6: [ESC-01] Fail-Safe Escalation Degradation (ADR 0025)
+        if "[ESC-01]" not in imp_content:
+            errors.append(ValidationError(implement_skill, "FAIL_SAFE_DEGRADATION_VIOLATION", "skills/implement/SKILL.md must reference scenario [ESC-01]"))
+        if "ESCALATION_BYPASSED_TIMEOUT" not in imp_content:
+            errors.append(ValidationError(implement_skill, "FAIL_SAFE_DEGRADATION_VIOLATION", "skills/implement/SKILL.md must document ESCALATION_BYPASSED_TIMEOUT status marker"))
+        if "[ESC-01]" not in orch_content:
+            errors.append(ValidationError(orch_rule, "FAIL_SAFE_DEGRADATION_VIOLATION", "rules/subagent-orchestration.md must reference scenario [ESC-01]"))
+        if "ESCALATION_BYPASSED_TIMEOUT" not in orch_content:
+            errors.append(ValidationError(orch_rule, "FAIL_SAFE_DEGRADATION_VIOLATION", "rules/subagent-orchestration.md must document ESCALATION_BYPASSED_TIMEOUT status marker"))
+
+        # Invariant 7: [RECON-01] Living Spec Reconciliation & Additive Scenario integrity
         if "### Requirement: Adaptive Review Gate" not in spec_content:
             errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled requirement '### Requirement: Adaptive Review Gate'"))
         if "[ADAPT-01]" not in spec_content or "[ADAPT-02]" not in spec_content:
             errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled scenarios [ADAPT-01] or [ADAPT-02]"))
+        if 'TypeName: "self"' not in spec_content and "TypeName: 'self'" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md [ADAPT-02] missing TypeName: 'self'"))
+        if "### Requirement: Fail-Safe Escalation Degradation" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled requirement '### Requirement: Fail-Safe Escalation Degradation'"))
+        if "[ESC-01]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled scenario [ESC-01]"))
+        if "ESCALATION_BYPASSED_TIMEOUT" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing ESCALATION_BYPASSED_TIMEOUT in [ESC-01]"))
         if "[ORCH-01]" not in spec_content:
             errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing modified scenario [ORCH-01]"))
         if "[ORCH-02]" not in spec_content:

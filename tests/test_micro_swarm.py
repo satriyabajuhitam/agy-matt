@@ -4119,7 +4119,7 @@ class TestSingleHopBuilderAndAdaptiveReviewGateIntegrity(unittest.TestCase):
         self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
 
     def test_recon_01_living_spec_reconciliation_and_scenario_integrity(self):
-        """[RECON-01] docs/specs/implement/spec.md contains reconciled Adaptive Review Gate, modified ORCH-01 and GATE-01, and preserved baselines."""
+        """[RECON-01] docs/specs/implement/spec.md contains reconciled Adaptive Review Gate, Fail-Safe Degradation, modified ORCH-01 and GATE-01, and preserved baselines."""
         self.assertTrue(self.living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
         content = self.living_spec_path.read_text(encoding="utf-8")
 
@@ -4129,26 +4129,37 @@ class TestSingleHopBuilderAndAdaptiveReviewGateIntegrity(unittest.TestCase):
         self.assertIn("[ADAPT-02]", content)
         self.assertIn("Fast path bypass of Stage 2 review", content)
         self.assertIn("Autonomous review escalation on risk signals", content)
+        self.assertIn('TypeName: "self"', content)
+        self.assertIn("Active Improvement Worker", content)
+        self.assertIn('`agents/code-reviewer.md` remains strictly read-only', content)
 
-        # 2. Reconciled MODIFIED Scenario: [ORCH-01]
+        # 2. Reconciled ADDED Requirement: Fail-Safe Escalation Degradation ([ESC-01])
+        self.assertIn("### Requirement: Fail-Safe Escalation Degradation", content)
+        self.assertIn("[ESC-01]", content)
+        self.assertIn("Graceful escalation bypass on Stage 2 timeout or quota exhaustion", content)
+        self.assertIn("ESCALATION_BYPASSED_TIMEOUT", content)
+        self.assertIn("Stage 3 Double-Verification Gate", content)
+        self.assertIn("unbounded retry loops", content)
+
+        # 3. Reconciled MODIFIED Scenario: [ORCH-01]
         self.assertIn("[ORCH-01]", content)
         self.assertIn("Single-hop subagent builder delegation on ticket execution", content)
         self.assertIn("auto-compaction", content)
 
-        # 3. Preserved baseline Scenario: [ORCH-02] (Additive Scenario Discipline)
+        # 4. Preserved baseline Scenario: [ORCH-02] (Additive Scenario Discipline)
         self.assertIn("[ORCH-02]", content)
         self.assertIn("Single-turn direct execution escape hatch", content)
 
-        # 4. Reconciled MODIFIED Scenario: [GATE-01]
+        # 5. Reconciled MODIFIED Scenario: [GATE-01]
         self.assertIn("[GATE-01]", content)
         self.assertIn("Primary orchestrator targeted seam verification", content)
 
-        # 5. Preserved baseline requirements
+        # 6. Preserved baseline requirements
         self.assertIn("### Requirement: Builder Subagent Skeptical Reporting Protocol", content)
         self.assertIn("### Requirement: Token-Preserving Milestone Notification Stream", content)
         self.assertIn("### Requirement: Hierarchical Subagent Delegation and Depth Limit", content)
 
-        # 6. Validates 100% cleanly against SpecValidator
+        # 7. Validates 100% cleanly against SpecValidator
         from scripts.internal.verify_spec import SpecValidator
         spec_validator = SpecValidator()
         res = spec_validator.validate_file(self.living_spec_path, strict=True, workspace_root=REPO_ROOT)
@@ -4158,10 +4169,10 @@ class TestSingleHopBuilderAndAdaptiveReviewGateIntegrity(unittest.TestCase):
         """[EVAL-01] validate_single_hop_builder_invariants reports 0 errors on clean workspace."""
         scanned, errors = self.validator.validate_single_hop_builder_invariants(REPO_ROOT)
         self.assertEqual(len(errors), 0, f"Expected 0 errors on clean repo, got: {errors}")
-        self.assertEqual(scanned, 5, f"Expected 5 invariants scanned, got {scanned}")
+        self.assertEqual(scanned, 7, f"Expected 7 invariants scanned, got {scanned}")
 
     def test_eval_02_validate_single_hop_builder_invariants_catches_violations(self):
-        """[EVAL-01] validate_single_hop_builder_invariants detects missing builder, gate, adaptive paths, and living spec invariants."""
+        """[EVAL-01] validate_single_hop_builder_invariants detects missing builder, gate, adaptive paths, dual-mode reviewer, fail-safe degradation, and living spec invariants."""
         with tempfile.TemporaryDirectory() as tmpdir:
             temp_root = Path(tmpdir)
             # Create minimal valid structure in temp_root
@@ -4203,6 +4214,36 @@ class TestSingleHopBuilderAndAdaptiveReviewGateIntegrity(unittest.TestCase):
             spec_file = temp_root / "docs" / "specs" / "implement" / "spec.md"
             orig_spec = spec_file.read_text(encoding="utf-8")
             spec_file.write_text(orig_spec.replace("### Requirement: Adaptive Review Gate", "### Requirement: Corrupted"), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "LIVING_SPEC_RECONCILIATION_VIOLATION" for e in errs))
+
+            # 6. Corrupt Dual-Mode Reviewer Invariant in skills/implement/SKILL.md (remove TypeName: "self")
+            spec_file.write_text(orig_spec, encoding="utf-8")
+            imp_file.write_text(orig_imp.replace('TypeName: "self"', 'TypeName: "other"'), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "DUAL_MODE_REVIEWER_VIOLATION" for e in errs))
+
+            # 7. Corrupt Dual-Mode Reviewer Invariant in rules/subagent-orchestration.md (remove Active Improvement Worker)
+            imp_file.write_text(orig_imp, encoding="utf-8")
+            orch_file.write_text(orig_orch.replace('Active Improvement Worker', 'Passive Observer'), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "DUAL_MODE_REVIEWER_VIOLATION" for e in errs))
+
+            # 8. Corrupt Fail-Safe Escalation Degradation in skills/implement/SKILL.md (remove ESCALATION_BYPASSED_TIMEOUT)
+            orch_file.write_text(orig_orch, encoding="utf-8")
+            imp_file.write_text(orig_imp.replace('ESCALATION_BYPASSED_TIMEOUT', 'TIMEOUT_IGNORED'), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "FAIL_SAFE_DEGRADATION_VIOLATION" for e in errs))
+
+            # 9. Corrupt Fail-Safe Escalation Degradation in rules/subagent-orchestration.md (remove [ESC-01])
+            imp_file.write_text(orig_imp, encoding="utf-8")
+            orch_file.write_text(orig_orch.replace('[ESC-01]', '[MUTATED-ESC-01]'), encoding="utf-8")
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "FAIL_SAFE_DEGRADATION_VIOLATION" for e in errs))
+
+            # 10. Corrupt living spec (remove Fail-Safe Escalation Degradation requirement)
+            orch_file.write_text(orig_orch, encoding="utf-8")
+            spec_file.write_text(orig_spec.replace('[ESC-01]', '[MUTATED-ESC-01]'), encoding="utf-8")
             _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
             self.assertTrue(any(e.category == "LIVING_SPEC_RECONCILIATION_VIOLATION" for e in errs))
 

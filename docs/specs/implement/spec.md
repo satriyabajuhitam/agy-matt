@@ -347,7 +347,7 @@ The implementation engine SHALL enforce strict stage-gated signal boundaries pro
 - AND it outputs an idempotent confirmation message with exit code 0
 
 ### Requirement: Adaptive Review Gate
-The `/implement` execution engine SHALL autonomously evaluate empirical risk signals from builder completion reports and ticket metadata to route execution between a Fast Path (skipping Stage 2 review for clean leaf tickets) and an Escalation Path (dispatching Stage 2 `code-reviewer` for attack surfaces, unverified warnings, or high fragility).
+The `/implement` execution engine SHALL autonomously evaluate empirical risk signals from builder completion reports and ticket metadata to route execution between a Fast Path (skipping Stage 2 review for clean leaf tickets) and an Escalation Path, dispatching Stage 2 `code-reviewer` as an Active Improvement Worker using `TypeName: "self"` with `Workspace: "inherit"` to inherit full write capabilities for in-place patching while keeping `agents/code-reviewer.md` strictly read-only for passive audits.
 
 #### Scenario: [ADAPT-01] Fast path bypass of Stage 2 review for clean leaf tickets
 - GIVEN a builder subagent that has completed implementation of an isolated leaf ticket
@@ -358,8 +358,9 @@ The `/implement` execution engine SHALL autonomously evaluate empirical risk sig
 #### Scenario: [ADAPT-02] Autonomous review escalation on risk signals
 - GIVEN an implementation ticket where staged changes modify public attack surfaces (`**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, schema mutations), or the builder report contains Unverified edge cases, or the builder required 3 or more retry cycles
 - WHEN the Pipeline Coordinator evaluates post-builder routing
-- THEN the coordinator automatically dispatches Stage 2 `code-reviewer` with `Workspace: "inherit"`
-- AND the reviewer stress-tests the implementation, patches defects in-place, and re-verifies tests before completion
+- THEN the coordinator automatically dispatches Stage 2 `code-reviewer` as an Active Improvement Worker using `TypeName: "self"` with `Workspace: "inherit"`
+- AND the improvement worker inherits full write and modification tools to stress-test the implementation, patch defects in-place, and re-verify tests before completion
+- AND `agents/code-reviewer.md` remains strictly read-only for passive diff audits
 
 ### Requirement: Last-Ticket Full Wakeup Invariant
 The ticket resolution engine SHALL dispatch a full ConnectRPC completion signal (`dag_complete: true`) to the Command Center upon resolving the final ticket in a task graph DAG, enabling the Command Center to autonomously update the Task Dashboard artifact to 100% complete, celebrate the milestone, and generate the Structured Session Brief for `/code-review`.
@@ -411,3 +412,14 @@ The system SHALL decouple micro-level ticket resolution on disk (`Status: resolv
 - WHEN a phase transition occurs in the Command Center
 - THEN individual ticket markdown files remain locked at `Status: resolved` without mass status mutation
 - AND the Command Center updates `activePhase` in `.scratch/<feature-slug>/session.json` to reflect the active macro phase
+
+### Requirement: Fail-Safe Escalation Degradation
+The `/implement` execution engine SHALL handle Stage 2 review worker dispatch timeouts, rate limit exhaustion, or token quota errors gracefully, recording an escalation bypass warning and advancing directly to the primary terminal Double-Verification Gate rather than deadlocking the pipeline in infinite retry loops.
+
+#### Scenario: [ESC-01] Graceful escalation bypass on Stage 2 timeout or quota exhaustion
+- GIVEN an escalated implementation ticket where Stage 2 Active Review worker dispatch encounters an IPC timeout, rate limit error, or model quota exhaustion
+- WHEN the Pipeline Coordinator handles the subagent dispatch failure
+- THEN the coordinator marks the escalation status as `ESCALATION_BYPASSED_TIMEOUT`
+- AND the coordinator appends an explicit risk advisory to the ticket completion record
+- AND the coordinator advances directly to the Stage 3 Double-Verification Gate in the primary terminal (`./scripts/verify-build.sh` or targeted test command)
+- AND the coordinator does NOT execute unbounded retry loops or downgrade to low-reasoning models
