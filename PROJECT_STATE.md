@@ -444,4 +444,18 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [ ] [**`03-autonomous-adaptive-review-gate.md`**](./.scratch/single-hop-builder/issues/03-autonomous-adaptive-review-gate.md): Implement Autonomous Adaptive Review Gate (Fast Path vs Escalation Path).
 - [ ] [**`04-living-spec-reconciliation-and-integrity-evals.md`**](./.scratch/single-hop-builder/issues/04-living-spec-reconciliation-and-integrity-evals.md): Reconcile living spec and update mechanical integrity validation suite.
 
+---
+
+### Track 22: Single-Hop Subagent Builder & Adaptive Review Gate (ADR 0023) — In Progress (1/4 Tickets) ⚡
+- **Status**: ⚡ In Progress (1/4 Tickets). Ticket 01 completed and verified. Excised multi-worker split and mandatory review invocations to establish a lean, reduced baseline.
+  - Architectural decisions locked in [`docs/adr/0023-single-hop-builder-and-adaptive-review-gate.md`](./docs/adr/0023-single-hop-builder-and-adaptive-review-gate.md).
+  - Formal Delta Spec authored at [`.scratch/single-hop-builder/spec.md`](./.scratch/single-hop-builder/spec.md) (`Status: ready-for-agent`, 3 Requirements, 5 Given/When/Then Scenarios verified via `./scripts/verify-spec.sh --validate`).
+  - Issue tracker: [`.scratch/single-hop-builder/issues/`](./.scratch/single-hop-builder/issues/).
+  - Active Frontier: **Ticket 02 Ready (`02-single-hop-subagent-builder-and-targeted-seam-gate.md`)**.
+- [x] [**`01-prune-multi-worker-split-and-mandatory-review.md`**](./.scratch/single-hop-builder/issues/01-prune-multi-worker-split-and-mandatory-review.md) *(Completed & Hardened)*: Excised the obsolete Stage 1A/1B Red-Green decomposition logic, `--split` pre-dispatch branches, Path B documentation, and unconditional Stage 2 Active Improvement Worker review invocations from `skills/implement/SKILL.md` and related references ([PRUNE-01]). Updated mechanical integrity validator `validate_adaptive_pipeline_invariants` in `scripts/internal/verify_integrity.py` to prohibit `--split` and mandatory review claims. Hardened in-place by Stage 2 Active Improvement Worker: refined intro phrasing to adaptively route review upon risk escalation, added 4 regression test methods in `tests/test_adaptive_red_green_pipeline.py` (15/15 passing), and added 2 targeted test methods in `tests/test_micro_swarm.py#TestPruneMultiWorkerSplitAndMandatoryReview` (2/2 passing, 689 total tests passing across repository with 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`). Verified slice commits `8288fd4` and `058f995`.
+- [ ] [**`02-single-hop-subagent-builder-and-targeted-seam-gate.md`**](./.scratch/single-hop-builder/issues/02-single-hop-subagent-builder-and-targeted-seam-gate.md) *(Blocked by 01)*: Implement Single-Hop Subagent Builder pattern and Targeted Seam Double-Verification Gate (`[ORCH-01]`, `[GATE-01]`).
+- [ ] [**`03-autonomous-adaptive-review-gate.md`**](./.scratch/single-hop-builder/issues/03-autonomous-adaptive-review-gate.md) *(Blocked by 02)*: Implement Autonomous Adaptive Review Gate routing between Fast Path and Escalation Path (`[ADAPT-01]`, `[ADAPT-02]`).
+- [ ] [**`04-living-spec-reconciliation-and-integrity-evals.md`**](./.scratch/single-hop-builder/issues/04-living-spec-reconciliation-and-integrity-evals.md) *(Blocked by 03)*: Reconcile spec delta into living spec and update integrity suite (`[RECON-01]`, `[EVAL-01]`).
+
+
 
