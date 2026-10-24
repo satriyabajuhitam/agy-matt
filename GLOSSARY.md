@@ -372,3 +372,12 @@ _Avoid_: Hardcoded user home path, brittle client lookup
 The reliability design principle treating cross-conversation IPC signals strictly as non-essential ergonomic accelerators, ensuring that Language Server outages, daemon restarts, or network timeouts never revert Git commits, corrupt on-disk ticket resolutions, or fail the execution CLI with non-zero exit codes.
 _Avoid_: Hard failure on IPC timeout, commit rollback on signal error
 
+**Dual-Mode Reviewer Invariant**:
+The dispatch discipline preserving `agents/code-reviewer.md` as a strictly read-only auditor (`[view_file, run_command, send_message]`) for `/code-review`, while mandating `TypeName: "self"` with `Role: "Active Improvement Worker"` for Stage 2 in `/implement` to inherit file-mutation tools without compromising reviewer immutability.
+_Avoid_: Write tool inflation on passive reviewer, lack of mutation tools on active worker, 9th subagent sprawl
+
+**Fail-Safe Escalation Degradation**:
+The resilience protocol activating when a Stage 2 review worker experiences IPC timeout or rate limit exhaustion, tagging the escalation as `ESCALATION_BYPASSED_TIMEOUT` and advancing directly to the physical Double-Verification Gate in the primary terminal rather than entering infinite retry loops.
+_Avoid_: Infinite retry loops on quota exhaustion, silent drop of escalation warnings
+
+
