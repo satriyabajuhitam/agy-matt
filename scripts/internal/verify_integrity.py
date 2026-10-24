@@ -2927,6 +2927,180 @@ class ManifestValidator:
 
         return None
 
+    @classmethod
+    def discover_command_center(
+        cls,
+        feature_dir: Path | str,
+        workspace_root: Path | str | None = None,
+        app_data_dir: Path | str | None = None,
+    ) -> str | None:
+        """
+        [DISC-01] [DISC-02] 3-Tier Structural Discovery Cascade for target Command Center sessions.
+        Tier 1 (Brain Artifact Fingerprint): Inspects <appDataDir>/brain/<id>/task-graph.md artifacts matching
+        'Feature: <feature_slug>', returning the conversation ID with the latest modification timestamp.
+        Tier 2 (SQLite FTS Command History): Queries SQLite index in <appDataDir>/conversation_summaries.db
+        table 'conversations_fts' for conversations executing /to-tickets or /implement-spec in the workspace path.
+        Returns the discovered conversation ID string, or None if structural discovery fails.
+        """
+        if not feature_dir or not str(feature_dir).strip():
+            return None
+
+        feature_slug = ""
+        feature_path: Path | None = None
+        raw_p = Path(str(feature_dir).strip())
+        if raw_p.name in ("session.json", "issues"):
+            feature_path = raw_p.parent
+            feature_slug = raw_p.parent.name
+        else:
+            feature_path = raw_p
+            feature_slug = raw_p.name
+
+        if feature_path and (feature_path / "session.json").is_file():
+            try:
+                s_data = json.loads((feature_path / "session.json").read_text(encoding="utf-8"))
+                if isinstance(s_data, dict) and s_data.get("feature"):
+                    feature_slug = str(s_data["feature"]).strip()
+            except Exception:
+                pass
+
+        if feature_slug in ("", ".", ".scratch", "issues"):
+            feature_slug = ""
+
+        # Resolve workspace_root to project/repo root
+        resolved_workspace = None
+        candidates = []
+        if workspace_root and str(workspace_root).strip():
+            candidates.append(Path(str(workspace_root).strip()))
+        if feature_path:
+            candidates.append(feature_path)
+
+        for candidate in candidates:
+            try:
+                p = candidate.resolve()
+                for ancestor in [p] + list(p.parents):
+                    if (ancestor / ".scratch").is_dir() or (ancestor / ".git").is_dir() or (ancestor / "plugin.json").is_file():
+                        resolved_workspace = ancestor
+                        break
+                if resolved_workspace:
+                    break
+            except Exception:
+                pass
+
+        if not resolved_workspace:
+            if candidates:
+                resolved_workspace = candidates[0].resolve()
+            else:
+                resolved_workspace = Path.cwd().resolve()
+
+        if app_data_dir and str(app_data_dir).strip():
+            app_dir = Path(str(app_data_dir).strip()).expanduser().resolve()
+        elif os.environ.get("ANTIGRAVITY_APP_DATA_DIR") and os.environ["ANTIGRAVITY_APP_DATA_DIR"].strip():
+            app_dir = Path(os.environ["ANTIGRAVITY_APP_DATA_DIR"].strip()).expanduser().resolve()
+        else:
+            try:
+                app_dir = (Path.home() / ".gemini" / "antigravity").resolve()
+            except (RuntimeError, KeyError):
+                app_dir = Path("/home/agyuser/.gemini/antigravity")
+
+        if not app_dir.is_dir():
+            return None
+
+        # Tier 1 (Brain Artifact Fingerprint)
+        brain_dir = app_dir / "brain"
+        if feature_slug and brain_dir.is_dir():
+            candidates_brain: list[tuple[float, str]] = []
+            try:
+                pattern = re.compile(
+                    rf"(?i)(?:\*\*)?feature(?:\*\*)?\s*:\s*[`*_'\"]*{re.escape(feature_slug)}[`*_'\"]*",
+                )
+                for entry in brain_dir.iterdir():
+                    if not entry.is_dir():
+                        continue
+                    task_graph = entry / "task-graph.md"
+                    if task_graph.is_file():
+                        try:
+                            content = task_graph.read_text(encoding="utf-8", errors="replace")
+                            if pattern.search(content):
+                                mtime = task_graph.stat().st_mtime
+                                candidates_brain.append((mtime, entry.name))
+                        except OSError:
+                            continue
+            except OSError:
+                pass
+
+            if candidates_brain:
+                candidates_brain.sort(key=lambda x: x[0], reverse=True)
+                return candidates_brain[0][1]
+
+        # Tier 2 (SQLite FTS Command History)
+        db_path = app_dir / "conversation_summaries.db"
+        if db_path.is_file():
+            try:
+                import sqlite3
+                conn = sqlite3.connect(str(db_path), timeout=5.0)
+                try:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT 1 FROM sqlite_master WHERE type in ('table', 'view') AND name = 'conversations_fts'")
+                    if cursor.fetchone():
+                        cursor.execute("SELECT 1 FROM sqlite_master WHERE type in ('table', 'view') AND name = 'conversation_summaries'")
+                        has_summaries = bool(cursor.fetchone())
+
+                        workspace_str = str(resolved_workspace)
+                        workspace_basename = resolved_workspace.name
+
+                        rows: list[tuple[str, Any]] = []
+                        if has_summaries:
+                            query = """
+                                SELECT f.conversation_id,
+                                       COALESCE(s.last_modified_time, f.last_modified_time, '') as mod_time
+                                FROM conversations_fts f
+                                LEFT JOIN conversation_summaries s ON f.conversation_id = s.conversation_id
+                                WHERE (f.user_body LIKE '%/to-tickets%' OR f.user_body LIKE '%/implement-spec%')
+                                  AND (f.workspace LIKE ? OR f.workspace LIKE ? OR (f.workspace != '' AND ? LIKE '%' || f.workspace || '%')
+                                       OR s.workspace_uris LIKE ? OR s.workspace_uris LIKE ?)
+                                ORDER BY mod_time DESC
+                            """
+                            cursor.execute(
+                                query,
+                                (
+                                    f"%{workspace_str}%",
+                                    f"%{workspace_basename}%",
+                                    workspace_str,
+                                    f"%{workspace_str}%",
+                                    f"%{workspace_basename}%",
+                                ),
+                            )
+                            rows = cursor.fetchall()
+                        else:
+                            query = """
+                                SELECT conversation_id, last_modified_time
+                                FROM conversations_fts
+                                WHERE (user_body LIKE '%/to-tickets%' OR user_body LIKE '%/implement-spec%')
+                                  AND (workspace LIKE ? OR workspace LIKE ? OR (workspace != '' AND ? LIKE '%' || workspace || '%'))
+                                ORDER BY last_modified_time DESC
+                            """
+                            cursor.execute(
+                                query,
+                                (
+                                    f"%{workspace_str}%",
+                                    f"%{workspace_basename}%",
+                                    workspace_str,
+                                ),
+                            )
+                            rows = cursor.fetchall()
+
+                        if rows:
+                            for cid, _ in rows:
+                                clean_cid = str(cid).strip()
+                                if clean_cid:
+                                    return clean_cid
+                finally:
+                    conn.close()
+            except (sqlite3.Error, OSError):
+                pass
+
+        return None
+
     def dispatch_completion_signal(
         self,
         tracker_dir_or_feature_dir: Path | str | None,
@@ -6642,6 +6816,131 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_worker_report_resilience_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 26 Worker Report Resilience & Resilient Signaling invariants (ADR 0027):
+        1. Commit-based ticket resolution idempotency decoupled from frontmatter status ([IDEMP-01])
+        2. Stage-Gated Single-Dispatch Invariant & Subagent Brief Guardrails in implement/SKILL.md ([GATE-01])
+        3. Pipeline Coordinator Exclusivity & continuation mandate in rules/subagent-orchestration.md ([GATE-01])
+        4. 3-tier Structural Discovery Cascade with brain artifact & SQLite FTS fallbacks ([DISC-01], [DISC-02])
+        5. Living Specification Reconciliation & Additive Scenario integrity ([RECON-01])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 5
+
+        root = Path(root_dir)
+        resolve_script = root / "scripts" / "internal" / "resolve_ticket.py"
+        verify_script = root / "scripts" / "internal" / "verify_integrity.py"
+        implement_skill = root / "skills" / "implement" / "SKILL.md"
+        orch_rule = root / "rules" / "subagent-orchestration.md"
+        living_spec = root / "docs" / "specs" / "implement" / "spec.md"
+
+        if not resolve_script.is_file():
+            errors.append(ValidationError(resolve_script, "COMMIT_IDEMPOTENCY_VIOLATION", "Missing required script 'scripts/internal/resolve_ticket.py'"))
+            return invariants_scanned, errors
+        if not verify_script.is_file():
+            errors.append(ValidationError(verify_script, "STRUCTURAL_DISCOVERY_VIOLATION", "Missing required script 'scripts/internal/verify_integrity.py'"))
+            return invariants_scanned, errors
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "COORDINATOR_EXCLUSIVITY_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+            return invariants_scanned, errors
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "COORDINATOR_EXCLUSIVITY_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+            return invariants_scanned, errors
+        if not living_spec.is_file():
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "Missing required living spec 'docs/specs/implement/spec.md'"))
+            return invariants_scanned, errors
+
+        try:
+            resolve_content = resolve_script.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(resolve_script, "FILE_READ_ERROR", f"Could not read {resolve_script.name}: {exc}"))
+            return invariants_scanned, errors
+
+        try:
+            verify_content = verify_script.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(verify_script, "FILE_READ_ERROR", f"Could not read {verify_script.name}: {exc}"))
+            return invariants_scanned, errors
+
+        try:
+            imp_content = implement_skill.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+            return invariants_scanned, errors
+
+        try:
+            orch_content = orch_rule.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+            return invariants_scanned, errors
+
+        try:
+            spec_content = living_spec.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(living_spec, "FILE_READ_ERROR", f"Could not read {living_spec.name}: {exc}"))
+            return invariants_scanned, errors
+
+        # Invariant 1: [IDEMP-01] Commit-based ticket resolution idempotency (ADR 0027)
+        if "reviewedCommits" not in resolve_content:
+            errors.append(ValidationError(resolve_script, "COMMIT_IDEMPOTENCY_VIOLATION", "scripts/internal/resolve_ticket.py must track reviewedCommits in session.json for commit-based idempotency"))
+        if "[IDEMP-01]" not in resolve_content:
+            errors.append(ValidationError(resolve_script, "COMMIT_IDEMPOTENCY_VIOLATION", "scripts/internal/resolve_ticket.py must reference scenario [IDEMP-01]"))
+        if not re.search(r"(?i)(?:idempotent.*?(?:skip|already recorded|bypass)|(?:skip|already recorded).*?idempotent)", resolve_content):
+            errors.append(ValidationError(resolve_script, "COMMIT_IDEMPOTENCY_VIOLATION", "scripts/internal/resolve_ticket.py must implement idempotent skip when commit SHA is already recorded"))
+
+        # Invariant 2: [GATE-01] Pipeline Coordinator Exclusivity & Subagent Brief Guardrails in implement/SKILL.md
+        if "[GATE-01]" not in imp_content:
+            errors.append(ValidationError(implement_skill, "COORDINATOR_EXCLUSIVITY_VIOLATION", "skills/implement/SKILL.md must reference scenario [GATE-01]"))
+        if "Pipeline Coordinator Exclusivity" not in imp_content:
+            errors.append(ValidationError(implement_skill, "COORDINATOR_EXCLUSIVITY_VIOLATION", "skills/implement/SKILL.md must specify Pipeline Coordinator Exclusivity"))
+        if not re.search(r"(?is)strictly (?:barred|prohibited) from concluding its turn upon receiving [`]?send_message", imp_content):
+            errors.append(ValidationError(implement_skill, "COORDINATOR_EXCLUSIVITY_VIOLATION", "skills/implement/SKILL.md must mandate coordinator turn continuation upon receiving send_message"))
+        if not re.search(r"(?is)(?:strictly (?:barred|prohibited)|NEVER).*?(?:edit|mutat|updat).*?ticket.*?\.scratch/", imp_content):
+            errors.append(ValidationError(implement_skill, "COORDINATOR_EXCLUSIVITY_VIOLATION", "skills/implement/SKILL.md must forbid subagents from mutating .scratch/ ticket files"))
+
+        # Invariant 3: [GATE-01] Pipeline Coordinator Exclusivity in rules/subagent-orchestration.md
+        if "Pipeline Coordinator Exclusivity" not in orch_content:
+            errors.append(ValidationError(orch_rule, "COORDINATOR_EXCLUSIVITY_VIOLATION", "rules/subagent-orchestration.md must specify Pipeline Coordinator Exclusivity"))
+        if not re.search(r"(?is)strictly (?:barred|prohibited) from concluding its turn upon receiving [`]?send_message", orch_content):
+            errors.append(ValidationError(orch_rule, "COORDINATOR_EXCLUSIVITY_VIOLATION", "rules/subagent-orchestration.md must bar coordinator from concluding turn upon receiving send_message"))
+        if not re.search(r"(?is)(?:strictly barred from mutating ticket files|report stage completion without ticket-level resolution status)", orch_content):
+            errors.append(ValidationError(orch_rule, "COORDINATOR_EXCLUSIVITY_VIOLATION", "rules/subagent-orchestration.md must require subagents to report stage completion without ticket resolution status"))
+
+        # Invariant 4: [DISC-01], [DISC-02] 3-tier Structural Discovery Cascade (ADR 0027)
+        if "def discover_command_center" not in verify_content:
+            errors.append(ValidationError(verify_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/verify_integrity.py must implement discover_command_center on ManifestValidator"))
+        if "task-graph.md" not in verify_content or "brain" not in verify_content:
+            errors.append(ValidationError(verify_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/verify_integrity.py must implement Tier 1 brain artifact fingerprint discovery"))
+        if "conversations_fts" not in verify_content:
+            errors.append(ValidationError(verify_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/verify_integrity.py must implement Tier 2 SQLite FTS command history discovery"))
+        if "discover_command_center" not in resolve_content:
+            errors.append(ValidationError(resolve_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/resolve_ticket.py must invoke discover_command_center on HTTP 404"))
+        if not re.search(r"(?i)manual (?:report|banner)", resolve_content):
+            errors.append(ValidationError(resolve_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/resolve_ticket.py must print conspicuous manual banner fallback"))
+
+        # Invariant 5: [RECON-01] Living Spec Reconciliation & Additive Scenario integrity
+        if "### Requirement: Dynamic Session Health and Structural Discovery" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled requirement '### Requirement: Dynamic Session Health and Structural Discovery'"))
+        if "[DISC-01]" not in spec_content or "[DISC-02]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled scenarios [DISC-01] or [DISC-02]"))
+        if "### Requirement: Stage-Gated Single-Dispatch Invariant" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled requirement '### Requirement: Stage-Gated Single-Dispatch Invariant'"))
+        if "[GATE-01]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing modified scenario [GATE-01]"))
+        if "[IDEMP-01]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing modified scenario [IDEMP-01]"))
+        if "reviewedCommits" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md scenario [IDEMP-01] must reference reviewedCommits"))
+        if "[ORCH-01]" not in spec_content or "[ORCH-02]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing preserved baseline scenarios [ORCH-01] or [ORCH-02]"))
+        if "[ADAPT-01]" not in spec_content or "[ADAPT-02]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing preserved baseline scenarios [ADAPT-01] or [ADAPT-02]"))
+        if "[ESC-01]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing preserved baseline scenario [ESC-01]"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -7465,6 +7764,12 @@ def run_integrity_check(
     all_errors.extend(single_hop_errors)
     if verbose or not single_hop_errors:
         reporter.report_success("single-hop builder & adaptive review gate invariants", single_hop_scanned)
+
+    # 3za. Worker report resilience & structural discovery cascade invariants (Track 26 [IDEMP-01], [GATE-01], [DISC-01], [DISC-02], [RECON-01])
+    resil_scanned, resil_errors = manifest_validator.validate_worker_report_resilience_invariants(root_dir)
+    all_errors.extend(resil_errors)
+    if verbose or not resil_errors:
+        reporter.report_success("worker report resilience & structural discovery cascade invariants", resil_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

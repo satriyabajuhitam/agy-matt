@@ -161,6 +161,9 @@ flowchart TD
      - Zero tolerance on `any` and blind type assertions (`as TargetType`).
      - No mocking internals; stub only external I/O boundaries.
      - Given/When/Then Scenario Binding: Every scenario tagged in the ticket MUST map 1:1 to an automated behavior test.
+     - Clean comment discipline (Fowler Smell #13 ban): Never write "What-comments" repeating syntax or narrating code.
+     - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
+     - Subagents report stage completion without ticket-level resolution status.
      - Anti-Lazy-Truncation: Full file replacements only.
      - Terminal output hygiene: observe [HYG-01] (targeted test runs) and [HYG-02] (line-bounded file inspection).
      - Host execution protocol: Run terminal commands with `BypassSandbox: true`.
@@ -250,6 +253,17 @@ flowchart TD
      4. Re-verify: Re-execute the test suite and compiler checks (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) to confirm green exit status before reporting back.
      </adversarial_mandate>
 
+     <strict_guardrails>
+     - Zero tolerance on `any` and blind type assertions (`as TargetType`).
+     - No mocking internals; stub only external I/O boundaries.
+     - Anti-Lazy-Truncation: Full file replacements only.
+     - Clean comment discipline (Fowler Smell #13 ban): Never write "What-comments" repeating syntax or narrating code.
+     - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
+     - Subagents report stage completion without ticket-level resolution status.
+     - Terminal output hygiene: observe [HYG-01] (targeted test runs) and [HYG-02] (line-bounded file inspection).
+     - Host execution protocol: Run terminal commands with `BypassSandbox: true`.
+     </strict_guardrails>
+
      <completion_protocol>
      Report via send_message: clean review verdict, list of in-place fixes or enhancements made, and final verification status.
      </completion_protocol>
@@ -268,6 +282,8 @@ flowchart TD
 ### Step 4: Milestone 3 Notification & Double-Verification Gate ([GATE-01])
 
 Once worker execution has cleared either the **Fast Path** (clean leaf ticket with 100% deep verification, bypassing review), the **Escalation Path** (Stage 2 active improvement worker completed in-place remediation), or **Fail-Safe Escalation Degradation** (`ESCALATION_BYPASSED_TIMEOUT` when Stage 2 active review encounters timeout or quota exhaustion), the primary orchestrator prepares to finalize the ticket through the Double-Verification Gate.
+
+- **Coordinator Continuation Mandate & Pipeline Coordinator Exclusivity**: Receiving `send_message` from a worker subagent (Stage 1 or Stage 2) is an intermediate milestone, NOT a termination trigger. The primary Pipeline Coordinator is **strictly prohibited from concluding its turn upon receiving `send_message`**. The coordinator MUST proceed to execute physical double-verification in the primary session and advance directly to Step 5 commit creation and `resolve-ticket.sh`.
 
 1. **Emit Milestone 3 Notification ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
    Output exactly one concise, single-line blockquote notification to the chat:
@@ -303,8 +319,8 @@ Once worker execution has cleared either the **Fast Path** (clean leaf ticket wi
    ```bash
    ./scripts/resolve-ticket.sh <ticket-id> <commit-sha>
    ```
-   - **Stage-Gated Single-Dispatch Invariant ([GATE-01])**: Primary worker sessions and subagents are **strictly prohibited** from updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh` during Stage 1 or Stage 2 before the Double-Verification Gate (Step 4) exits with code 0. Subagents report stage completion (`stage_status: "BUILDER_GREEN"`) without ticket-level resolution status. Ticket-level resolution and ConnectRPC signal dispatch are strictly stage-gated to Step 5.
-   - **Idempotent Resolution & Duplicate Dispatch Prevention ([IDEMP-01])**: When `./scripts/resolve-ticket.sh` evaluates a ticket that is already marked `Status: resolved` on disk, it detects the existing resolution, records verified commits in `session.json` if needed, prevents redundant ConnectRPC completion signals to the Command Center, and outputs an idempotent confirmation message with exit code 0.
+   - **Stage-Gated Single-Dispatch Invariant ([GATE-01])**: Primary worker sessions and subagents are **strictly prohibited** from updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh` during Stage 1 or Stage 2 before the Double-Verification Gate (Step 4) exits with code 0. Subagents report stage completion (`stage_status: "BUILDER_GREEN"`) without ticket-level resolution status. The Pipeline Coordinator holds exclusive authority over Stage 3 Double-Verification, commit creation, and Step 5 `resolve-ticket.sh` execution. Ticket-level resolution and ConnectRPC signal dispatch are strictly stage-gated to Step 5.
+   - **Commit-Based Idempotency & Duplicate Dispatch Prevention ([IDEMP-01])**: When `./scripts/resolve-ticket.sh` evaluates a resolution request, it inspects `session.json` to determine whether the exact `commit-sha` is already recorded in `reviewedCommits`. If already recorded, it skips ConnectRPC signal dispatch and outputs an idempotent confirmation message with exit code 0. If not yet recorded, it updates on-disk ticket status to `Status: resolved`, records the commit SHA in `session.json`, and executes ConnectRPC signal dispatch to the Command Center even if the ticket file on disk was already marked resolved.
    - **Mandatory Single-Step Resolution Command ([RUN-01])**: The agent executes `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single unified command, and MUST NOT perform separate manual edits to ticket markdown files or manual `agentapi_client.py send` calls.
    - **Autonomous On-Disk Resolution ([LIFE-02])**: The helper validates inputs, updates the ticket metadata to `Status: resolved` (e.g. `**Status:** resolved`), and atomically updates its on-disk status to `Status: resolved` on the ticket file (`.scratch/<feature-slug>/issues/<NN>-*.md`) before rendering the completion artifact.
    - **Last-Ticket Full Wakeup Invariant ([WAKE-01])**: The helper evaluates DAG completion. If all tickets in the DAG reach `Status: resolved`, it updates `session.json` (`activePhase: "code-review"`, records the commit) and dispatches `TICKET_RESOLVED_SIGNAL` with `dag_complete: true`, waking the Command Center autonomously to celebrate the 100% complete milestone and synthesize the Structured Session Brief for `/code-review` ([WAKE-01]).

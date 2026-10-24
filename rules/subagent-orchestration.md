@@ -56,7 +56,7 @@ The primary agent must evaluate user requests against these triggers and autonom
        </verification_gate>
 
        <strict_guardrails>
-       Strict TDD Red-Green-Refactor, zero unconstrained any, no internal mocking, preserve settled architecture, no lazy truncation. Host environment invariant: execute terminal commands with BypassSandbox: true.
+       Strict TDD Red-Green-Refactor, zero unconstrained any, no internal mocking, preserve settled architecture, no lazy truncation. Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status. Host environment invariant: execute terminal commands with BypassSandbox: true.
        </strict_guardrails>
 
        <completion_protocol>
@@ -132,6 +132,7 @@ The primary agent must evaluate user requests against these triggers and autonom
      - For clean leaf tickets clearing the Fast Path ([ADAPT-01]), Stage 2 is skipped entirely and the coordinator advances directly to Stage 3 Double-Verification Gate.
      - **Fail-Safe Escalation Degradation ([ESC-01], [ADR 0025](../docs/adr/0025-dual-mode-improvement-worker-and-graceful-degradation.md))**: When Stage 2 Active Review dispatch encounters an IPC timeout, rate limit error, or model quota exhaustion, the Pipeline Coordinator catches the error, marks the escalation status as `ESCALATION_BYPASSED_TIMEOUT`, appends an explicit risk advisory to the ticket completion record and summary, and advances directly to the Stage 3 Double-Verification Gate in the primary terminal without looping retries and without downgrading to low-reasoning models.
   4. **Stage 3: Double-Verification Gate (Anti-False-Green Invariant)**:
+     - **Coordinator Continuation Mandate & Pipeline Coordinator Exclusivity**: Receiving `send_message` from a worker subagent (Stage 1 Builder or Stage 2 Active Improvement Worker) is an intermediate milestone, NOT a termination trigger. The primary Pipeline Coordinator is **strictly prohibited from concluding its turn upon receiving `send_message`**; it must independently execute the physical double-verification command in the primary terminal session and advance directly to Step 5 (`resolve-ticket.sh`). Intermediate subagents report stage completion without ticket-level resolution status, and are strictly barred from mutating ticket files in `.scratch/` or setting `Status: resolved`.
      - The primary orchestrator MUST independently execute the physical project verification command (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) via terminal command in the primary session after the worker pipeline finishes and before declaring the ticket resolved.
      - Emits Milestone 3 Notification:
        `> 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary terminal...`
@@ -306,7 +307,7 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 </verification_gate>
 
 <strict_guardrails>
-{Core invariants: zero any, no internal mocking, preserve settled architecture, no lazy truncation, and host environment invariant: execute terminal commands with BypassSandbox: true}
+{Core invariants: zero any, no internal mocking, preserve settled architecture, no lazy truncation, Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status, and host environment invariant: execute terminal commands with BypassSandbox: true}
 </strict_guardrails>
 
 <completion_protocol>
@@ -319,7 +320,7 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 2. `<context_pointers>`: High-signal pointers (`file.ts#L10-L50`) identifying relevant files without pasting file bodies.
 3. `<architectural_seam>`: The highest public boundary or seam where behavior is observed and verified.
 4. `<verification_gate>`: Deterministic shell command (`npm test`, `tsc --noEmit`, `./scripts/verify-plugin-integrity.sh`) providing indisputable proof.
-5. `<strict_guardrails>`: Mandatory engineering constraints (e.g. zero `any`, ban on mocking internals, anti-truncation, and host sandbox incompatibility: execute bash commands with `BypassSandbox: true`).
+5. `<strict_guardrails>`: Mandatory engineering constraints (e.g. zero `any`, ban on mocking internals, anti-truncation, Ticket Mutation Prohibition: NEVER edit ticket files in `.scratch/` or set `Status: resolved`, subagents report stage completion without ticket-level resolution status, and host sandbox incompatibility: execute bash commands with `BypassSandbox: true`).
 6. `<completion_protocol>`: Precise handover format for `send_message` so the parent orchestrator can reactively integrate without ambiguity.
 
 ---
