@@ -6445,6 +6445,114 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_single_hop_builder_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 22 Single-Hop Builder & Adaptive Review Gate invariants:
+        1. Single-Hop Subagent Builder delegation and context shielding ([ORCH-01])
+        2. Double-Verification Terminal Gate targeted seam verification with exit code 0 ([GATE-01])
+        3. Adaptive Review Gate Fast Path bypass for clean leaf tickets ([ADAPT-01])
+        4. Adaptive Review Gate Escalation Path dispatch on attack surfaces and risk signals ([ADAPT-02])
+        5. Living Specification Reconciliation & Additive Scenario integrity ([RECON-01])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 5
+
+        root = Path(root_dir)
+        implement_skill = root / "skills" / "implement" / "SKILL.md"
+        orch_rule = root / "rules" / "subagent-orchestration.md"
+        living_spec = root / "docs" / "specs" / "implement" / "spec.md"
+
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+            return invariants_scanned, errors
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+            return invariants_scanned, errors
+        if not living_spec.is_file():
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "Missing required living spec 'docs/specs/implement/spec.md'"))
+            return invariants_scanned, errors
+
+        try:
+            imp_content = implement_skill.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+            return invariants_scanned, errors
+
+        try:
+            orch_content = orch_rule.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+            return invariants_scanned, errors
+
+        try:
+            spec_content = living_spec.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(ValidationError(living_spec, "FILE_READ_ERROR", f"Could not read {living_spec.name}: {exc}"))
+            return invariants_scanned, errors
+
+        # Invariant 1: [ORCH-01] Single-Hop Subagent Builder delegation and context shielding
+        if "[ORCH-01]" not in imp_content:
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must reference scenario [ORCH-01]"))
+        if "Pipeline Coordinator" not in imp_content:
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must specify Pipeline Coordinator persona"))
+        if "spec-implementer" not in imp_content:
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must dispatch single spec-implementer subagent"))
+        if 'Workspace: "inherit"' not in imp_content and "Workspace: 'inherit'" not in imp_content:
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must specify Workspace: 'inherit' for builder"))
+        if "auto-compaction" not in imp_content.lower():
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must reference preventing Antigravity auto-compaction"))
+
+        # Invariant 2: [GATE-01] Targeted Seam Double-Verification Gate with exit code 0
+        if "[GATE-01]" not in imp_content:
+            errors.append(ValidationError(implement_skill, "TARGETED_SEAM_GATE_VIOLATION", "skills/implement/SKILL.md must reference scenario [GATE-01]"))
+        if "tsc --noEmit && npm test -- <targeted-test-file>" not in imp_content and "tsc --noEmit" not in imp_content:
+            errors.append(ValidationError(implement_skill, "TARGETED_SEAM_GATE_VIOLATION", "skills/implement/SKILL.md must document targeted seam verification command"))
+        if not re.search(r"(?i)exit(?: code| status) 0 before (?:updating ticket status to resolved|resolving the ticket)", imp_content):
+            errors.append(ValidationError(implement_skill, "TARGETED_SEAM_GATE_VIOLATION", "skills/implement/SKILL.md must mandate exit code 0 before resolving ticket"))
+        if "pull request creation" not in imp_content:
+            errors.append(ValidationError(implement_skill, "TARGETED_SEAM_GATE_VIOLATION", "skills/implement/SKILL.md must defer full repository regression suites to pull request creation"))
+
+        # Invariant 3: [ADAPT-01] Adaptive Review Gate Fast Path bypass
+        if "[ADAPT-01]" not in imp_content:
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must reference scenario [ADAPT-01]"))
+        if "[ADAPT-01]" not in orch_content:
+            errors.append(ValidationError(orch_rule, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "rules/subagent-orchestration.md must reference scenario [ADAPT-01]"))
+        if "Fast Path" not in imp_content or "Fast Path" not in orch_content:
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md and rules/subagent-orchestration.md must document Fast Path"))
+        if not re.search(r"(?i)100%\s+Deep\s+Verification", imp_content):
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must require 100% Deep Verification for Fast Path"))
+        if not re.search(r"(?i)(?:at most 2|<= 2|\b2\b)\s+(?:test iterations|retry cycles|iterations)", imp_content):
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must specify at most 2 retry cycles for Fast Path"))
+
+        # Invariant 4: [ADAPT-02] Adaptive Review Gate Escalation Path dispatch
+        if "[ADAPT-02]" not in imp_content:
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must reference scenario [ADAPT-02]"))
+        if "[ADAPT-02]" not in orch_content:
+            errors.append(ValidationError(orch_rule, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "rules/subagent-orchestration.md must reference scenario [ADAPT-02]"))
+        if "Escalation Path" not in imp_content or "Escalation Path" not in orch_content:
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md and rules/subagent-orchestration.md must document Escalation Path"))
+        for surface in ["**/api/**", "**/routes/**", "'use server'", "auth.ts"]:
+            if surface not in imp_content or surface not in orch_content:
+                errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", f"Must document attack surface '{surface}' in implement/SKILL.md and subagent-orchestration.md"))
+        if not re.search(r"(?i)(?:3 or more|>= 3)\s+retry cycles", imp_content):
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must specify 3 or more retry cycles as escalation trigger"))
+        if not re.search(r"(?i)dispatches\s+Stage\s+2\s+`?code-reviewer`?", imp_content):
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must specify dispatching Stage 2 code-reviewer upon escalation"))
+
+        # Invariant 5: [RECON-01] Living Spec Reconciliation & Additive Scenario integrity
+        if "### Requirement: Adaptive Review Gate" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled requirement '### Requirement: Adaptive Review Gate'"))
+        if "[ADAPT-01]" not in spec_content or "[ADAPT-02]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled scenarios [ADAPT-01] or [ADAPT-02]"))
+        if "[ORCH-01]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing modified scenario [ORCH-01]"))
+        if "[ORCH-02]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing preserved baseline scenario [ORCH-02]"))
+        if "[GATE-01]" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing modified scenario [GATE-01]"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -7263,8 +7371,11 @@ def run_integrity_check(
     if verbose or not cb_errors:
         reporter.report_success("circuit breaker escalation & PR brief synthesis invariants", cb_scanned)
 
-
-
+    # 3z. Single-hop builder & adaptive review gate invariants (Track 22 [ORCH-01], [GATE-01], [ADAPT-01], [ADAPT-02], [RECON-01])
+    single_hop_scanned, single_hop_errors = manifest_validator.validate_single_hop_builder_invariants(root_dir)
+    all_errors.extend(single_hop_errors)
+    if verbose or not single_hop_errors:
+        reporter.report_success("single-hop builder & adaptive review gate invariants", single_hop_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)
