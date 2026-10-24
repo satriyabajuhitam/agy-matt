@@ -444,7 +444,6 @@ def resolve_ticket_atomic(
                 except Exception:
                     pass
                 target_cid = discovered_cid
-                # Retry dispatch to discovered session
                 success, dispatch_msg = validator.dispatch_completion_signal(
                     tracker_dir_or_feature_dir=feature_dir,
                     ticket_ref=canonical_id,

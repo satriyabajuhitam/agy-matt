@@ -2948,15 +2948,9 @@ class ManifestValidator:
         feature_slug = ""
         feature_path: Path | None = None
         raw_p = Path(str(feature_dir).strip())
-        if raw_p.name == "session.json":
+        if raw_p.name in ("session.json", "issues"):
             feature_path = raw_p.parent
             feature_slug = raw_p.parent.name
-        elif raw_p.name == "issues":
-            feature_path = raw_p.parent
-            feature_slug = raw_p.parent.name
-        elif (raw_p / "issues").is_dir() or (raw_p / "session.json").exists() or raw_p.parent.name == ".scratch":
-            feature_path = raw_p
-            feature_slug = raw_p.name
         else:
             feature_path = raw_p
             feature_slug = raw_p.name

@@ -503,14 +503,14 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 
 ---
 
-### Track 26: Commit-Based Idempotency & Resilient Cross-Conversation Signaling (ADR 0027) — Completed (4/4 Tickets Resolved) 🎉
-- **Status**: 🏁 100% Track 26 Completed (4/4 Tickets Resolved). Resolving worker report loss and premature status suppression via commit-based idempotency, Pipeline Coordinator exclusivity, and a 3-tier structural discovery cascade.
+### Track 26: Commit-Based Idempotency & Resilient Cross-Conversation Signaling (ADR 0027) — Completed (4/4 Tickets Resolved + Remediation Green) 🎉
+- **Status**: 🏁 100% Track 26 Completed (4/4 Tickets Resolved + Remediation Green). Remediated rule size limits in `gemini-behavior-guardrails.md` (<4KB), `operational-invariants.md` (<3.5KB), and expanded `rules/AGENTS.md` (<=12KB); eliminated Fowler Smell #13 in `resolve_ticket.py` and Fowler Smell #2 in `verify_integrity.py`. All 127 tests in `test_prompt_and_swarm_ux.py` passing with 0 failures and plugin integrity 100% clean.
   - Architectural decisions locked in [`docs/adr/0027-commit-based-idempotency-and-resilient-cross-conversation-signaling.md`](./docs/adr/0027-commit-based-idempotency-and-resilient-cross-conversation-signaling.md).
   - Formal Delta Spec authored at [`.scratch/worker-report-resilience/spec.md`](./.scratch/worker-report-resilience/spec.md) (`Status: ready-for-agent`, 3 Requirements, 5 BDD Scenarios).
   - Target living spec: [`docs/specs/implement/spec.md`](./docs/specs/implement/spec.md).
   - Issue tracker: [`.scratch/worker-report-resilience/issues/`](./.scratch/worker-report-resilience/issues/).
   - Session anchor: [`.scratch/worker-report-resilience/session.json`](./.scratch/worker-report-resilience/session.json) (`activePhase: "code-review"`).
-  - Active Frontier: **Ready for Code Review (`/code-review`)** 🎉.
+  - Active Frontier: **Remediation Completed (Ready for Re-Review / Final Gate)** 🎉.
 - [x] [**`01-prune-frontmatter-suppression-and-commit-idempotency.md`**](./.scratch/worker-report-resilience/issues/01-prune-frontmatter-suppression-and-commit-idempotency.md) *(Completed & Verified)*: Excised legacy frontmatter status suppression and decoupled ticket resolution idempotency from mutable markdown frontmatter (`Status: resolved`), anchoring idempotency strictly to verified Git commit SHAs recorded in `session.json` (`reviewedCommits`). Verified slice commit `5b53427`.
 - [x] [**`02-subagent-guardrails-and-coordinator-exclusivity.md`**](./.scratch/worker-report-resilience/issues/02-subagent-guardrails-and-coordinator-exclusivity.md) *(Completed & Verified)*: Codified Pipeline Coordinator Exclusivity and strict negative guardrails in subagent briefs barring subagents from mutating `.scratch/` files or setting `Status: resolved`. Verified slice commit `48df84c`.
 - [x] [**`03-structural-discovery-cascade-and-manual-banner.md`**](./.scratch/worker-report-resilience/issues/03-structural-discovery-cascade-and-manual-banner.md) *(Completed & Verified)*: Implemented 3-Tier Structural Discovery Cascade (Tier 1 Brain `task-graph.md` artifact fingerprint, Tier 2 SQLite FTS command history) in `scripts/internal/verify_integrity.py#ManifestValidator.discover_command_center` and `scripts/internal/resolve_ticket.py#resolve_ticket_atomic`, with self-healing `session.json` updates and conspicuous copy-pasteable manual banner fallback on signal unreachable. Verified slice commit `3bf5d1e`.
