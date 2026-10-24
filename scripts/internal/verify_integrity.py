@@ -3471,7 +3471,7 @@ class ManifestValidator:
                 if not matched_files and re.search(r"['\"]use server['\"]", diff_text):
                     matched_files.append("inline-diff")
 
-                return len(matched_files) > 0, matched_files
+                return (len(matched_files) > 0 or is_override), matched_files
             else:
                 raw_entries = re.split(r"[;\n,]+", diff_text)
                 file_list = [e.strip() for e in raw_entries if e.strip()]

@@ -3669,6 +3669,32 @@ class TestSecurityAuditRoutingTransparency(unittest.TestCase):
         self.assertTrue(matched)
         self.assertEqual(files, ["scripts/clean.sh"])
 
+    def test_fix_01_evaluate_trigger_h_unified_diff_honors_manual_override(self):
+        """[FIX-01] evaluate_trigger_h returns (True, []) when manual_override or force_audit is applied to a clean unified diff."""
+        clean_diff = (
+            "diff --git a/docs/readme.md b/docs/readme.md\n"
+            "--- a/docs/readme.md\n"
+            "+++ b/docs/readme.md\n"
+            "@@ -1,3 +1,3 @@\n"
+            "-Welcome\n"
+            "+Welcome to documentation\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(clean_diff)
+        self.assertFalse(matched)
+        self.assertEqual(files, [])
+
+        matched, files = self.validator.evaluate_trigger_h(clean_diff, manual_override=True)
+        self.assertTrue(matched)
+        self.assertEqual(files, [])
+
+        matched, files = self.validator.evaluate_trigger_h(clean_diff, force_audit=True)
+        self.assertTrue(matched)
+        self.assertEqual(files, [])
+
+        matched, files = self.validator.evaluate_trigger_h(clean_diff, audit=True)
+        self.assertTrue(matched)
+        self.assertEqual(files, [])
+
 
 class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
     """Verifies Fallback Verdict Parser and Fix Brief Synthesis ([ROUTE-02], [FIX-01])."""
