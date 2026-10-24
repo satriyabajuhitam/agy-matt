@@ -176,17 +176,23 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
           ```
           ````
 
-  - **Phase Routing State Machine & Trigger H Security Audit Gate ([ROUTE-01], [BRIEF-02])**:
-    - **Inbound Verdict Signal Ingestion**:
+  - **Phase Routing State Machine & Dual-Domain Security Audit Gate ([ROUTE-01], [BRIEF-02], [ROUTE-03], [ROUTE-04])**:
+    - **Inbound Verdict Signal Ingestion & Explicit Manual Override ([ROUTE-04])**:
       When the Command Center receives an injected `CODE_REVIEW_RESULT` signal via ConnectRPC (`agentapi_client.py send`), the Command Center parses the `verdict:` field (`PASS` or `FAIL`).
-    - **Trigger H Attack Surface Evaluation**:
-      On `verdict: PASS`, the Command Center evaluates the committed diff against Trigger H attack surface file patterns:
-      `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or files declaring `'use server'`.
+      If the inbound review payload specifies `audit_required: true` OR the Command Center is invoked with `--audit` or `--force-audit`, Trigger H evaluation unconditionally sets `trigger_matched = True` regardless of pattern matching.
+    - **Dual-Domain Attack Surface Matrix Evaluation ([ROUTE-01])**:
+      On `verdict: PASS`, the Command Center evaluates the committed diff against the Dual-Domain Attack Surface Matrix:
+      - **Domain A (Web & Application Endpoints)**: `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or files declaring `'use server'`.
+      - **Domain B (CLI, Tooling & Platform Infrastructure)**: Shell scripts (`scripts/**/*.sh`), internal execution scripts (`scripts/internal/**/*.py`), process execution helpers (`subprocess`, `os.system`), SQLite database queries (`sqlite3`), lifecycle hooks (`hooks.json`, `hooks/**/*.sh`), and IPC clients (`agentapi_client.py`).
+    - **Security Decision Audit Trail ([ROUTE-03])**:
+      The Command Center outputs an explicit single-line log blockquote to chat during post-code-review phase routing, declaring whether the security audit phase was activated or bypassed along with exact file matches or clean evaluation reason, eliminating silent phase jumps:
+      - Bypassed: `> 🛡️ Security Gate: Bypassed (0 attack surface files detected in diff). Advancing directly to /pr.`
+      - Activated: `> 🛡️ Security Gate: Trigger H Activated (Attack surfaces detected: <file-list>). Advancing to /security-audit.`
     - **Deterministic Phase Routing ([ROUTE-01])**:
-      - **Attack Surface Modified $\to$ Security Audit**: If any modified files match the Trigger H predicate, the Command Center transitions `activePhase: "security-audit"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/security-audit` ([BRIEF-02]).
-      - **No Attack Surface Modified $\to$ PR**: If no modified files match the Trigger H predicate (e.g. documentation, styling, unit tests), the Command Center transitions `activePhase: "pr"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/pr` ([ROUTE-01]).
+      - **Attack Surface Modified or Override $\to$ Security Audit**: If any modified files match Domain A or Domain B, or manual override is active, the Command Center transitions `activePhase: "security-audit"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/security-audit` ([BRIEF-02]).
+      - **No Attack Surface Modified $\to$ PR**: If modified files are strictly confined to non-attack surfaces (documentation, living specs, ADRs, glossary, skills, or pure test files), the Command Center transitions `activePhase: "pr"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/pr` ([ROUTE-01]).
     - **Structured Security Audit Brief Generation ([BRIEF-02])**:
-      The generated `/security-audit` brief contains target spec line references, delta spec path, reviewed commit SHAs with branch name, attack surface file paths as the seam, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`:
+      The generated `/security-audit` brief contains target spec line references, delta spec path, reviewed commit SHAs with branch name, attack surface file paths (Domain A or Domain B) as the seam, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`:
       ````markdown
       /security-audit
       Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy

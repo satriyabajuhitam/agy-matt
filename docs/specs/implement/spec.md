@@ -245,20 +245,20 @@ The Command Center session SHALL generate a context-rich Structured Session Brie
 - THEN it generates a complete Structured Session Brief containing target spec line anchors, delta spec path, reviewed commit SHAs, architectural seams, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`
 - AND it does NOT output a bare 1-line command without context pointers
 
-#### Scenario: [BRIEF-02] Structured security-audit session brief generation on Trigger H match
+#### Scenario: [BRIEF-02] Structured security-audit session brief generation on Dual-Domain Trigger H match
 - GIVEN a code-review phase that reports `verdict: PASS`
-- WHEN the Command Center evaluates the committed diff against Trigger H attack surface patterns (`**/api/**`, `**/routes/**`, `'use server'`, auth files) and detects modified attack surfaces
-- THEN the Command Center generates a Structured Session Brief for `/security-audit` containing the audited commit range, attack surface file paths, and ConnectRPC report-back instructions
+- WHEN the Command Center evaluates the committed diff against the Dual-Domain Attack Surface Matrix and detects modified attack surfaces
+- THEN the Command Center generates a Structured Session Brief for `/security-audit` containing the audited commit range, the detected attack surface file paths (including shell scripts, subprocess callers, or web endpoints) as the seam, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`
 
 ### Requirement: Machine-Readable Verdict Signal Parsing and Routing State Machine
-The Command Center session SHALL parse structured verdict payloads (`CODE_REVIEW_RESULT`, `SECURITY_AUDIT_RESULT`) received via ConnectRPC (`agentapi_client.py send`), transition through the Phase Routing State Machine, and determine the next action deterministically.
+The Command Center session SHALL parse structured verdict payloads (`CODE_REVIEW_RESULT`, `SECURITY_AUDIT_RESULT`) received via ConnectRPC (`agentapi_client.py send`), transition through the Phase Routing State Machine, and determine the next action deterministically using the Dual-Domain Attack Surface Matrix.
 
-#### Scenario: [ROUTE-01] Deterministic phase transition on review PASS
+#### Scenario: [ROUTE-01] Deterministic phase transition on review PASS with Dual-Domain Attack Surface Matrix
 - GIVEN a Command Center session receiving an injected `CODE_REVIEW_RESULT` payload with `verdict: PASS`
-- WHEN the Command Center model planner evaluates the verdict
-- THEN it checks the Trigger H file pattern predicate
-- AND if attack surface files were modified, it transitions `activePhase` to `security-audit` and outputs the security audit brief
-- AND if no attack surface files were modified, it transitions `activePhase` to `pr` and outputs the `/pr` brief
+- WHEN the Command Center model planner evaluates the verdict against the Dual-Domain Attack Surface Matrix
+- THEN it evaluates both Domain A (Web & Application Endpoints: `api/`, `routes/`, `server-actions/`, `*.action.ts`, `middleware.ts`, `auth/`, `'use server'`) and Domain B (CLI, Tooling & Platform Infrastructure: `scripts/**/*.sh`, `scripts/internal/**/*.py` using `subprocess` or `sqlite3`, `hooks.json`, `hooks/**/*.sh`, and `agentapi_client.py`)
+- AND if any modified files match Domain A or Domain B, it transitions `activePhase` to `security-audit` and outputs the security audit brief
+- AND if modified files are strictly confined to non-attack surfaces (documentation, living specs, ADRs, glossary, skills, or pure test files), it transitions `activePhase` to `pr` and outputs the `/pr` brief
 
 #### Scenario: [ROUTE-02] Non-blocking fallback parser on malformed verdict payloads
 - GIVEN an inbound review or audit payload that deviates from standard key-value formatting
@@ -441,3 +441,24 @@ The ticket resolution engine SHALL actively verify the health of the target Comm
 - THEN the helper queries the SQLite full-text index (`conversations_fts`) for the most recent conversation executing `/to-tickets` or `/implement-spec` in the same workspace
 - AND if structural discovery succeeds, it updates `session.json` and routes dispatch to the discovered session
 - AND if all structural discovery attempts fail, it prints a conspicuous copy-pasteable manual report block in the terminal and chat without throwing unhandled exceptions
+
+### Requirement: Security Decision Audit Trail and Transparency
+The Command Center session SHALL output an explicit single-line log blockquote to chat during post-code-review phase routing, declaring whether the security audit phase was activated or bypassed along with the exact file matches or clean evaluation reason, eliminating silent phase jumps.
+
+#### Scenario: [ROUTE-03] Single-line audit trail emission on review phase routing
+- GIVEN a Command Center session evaluating an inbound `CODE_REVIEW_RESULT` payload with `verdict: PASS`
+- WHEN the Command Center determines the next downstream phase (`security-audit` or `pr`)
+- THEN it emits an explicit single-line blockquote log in chat stating whether the security gate was bypassed or activated
+- AND if bypassed, the log explicitly states that 0 attack surface files were detected before advancing to `/pr`
+- AND if activated, the log lists the detected attack surface files before advancing to `/security-audit`
+- AND it does NOT execute a silent phase transition without chat logging
+
+### Requirement: Explicit Manual Audit Override
+The Command Center session SHALL support deterministic manual override mechanisms that force Trigger H evaluation to positive, guaranteeing `/security-audit` execution regardless of automated pattern matching.
+
+#### Scenario: [ROUTE-04] Manual security audit enforcement via payload or CLI flag
+- GIVEN a code review evaluation in the Command Center
+- WHEN the inbound review signal payload specifies `audit_required: true` OR the Command Center is invoked with `--audit` or `--force-audit`
+- THEN the Trigger H evaluation unconditionally sets `trigger_matched = True`
+- AND the Command Center transitions `activePhase` to `security-audit` regardless of file pattern matches
+- AND the emitted audit trail log notes that the audit was explicitly requested via manual override
