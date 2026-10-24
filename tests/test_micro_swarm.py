@@ -5447,8 +5447,155 @@ class TestSubagentIntermediateCommitPrune(unittest.TestCase):
         )
 
 
+class TestTicketExecutionStateMachine(unittest.TestCase):
+    """
+    Verifies Ticket 02: Ticket Execution State Machine & Pre-Implementation Task List ([STATE-01], [STATE-02]).
+    Asserts that /implement initializes .scratch/<feature-slug>/execution-state.json on Turn 1 before subagent dispatch,
+    and transitions activeStage to STAGE_3_ADAPTIVE_REVIEW upon receiving BUILDER_GREEN without invoking resolve-ticket.sh.
+    """
+
+    def setUp(self):
+        self.implement_skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.subagent_orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.exec_state_path = REPO_ROOT / "scripts" / "internal" / "execution_state.py"
+
+        self.assertTrue(self.implement_skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.assertTrue(self.subagent_orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+
+        self.implement_skill_content = self.implement_skill_path.read_text(encoding="utf-8")
+        self.subagent_orch_content = self.subagent_orch_path.read_text(encoding="utf-8")
+
+    def test_state_01_preflight_initializes_execution_state_machine_before_dispatch(self):
+        """[STATE-01] Pre-Flight on Turn 1 initializes .scratch/<slug>/execution-state.json before subagent dispatch."""
+        # 1. Verify skills/implement/SKILL.md Step 1 incorporates [STATE-01]
+        step1_match = re.search(r"### Step 1:.*?(?=### Step 2:)", self.implement_skill_content, re.DOTALL)
+        self.assertIsNotNone(step1_match, "skills/implement/SKILL.md must define Step 1")
+        step1_text = step1_match.group(0)
+
+        self.assertIn("[STATE-01]", step1_text, "skills/implement/SKILL.md Step 1 must reference [STATE-01]")
+        self.assertIn("execution-state.json", step1_text, "skills/implement/SKILL.md Step 1 must document execution-state.json")
+        self.assertIn('"activeStage": "STAGE_2_BUILDER"', step1_text, "skills/implement/SKILL.md Step 1 must document activeStage: STAGE_2_BUILDER")
+        self.assertIn('"1_preflight": "COMPLETED"', step1_text)
+        self.assertIn('"2_builder": "IN_PROGRESS"', step1_text)
+        self.assertIn('"3_adaptive_review": "PENDING"', step1_text)
+        self.assertIn('"4_double_verification": "PENDING"', step1_text)
+        self.assertIn('"5_commit_and_resolve": "PENDING"', step1_text)
+
+        # Pre-dispatch ordering check: must not invoke invoke_subagent before execution-state.json is written
+        self.assertRegex(
+            step1_text,
+            r"(?i)(?:before dispatching|before invoking `?invoke_subagent`?|must not invoke.*dispatch before)",
+            "skills/implement/SKILL.md Step 1 must mandate persisting execution-state.json before subagent dispatch",
+        )
+
+        # 2. Verify rules/subagent-orchestration.md Sub-Trigger A2 incorporates [STATE-01]
+        self.assertIn("[STATE-01]", self.subagent_orch_content, "rules/subagent-orchestration.md must reference [STATE-01]")
+        self.assertIn("execution-state.json", self.subagent_orch_content)
+        self.assertIn("STAGE_2_BUILDER", self.subagent_orch_content)
+
+        # 3. Verify execution_state.py helper initializes correct state structure
+        self.assertTrue(self.exec_state_path.is_file(), "scripts/internal/execution_state.py must exist")
+        from scripts.internal import execution_state
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            scratch_dir = Path(tmpdir)
+            state = execution_state.init_execution_state(scratch_dir, "02")
+            state_file = scratch_dir / "execution-state.json"
+            self.assertTrue(state_file.is_file(), "init_execution_state must write execution-state.json to disk")
+
+            saved_data = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved_data["ticketId"], "02")
+            self.assertEqual(saved_data["activeStage"], "STAGE_2_BUILDER")
+            self.assertEqual(saved_data["stages"]["1_preflight"], "COMPLETED")
+            self.assertEqual(saved_data["stages"]["2_builder"], "IN_PROGRESS")
+            self.assertEqual(saved_data["stages"]["3_adaptive_review"], "PENDING")
+            self.assertEqual(saved_data["stages"]["4_double_verification"], "PENDING")
+            self.assertEqual(saved_data["stages"]["5_commit_and_resolve"], "PENDING")
+            self.assertIn("updatedAt", saved_data)
+
+    def test_state_02_stage_transition_upon_subagent_message_arrival(self):
+        """[STATE-02] Receiving BUILDER_GREEN transitions execution-state.json to STAGE_3_ADAPTIVE_REVIEW without resolve-ticket.sh."""
+        # 1. Verify skills/implement/SKILL.md Step 3 incorporates [STATE-02]
+        step3_match = re.search(r"### Step 3:.*?(?=### Step 4:)", self.implement_skill_content, re.DOTALL)
+        self.assertIsNotNone(step3_match, "skills/implement/SKILL.md must define Step 3")
+        step3_text = step3_match.group(0)
+
+        self.assertIn("[STATE-02]", step3_text, "skills/implement/SKILL.md Step 3 must reference [STATE-02]")
+        self.assertIn("STAGE_3_ADAPTIVE_REVIEW", step3_text, "skills/implement/SKILL.md Step 3 must transition to STAGE_3_ADAPTIVE_REVIEW")
+        self.assertRegex(
+            step3_text,
+            r"(?i)(?:2_builder.*?COMPLETED|COMPLETED.*?2_builder)",
+            "skills/implement/SKILL.md Step 3 must mark 2_builder as COMPLETED",
+        )
+        self.assertRegex(
+            step3_text,
+            r"(?i)(?:without invoking `?\./scripts/resolve-ticket\.sh`?|without invoking `?resolve-ticket\.sh`?|without premature resolution)",
+            "skills/implement/SKILL.md Step 3 must prohibit invoking resolve-ticket.sh upon Stage 1 completion",
+        )
+
+        # 2. Verify rules/subagent-orchestration.md incorporates [STATE-02]
+        self.assertIn("[STATE-02]", self.subagent_orch_content, "rules/subagent-orchestration.md must reference [STATE-02]")
+
+        # 3. Verify execution_state.py transition logic
+        self.assertTrue(self.exec_state_path.is_file(), "scripts/internal/execution_state.py must exist")
+        from scripts.internal import execution_state
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            scratch_dir = Path(tmpdir)
+            execution_state.init_execution_state(scratch_dir, "02")
+            updated = execution_state.transition_execution_state(
+                scratch_dir,
+                execution_state.STAGE_3_ADAPTIVE_REVIEW,
+                {"2_builder": "COMPLETED", "3_adaptive_review": "IN_PROGRESS"},
+            )
+            state_file = scratch_dir / "execution-state.json"
+            saved_data = json.loads(state_file.read_text(encoding="utf-8"))
+
+            self.assertEqual(saved_data["activeStage"], "STAGE_3_ADAPTIVE_REVIEW")
+            self.assertEqual(saved_data["stages"]["2_builder"], "COMPLETED")
+            self.assertEqual(saved_data["stages"]["3_adaptive_review"], "IN_PROGRESS")
+
+    def test_state_03_execution_state_cli_and_helpers(self):
+        """[STATE-01][STATE-02] CLI commands for execution_state.py support init, transition, and show."""
+        self.assertTrue(self.exec_state_path.is_file(), "scripts/internal/execution_state.py must exist")
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            scratch_dir = Path(tmpdir)
+            # 1. CLI init
+            proc = subprocess.run(
+                [sys.executable, str(self.exec_state_path), "init", str(scratch_dir), "05"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"CLI init failed: {proc.stderr}")
+            self.assertIn("STAGE_2_BUILDER", proc.stdout)
+
+            # 2. CLI transition
+            proc2 = subprocess.run(
+                [sys.executable, str(self.exec_state_path), "transition", str(scratch_dir), "STAGE_3_ADAPTIVE_REVIEW"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc2.returncode, 0, f"CLI transition failed: {proc2.stderr}")
+            self.assertIn("STAGE_3_ADAPTIVE_REVIEW", proc2.stdout)
+
+            # 3. CLI show
+            proc3 = subprocess.run(
+                [sys.executable, str(self.exec_state_path), "show", str(scratch_dir)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc3.returncode, 0, f"CLI show failed: {proc3.stderr}")
+            loaded = json.loads(proc3.stdout.strip())
+            self.assertEqual(loaded["ticketId"], "05")
+            self.assertEqual(loaded["activeStage"], "STAGE_3_ADAPTIVE_REVIEW")
+            self.assertEqual(loaded["stages"]["2_builder"], "COMPLETED")
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
