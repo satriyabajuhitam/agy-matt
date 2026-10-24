@@ -3794,6 +3794,56 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
                 os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
 
 
+class TestPruneMultiWorkerSplitAndMandatoryReview(unittest.TestCase):
+    """Verifies [PRUNE-01] Prune Multi-Worker Split and Mandatory Review Invocations."""
+
+    def setUp(self):
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.content = self.skill_path.read_text(encoding="utf-8")
+
+    def test_prune_01_excise_stage_1a_1b_decomposition(self):
+        """[PRUNE-01] Stage 1A and Stage 1B decomposition and --split complexity check are excised."""
+        self.assertNotIn(
+            "Stage 1A",
+            self.content,
+            "skills/implement/SKILL.md must not contain references to Stage 1A",
+        )
+        self.assertNotIn(
+            "Stage 1B",
+            self.content,
+            "skills/implement/SKILL.md must not contain references to Stage 1B",
+        )
+        self.assertNotIn(
+            "### Stage 1A Red Report",
+            self.content,
+            "skills/implement/SKILL.md must not contain Stage 1A Red Report schema",
+        )
+        self.assertNotIn(
+            "Decomposed Red-Green",
+            self.content,
+            "skills/implement/SKILL.md must not contain Decomposed Red-Green pipeline references",
+        )
+        self.assertNotIn(
+            "--split",
+            self.content,
+            "skills/implement/SKILL.md must not document the obsolete --split flag",
+        )
+
+    def test_prune_02_excise_mandatory_review_on_every_ticket(self):
+        """[PRUNE-01] Mandatory Stage 2 review on every ticket is excised in favor of adaptive gating."""
+        self.assertNotIn(
+            "Two-Stage Micro-Swarm is mandatory",
+            self.content,
+            "skills/implement/SKILL.md must not claim Two-Stage Micro-Swarm is mandatory on every ticket",
+        )
+        self.assertNotIn(
+            "Every commit requires review",
+            self.content,
+            "skills/implement/SKILL.md must not claim every commit requires review without qualification",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 
