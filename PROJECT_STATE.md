@@ -559,6 +559,19 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [x] [**`fix-cr-01-standards-comments-and-exceptions.md`**](./.scratch/execution-state-and-phase-airgap/issues/fix-cr-01-standards-comments-and-exceptions.md) *(Completed & Verified)*: Remediated Fowler Smell #13 and narrowed exception handling across `scripts/internal/report_phase.py`, `scripts/internal/execution_state.py`, and `scripts/report-phase.sh` ([FIX-01], [FIX-02]). Excised redundant syntax narrations, replaced generic broad exception clauses with scoped classes (`OSError`, `ValueError`, `json.JSONDecodeError`, `subprocess.SubprocessError`), and verified AST assertions. 3 dedicated unit tests passing in `tests/test_micro_swarm.py#TestCodeReviewRemediation` (196 total micro-swarm tests green, plugin integrity 100% clean). Verified slice commit `d417cb3`.
 - [x] [**`fix-cr-02-narrow-exceptions-in-gate-and-resolve.md`**](./.scratch/execution-state-and-phase-airgap/issues/fix-cr-02-narrow-exceptions-in-gate-and-resolve.md) *(Completed & Verified)*: Narrowed broad `except Exception:` clauses across Track 28 execution state inspection blocks in `scripts/internal/adaptive_gate.py` (`_find_active_ticket` and `check_unsignaled_ticket_commits`) and `scripts/internal/resolve_ticket.py` (`_mark_execution_state_completed` and `resolve_ticket_atomic`) to scoped `except (json.JSONDecodeError, OSError, ValueError):` ([FIX-01], [FIX-02]). Added comprehensive AST unit tests in `tests/test_adaptive_gate.py` and `tests/test_micro_swarm.py` verifying zero broad exception handlers exist in execution state blocks ([FIX-03]). Verified slice commit `3136f15`.
 
+---
+
+### Track 29: Return to Manual Operator-Controlled Main Flow (ADR 0030) — In Progress 🚀
+- **Status**: 🟡 **In Progress** (Ticket 01 resolved). Replaces cross-conversation ConnectRPC automation with a developer-driven, filesystem-as-truth main flow. Excises socket signaling and background courier auto-spawning in favor of explicit terminal guidance, local on-disk ticket mutation, and operator control across all 8 development phases (`/grill-with-docs` -> `/to-spec` -> `/to-tickets` -> `/implement` -> `/code-review` -> `/security-audit` -> `/pr` -> `/retro`).
+  - Architectural decisions locked in [`docs/adr/0030-return-to-manual-operator-controlled-main-flow.md`](./docs/adr/0030-return-to-manual-operator-controlled-main-flow.md).
+  - Formal Delta Spec authored at [`.scratch/manual-main-flow-engine/spec.md`](./.scratch/manual-main-flow-engine/spec.md).
+  - Target living spec: [`docs/specs/implement/spec.md`](./docs/specs/implement/spec.md).
+  - Issue tracker: [`.scratch/manual-main-flow-engine/issues/`](./.scratch/manual-main-flow-engine/issues/).
+  - Task Dashboard: [`.scratch/manual-main-flow-engine/task-graph.md`](./.scratch/manual-main-flow-engine/task-graph.md).
+  - Active Frontier: **Ticket 02 and Ticket 03 ready for execution**.
+- [x] [**`01-prune-connectrpc-infrastructure.md`**](./.scratch/manual-main-flow-engine/issues/01-prune-connectrpc-infrastructure.md) *(Completed & Verified)*: Excised cross-conversation ConnectRPC infrastructure across `scripts/resolve-ticket.sh`, `scripts/internal/resolve_ticket.py`, `scripts/report-phase.sh`, `scripts/internal/report_phase.py`, and `scripts/internal/adaptive_gate.py` ([PRUNE-01], [PRUNE-02]). Preserved on-disk metadata updates, session anchor `reviewedCommits` idempotency, and airgap banners without synthetic IPC dispatch. 5 dedicated tests in `tests/test_resolve_ticket.py` and 5 in `tests/test_report_phase.py` passing, with 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`. Verified slice commit `0fad935`.
+
+
 
 
 
