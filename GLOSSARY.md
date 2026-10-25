@@ -444,6 +444,14 @@ _Avoid_: PR drafting in security audit session, leaking downstream responsibilit
 The architectural invariant concentrating Git commit creation exclusively in the primary Pipeline Coordinator session during Stage 4 following successful Double-Verification Gate clearance, barring background subagents in `Workspace: "inherit"` from creating intermediate commits on HEAD.
 _Avoid_: Intermediate subagent git commits, phantom HEAD mutations, premature stop gate triggers
 
+**Manual Operator-Controlled Main Flow**:
+The developer-driven delivery pipeline where the human operator explicitly triggers each development phase (`/grill-with-docs`, `/to-spec`, `/to-tickets`, `/implement`, `/code-review`, `/security-audit`, `/pr`, `/retro`), maintaining full human agency, predictable observability, and pristine context boundaries through the Recommend-and-Stop invariant without programmatic cross-conversation IPC.
+_Avoid_: Fully autonomous swarm, background courier daemon, unobserved auto-spawning tabs
+
+**Filesystem-as-Truth Lifecycle**:
+The state synchronization paradigm where ticket progress, phase transitions, and review findings are persisted deterministically in local files (`.scratch/<feature-slug>/task-graph.md`, ticket frontmatter under `.scratch/<feature-slug>/issues/`, and Git commits) rather than transient cross-conversation memory, background daemons, or network sockets.
+_Avoid_: In-memory state bus, ConnectRPC cross-conversation signaling, socket-based state synchronization
+
 
 
 

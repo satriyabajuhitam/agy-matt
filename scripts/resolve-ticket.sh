@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # scripts/resolve-ticket.sh
-# Atomic Ticket Resolution CLI Helper & Auto-Healing Signal Dispatch
+# Atomic Ticket Resolution CLI Helper
 # ==============================================================================
 # Coordinates ticket resolution arguments, on-disk metadata updates,
-# session anchor discovery, and asynchronous ConnectRPC signal dispatch.
-# Implements [RES-01], [RES-02], and [RUN-01].
+# and session anchor commit tracking.
+# Implements [RES-01], [RES-02], and [PRUNE-01].
 # ==============================================================================
 
 set -euo pipefail
@@ -22,7 +22,7 @@ show_usage() {
     cat << 'USAGE_EOF'
 Usage: ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> [OPTIONS]
 
-Atomic Ticket Resolution CLI Helper & Auto-Healing Signal Dispatch.
+Atomic Ticket Resolution CLI Helper.
 
 Arguments:
   <ticket-id>                 Ticket identifier (e.g. "01", "#01", "ticket-01", "01-name.md")
@@ -33,15 +33,11 @@ Options:
   --branch <name>             Active git branch name (default: auto-detected)
   --root <path>               Repository or workspace root directory (default: auto-detected)
   --tracker-dir <path>        Explicit path to issues tracker directory
-  --client-path <path>        Path to agentapi_client.py executable
-  --timeout <seconds>         Timeout for ConnectRPC dispatch in seconds (default: 15.0)
-  --current-conversation-id <id> Active conversation ID for Self-Conversation Guard
   --check-dag-only            Inspect DAG completion status without resolving
   -h, --help                  Show this usage guide and exit
 USAGE_EOF
 }
 
-# Seam for DAG completion evaluation
 check_dag_completion() {
     local args=()
     local has_flag=false
@@ -65,7 +61,6 @@ main() {
         fi
     done
 
-    # Forward default repository root if not explicitly provided by caller
     FORWARD_ARGS=("$@")
     HAS_ROOT=false
     for arg in "$@"; do
@@ -79,7 +74,6 @@ main() {
         FORWARD_ARGS+=(--root "${REPO_ROOT}")
     fi
 
-    # Inspect DAG completion status directly without requiring positional arguments
     for arg in "$@"; do
         if [[ "$arg" == "--check-dag-only" ]]; then
             check_dag_completion "${FORWARD_ARGS[@]}"

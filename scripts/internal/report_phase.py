@@ -2,7 +2,7 @@
 """
 scripts/internal/report_phase.py
 Core execution engine for Dedicated Phase Reporting CLI and Strict PR Airgap.
-Zero third-party dependencies; implements [REPT-01] and [AIRGAP-01].
+Zero third-party dependencies; implements [REPT-01], [AIRGAP-01], and [PRUNE-01].
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ def format_stop_turn_banner(phase: str, verdict: str) -> str:
     border = "=" * 80
     return (
         f"{border}\n"
-        f"🛑 STOP TURN: Phase evaluation complete and reported to Command Center.\n"
+        f"🛑 STOP TURN: Phase evaluation complete.\n"
         f"Phase: {phase} | Verdict: {verdict}\n"
         f"Do NOT proceed with code modifications or author pull requests.\n"
         f"Conclude your turn immediately with Recommend-and-Stop.\n"
@@ -86,7 +86,7 @@ def format_phase_signal(
     commits: str = "",
 ) -> str:
     """
-    [REPT-01] Formats standardized Key-Value ConnectRPC payload for post-implementation phases.
+    [REPT-01] Formats standardized summary payload for post-implementation evaluation phases.
     Produces CODE_REVIEW_RESULT or SECURITY_AUDIT_RESULT.
     """
     clean_phase = phase.lstrip("/").strip().lower()
@@ -195,8 +195,9 @@ def report_phase_atomic(
     active_phase: str | None = None,
 ) -> PhaseReportResult:
     """
-    [REPT-01] [AIRGAP-01] Atomically formats phase signal, dispatches ConnectRPC notification
-    to Command Center, updates activePhase in session.json, and returns STOP TURN banner.
+    [REPT-01] [AIRGAP-01] [PRUNE-01] Local phase reporting helper.
+    Records phase completion in session.json, formats evaluation summary and findings,
+    and returns prominent STOP TURN banner without network IPC or ConnectRPC signal dispatch.
     """
     if not phase or not str(phase).strip():
         return PhaseReportResult(1, "Error: <phase> is required and must not be empty.")
@@ -230,7 +231,7 @@ def report_phase_atomic(
         target_display = feature_dir or root_dir or Path.cwd()
         return PhaseReportResult(
             1,
-            f"Error: session.json not found in {target_display}. Cannot discover Command Center conversation ID.",
+            f"Error: session.json not found in {target_display}.",
         )
 
     try:
@@ -240,26 +241,6 @@ def report_phase_atomic(
 
     if not anchor_data:
         return PhaseReportResult(1, f"Error: Failed to read session.json in {resolved_feat_dir}.")
-
-    target_cid = str(anchor_data.get("commandCenterConversationId") or "").strip()
-    if not target_cid:
-        discovered_cid = validator.discover_command_center(
-            feature_dir=resolved_feat_dir,
-            workspace_root=root_dir or REPO_ROOT,
-            app_data_dir=app_data_dir,
-        )
-        if discovered_cid:
-            try:
-                validator.persist_session_anchor(resolved_feat_dir, conversation_id=discovered_cid)
-                target_cid = discovered_cid
-            except (OSError, ValueError):
-                pass
-
-    if not target_cid:
-        return PhaseReportResult(
-            1,
-            f"Error: session.json in {resolved_feat_dir} missing commandCenterConversationId.",
-        )
 
     clean_commits = commits.strip()
     if not clean_commits:
@@ -297,82 +278,20 @@ def report_phase_atomic(
 
     stop_banner = format_stop_turn_banner(clean_phase, clean_verdict)
 
-    current_cid = (
-        str(current_conversation_id).strip()
-        if current_conversation_id is not None
-        else os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
-    )
-
     phase_to_record = active_phase or clean_phase
     try:
         validator.update_session_anchor(resolved_feat_dir, active_phase=phase_to_record)
     except (json.JSONDecodeError, OSError, ValueError) as exc:
         return PhaseReportResult(1, f"Error updating activePhase in session.json: {exc}")
 
-    # ConnectRPC self-dispatch causes deadlock when target matches caller session.
-    if target_cid and current_cid and target_cid == current_cid:
-        msg = (
-            f"ℹ️ Single-tab execution detected (commandCenterConversationId matches current session: '{target_cid}').\n"
-            f"ConnectRPC completion signal dispatch bypassed.\n"
-            f"Phase '{clean_phase}' recorded with verdict '{clean_verdict}'.\n\n"
-            f"{stop_banner}"
-        )
-        return PhaseReportResult(0, msg, dispatched=False, payload=signal_payload, phase=clean_phase, verdict=clean_verdict)
-
-    discovered_client = validator.find_agentapi_client(client_path)
-    if not discovered_client:
-        if client_path and str(client_path).strip():
-            discovered_client = Path(str(client_path).strip()).expanduser()
-        elif os.environ.get("AGENTAPI_CLIENT_PATH") and os.environ["AGENTAPI_CLIENT_PATH"].strip():
-            discovered_client = Path(os.environ["AGENTAPI_CLIENT_PATH"].strip()).expanduser()
-        else:
-            try:
-                discovered_client = Path.home() / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts" / "agentapi_client.py"
-            except (RuntimeError, KeyError):
-                discovered_client = Path("/home/agyuser/.gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py")
-
-    cmd = [sys.executable, str(discovered_client), "send", target_cid, signal_payload]
-    effective_timeout = timeout_seconds if (timeout_seconds is not None and timeout_seconds > 0) else 15.0
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=effective_timeout,
-        )
-        if proc.returncode == 0:
-            msg = (
-                f"✅ Phase '{clean_phase}' result ({clean_verdict}) successfully dispatched to Command Center ({target_cid}).\n"
-                f"Active phase in session.json updated to '{phase_to_record}'.\n\n"
-                f"{stop_banner}"
-            )
-            return PhaseReportResult(0, msg, dispatched=True, payload=signal_payload, phase=clean_phase, verdict=clean_verdict)
-
-        err_msg = (proc.stderr or proc.stdout or "(no output)").strip()
-        msg = (
-            f"⚠️ ConnectRPC dispatch failed with exit code {proc.returncode}: {err_msg}\n"
-            f"Phase '{clean_phase}' recorded in session.json.\n\n"
-            f"{stop_banner}"
-        )
-        return PhaseReportResult(0, msg, dispatched=False, payload=signal_payload, phase=clean_phase, verdict=clean_verdict)
-
-    except subprocess.TimeoutExpired:
-        msg = (
-            f"⚠️ ConnectRPC dispatch timed out after {effective_timeout}s.\n"
-            f"Phase '{clean_phase}' recorded in session.json.\n\n"
-            f"{stop_banner}"
-        )
-        return PhaseReportResult(0, msg, dispatched=False, payload=signal_payload, phase=clean_phase, verdict=clean_verdict)
-    except (subprocess.SubprocessError, OSError) as exc:
-        msg = (
-            f"⚠️ ConnectRPC dispatch error: {exc}\n"
-            f"Phase '{clean_phase}' recorded in session.json.\n\n"
-            f"{stop_banner}"
-        )
-        return PhaseReportResult(0, msg, dispatched=False, payload=signal_payload, phase=clean_phase, verdict=clean_verdict)
+    findings_display = findings.strip() or summary.strip() or "All checks completed."
+    msg = (
+        f"✅ Phase '{clean_phase}' completed with verdict '{clean_verdict}'.\n"
+        f"Findings: {findings_display}\n"
+        f"Active phase in session.json updated to '{phase_to_record}'.\n\n"
+        f"{stop_banner}"
+    )
+    return PhaseReportResult(0, msg, dispatched=False, payload=signal_payload, phase=clean_phase, verdict=clean_verdict)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -393,11 +312,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--root", default="", help="Workspace or repository root directory")
     parser.add_argument("--feature-dir", default="", help="Explicit path to feature scratch directory")
     parser.add_argument("--feature-slug", default="", help="Explicit feature slug identifier")
-    parser.add_argument("--client-path", default="", help="Explicit path to agentapi_client.py")
-    parser.add_argument("--timeout", type=float, default=15.0, help="ConnectRPC timeout in seconds")
-    parser.add_argument("--current-conversation-id", default=None, help="Active conversation ID")
-    parser.add_argument("--app-data-dir", default=None, help="App data directory for discovery")
     parser.add_argument("--active-phase", default=None, help="Explicit activePhase to set in session.json")
+    parser.add_argument("--app-data-dir", default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--client-path", default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--timeout", type=float, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--current-conversation-id", default=None, help=argparse.SUPPRESS)
 
     args = parser.parse_args(argv)
 
@@ -408,7 +327,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     root_arg = Path(args.root) if args.root else None
     feat_arg = Path(args.feature_dir) if args.feature_dir else None
-    client_arg = Path(args.client_path) if args.client_path else None
     app_data_arg = Path(args.app_data_dir) if args.app_data_dir else None
 
     exit_code, msg = report_phase_atomic(
@@ -425,9 +343,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         high_findings=args.high_findings,
         commits=args.commits,
         branch=args.branch,
-        client_path=client_arg,
-        timeout_seconds=args.timeout,
-        current_conversation_id=args.current_conversation_id,
         app_data_dir=app_data_arg,
         active_phase=args.active_phase,
     )

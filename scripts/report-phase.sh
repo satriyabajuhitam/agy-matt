@@ -3,11 +3,10 @@
 # scripts/report-phase.sh
 # Dedicated Phase Reporting CLI Helper & Strict PR Airgap Enforcer
 # ==============================================================================
-# Dispatches standardized Key-Value ConnectRPC signals (CODE_REVIEW_RESULT or
-# SECURITY_AUDIT_RESULT) to the Command Center session anchor, updates activePhase
-# in session.json, and prints a conspicuous STOP TURN banner directing the agent
+# Formats phase evaluation findings, updates activePhase in session.json,
+# and prints a conspicuous STOP TURN banner directing the agent
 # to conclude its turn immediately with Recommend-and-Stop.
-# Implements [REPT-01] and [AIRGAP-01].
+# Implements [REPT-01], [AIRGAP-01], and [PRUNE-01].
 # ==============================================================================
 
 set -euo pipefail
@@ -42,9 +41,6 @@ Options:
   --root <path>               Repository or workspace root directory (default: auto-detected)
   --feature-dir <path>        Explicit path to feature scratch directory
   --feature-slug <name>       Explicit feature slug identifier
-  --client-path <path>        Path to agentapi_client.py executable
-  --timeout <seconds>         Timeout for ConnectRPC dispatch in seconds (default: 15.0)
-  --current-conversation-id <id> Active conversation ID for Self-Conversation Guard
   -h, --help                  Show this usage guide and exit
 USAGE_EOF
 }

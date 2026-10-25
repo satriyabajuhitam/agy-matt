@@ -874,9 +874,9 @@ class TestStopGateSignalFallback(BaseStopGateTestCase):
 
     def test_heal_01_auto_healing_signal_fallback_downstream_remain(self):
         """
-        [HEAL-01] When an unsignaled ticket commit exists in git HEAD and uncompleted downstream
-        tickets remain in the DAG, check_unsignaled_ticket_commits detects the unsignaled commit,
-        updates ticket status to resolved on disk, and dispatches TICKET_RESOLVED_SIGNAL with dag_complete: false.
+        [PRUNE-02] When an unsignaled ticket commit exists in git HEAD,
+        synthetic ConnectRPC signal dispatch is decommissioned; check_unsignaled_ticket_commits
+        does not invoke any client and returns healed=False.
         """
         ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
         ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent", blocked_by="01: Task One")
@@ -889,34 +889,16 @@ class TestStopGateSignalFallback(BaseStopGateTestCase):
             client_path=self.mock_client_path,
         )
 
-        self.assertTrue(res.get("healed"), f"Expected healed=True, got: {res}")
+        self.assertFalse(res.get("healed"), "Expected healed=False on pruned baseline [PRUNE-02]")
         self.assertEqual(res.get("ticket_id"), "01")
         self.assertEqual(res.get("commit_sha"), commit_sha)
-        self.assertFalse(res.get("dag_complete"), "dag_complete must be False when downstream tickets remain")
-        self.assertTrue(res.get("dispatched"), "Expected dispatched=True")
-        self.assertFalse(res.get("suppressed"), "Expected suppressed=False")
-
-        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
-        self.assertIn("**Status:** ready-for-agent", ticket2.read_text(encoding="utf-8"))
-
-        self.assertTrue(self.invocation_log.exists(), "ConnectRPC client must be invoked")
-        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
-        self.assertEqual(len(invocations), 1)
-        self.assertEqual(invocations[0]["argv"][0], "send")
-        self.assertEqual(invocations[0]["argv"][1], "conv-cc-heal-downstream")
-
-        payload = invocations[0]["argv"][2]
-        self.assertTrue(payload.startswith("TICKET_RESOLVED_SIGNAL"), f"Payload must start with header, got: {payload}")
-        self.assertIn("ticket_id: 01", payload)
-        self.assertIn(f"commit_sha: {commit_sha}", payload)
-        self.assertIn("dag_complete: false", payload)
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC client must NOT be invoked [PRUNE-02]")
 
     def test_heal_01_auto_healing_signal_fallback_all_tickets_resolved_wakeup(self):
         """
-        [HEAL-01] When an unsignaled ticket commit exists for the final ticket in the DAG,
-        check_unsignaled_ticket_commits marks the ticket resolved, detects 100% DAG completion,
-        and dispatches TICKET_RESOLVED_SIGNAL with dag_complete: true, waking the Command Center
-        conforming to the Last-Ticket Full Wakeup Invariant.
+        [PRUNE-02] When an unsignaled ticket commit exists for the final ticket in the DAG,
+        synthetic ConnectRPC signal dispatch is decommissioned; check_unsignaled_ticket_commits
+        does not invoke any client and returns healed=False.
         """
         ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
         ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="in-progress")
@@ -929,29 +911,10 @@ class TestStopGateSignalFallback(BaseStopGateTestCase):
             client_path=self.mock_client_path,
         )
 
-        self.assertTrue(res.get("healed"), f"Expected healed=True, got: {res}")
+        self.assertFalse(res.get("healed"), "Expected healed=False on pruned baseline [PRUNE-02]")
         self.assertEqual(res.get("ticket_id"), "02")
         self.assertEqual(res.get("commit_sha"), commit_sha)
-        self.assertTrue(res.get("dag_complete"), "dag_complete must be True when all tickets are resolved")
-        self.assertTrue(res.get("dispatched"), "Expected dispatched=True")
-        self.assertFalse(res.get("suppressed"), "Expected suppressed=False")
-
-        self.assertIn("**Status:** resolved", ticket2.read_text(encoding="utf-8"))
-
-        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
-        self.assertEqual(anchor_data.get("activePhase"), "code-review")
-        self.assertIn(commit_sha, anchor_data.get("reviewedCommits", []))
-
-        self.assertTrue(self.invocation_log.exists(), "ConnectRPC client must be invoked")
-        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
-        self.assertEqual(len(invocations), 1)
-        self.assertEqual(invocations[0]["argv"][1], "conv-cc-heal-final")
-
-        payload = invocations[0]["argv"][2]
-        self.assertTrue(payload.startswith("TICKET_RESOLVED_SIGNAL"), f"Payload must start with header, got: {payload}")
-        self.assertIn("ticket_id: 02", payload)
-        self.assertIn(f"commit_sha: {commit_sha}", payload)
-        self.assertIn("dag_complete: true", payload)
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC client must NOT be invoked [PRUNE-02]")
 
     def test_heal_01_auto_healing_skips_when_commit_already_reviewed(self):
         """
@@ -1026,12 +989,10 @@ class TestStopGateSignalFallback(BaseStopGateTestCase):
         self.assertIn("Macro Phase Synchronization", to_tickets_txt)
         self.assertIn("Macro Phase Synchronization", implement_txt)
 
-
     def test_heal_01_auto_healing_self_conversation_guard_bypasses_signal(self):
         """
-        [HEAL-01] [GUARD-01] When worker session payload provides conversationId matching
-        commandCenterConversationId in session.json (single-tab workflow), check_unsignaled_ticket_commits
-        resolves the ticket on disk and updates session anchor, while bypassing ConnectRPC dispatch.
+        [PRUNE-02] When worker session payload provides conversationId, ConnectRPC signal dispatch
+        is decommissioned and no client is invoked.
         """
         ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
         anchor_path = self._create_session_anchor(conversation_id="conv-cc-heal-self")
@@ -1044,22 +1005,15 @@ class TestStopGateSignalFallback(BaseStopGateTestCase):
             client_path=self.mock_client_path,
         )
 
-        self.assertTrue(res.get("healed"), f"Expected healed=True, got: {res}")
+        self.assertFalse(res.get("healed"))
         self.assertEqual(res.get("ticket_id"), "01")
         self.assertEqual(res.get("commit_sha"), commit_sha)
-        self.assertTrue(res.get("suppressed"), "Expected suppressed=True under Self-Conversation Guard")
-        self.assertFalse(res.get("dispatched"), "Expected dispatched=False under Self-Conversation Guard")
-
-        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
-        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
-        self.assertIn(commit_sha, anchor_data.get("reviewedCommits", []))
-        self.assertFalse(self.invocation_log.exists(), "ConnectRPC invocation must be bypassed in single-tab mode")
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC invocation must not occur")
 
     def test_heal_01_auto_healing_disambiguates_conflicting_ticket_ids_across_features(self):
         """
-        [HEAL-01] When multiple features in .scratch/ have overlapping ticket numeric identifiers,
-        check_unsignaled_ticket_commits prioritizes the active in-progress ticket matching branch/commit
-        over an already-resolved ticket in another feature.
+        [PRUNE-02] When multiple features in .scratch/ have overlapping ticket numeric identifiers,
+        check_unsignaled_ticket_commits identifies the active ticket without attempting ConnectRPC dispatch.
         """
         feature_a = self.test_root / ".scratch" / "feature-alpha"
         (feature_a / "issues").mkdir(parents=True, exist_ok=True)
@@ -1085,18 +1039,14 @@ class TestStopGateSignalFallback(BaseStopGateTestCase):
             client_path=self.mock_client_path,
         )
 
-        self.assertTrue(res.get("healed"))
+        self.assertFalse(res.get("healed"))
         self.assertEqual(res.get("ticket_id"), "01")
-        self.assertIn("**Status:** resolved", ticket_b.read_text(encoding="utf-8"))
-        self.assertIn("**Status:** resolved", ticket_a.read_text(encoding="utf-8"))
-
-        anchor_b_data = json.loads(anchor_b.read_text(encoding="utf-8"))
-        self.assertIn(commit_sha, anchor_b_data.get("reviewedCommits", []))
+        self.assertFalse(self.invocation_log.exists())
 
     def test_heal_01_auto_healing_handles_refactor_and_test_commit_types(self):
         """
-        [HEAL-01] Conventional commit scopes with types like refactor(01): or test(01):
-        are correctly parsed to resolve the corresponding active ticket.
+        [PRUNE-02] Conventional commit scopes with types like refactor(01): or test(01):
+        are correctly parsed to identify the corresponding active ticket without signal dispatch.
         """
         ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
         self._create_session_anchor(conversation_id="conv-cc-refactor-type")
@@ -1108,14 +1058,14 @@ class TestStopGateSignalFallback(BaseStopGateTestCase):
             client_path=self.mock_client_path,
         )
 
-        self.assertTrue(res.get("healed"))
+        self.assertFalse(res.get("healed"))
         self.assertEqual(res.get("ticket_id"), "01")
-        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists())
 
     def test_heal_01_cli_check_unsignaled_ticket_commits_flag(self):
         """
-        [HEAL-01] Running scripts/internal/adaptive_gate.py with --check-unsignaled-ticket-commits
-        triggers auto-healing and outputs JSON status with exit code 0.
+        [PRUNE-02] Running scripts/internal/adaptive_gate.py with --check-unsignaled-ticket-commits
+        outputs JSON status with exit code 0 without attempting ConnectRPC dispatch.
         """
         ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
         self._create_session_anchor(conversation_id="conv-cc-cli-check")
@@ -1131,10 +1081,25 @@ class TestStopGateSignalFallback(BaseStopGateTestCase):
 
         self.assertEqual(proc.returncode, 0, f"CLI exited non-zero: {proc.stderr}")
         data = json.loads(proc.stdout.strip())
-        self.assertTrue(data.get("healed"))
+        self.assertFalse(data.get("healed"))
         self.assertEqual(data.get("ticket_id"), "01")
         self.assertEqual(data.get("commit_sha"), commit_sha)
-        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists())
+
+    def test_prune_02_session_termination_performs_verification_without_synthetic_signal(self):
+        """
+        [PRUNE-02] GIVEN scripts/internal/adaptive_gate.py, WHEN evaluating session termination,
+        THEN the gate performs local verification without attempting synthetic cross-conversation signal dispatch.
+        """
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-term-verify")
+        commit_sha = self._git_commit("feat(test): Task One verified (#01)")
+
+        stdin_input = json.dumps({"terminationReason": "NO_TOOL_CALL"})
+        res = run_adaptive_gate(self.test_root, stdin_input)
+
+        self.assertEqual(res, {})
+        self.assertFalse(self.invocation_log.exists(), "No synthetic signal dispatch on session termination [PRUNE-02]")
 
 class TestStateAwareStopGateDisarm(BaseStopGateTestCase):
     """
@@ -1216,7 +1181,7 @@ class TestStateAwareStopGateDisarm(BaseStopGateTestCase):
         self.assertFalse(self.invocation_log.exists())
 
     def test_disarm_01_commit_and_resolve_stage_permits_auto_healing(self):
-        """[DISARM-01] Stop gate permits auto-healing when activeStage is STAGE_5_COMMIT_AND_RESOLVE."""
+        """[DISARM-01] [PRUNE-02] Stop gate checks STAGE_5_COMMIT_AND_RESOLVE and does not disarm, without synthetic signal dispatch."""
         ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
         self._create_session_anchor(conversation_id="conv-cc-heal-stage5")
         self._create_execution_state(active_stage=STAGE_5_COMMIT_AND_RESOLVE, ticket_id="01")
@@ -1227,11 +1192,10 @@ class TestStateAwareStopGateDisarm(BaseStopGateTestCase):
             client_path=self.mock_client_path,
         )
 
-        self.assertTrue(res.get("healed"))
+        self.assertFalse(res.get("healed"))
         self.assertFalse(res.get("disarmed", False))
         self.assertEqual(res.get("ticket_id"), "01")
-        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
-        self.assertTrue(self.invocation_log.exists())
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC invocation must NOT occur [PRUNE-02]")
 
     def test_disarm_01_malformed_execution_state_disarms_auto_healing(self):
         """[DISARM-01] Stop gate disarms auto-healing when execution-state.json is malformed."""

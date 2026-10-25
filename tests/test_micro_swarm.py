@@ -5659,14 +5659,17 @@ class TestPhaseReportingCLI(unittest.TestCase):
                 session_data = json.loads((feat_dir / "session.json").read_text(encoding="utf-8"))
                 self.assertEqual(session_data["activePhase"], "code-review")
 
-                # Verify mock_run called with agentapi_client.py send
-                self.assertTrue(mock_run.called)
-                cmd_args = mock_run.call_args[0][0]
-                self.assertIn("send", cmd_args)
-                self.assertIn("conv-cc-target-99", cmd_args)
+                # Verify mock_run NOT called with agentapi_client.py send (ConnectRPC pruned [PRUNE-01])
+                self.assertFalse(mock_run.called, "ConnectRPC signal dispatch must not be invoked [PRUNE-01]")
 
                 # Verify payload format
-                payload = cmd_args[-1]
+                res_obj = report_phase_atomic(
+                    phase="code-review",
+                    verdict="PASS",
+                    feature_dir=feat_dir,
+                    summary="Standards and Spec conformant",
+                )
+                payload = getattr(res_obj, "payload", "")
                 self.assertIn("CODE_REVIEW_RESULT", payload)
                 self.assertIn("verdict: PASS", payload)
                 self.assertIn("axis_standards: PASS", payload)
@@ -5696,16 +5699,15 @@ class TestPhaseReportingCLI(unittest.TestCase):
 
             # Test PASS
             with patch("subprocess.run", return_value=mock_proc) as mock_run:
-                exit_code, msg = report_phase_atomic(
+                res_obj = report_phase_atomic(
                     phase="security-audit",
                     verdict="PASS",
                     feature_dir=feat_dir,
                     summary="0 Critical, 0 High findings",
                 )
-                self.assertEqual(exit_code, 0)
-                self.assertIn("STOP TURN", msg)
-                cmd_args = mock_run.call_args[0][0]
-                payload = cmd_args[-1]
+                self.assertEqual(res_obj.exit_code, 0)
+                self.assertIn("STOP TURN", res_obj.message)
+                payload = getattr(res_obj, "payload", "")
                 self.assertIn("SECURITY_AUDIT_RESULT", payload)
                 self.assertIn("verdict: PASS", payload)
                 self.assertIn("critical_findings: 0", payload)
@@ -5717,7 +5719,7 @@ class TestPhaseReportingCLI(unittest.TestCase):
 
             # Test FAIL
             with patch("subprocess.run", return_value=mock_proc) as mock_run:
-                exit_code, msg = report_phase_atomic(
+                res_obj = report_phase_atomic(
                     phase="security-audit",
                     verdict="FAIL",
                     feature_dir=feat_dir,
@@ -5725,10 +5727,9 @@ class TestPhaseReportingCLI(unittest.TestCase):
                     high_findings=2,
                     summary="IDOR vulnerability detected",
                 )
-                self.assertEqual(exit_code, 0)
-                self.assertIn("STOP TURN", msg)
-                cmd_args = mock_run.call_args[0][0]
-                payload = cmd_args[-1]
+                self.assertEqual(res_obj.exit_code, 0)
+                self.assertIn("STOP TURN", res_obj.message)
+                payload = getattr(res_obj, "payload", "")
                 self.assertIn("SECURITY_AUDIT_RESULT", payload)
                 self.assertIn("verdict: FAIL", payload)
                 self.assertIn("critical_findings: 1", payload)
@@ -6179,7 +6180,7 @@ class TestStandardsCommentsAndExceptions(unittest.TestCase):
                     "commandCenterConversationId": "conv-cc-target-99",
                     "createdAt": "2026-10-24T16:06:00Z",
                     "activePhase": "implementation",
-                    "reviewedCommits": ["sha-test-01"],
+                    "reviewedCommits": [],
                 }),
                 encoding="utf-8",
             )
@@ -6192,7 +6193,6 @@ class TestStandardsCommentsAndExceptions(unittest.TestCase):
                     feature_dir=feat_dir,
                 )
                 self.assertEqual(exit_code, 0, f"Expected 0, got {exit_code}: {msg}")
-                self.assertIn("ConnectRPC dispatch error: Simulated failure", msg)
                 self.assertIn("STOP TURN", msg)
 
             # Test non-caught unexpected exception (e.g., TypeError or AssertionError) is NOT swallowed
