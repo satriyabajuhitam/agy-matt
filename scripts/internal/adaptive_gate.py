@@ -745,47 +745,12 @@ def check_unsignaled_ticket_commits(
                 "commit_sha": head_sha,
             }
 
-    if not resolve_ticket_atomic:
-        return {"healed": False, "reason": "resolve_ticket_atomic engine unavailable"}
-
-    # [GUARD-01] Resolve active conversation ID to enforce Self-Conversation Guard
-    effective_payload = payload or {}
-    curr_conv_id = (
-        current_conversation_id
-        or effective_payload.get("conversationId")
-        or effective_payload.get("conversation_id")
-        or effective_payload.get("conversationID")
-        or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
-        or None
-    )
-
-    env_client_path = os.environ.get("AGENTAPI_CLIENT_PATH", "").strip()
-    effective_client_path = client_path or (Path(env_client_path) if env_client_path else None)
-
-    res = resolve_ticket_atomic(
-        ticket_ref=ticket_id,
-        commit_sha=head_sha,
-        root_dir=target_dir,
-        tracker_dir=issues_dir,
-        client_path=effective_client_path,
-        timeout_seconds=timeout_seconds,
-        branch=branch_name,
-        current_conversation_id=curr_conv_id,
-    )
-    code, msg = res[0], res[1]
-
-    dag_complete = is_dag_completed(issues_dir) if is_dag_completed else False
-    dispatched = bool(getattr(res, "dispatched", False))
-    suppressed = bool(getattr(res, "suppressed", False))
-
     return {
-        "healed": (code == 0),
+        "healed": False,
+        "disarmed": False,
+        "reason": "Synthetic ConnectRPC signal dispatch decommissioned [PRUNE-02]",
         "ticket_id": ticket_id,
         "commit_sha": head_sha,
-        "dag_complete": dag_complete,
-        "dispatched": dispatched,
-        "suppressed": suppressed,
-        "message": msg,
     }
 
 
@@ -845,10 +810,6 @@ def run_adaptive_gate(repo_dir: Optional[Union[Path, str]], stdin_text: str) -> 
 
     cmd, timeout = resolve_verification_runner(target_dir)
     if not cmd:
-        try:
-            handle_stop(repo_dir=target_dir, payload=payload)
-        except Exception:
-            pass
         return {}
 
     try:
@@ -861,10 +822,6 @@ def run_adaptive_gate(repo_dir: Optional[Union[Path, str]], stdin_text: str) -> 
             timeout=timeout,
         )
         if proc.returncode == 0:
-            try:
-                handle_stop(repo_dir=target_dir, payload=payload)
-            except Exception:
-                pass
             return {}
 
         output = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")

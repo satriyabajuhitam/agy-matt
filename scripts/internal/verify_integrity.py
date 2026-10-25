@@ -7245,7 +7245,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if "[ROUTE-04]" not in spec_content:
             errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing added scenario [ROUTE-04]"))
 
-        for baseline_tag in ["[BRIEF-01]", "[ROUTE-02]", "[FIX-01]", "[FIX-02]", "[STATE-01]", "[RES-01]", "[RES-02]", "[RUN-01]", "[HEAL-01]", "[DISC-01]", "[DISC-02]", "[ORCH-01]", "[ORCH-02]", "[GATE-01]", "[ADAPT-01]", "[ADAPT-02]", "[ESC-01]"]:
+        for baseline_tag in ["[BRIEF-01]", "[ROUTE-02]", "[FIX-01]", "[FIX-02]", "[STATE-01]", "[RES-01]", "[RES-02]", "[RUN-01]", "[DISC-01]", "[DISC-02]", "[ORCH-01]", "[ORCH-02]", "[GATE-01]", "[ADAPT-01]", "[ADAPT-02]", "[ESC-01]"]:
             if baseline_tag not in spec_content:
                 errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", f"docs/specs/implement/spec.md missing preserved baseline scenario {baseline_tag}"))
 

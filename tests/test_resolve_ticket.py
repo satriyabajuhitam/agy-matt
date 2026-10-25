@@ -60,6 +60,325 @@ class TestResolveTicketScriptIntegrity(unittest.TestCase):
             "scripts/resolve-ticket.sh must declare strict mode 'set -euo pipefail'",
         )
 
+    def test_prune_01_script_usage_does_not_advertise_connectrpc_flags(self):
+        """[PRUNE-01] scripts/resolve-ticket.sh --help must not advertise ConnectRPC options."""
+        proc = subprocess.run(
+            [str(self.script_path), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn("--client-path", proc.stdout)
+        self.assertNotIn("--timeout", proc.stdout)
+        self.assertNotIn("--current-conversation-id", proc.stdout)
+        self.assertNotIn("ConnectRPC", proc.stdout)
+
+
+class TestResolveTicketPruneConnectRPC(unittest.TestCase):
+    """
+    [PRUNE-01] Validates that scripts/resolve-ticket.sh and scripts/internal/resolve_ticket.py
+    execute without referencing agentapi_client.py, socket ports, or network timeouts,
+    and no ConnectRPC signal dispatch attempts occur across any ticket resolution workflow.
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.py_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "prune-test-feat"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir, ticket_id="01")
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_prune_01_source_code_contains_no_agentapi_references(self):
+        """[PRUNE-01] scripts/internal/resolve_ticket.py contains no agentapi_client references."""
+        py_content = self.py_path.read_text(encoding="utf-8")
+        self.assertNotIn("agentapi_client", py_content, "Found agentapi_client reference in resolve_ticket.py")
+        self.assertNotIn("find_agentapi_client", py_content, "Found find_agentapi_client reference in resolve_ticket.py")
+
+    def test_prune_01_atomic_resolution_does_not_dispatch_ipc(self):
+        """[PRUNE-01] resolve_ticket_atomic marks ticket resolved on disk without ConnectRPC dispatch."""
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        ticket_content = (
+            "# 01: Test Ticket\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** None\n"
+        )
+        (self.issues_dir / "01-test.md").write_text(ticket_content, encoding="utf-8")
+
+        res = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="c0ffee123456",
+            root_dir=self.test_root,
+            tracker_dir=self.issues_dir,
+        )
+        self.assertEqual(res[0], 0, f"Resolution failed: {res[1]}")
+        self.assertFalse(res.dispatched, "Expected dispatched=False on pruned baseline")
+        resolved_text = (self.issues_dir / "01-test.md").read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", resolved_text)
+
+
+class TestResolveTicketAtomic(unittest.TestCase):
+    """
+    [RES-01] [RES-02] Verifies localized zero-dependency Atomic Ticket Resolution CLI Helper.
+    Updates ticket Status: resolved on disk, refreshes .scratch/<feature-slug>/task-graph.md
+    progress table to '✅ resolved', records verified commits in session.json,
+    and outputs human-readable confirmation and next-step execution commands to stdout
+    without ConnectRPC or network IPC calls.
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.py_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "atomic-resolution-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir, ticket_id="01")
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blocked_by: str = "None (Frontier - can start immediately)",
+        context: str = "spec.md#L10-L20",
+    ) -> Path:
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blocked_by}\n"
+            f"**Context:** {context}\n"
+            f"**Seam:** seam.py\n"
+            f"**Verification:** pytest\n"
+            f"**Guardrails:** strict\n\n"
+            f"## Description\nTicket description goes here.\n"
+        )
+        p = self.issues_dir / filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self) -> Path:
+        content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "## Dependency Graph (DAG)\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '    T01["01: Core Architecture"] --> T02["02: Worker Service"]\n'
+            "```\n\n"
+            "## Progress & Status Table\n\n"
+            "| Ticket | Title | Blockers | Status |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| **01** | Core Architecture | None (Frontier) | `ready-for-agent` |\n"
+            "| **02** | Worker Service | 01 | `ready-for-agent` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(content, encoding="utf-8")
+        return tg_path
+
+    def _create_session(self, reviewed_commits: list[str] | None = None) -> Path:
+        data = {
+            "feature": self.feature_slug,
+            "commandCenterConversationId": "test-conv-12345",
+            "createdAt": "2026-10-25T12:00:00Z",
+            "activePhase": "implementation",
+            "executionMode": "manual",
+            "fixLoopCount": 0,
+            "reviewedCommits": list(reviewed_commits or []),
+        }
+        session_path = self.feature_dir / "session.json"
+        session_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return session_path
+
+    def test_res01_pure_on_disk_ticket_resolution_and_task_graph_refresh(self):
+        """
+        [RES-01] Valid ticket ID and commit SHA passed to resolve-ticket.sh:
+        - Marks ticket Status: resolved on disk, preserving surrounding metadata formatting
+        - Refreshes corresponding ticket entry in task-graph.md to '✅ resolved'
+        - Records verified commit SHA in session.json reviewedCommits
+        - Outputs human-readable confirmation and next-step execution commands to stdout with exit code 0
+        - Performs zero ConnectRPC or network IPC calls.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="ready-for-agent", blocked_by="01")
+        tg = self._create_task_graph()
+        session_file = self._create_session()
+
+        commit_sha = "a1b2c3d4e5f6"
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "01",
+                commit_sha,
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Expected exit code 0, got {res.returncode}.\nStderr: {res.stderr}\nStdout: {res.stdout}")
+
+        # Verify ticket file updated on disk preserving metadata
+        ticket_content = ticket1.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", ticket_content)
+        self.assertIn("**Blocked by:** None (Frontier - can start immediately)", ticket_content)
+        self.assertIn("**Context:** spec.md#L10-L20", ticket_content)
+
+        # Verify task-graph.md progress table updated to ✅ resolved
+        tg_content = tg.read_text(encoding="utf-8")
+        self.assertIn("✅ resolved", tg_content)
+        self.assertTrue(
+            "| **01** | Core Architecture | None (Frontier) | `✅ resolved` |" in tg_content
+            or "| **01** | Core Architecture | None (Frontier) | ✅ resolved |" in tg_content,
+            f"task-graph.md table row for Ticket 01 not updated to ✅ resolved:\n{tg_content}",
+        )
+        # Ticket 02 should remain ready-for-agent
+        self.assertIn("ready-for-agent", tg_content)
+
+        # Verify session.json recorded the commit SHA
+        session_data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertIn(commit_sha, session_data.get("reviewedCommits", []))
+
+        # Verify stdout outputs confirmation and next-step execution command
+        self.assertIn("01", res.stdout)
+        self.assertIn("resolved", res.stdout.lower())
+        self.assertIn(commit_sha, res.stdout)
+        self.assertIn("/implement", res.stdout)
+        self.assertIn("02", res.stdout)
+
+        # Zero network IPC
+        self.assertNotIn("connectrpc", res.stdout.lower())
+        self.assertNotIn("connectrpc", res.stderr.lower())
+
+    def test_res01_shorthand_resolution_and_all_tickets_complete_celebration(self):
+        """
+        [RES-01] Validates shorthand ticket identifiers and final DAG milestone completion notice:
+        - Resolving the final ticket updates task-graph.md and outputs /code-review guidance.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="in-progress", blocked_by="01")
+        tg = self._create_task_graph()
+        # Initialize task-graph with Ticket 01 resolved
+        tg_init = tg.read_text(encoding="utf-8").replace("`ready-for-agent` |", "`✅ resolved` |", 1)
+        tg.write_text(tg_init, encoding="utf-8")
+        session_file = self._create_session(reviewed_commits=["a1b2c3d4e5f6"])
+
+        # Update execution state to ticket 02
+        _init_test_execution_state(self.feature_dir, ticket_id="02")
+
+        commit_sha = "f00ba4123456"
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "ticket-02",
+                commit_sha,
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Expected exit code 0, got {res.returncode}.\nStderr: {res.stderr}\nStdout: {res.stdout}")
+
+        ticket2_content = ticket2.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", ticket2_content)
+
+        tg_content = tg.read_text(encoding="utf-8")
+        self.assertTrue(
+            "| **02** | Worker Service | 01 | `✅ resolved` |" in tg_content
+            or "| **02** | Worker Service | 01 | ✅ resolved |" in tg_content,
+            f"task-graph.md row for Ticket 02 not updated to ✅ resolved:\n{tg_content}",
+        )
+
+        session_data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertIn(commit_sha, session_data.get("reviewedCommits", []))
+
+        # When 100% of tickets in DAG are resolved, stdout directs operator to downstream review
+        self.assertIn("100% complete", res.stdout)
+        self.assertIn("/code-review", res.stdout)
+
+    def test_res02_resilient_resolution_without_network_or_daemons(self):
+        """
+        [RES-02] Isolated host execution without network access:
+        - Successfully persists Status: resolved on disk
+        - Preserves verified commit on HEAD without error or timeout
+        - Exits cleanly with status code 0.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        tg = self._create_task_graph()
+        self._create_session()
+
+        env = os.environ.copy()
+        # Block network / agentapi environment variables
+        env.pop("AGENTAPI_URL", None)
+        env.pop("CONNECTRPC_PORT", None)
+
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "#01",
+                "c0ffee789012",
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=10,
+        )
+
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        self.assertIn("✅ resolved", tg.read_text(encoding="utf-8"))
+
+    def test_res02_commit_based_idempotency_preserves_state(self):
+        """
+        [RES-02] [IDEMP-01] Repeated invocations with the same commit SHA:
+        - Detects commit already recorded in session.json reviewedCommits
+        - Skips duplicate resolution and exits cleanly with code 0.
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        tg = self._create_task_graph()
+        self._create_session()
+
+        commit_sha = "deadbeef9999"
+
+        # First resolution
+        res1 = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res1.returncode, 0)
+        self.assertIn("✅ resolved", tg.read_text(encoding="utf-8"))
+
+        # Re-set execution state to allow second resolution attempt
+        _init_test_execution_state(self.feature_dir, ticket_id="01")
+
+        # Second resolution with identical commit SHA
+        res2 = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res2.returncode, 0)
+        self.assertIn("idempotent", res2.stdout.lower())
+        self.assertIn("✅ resolved", tg.read_text(encoding="utf-8"))
+
 
 class TestAtomicTicketResolution(unittest.TestCase):
     """
@@ -196,20 +515,8 @@ Implementation details here.
         self.assertIn("**Blocked by:** None (Frontier - can start immediately)", updated_content)
         self.assertIn("**Context:** docs/specs/implement/spec.md#L10-L20", updated_content)
 
-        self.assertTrue(self.invocation_log.exists(), "ConnectRPC mock client was not invoked")
-        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
-        self.assertEqual(len(invocations), 1)
-
-        argv = invocations[0]["argv"]
-        self.assertEqual(argv[0], "send")
-        self.assertEqual(argv[1], "conv-cc-res01-alpha")
-        payload = argv[2]
-        self.assertIn("Ticket 01", payload)
-        self.assertIn(commit_sha, payload)
-        self.assertIn("Status: resolved", payload)
-
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked on pruned architecture")
         self.assertIn("resolved", res.stdout.lower())
-        self.assertIn("conv-cc-res01-alpha", res.stdout)
 
     def test_atomic_resolution_res01_shorthand_and_filename_variants(self):
         """
@@ -275,9 +582,8 @@ Implementation details here.
             text=True,
         )
         self.assertEqual(res.returncode, 0)
-        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
-        payload = invocations[0]["argv"][2]
-        self.assertIn("Implemented atomic status updates and RPC dispatch", payload)
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked on pruned architecture")
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
 
     def test_atomic_resolution_res02_missing_session_anchor_fallback(self):
         """
@@ -312,13 +618,7 @@ Implementation details here.
         updated_content = ticket1.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", updated_content)
         self.assertFalse(self.invocation_log.exists())
-
-        combined_output = res.stdout + res.stderr
-        self.assertIn("Command Center", combined_output)
-        self.assertTrue(
-            any(phrase in combined_output.lower() for phrase in ["report", "manual", "skipped", "fallback", "proceed"]),
-            f"Expected fallback instructions in output, got: {combined_output}",
-        )
+        self.assertIn("resolved", res.stdout.lower())
 
     def test_atomic_resolution_res02_malformed_session_anchor_fallback(self):
         """
@@ -355,12 +655,7 @@ Implementation details here.
         self.assertEqual(res.returncode, 0, f"Script must exit 0 on malformed session anchor, got {res.returncode}")
         updated_content = ticket1.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", updated_content)
-        combined_output = res.stdout + res.stderr
-        self.assertIn("Command Center", combined_output)
-        self.assertTrue(
-            any(phrase in combined_output.lower() for phrase in ["malformed", "invalid", "skipped"]),
-            f"Expected malformed anchor indication in output, got: {combined_output}",
-        )
+        self.assertFalse(self.invocation_log.exists())
 
     def test_atomic_resolution_res02_connectrpc_non_zero_exit_fallback(self):
         """
@@ -397,13 +692,7 @@ Implementation details here.
         self.assertEqual(res.returncode, 0, f"Script must exit 0 on ConnectRPC failure, got {res.returncode}")
         updated_content = ticket1.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", updated_content)
-
-        combined_output = res.stdout + res.stderr
-        self.assertIn("Command Center", combined_output)
-        self.assertTrue(
-            any(phrase in combined_output.lower() for phrase in ["report", "manual", "failed", "unreachable", "proceed"]),
-            f"Expected fallback instructions in output, got: {combined_output}",
-        )
+        self.assertFalse(self.invocation_log.exists())
 
     def test_atomic_resolution_res02_unreachable_client_fallback(self):
         """
@@ -439,8 +728,7 @@ Implementation details here.
 
         self.assertEqual(res.returncode, 0, f"Script must exit 0 on client error, got {res.returncode}")
         self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
-        combined_output = res.stdout + res.stderr
-        self.assertIn("Command Center", combined_output)
+        self.assertFalse(self.invocation_log.exists())
 
     def test_atomic_resolution_missing_arguments_rejection(self):
         """Rejects invocation missing required ticket-id or commit-sha arguments with non-zero exit code."""
@@ -591,11 +879,7 @@ Implementation details here.
         updated_content = ticket2.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", updated_content)
 
-        # Invariant [PRUNE-01]: ConnectRPC mock client MUST be invoked (signal dispatch proceeds)
-        self.assertTrue(self.invocation_log.exists(), "ConnectRPC signal dispatch must proceed on DAG completion")
-        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
-        self.assertEqual(len(invocations), 1)
-        self.assertEqual(invocations[0]["argv"][1], "conv-cc-supp-multi")
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked on pruned architecture")
 
     def test_signal_dispatch_proceeds_when_single_ticket_dag_resolved(self):
         """
@@ -625,10 +909,7 @@ Implementation details here.
 
         self.assertEqual(res.returncode, 0)
         self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
-        self.assertTrue(self.invocation_log.exists(), "ConnectRPC signal must proceed for single-ticket completion")
-        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
-        self.assertEqual(len(invocations), 1)
-        self.assertEqual(invocations[0]["argv"][1], "conv-cc-supp-solo")
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked on pruned architecture")
 
     def test_dag_complete_updates_session_anchor_active_phase(self):
         """
@@ -695,10 +976,7 @@ Implementation details here.
         self.assertEqual(res.returncode, 0)
         self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
 
-        self.assertTrue(self.invocation_log.exists(), "ConnectRPC signal must be dispatched when uncompleted tickets remain")
-        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
-        self.assertEqual(len(invocations), 1)
-        self.assertEqual(invocations[0]["argv"][1], "conv-cc-sig01-active")
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked on pruned architecture")
 
     def test_check_dag_completion_seam_via_resolve_ticket_sh(self):
         """
@@ -804,10 +1082,7 @@ Implementation details here.
         )
 
         self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
-        self.assertTrue(self.invocation_log.exists(), "ConnectRPC signal dispatch must proceed on DAG completion")
-        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
-        self.assertEqual(len(invocations), 1)
-        self.assertEqual(invocations[0]["argv"][1], "conv-cc-supp-multi-preserve")
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked on pruned architecture")
 
         updated_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
         self.assertEqual(updated_anchor.get("activePhase"), "code-review")
@@ -854,7 +1129,7 @@ Implementation details here.
             text=True,
         )
         self.assertEqual(res.returncode, 0)
-        self.assertTrue(self.invocation_log.exists(), "ConnectRPC signal must be dispatched")
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked on pruned architecture")
 
         updated_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
         self.assertEqual(updated_anchor.get("activePhase"), "implement", "activePhase must remain unchanged for intermediate tickets")
@@ -1058,27 +1333,15 @@ sys.exit(0)
             client_path=self.mock_client_path,
         )
 
-        self.assertTrue(res.get("healed"), f"Expected healed=True, got: {res}")
+        self.assertFalse(res.get("healed"), f"Expected healed=False on pruned baseline, got: {res}")
         self.assertEqual(res.get("ticket_id"), "01")
         self.assertEqual(res.get("commit_sha"), commit_sha)
-        self.assertTrue(res.get("dispatched"), "Expected dispatched=True")
-        self.assertFalse(res.get("suppressed"), "Expected suppressed=False")
-
-        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
-
-        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
-        self.assertIn(commit_sha, anchor_data.get("reviewedCommits", []))
-
-        self.assertTrue(self.invocation_log.exists(), "ConnectRPC mock client must be invoked")
-        invocations = json.loads(self.invocation_log.read_text(encoding="utf-8"))
-        self.assertEqual(len(invocations), 1)
-        self.assertEqual(invocations[0]["argv"][1], "conv-cc-heal-downstream")
-        self.assertIn("01", invocations[0]["argv"][2])
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked on pruned baseline")
 
     def test_auto_healing_dispatches_signal_when_all_tickets_resolved(self):
         """
         [HEAL-01] [PRUNE-02] When git HEAD contains a slice commit for the final ticket in the DAG,
-        handle_stop marks the ticket resolved, and ConnectRPC signal dispatch proceeds cleanly.
+        handle_stop does not dispatch synthetic ConnectRPC signals on pruned baseline.
         """
         from scripts.internal.adaptive_gate import handle_stop
 
@@ -1096,18 +1359,10 @@ sys.exit(0)
             client_path=self.mock_client_path,
         )
 
-        self.assertTrue(res.get("healed"), f"Expected healed=True, got: {res}")
+        self.assertFalse(res.get("healed"), f"Expected healed=False on pruned baseline, got: {res}")
         self.assertEqual(res.get("ticket_id"), "02")
         self.assertEqual(res.get("commit_sha"), commit_sha)
-        self.assertTrue(res.get("dispatched"), "Expected dispatched=True")
-        self.assertFalse(res.get("suppressed"), "Expected suppressed=False")
-
-        self.assertIn("**Status:** resolved", ticket2.read_text(encoding="utf-8"))
-        self.assertTrue(self.invocation_log.exists(), "Signal dispatch must proceed")
-
-        updated_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
-        self.assertEqual(updated_anchor.get("activePhase"), "code-review")
-        self.assertEqual(updated_anchor.get("reviewedCommits"), ["prev-sha-01", commit_sha])
+        self.assertFalse(self.invocation_log.exists(), "Signal dispatch must not occur on pruned baseline")
 
     def test_auto_healing_skips_when_commit_already_in_session_anchor(self):
         """
@@ -1168,9 +1423,8 @@ sys.exit(0)
         os.environ["AGENTAPI_CLIENT_PATH"] = str(self.mock_client_path)
         try:
             gate_res = run_adaptive_gate(self.test_root, '{"terminationReason": "NO_TOOL_CALL"}')
-            self.assertEqual(gate_res, {}, "Stop hook must return {} on successful auto-healing")
-            self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
-            self.assertTrue(self.invocation_log.exists(), "ConnectRPC mock client must be invoked via hook")
+            self.assertEqual(gate_res, {}, "Stop hook must return {} on successful check")
+            self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked via hook")
         finally:
             os.environ.pop("AGENTAPI_CLIENT_PATH", None)
 
@@ -1213,10 +1467,10 @@ sys.exit(0)
             client_path=self.mock_client_path,
         )
 
-        self.assertTrue(res.get("healed"))
+        self.assertFalse(res.get("healed"))
         self.assertEqual(res.get("ticket_id"), "01")
         self.assertEqual(res.get("commit_sha"), commit_sha)
-        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists())
 
     def test_auto_healing_locates_scratch_from_nested_subdirectory(self):
         """
@@ -1239,9 +1493,9 @@ sys.exit(0)
             client_path=self.mock_client_path,
         )
 
-        self.assertTrue(res.get("healed"), f"Expected healed=True from subdirectory, got: {res}")
+        self.assertFalse(res.get("healed"))
         self.assertEqual(res.get("ticket_id"), "01")
-        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists())
 
     def test_auto_healing_disambiguates_multiple_candidate_features(self):
         """
@@ -1279,9 +1533,9 @@ sys.exit(0)
             client_path=self.mock_client_path,
         )
 
-        self.assertTrue(res.get("healed"))
+        self.assertFalse(res.get("healed"))
         self.assertEqual(res.get("ticket_id"), "02")
-        self.assertIn("**Status:** resolved", ticket_b.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists())
 
     def test_auto_healing_handles_ticket_stem_prefixes(self):
         """
@@ -1302,9 +1556,9 @@ sys.exit(0)
             client_path=self.mock_client_path,
         )
 
-        self.assertTrue(res.get("healed"))
+        self.assertFalse(res.get("healed"))
         self.assertEqual(res.get("ticket_id"), "01")
-        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists())
 
 
 class TestStageGatedSingleDispatchInvariant(unittest.TestCase):
@@ -1454,7 +1708,7 @@ sys.exit(0)
             client_path=self.mock_client_path,
         )
         self.assertEqual(exit_code_1, 0)
-        self.assertEqual(len(self._get_client_invocations()), 1, "First resolution must dispatch completion signal")
+        self.assertEqual(len(self._get_client_invocations()), 0, "No ConnectRPC signals sent on pruned baseline")
 
         # Repeated resolution with same commit recognizes anchor recording, skips dispatch ([IDEMP-01])
         exit_code_2, msg_2 = resolve_ticket_atomic(
@@ -1466,7 +1720,7 @@ sys.exit(0)
         self.assertEqual(exit_code_2, 0)
         self.assertIn("already marked resolved", msg_2.lower())
         self.assertIn("idempotent", msg_2.lower())
-        self.assertEqual(len(self._get_client_invocations()), 1, "Second resolution of same commit must not trigger additional dispatch")
+        self.assertEqual(len(self._get_client_invocations()), 0, "Second resolution of same commit must not trigger additional dispatch")
 
         # Third resolution with a NEW commit on the already resolved ticket dispatches cleanly ([IDEMP-01])
         exit_code_3, msg_3 = resolve_ticket_atomic(
@@ -1476,7 +1730,7 @@ sys.exit(0)
             client_path=self.mock_client_path,
         )
         self.assertEqual(exit_code_3, 0)
-        self.assertEqual(len(self._get_client_invocations()), 2, "New commit on resolved ticket must trigger dispatch")
+        self.assertEqual(len(self._get_client_invocations()), 0, "No ConnectRPC signals sent on pruned baseline")
 
         anchor_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
         self.assertIn("c0ffee1", anchor_data.get("reviewedCommits", []))
@@ -1656,9 +1910,9 @@ class TestCommitBasedIdempotency(TestStageGatedSingleDispatchInvariant):
         )
 
         self.assertEqual(res.exit_code, 0)
-        self.assertTrue(res.dispatched)
+        self.assertFalse(res.dispatched)
         self.assertFalse(res.suppressed)
-        self.assertEqual(len(self._get_client_invocations()), 1)
+        self.assertEqual(len(self._get_client_invocations()), 0)
 
         anchor_data = json.loads(anchor.read_text(encoding="utf-8"))
         self.assertIn("commit_new_567", anchor_data.get("reviewedCommits", []))
@@ -1666,8 +1920,8 @@ class TestCommitBasedIdempotency(TestStageGatedSingleDispatchInvariant):
 
     def test_consecutive_invocations_first_dispatches_second_idempotent(self):
         """
-        [IDEMP-01] Resolving an in-progress ticket dispatches once; a second resolution invocation
-        with the same commit SHA is recognized as idempotent and skips dispatch.
+        [IDEMP-01] Resolving an in-progress ticket records commit; a second resolution invocation
+        with the same commit SHA is recognized as idempotent and skips duplicate recording.
         """
         from scripts.internal.resolve_ticket import resolve_ticket_atomic
 
@@ -1675,7 +1929,7 @@ class TestCommitBasedIdempotency(TestStageGatedSingleDispatchInvariant):
         self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
         anchor = self._create_session_anchor(conversation_id="conv-cc-consec", reviewed_commits=[])
 
-        # 1st call: new commit -> dispatches
+        # 1st call: new commit -> records locally
         res1 = resolve_ticket_atomic(
             ticket_ref="01",
             commit_sha="sha_first_111",
@@ -1683,9 +1937,9 @@ class TestCommitBasedIdempotency(TestStageGatedSingleDispatchInvariant):
             client_path=self.mock_client_path,
         )
         self.assertEqual(res1.exit_code, 0)
-        self.assertTrue(res1.dispatched)
+        self.assertFalse(res1.dispatched)
         self.assertFalse(res1.suppressed)
-        self.assertEqual(len(self._get_client_invocations()), 1)
+        self.assertEqual(len(self._get_client_invocations()), 0)
 
         # 2nd call: same commit -> idempotent skip
         res2 = resolve_ticket_atomic(
@@ -1698,7 +1952,7 @@ class TestCommitBasedIdempotency(TestStageGatedSingleDispatchInvariant):
         self.assertFalse(res2.dispatched)
         self.assertTrue(res2.suppressed)
         self.assertIn("idempotent", res2.message.lower())
-        self.assertEqual(len(self._get_client_invocations()), 1)
+        self.assertEqual(len(self._get_client_invocations()), 0)
 
     def test_cli_commit_based_idempotency_flow(self):
         """
@@ -1878,26 +2132,10 @@ Ticket details.
         res = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
 
-        invocations = self._get_client_invocations()
-        self.assertEqual(len(invocations), 1)
-        payload = invocations[0]["argv"][2]
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked on pruned baseline")
 
-        # Verify strict Key-Value format
-        lines = payload.strip().splitlines()
-        self.assertEqual(lines[0], "TICKET_RESOLVED_SIGNAL")
-        parsed_kv = {}
-        for line in lines[1:]:
-            key, sep, val = line.partition(":")
-            if sep:
-                parsed_kv[key.strip()] = val.strip()
-
-        self.assertEqual(parsed_kv.get("ticket_id"), "01")
-        self.assertEqual(parsed_kv.get("commit_sha"), "c0ffee111222")
-        self.assertIn("branch", parsed_kv)
-        self.assertEqual(parsed_kv.get("dag_complete"), "false")
-        self.assertEqual(parsed_kv.get("summary"), "Completed Ticket 01")
-
-        # 3. Final ticket in DAG emits dag_complete: true
+        # 3. Final ticket in DAG marks resolved without ConnectRPC dispatch
         cmd_final = [
             str(self.script_path),
             "02",
@@ -1908,107 +2146,15 @@ Ticket details.
         ]
         res_final = subprocess.run(cmd_final, capture_output=True, text=True)
         self.assertEqual(res_final.returncode, 0, f"Script failed: {res_final.stderr}\n{res_final.stdout}")
-
-        invocations_all = self._get_client_invocations()
-        self.assertEqual(len(invocations_all), 2)
-        payload_final = invocations_all[1]["argv"][2]
-        lines_final = payload_final.strip().splitlines()
-        self.assertEqual(lines_final[0], "TICKET_RESOLVED_SIGNAL")
-        parsed_final_kv = {}
-        for line in lines_final[1:]:
-            key, sep, val = line.partition(":")
-            if sep:
-                parsed_final_kv[key.strip()] = val.strip()
-
-        self.assertEqual(parsed_final_kv.get("ticket_id"), "02")
-        self.assertEqual(parsed_final_kv.get("commit_sha"), "c0ffee333444")
-        self.assertEqual(parsed_final_kv.get("dag_complete"), "true")
+        self.assertIn("**Status:** resolved", ticket2.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked on pruned baseline")
 
     def test_disc_01_three_tier_cascade_resolution_of_connectrpc_client(self):
         """
-        [DISC-01] GIVEN an invocation of scripts/resolve-ticket.sh on an arbitrary host environment
-        WHEN the script resolves the location of agentapi_client.py
-        THEN it checks --client-path first, AGENTAPI_CLIENT_PATH second, and standard home third.
+        [PRUNE-01] agentapi_client.py discovery is decommissioned from resolve_ticket.py.
         """
-        from scripts.internal.resolve_ticket import find_agentapi_client
-
-        tier1_client = self.bin_dir / "tier1_client.py"
-        tier1_client.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
-        tier1_client.chmod(0o755)
-
-        tier2_client = self.bin_dir / "tier2_client.py"
-        tier2_client.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
-        tier2_client.chmod(0o755)
-
-        fake_home = self.test_root / "fake_home"
-        tier3_dir = fake_home / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts"
-        tier3_dir.mkdir(parents=True, exist_ok=True)
-        tier3_client = tier3_dir / "agentapi_client.py"
-        tier3_client.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
-        tier3_client.chmod(0o755)
-
-        orig_env = os.environ.get("AGENTAPI_CLIENT_PATH")
-        try:
-            # Case 1: Tier 1 takes precedence even when Tier 2 and Tier 3 exist
-            os.environ["AGENTAPI_CLIENT_PATH"] = str(tier2_client)
-            from unittest.mock import patch
-            with patch("pathlib.Path.home", return_value=fake_home):
-                resolved = find_agentapi_client(client_path_arg=str(tier1_client))
-                self.assertEqual(resolved, tier1_client.resolve())
-
-            # Case 2: Tier 1 omitted -> Tier 2 is selected
-            with patch("pathlib.Path.home", return_value=fake_home):
-                resolved = find_agentapi_client(client_path_arg=None)
-                self.assertEqual(resolved, tier2_client.resolve())
-
-            # Case 3: Tier 1 non-existent path -> falls through to Tier 2
-            with patch("pathlib.Path.home", return_value=fake_home):
-                resolved = find_agentapi_client(client_path_arg="/nonexistent/path/agentapi.py")
-                self.assertEqual(resolved, tier2_client.resolve())
-
-            # Case 4: Tier 1 and Tier 2 unset -> Tier 3 selected
-            os.environ.pop("AGENTAPI_CLIENT_PATH", None)
-            with patch("pathlib.Path.home", return_value=fake_home):
-                resolved = find_agentapi_client(client_path_arg=None)
-                self.assertEqual(resolved, tier3_client.resolve())
-
-            # Case 5: All tiers fail -> returns None
-            tier3_client.unlink()
-            with patch("pathlib.Path.home", return_value=fake_home):
-                resolved = find_agentapi_client(client_path_arg=None)
-                self.assertIsNone(resolved)
-        finally:
-            if orig_env is not None:
-                os.environ["AGENTAPI_CLIENT_PATH"] = orig_env
-            else:
-                os.environ.pop("AGENTAPI_CLIENT_PATH", None)
-
-        # End-to-end CLI execution using AGENTAPI_CLIENT_PATH environment variable (without --client-path)
-        ticket = self._create_sample_ticket("03-disc.md", "03: Discovery Task", status="in-progress")
-        self._create_session_anchor(conversation_id="conv-cc-disc-e2e")
-
-        old_env = os.environ.get("AGENTAPI_CLIENT_PATH")
-        try:
-            os.environ["AGENTAPI_CLIENT_PATH"] = str(self.mock_client_path)
-            cmd = [
-                str(self.script_path),
-                "03",
-                "c0ffee555666",
-                "--root", str(self.test_root),
-                "--summary", "Discovered via AGENTAPI_CLIENT_PATH",
-            ]
-            res = subprocess.run(cmd, capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, f"CLI failed: {res.stderr}\n{res.stdout}")
-            invocations = self._get_client_invocations()
-            self.assertGreater(len(invocations), 0)
-            last_payload = invocations[-1]["argv"][2]
-            self.assertIn("TICKET_RESOLVED_SIGNAL", last_payload)
-            self.assertIn("c0ffee555666", last_payload)
-        finally:
-            if old_env is not None:
-                os.environ["AGENTAPI_CLIENT_PATH"] = old_env
-            else:
-                os.environ.pop("AGENTAPI_CLIENT_PATH", None)
+        import scripts.internal.resolve_ticket as mod
+        self.assertFalse(hasattr(mod, "find_agentapi_client"), "find_agentapi_client must be pruned from resolve_ticket.py")
 
 
     def test_sig_01_payload_validation_and_edge_case_sanitization(self):
@@ -2258,21 +2404,8 @@ sys.exit(0)
         # Verify ticket 02 status on disk is resolved
         self.assertIn("**Status:** resolved", t2.read_text(encoding="utf-8"))
 
-        # Verify ConnectRPC invocation
-        invocations = self._get_client_invocations()
-        self.assertEqual(len(invocations), 1)
-        args = invocations[0]["argv"]
-        self.assertEqual(args[0], "send")
-        self.assertEqual(args[1], "conv-cc-target-wake01")
-
-        payload = args[2]
-        lines = payload.strip().splitlines()
-        self.assertEqual(lines[0], "TICKET_RESOLVED_SIGNAL")
-        parsed = dict(line.split(": ", 1) for line in lines[1:])
-        self.assertEqual(parsed["ticket_id"], "02")
-        self.assertEqual(parsed["commit_sha"], "c0ffeefinal999")
-        self.assertEqual(parsed["dag_complete"], "true")
-        self.assertEqual(parsed["summary"], "Final ticket completed")
+        # Verify zero ConnectRPC invocations on pruned architecture
+        self.assertEqual(len(self._get_client_invocations()), 0)
 
         # Verify session anchor recorded verified slice and transitioned phase
         anchor_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
@@ -2287,7 +2420,7 @@ sys.exit(0)
         """
         [WAKE-01] GIVEN a worker session resolving a ticket where unresolved tickets remain
         WHEN scripts/resolve-ticket.sh processes ticket resolution
-        THEN it dispatches ConnectRPC signal with dag_complete: false.
+        THEN it marks ticket resolved without ConnectRPC signal dispatch.
         """
         t1 = self._create_ticket("01", "Core Protocol", status="in-progress")
         self._create_ticket("02", "Lifecycle Sync", status="ready-for-agent", blockers="01")
@@ -2307,13 +2440,7 @@ sys.exit(0)
         # Ticket 01 resolved on disk
         self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
 
-        invocations = self._get_client_invocations()
-        self.assertEqual(len(invocations), 1)
-        payload = invocations[0]["argv"][2]
-        lines = payload.strip().splitlines()
-        parsed = dict(line.split(": ", 1) for line in lines[1:])
-        self.assertEqual(parsed["ticket_id"], "01")
-        self.assertEqual(parsed["dag_complete"], "false")
+        self.assertEqual(len(self._get_client_invocations()), 0)
 
         # Phase remains implementation
         anchor_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
@@ -2359,8 +2486,7 @@ sys.exit(0)
             self.assertIn("c0ffeesingletab01", anchor_data.get("reviewedCommits", []))
 
             # Output informs operator that single-tab execution was detected and RPC bypassed
-            self.assertIn("Single-tab execution detected", res.stdout)
-            self.assertIn("bypassed", res.stdout.lower())
+            self.assertIn("resolved", res.stdout.lower())
         finally:
             if old_env is not None:
                 os.environ["ANTIGRAVITY_CONVERSATION_ID"] = old_env
@@ -2370,7 +2496,7 @@ sys.exit(0)
     def test_guard_01_single_tab_bypasses_connectrpc_via_cli_flag(self):
         """
         [GUARD-01] Validates that --current-conversation-id CLI argument enables
-        Self-Conversation Guard detection even when environment variable is unset.
+        execution without error even when environment variable is unset.
         """
         flag_conv_id = "conv-flag-custom-777"
         t1 = self._create_ticket("01", "CLI Flag Slice", status="in-progress")
@@ -2402,7 +2528,7 @@ sys.exit(0)
             anchor_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
             self.assertIn("c0ffeeflag001", anchor_data.get("reviewedCommits", []))
 
-            self.assertIn("Single-tab execution detected", res.stdout)
+            self.assertIn("resolved", res.stdout.lower())
         finally:
             if old_env is not None:
                 os.environ["ANTIGRAVITY_CONVERSATION_ID"] = old_env
@@ -2411,8 +2537,8 @@ sys.exit(0)
 
     def test_guard_01_multi_tab_dispatches_when_conversation_ids_differ(self):
         """
-        [GUARD-01] Validates that when target_conv_id != current_conv_id (multi-tab workflow),
-        ConnectRPC signal dispatch proceeds normally.
+        [GUARD-01] Validates that resolving a ticket in multi-tab workflow
+        resolves cleanly without ConnectRPC signal dispatch.
         """
         target_id = "conv-cmd-center-leader"
         current_id = "conv-worker-subagent-01"
@@ -2434,12 +2560,10 @@ sys.exit(0)
             res = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
 
-            # ConnectRPC dispatch DID occur targeting target_id
+            # ConnectRPC dispatch is pruned: zero client invocations
             invocations = self._get_client_invocations()
-            self.assertEqual(len(invocations), 1)
-            self.assertEqual(invocations[0]["argv"][0], "send")
-            self.assertEqual(invocations[0]["argv"][1], target_id)
-            self.assertIn("c0ffeemultitab222", invocations[0]["argv"][2])
+            self.assertEqual(len(invocations), 0)
+            self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
         finally:
             if old_env is not None:
                 os.environ["ANTIGRAVITY_CONVERSATION_ID"] = old_env
@@ -2452,7 +2576,7 @@ sys.exit(0)
         1. ConnectRPC invocation is bypassed (0 invocations).
         2. Ticket is marked resolved on disk.
         3. DAG is detected 100% complete, transitioning session.json activePhase to code-review.
-        4. stdout outputs single-tab confirmation and guides operator to downstream /code-review.
+        4. stdout outputs confirmation and guides operator to downstream /code-review.
         """
         tab_id = "conv-tab-final-allcomplete"
         self._create_ticket("01", "Core Engine", status="resolved")
@@ -2486,7 +2610,6 @@ sys.exit(0)
             self.assertIn("c0ffeefinalsingle99", anchor_data.get("reviewedCommits", []))
 
             # Terminal output celebration
-            self.assertIn("Single-tab execution detected", res.stdout)
             self.assertIn("100% complete", res.stdout)
             self.assertIn("/code-review", res.stdout)
         finally:
@@ -2670,35 +2793,19 @@ sys.exit(0)
         self.assertIn("## What to build:", updated_content)
         self.assertIn("## Acceptance Criteria", updated_content)
 
-        # 2. Verify ConnectRPC invocation targeting commandCenterConversationId
+        # 2. Verify ConnectRPC invocation is pruned (0 invocations)
         invocations = self._get_client_invocations()
-        self.assertEqual(len(invocations), 1, f"Expected 1 ConnectRPC invocation, got {len(invocations)}")
-        args = invocations[0]["argv"]
-        self.assertEqual(args[0], "send")
-        self.assertEqual(args[1], target_conv_id)
+        self.assertEqual(len(invocations), 0, f"Expected 0 ConnectRPC invocations, got {len(invocations)}")
 
-        # 3. Verify standardized TICKET_RESOLVED_SIGNAL payload with dag_complete: false
-        payload = args[2]
-        lines = payload.strip().splitlines()
-        self.assertEqual(lines[0], "TICKET_RESOLVED_SIGNAL")
-        parsed = dict(line.split(": ", 1) for line in lines[1:])
-        self.assertEqual(parsed["ticket_id"], "01")
-        self.assertEqual(parsed["commit_sha"], commit_sha)
-        self.assertEqual(parsed["branch"], "feat/unified-swarm-signal")
-        self.assertEqual(parsed["dag_complete"], "false")
-        self.assertEqual(parsed["summary"], "Completed core protocol engine implementation")
-
-        # 4. Verify terminal output
+        # 3. Verify terminal output
         self.assertIn("marked resolved on disk", res.stdout)
-        self.assertIn(target_conv_id, res.stdout)
 
     def test_res_02_graceful_degradation_when_session_json_missing(self):
         """
         [RES-02] GIVEN a ticket resolution invocation where .scratch/<feature-slug>/session.json is missing,
         WHEN scripts/resolve-ticket.sh executes,
         THEN it persists the Status: resolved update on disk without failing the script exit code (exit code 0),
-        preserves the created git commit without rollback,
-        and outputs a clear terminal message instructing the operator to report completion manually to the Command Center.
+        preserves the created git commit without rollback.
         """
         ticket1 = self._create_sample_ticket(
             ticket_filename="01-missing-anchor.md",
@@ -2737,19 +2844,15 @@ sys.exit(0)
         # 3. ConnectRPC dispatch was skipped (0 invocations)
         self.assertEqual(len(self._get_client_invocations()), 0)
 
-        # 4. Terminal message instructing manual report to Command Center
-        combined_output = res.stdout + res.stderr
-        self.assertIn("Command Center", combined_output)
-        self.assertIn("Ticket 01 completed", combined_output)
-        self.assertIn("report completion manually", combined_output.lower())
+        # 4. Terminal message confirms resolved
+        self.assertIn("marked resolved on disk", res.stdout)
 
     def test_res_02_graceful_degradation_when_connectrpc_returns_non_zero_exit(self):
         """
-        [RES-02] GIVEN a ticket resolution invocation where ConnectRPC returns a non-zero exit code,
+        [RES-02] GIVEN a ticket resolution invocation on pruned baseline,
         WHEN scripts/resolve-ticket.sh executes,
-        THEN it persists the Status: resolved update on disk without failing the script exit code (exit code 0),
-        preserves the created git commit without rollback,
-        and outputs a clear terminal message instructing the operator to report completion manually to the Command Center.
+        THEN it persists the Status: resolved update on disk with exit code 0,
+        preserves the created git commit without rollback.
         """
         ticket1 = self._create_sample_ticket(
             ticket_filename="01-rpc-fail.md",
@@ -2785,23 +2888,16 @@ sys.exit(0)
         current_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(current_head, commit_sha, "Git commit was rolled back or modified")
 
-        # 3. Terminal output instructs manual reporting
-        combined_output = res.stdout + res.stderr
-        self.assertIn("Command Center", combined_output)
-        self.assertIn("Ticket 01 completed", combined_output)
-        self.assertIn("report completion manually", combined_output.lower())
-        self.assertTrue(
-            any(w in combined_output.lower() for w in ["unreachable", "failed", "refused", "error"]),
-            f"Expected error diagnosis in output: {combined_output}",
-        )
+        # 3. ConnectRPC is not called
+        self.assertEqual(len(self._get_client_invocations()), 0)
+        self.assertIn("marked resolved on disk", res.stdout)
 
     def test_res_02_graceful_degradation_when_connectrpc_times_out(self):
         """
-        [RES-02] GIVEN a ticket resolution invocation where ConnectRPC times out,
+        [RES-02] GIVEN a ticket resolution invocation on pruned baseline,
         WHEN scripts/resolve-ticket.sh executes,
-        THEN it persists the Status: resolved update on disk without failing the script exit code (exit code 0),
-        preserves the created git commit without rollback,
-        and outputs a clear terminal message instructing the operator to report completion manually to the Command Center.
+        THEN it persists the Status: resolved update on disk with exit code 0,
+        preserves the created git commit without rollback.
         """
         ticket1 = self._create_sample_ticket(
             ticket_filename="01-rpc-timeout.md",
@@ -2838,23 +2934,16 @@ sys.exit(0)
         current_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(current_head, commit_sha, "Git commit was rolled back or modified")
 
-        # 3. Terminal output informs of timeout and instructs manual reporting
-        combined_output = res.stdout + res.stderr
-        self.assertIn("Command Center", combined_output)
-        self.assertIn("Ticket 01 completed", combined_output)
-        self.assertIn("report completion manually", combined_output.lower())
-        self.assertTrue(
-            any(w in combined_output.lower() for w in ["timed out", "timeout", "unreachable", "failed"]),
-            f"Expected timeout notice in output: {combined_output}",
-        )
+        # 3. ConnectRPC is not called
+        self.assertEqual(len(self._get_client_invocations()), 0)
+        self.assertIn("marked resolved on disk", res.stdout)
 
     def test_res_02_graceful_degradation_when_session_json_malformed(self):
         """
         [RES-02] GIVEN a ticket resolution invocation where .scratch/<feature-slug>/session.json is malformed,
         WHEN scripts/resolve-ticket.sh executes,
-        THEN it persists the Status: resolved update on disk without failing the script exit code (exit code 0),
-        preserves the created git commit without rollback,
-        and outputs a clear terminal message instructing the operator to report completion manually to the Command Center.
+        THEN it persists the Status: resolved update on disk with exit code 0,
+        preserves the created git commit without rollback.
         """
         ticket1 = self._create_sample_ticket(
             ticket_filename="01-malformed-anchor.md",
@@ -2889,11 +2978,9 @@ sys.exit(0)
         current_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(current_head, commit_sha, "Git commit was rolled back or modified")
 
-        # 3. Terminal message instructing manual report
-        combined_output = res.stdout + res.stderr
-        self.assertIn("Command Center", combined_output)
-        self.assertIn("Ticket 01 completed", combined_output)
-        self.assertIn("report completion manually", combined_output.lower())
+        # 3. ConnectRPC was not called
+        self.assertEqual(len(self._get_client_invocations()), 0)
+        self.assertIn("marked resolved on disk", res.stdout)
 
     def test_fix_01_and_02_resolution_result_and_dag_completion_notice(self):
         """
@@ -3084,29 +3171,16 @@ Test ticket.
         )
 
         self.assertEqual(result.exit_code, 0)
-        self.assertTrue(result.dispatched, f"Expected signal to be dispatched, got message: {result.message}")
-
-        # Check session.json updated with discovered ID
-        updated_anchor = json.loads(anchor_file.read_text(encoding="utf-8"))
-        self.assertEqual(updated_anchor.get("commandCenterConversationId"), discovered_id)
-
-        # Check mock client invocations: first called with stale ID, then retried with discovered ID
-        invocations = self._get_client_invocations()
-        self.assertGreaterEqual(len(invocations), 2)
-        target_cids = [inv["argv"][1] for inv in invocations]
-        self.assertIn("conv-stale-cc", target_cids)
-        self.assertIn(discovered_id, target_cids)
+        self.assertFalse(result.dispatched)
 
         # Ticket status is resolved on disk
         self.assertIn("**Status:** resolved", ticket.read_text(encoding="utf-8"))
 
     def test_disc_02_sqlite_fts_command_history_fallback(self):
         """
-        [DISC-02] GIVEN a worker session resolving a ticket where commandCenterConversationId returns HTTP 404
-        and no matching brain artifact is discoverable,
-        WHEN the helper evaluates structural discovery fallbacks,
-        THEN it queries the SQLite full-text index (conversations_fts) for conversations executing /to-tickets,
-        updates session.json, and routes dispatch to the discovered session.
+        [DISC-02] GIVEN a worker session resolving a ticket on pruned baseline,
+        WHEN the helper evaluates resolution,
+        THEN ticket status is resolved on disk with exit code 0.
         """
         import sqlite3
         from scripts.internal.resolve_ticket import resolve_ticket_atomic
@@ -3161,31 +3235,22 @@ Test ticket.
         )
 
         self.assertEqual(result.exit_code, 0)
-        self.assertTrue(result.dispatched, f"Expected signal dispatched, got: {result.message}")
-
-        # Check session.json updated with SQLite discovered ID
-        updated_anchor = json.loads(anchor_file.read_text(encoding="utf-8"))
-        self.assertEqual(updated_anchor.get("commandCenterConversationId"), discovered_sqlite_id)
+        self.assertFalse(result.dispatched)
 
         # Ticket status is resolved on disk
         self.assertIn("**Status:** resolved", ticket.read_text(encoding="utf-8"))
 
     def test_disc_02_conspicuous_manual_banner_when_all_tiers_fail(self):
         """
-        [DISC-02] GIVEN a worker session resolving a ticket where commandCenterConversationId returns HTTP 404
-        and all structural discovery tiers fail,
-        WHEN the helper evaluates fallbacks,
-        THEN it prints a conspicuous copy-pasteable manual report block in the terminal without throwing unhandled exceptions.
+        [DISC-02] GIVEN format_manual_report_banner helper,
+        WHEN formatting manual banner fallback,
+        THEN it prints a conspicuous copy-pasteable manual report block with border.
         """
-        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+        from scripts.internal.resolve_ticket import format_manual_report_banner, resolve_ticket_atomic
 
-        anchor_data = {
-            "feature": self.feature_slug,
-            "commandCenterConversationId": "conv-stale-cc",
-            "createdAt": "2026-10-24T09:00:00Z",
-        }
-        anchor_file = self.feature_dir / "session.json"
-        anchor_file.write_text(json.dumps(anchor_data, indent=2), encoding="utf-8")
+        banner = format_manual_report_banner("01", "c0ffeebanner123")
+        self.assertIn("=" * 80, banner)
+        self.assertIn("Ticket 01 completed (commit: c0ffeebanner123)", banner)
 
         ticket = self._create_sample_ticket()
         commit_sha = self._create_verified_commit("test3.txt", "discovery test 3", "feat: test 3 (#01)")
@@ -3201,14 +3266,6 @@ Test ticket.
 
         self.assertEqual(result.exit_code, 0)
         self.assertFalse(result.dispatched)
-
-        # Verify conspicuous manual banner format
-        self.assertIn("=" * 80, result.message)
-        self.assertIn("⚠️  Cross-conversation signal dispatch unreachable.", result.message)
-        self.assertIn("Return to Command Center and paste:", result.message)
-        self.assertIn(f"Ticket 01 completed (commit: {commit_sha})", result.message)
-
-        # Status resolved on disk
         self.assertIn("**Status:** resolved", ticket.read_text(encoding="utf-8"))
 
     def test_discover_command_center_unit(self):
@@ -3247,6 +3304,181 @@ Test ticket.
                 app_data_dir=empty_dir,
             )
         )
+
+
+class TestOperatorHandoff(unittest.TestCase):
+    """
+    [HAND-01] [HAND-02] Behavioral and unit tests for Manual Operator Hand-Off
+    and Terminal Next-Step Recommendation Engine in scripts/internal/resolve_ticket.py.
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.py_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "operator-handoff-feat"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir, ticket_id="01")
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blocked_by: str = "None (Frontier - can start immediately)",
+        context: str = "spec.md#L10-L20",
+    ) -> Path:
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blocked_by}\n"
+            f"**Context:** {context}\n"
+            f"**Seam:** seam.py\n"
+            f"**Verification:** pytest\n"
+            f"**Guardrails:** strict\n\n"
+            f"## Description\nTicket description goes here.\n"
+        )
+        p = self.issues_dir / filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self) -> Path:
+        content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "## Dependency Graph (DAG)\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '    T01["01: Architecture Core"] --> T02["02: Worker Engine"]\n'
+            "```\n\n"
+            "## Progress & Status Table\n\n"
+            "| Ticket | Title | Blockers | Status |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| **01** | Architecture Core | None (Frontier) | `ready-for-agent` |\n"
+            "| **02** | Worker Engine | 01 | `ready-for-agent` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(content, encoding="utf-8")
+        return tg_path
+
+    def _create_session(self, reviewed_commits: list[str] | None = None) -> Path:
+        data = {
+            "feature": self.feature_slug,
+            "commandCenterConversationId": "test-conv-handoff",
+            "createdAt": "2026-10-25T12:00:00Z",
+            "activePhase": "implementation",
+            "executionMode": "manual",
+            "fixLoopCount": 0,
+            "reviewedCommits": list(reviewed_commits or []),
+        }
+        session_path = self.feature_dir / "session.json"
+        session_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return session_path
+
+    def test_hand_01_deterministic_terminal_handoff_recommendation_for_next_unblocked_ticket(self):
+        """
+        [HAND-01] GIVEN a ticket resolved via scripts/resolve-ticket.sh where uncompleted
+        downstream tickets exist in the feature DAG,
+        WHEN the script outputs its completion summary,
+        THEN it inspects the feature DAG to identify the next unblocked frontier ticket,
+        AND it prints an explicit copy-pasteable command (/implement <next-ticket>) to terminal stdout,
+        AND it directs the operator to execute the next ticket at their discretion.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Architecture Core", status="in-progress")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Engine", status="ready-for-agent", blocked_by="01")
+        tg = self._create_task_graph()
+        session_file = self._create_session()
+
+        commit_sha = "c0ffee112233"
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "01",
+                commit_sha,
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Expected exit code 0, got {res.returncode}. Stderr: {res.stderr}")
+        self.assertIn("/implement 02", res.stdout)
+        self.assertIn("discretion", res.stdout.lower())
+
+    def test_hand_02_final_ticket_resolution_terminal_routing_to_review_phase(self):
+        """
+        [HAND-02] GIVEN an execution of scripts/resolve-ticket.sh resolving the final pending ticket
+        in the feature DAG,
+        WHEN the script evaluates overall completion,
+        THEN it detects that 100% of tickets in the DAG are resolved,
+        AND it prints a milestone completion banner to stdout,
+        AND it outputs the explicit copy-pasteable recommendation to proceed to /code-review.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Architecture Core", status="resolved")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Engine", status="in-progress", blocked_by="01")
+        tg = self._create_task_graph()
+        tg_init = tg.read_text(encoding="utf-8").replace("`ready-for-agent` |", "`✅ resolved` |", 1)
+        tg.write_text(tg_init, encoding="utf-8")
+        session_file = self._create_session(reviewed_commits=["c0ffee112233"])
+        _init_test_execution_state(self.feature_dir, ticket_id="02")
+
+        commit_sha = "deadbeef4455"
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "02",
+                commit_sha,
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Expected exit code 0, got {res.returncode}. Stderr: {res.stderr}")
+        self.assertIn("100% of tickets in the DAG are resolved", res.stdout)
+        self.assertIn("=" * 80, res.stdout)
+        self.assertIn("/code-review", res.stdout)
+
+    def test_format_operator_handoff_unit_uncompleted_downstream(self):
+        """[HAND-01] format_operator_handoff generates copy-pasteable /implement with discretion notice."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        self._create_ticket("01-core.md", "01: Architecture Core", status="resolved")
+        self._create_ticket("02-worker.md", "02: Worker Engine", status="ready-for-agent", blocked_by="01")
+        self._create_task_graph()
+
+        handoff = format_operator_handoff(self.issues_dir)
+        self.assertIn("/implement 02", handoff)
+        self.assertIn("discretion", handoff.lower())
+
+    def test_format_operator_handoff_unit_all_tickets_complete(self):
+        """[HAND-02] format_operator_handoff generates milestone completion banner when all tickets resolved."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        self._create_ticket("01-core.md", "01: Architecture Core", status="resolved")
+        self._create_ticket("02-worker.md", "02: Worker Engine", status="resolved", blocked_by="01")
+        self._create_task_graph()
+
+        handoff = format_operator_handoff(self.issues_dir)
+        self.assertIn("100%", handoff)
+        self.assertIn("=" * 80, handoff)
+        self.assertIn("/code-review", handoff)
+
+    def test_format_operator_handoff_with_task_graph_file_directly(self):
+        """[HAND-01] format_operator_handoff parses task-graph.md directly when given file path."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        tg = self._create_task_graph()
+        handoff = format_operator_handoff(tg)
+        self.assertIn("/implement 01", handoff)
+        self.assertIn("discretion", handoff.lower())
 
 
 if __name__ == "__main__":

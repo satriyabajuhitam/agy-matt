@@ -5277,7 +5277,6 @@ class TestDualDomainSecurityGateIntegrity(unittest.TestCase):
         self.assertIn("[RES-01]", content)
         self.assertIn("[RES-02]", content)
         self.assertIn("[RUN-01]", content)
-        self.assertIn("[HEAL-01]", content)
         self.assertIn("[DISC-01]", content)
         self.assertIn("[DISC-02]", content)
         self.assertIn("[ORCH-01]", content)
@@ -5659,14 +5658,17 @@ class TestPhaseReportingCLI(unittest.TestCase):
                 session_data = json.loads((feat_dir / "session.json").read_text(encoding="utf-8"))
                 self.assertEqual(session_data["activePhase"], "code-review")
 
-                # Verify mock_run called with agentapi_client.py send
-                self.assertTrue(mock_run.called)
-                cmd_args = mock_run.call_args[0][0]
-                self.assertIn("send", cmd_args)
-                self.assertIn("conv-cc-target-99", cmd_args)
+                # Verify mock_run NOT called with agentapi_client.py send (ConnectRPC pruned [PRUNE-01])
+                self.assertFalse(mock_run.called, "ConnectRPC signal dispatch must not be invoked [PRUNE-01]")
 
                 # Verify payload format
-                payload = cmd_args[-1]
+                res_obj = report_phase_atomic(
+                    phase="code-review",
+                    verdict="PASS",
+                    feature_dir=feat_dir,
+                    summary="Standards and Spec conformant",
+                )
+                payload = getattr(res_obj, "payload", "")
                 self.assertIn("CODE_REVIEW_RESULT", payload)
                 self.assertIn("verdict: PASS", payload)
                 self.assertIn("axis_standards: PASS", payload)
@@ -5696,16 +5698,15 @@ class TestPhaseReportingCLI(unittest.TestCase):
 
             # Test PASS
             with patch("subprocess.run", return_value=mock_proc) as mock_run:
-                exit_code, msg = report_phase_atomic(
+                res_obj = report_phase_atomic(
                     phase="security-audit",
                     verdict="PASS",
                     feature_dir=feat_dir,
                     summary="0 Critical, 0 High findings",
                 )
-                self.assertEqual(exit_code, 0)
-                self.assertIn("STOP TURN", msg)
-                cmd_args = mock_run.call_args[0][0]
-                payload = cmd_args[-1]
+                self.assertEqual(res_obj.exit_code, 0)
+                self.assertIn("STOP TURN", res_obj.message)
+                payload = getattr(res_obj, "payload", "")
                 self.assertIn("SECURITY_AUDIT_RESULT", payload)
                 self.assertIn("verdict: PASS", payload)
                 self.assertIn("critical_findings: 0", payload)
@@ -5717,7 +5718,7 @@ class TestPhaseReportingCLI(unittest.TestCase):
 
             # Test FAIL
             with patch("subprocess.run", return_value=mock_proc) as mock_run:
-                exit_code, msg = report_phase_atomic(
+                res_obj = report_phase_atomic(
                     phase="security-audit",
                     verdict="FAIL",
                     feature_dir=feat_dir,
@@ -5725,10 +5726,9 @@ class TestPhaseReportingCLI(unittest.TestCase):
                     high_findings=2,
                     summary="IDOR vulnerability detected",
                 )
-                self.assertEqual(exit_code, 0)
-                self.assertIn("STOP TURN", msg)
-                cmd_args = mock_run.call_args[0][0]
-                payload = cmd_args[-1]
+                self.assertEqual(res_obj.exit_code, 0)
+                self.assertIn("STOP TURN", res_obj.message)
+                payload = getattr(res_obj, "payload", "")
                 self.assertIn("SECURITY_AUDIT_RESULT", payload)
                 self.assertIn("verdict: FAIL", payload)
                 self.assertIn("critical_findings: 1", payload)
@@ -5778,6 +5778,75 @@ class TestPhaseReportingCLI(unittest.TestCase):
         self.assertIn("report-phase.sh", proc.stdout)
         self.assertIn("<phase>", proc.stdout)
         self.assertIn("<verdict>", proc.stdout)
+
+    def test_rept_05_cli_script_local_phase_reporting_and_stop_turn_banner(self):
+        """[REPT-01] report-phase.sh CLI executes cleanly, updates session.json, and prints STOP TURN banner and summary."""
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "test-feature"
+            feat_dir.mkdir(parents=True, exist_ok=True)
+            session_file = feat_dir / "session.json"
+            session_file.write_text(
+                json.dumps({
+                    "feature": "test-feature",
+                    "createdAt": "2026-10-25T12:00:00Z",
+                    "activePhase": "implementation",
+                    "reviewedCommits": ["sha-test-01"],
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            proc = subprocess.run(
+                [
+                    str(self.report_phase_sh),
+                    "code-review",
+                    "PASS",
+                    "--summary",
+                    "Zero defects detected across standards and spec",
+                    "--feature-dir",
+                    str(feat_dir),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+            )
+
+            self.assertEqual(proc.returncode, 0, f"Expected 0, got {proc.returncode}. Stderr: {proc.stderr}")
+            self.assertIn("STOP TURN", proc.stdout)
+            self.assertIn("Recommend-and-Stop", proc.stdout)
+            self.assertIn("Summary: Zero defects detected across standards and spec", proc.stdout)
+            self.assertIn("Findings: Zero defects detected across standards and spec", proc.stdout)
+
+            session_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertEqual(session_data.get("activePhase"), "code-review")
+
+            # Verify security-audit FAIL outcome via CLI
+            proc_sec = subprocess.run(
+                [
+                    str(self.report_phase_sh),
+                    "security-audit",
+                    "FAIL",
+                    "--summary",
+                    "1 Critical finding detected",
+                    "--findings",
+                    "- IDOR in user settings endpoint",
+                    "--feature-dir",
+                    str(feat_dir),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+            )
+
+            self.assertEqual(proc_sec.returncode, 0, f"Expected 0, got {proc_sec.returncode}. Stderr: {proc_sec.stderr}")
+            self.assertIn("STOP TURN", proc_sec.stdout)
+            self.assertIn("Summary: 1 Critical finding detected", proc_sec.stdout)
+            self.assertIn("Findings: - IDOR in user settings endpoint", proc_sec.stdout)
+
+            session_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertEqual(session_data.get("activePhase"), "security-audit")
+
 
     def test_airgap_01_security_audit_skill_bans_pr_drafting(self):
         """[AIRGAP-01] skills/security-audit/SKILL.md Step 5 strictly bans drafting PR bodies or executing gh pr create."""
@@ -6179,7 +6248,7 @@ class TestStandardsCommentsAndExceptions(unittest.TestCase):
                     "commandCenterConversationId": "conv-cc-target-99",
                     "createdAt": "2026-10-24T16:06:00Z",
                     "activePhase": "implementation",
-                    "reviewedCommits": ["sha-test-01"],
+                    "reviewedCommits": [],
                 }),
                 encoding="utf-8",
             )
@@ -6192,7 +6261,6 @@ class TestStandardsCommentsAndExceptions(unittest.TestCase):
                     feature_dir=feat_dir,
                 )
                 self.assertEqual(exit_code, 0, f"Expected 0, got {exit_code}: {msg}")
-                self.assertIn("ConnectRPC dispatch error: Simulated failure", msg)
                 self.assertIn("STOP TURN", msg)
 
             # Test non-caught unexpected exception (e.g., TypeError or AssertionError) is NOT swallowed
