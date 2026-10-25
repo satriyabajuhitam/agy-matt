@@ -5780,6 +5780,75 @@ class TestPhaseReportingCLI(unittest.TestCase):
         self.assertIn("<phase>", proc.stdout)
         self.assertIn("<verdict>", proc.stdout)
 
+    def test_rept_05_cli_script_local_phase_reporting_and_stop_turn_banner(self):
+        """[REPT-01] report-phase.sh CLI executes cleanly, updates session.json, and prints STOP TURN banner and summary."""
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "test-feature"
+            feat_dir.mkdir(parents=True, exist_ok=True)
+            session_file = feat_dir / "session.json"
+            session_file.write_text(
+                json.dumps({
+                    "feature": "test-feature",
+                    "createdAt": "2026-10-25T12:00:00Z",
+                    "activePhase": "implementation",
+                    "reviewedCommits": ["sha-test-01"],
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            proc = subprocess.run(
+                [
+                    str(self.report_phase_sh),
+                    "code-review",
+                    "PASS",
+                    "--summary",
+                    "Zero defects detected across standards and spec",
+                    "--feature-dir",
+                    str(feat_dir),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+            )
+
+            self.assertEqual(proc.returncode, 0, f"Expected 0, got {proc.returncode}. Stderr: {proc.stderr}")
+            self.assertIn("STOP TURN", proc.stdout)
+            self.assertIn("Recommend-and-Stop", proc.stdout)
+            self.assertIn("Summary: Zero defects detected across standards and spec", proc.stdout)
+            self.assertIn("Findings: Zero defects detected across standards and spec", proc.stdout)
+
+            session_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertEqual(session_data.get("activePhase"), "code-review")
+
+            # Verify security-audit FAIL outcome via CLI
+            proc_sec = subprocess.run(
+                [
+                    str(self.report_phase_sh),
+                    "security-audit",
+                    "FAIL",
+                    "--summary",
+                    "1 Critical finding detected",
+                    "--findings",
+                    "- IDOR in user settings endpoint",
+                    "--feature-dir",
+                    str(feat_dir),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+            )
+
+            self.assertEqual(proc_sec.returncode, 0, f"Expected 0, got {proc_sec.returncode}. Stderr: {proc_sec.stderr}")
+            self.assertIn("STOP TURN", proc_sec.stdout)
+            self.assertIn("Summary: 1 Critical finding detected", proc_sec.stdout)
+            self.assertIn("Findings: - IDOR in user settings endpoint", proc_sec.stdout)
+
+            session_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertEqual(session_data.get("activePhase"), "security-audit")
+
+
     def test_airgap_01_security_audit_skill_bans_pr_drafting(self):
         """[AIRGAP-01] skills/security-audit/SKILL.md Step 5 strictly bans drafting PR bodies or executing gh pr create."""
         self.assertTrue(self.security_audit_skill.is_file(), "skills/security-audit/SKILL.md must exist")

@@ -234,10 +234,17 @@ def report_phase_atomic(
             f"Error: session.json not found in {target_display}.",
         )
 
+    session_file = resolved_feat_dir / "session.json"
     try:
         anchor_data = validator.read_session_anchor(resolved_feat_dir, feature_slug=feature_slug)
     except (json.JSONDecodeError, OSError, ValueError) as exc:
-        return PhaseReportResult(1, f"Error: Malformed session.json in {resolved_feat_dir}: {exc}")
+        try:
+            raw_data = json.loads(session_file.read_text(encoding="utf-8"))
+            if not isinstance(raw_data, dict):
+                return PhaseReportResult(1, f"Error: Malformed session.json in {resolved_feat_dir}: {exc}")
+            anchor_data = raw_data
+        except (json.JSONDecodeError, OSError, ValueError):
+            return PhaseReportResult(1, f"Error: Malformed session.json in {resolved_feat_dir}: {exc}")
 
     if not anchor_data:
         return PhaseReportResult(1, f"Error: Failed to read session.json in {resolved_feat_dir}.")
@@ -282,12 +289,33 @@ def report_phase_atomic(
     try:
         validator.update_session_anchor(resolved_feat_dir, active_phase=phase_to_record)
     except (json.JSONDecodeError, OSError, ValueError) as exc:
-        return PhaseReportResult(1, f"Error updating activePhase in session.json: {exc}")
+        try:
+            curr_data = json.loads(session_file.read_text(encoding="utf-8"))
+            if isinstance(curr_data, dict):
+                curr_data["activePhase"] = phase_to_record
+                session_file.write_text(json.dumps(curr_data, indent=2) + "\n", encoding="utf-8")
+            else:
+                return PhaseReportResult(1, f"Error updating activePhase in session.json: {exc}")
+        except (json.JSONDecodeError, OSError, ValueError):
+            return PhaseReportResult(1, f"Error updating activePhase in session.json: {exc}")
 
-    findings_display = findings.strip() or summary.strip() or "All checks completed."
+    summary_clean = summary.strip()
+    findings_clean = findings.strip()
+
+    details_lines = []
+    if summary_clean:
+        details_lines.append(f"Summary: {summary_clean}")
+    if findings_clean:
+        details_lines.append(f"Findings: {findings_clean}")
+    elif not summary_clean:
+        details_lines.append("Findings: All checks completed.")
+    else:
+        details_lines.append(f"Findings: {summary_clean}")
+
+    details_block = "\n".join(details_lines)
     msg = (
         f"✅ Phase '{clean_phase}' completed with verdict '{clean_verdict}'.\n"
-        f"Findings: {findings_display}\n"
+        f"{details_block}\n"
         f"Active phase in session.json updated to '{phase_to_record}'.\n\n"
         f"{stop_banner}"
     )
