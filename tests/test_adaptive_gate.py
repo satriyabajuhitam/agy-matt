@@ -1328,6 +1328,38 @@ class TestStateAwareStopGateDisarm(BaseStopGateTestCase):
         self.assertIn("git commit -m", step4_text, "Step 4 must contain git commit -m for Coordinator Commit Authority")
         self.assertRegex(step4_text, r"(?i)exclusive authority", "Step 4 must document exclusive authority of Pipeline Coordinator")
 
+    def test_fix_01_ast_no_broad_exceptions_in_state_inspection_blocks(self):
+        """[FIX-01] adaptive_gate.py execution state blocks must not catch broad Exception."""
+        import ast
+
+        gate_path = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+        self.assertTrue(gate_path.is_file(), "scripts/internal/adaptive_gate.py must exist")
+        tree = ast.parse(gate_path.read_text(encoding="utf-8"))
+
+        broad_handlers = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Try):
+                code = ast.unparse(node)
+                if any(x in code for x in ["execution-state", "load_execution_state", "state_file.read_text", "sf.read_text"]):
+                    for handler in node.handlers:
+                        if handler.type is None:
+                            broad_handlers.append(f"Line {handler.lineno}: bare except:")
+                        elif isinstance(handler.type, ast.Name) and handler.type.id == "Exception":
+                            broad_handlers.append(f"Line {handler.lineno}: except Exception")
+                        elif isinstance(handler.type, ast.Tuple):
+                            names = [
+                                elt.id if isinstance(elt, ast.Name) else getattr(elt, "attr", "")
+                                for elt in handler.type.elts
+                            ]
+                            if "Exception" in names:
+                                broad_handlers.append(f"Line {handler.lineno}: except (..., Exception, ...)")
+
+        self.assertEqual(
+            broad_handlers,
+            [],
+            f"scripts/internal/adaptive_gate.py contains broad exception handlers in execution state blocks: {broad_handlers}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

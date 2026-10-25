@@ -6045,6 +6045,39 @@ class TestResolutionStageGating(unittest.TestCase):
         self.assertGreater(scanned, 0)
         self.assertEqual(len(errors), 0, f"validate_execution_state_invariants found unexpected errors: {[e.format() for e in errors]}")
 
+    def test_run_02_fix_02_ast_zero_broad_exceptions_in_state_handling_blocks(self):
+        """[FIX-02] resolve_ticket.py and adaptive_gate.py Track 28 state blocks must not catch broad Exception."""
+        import ast
+
+        resolve_py = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        gate_py = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+
+        for file_path in [resolve_py, gate_py]:
+            tree = ast.parse(file_path.read_text(encoding="utf-8"))
+            broad_handlers = []
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Try):
+                    code = ast.unparse(node)
+                    if any(x in code for x in ["execution-state", "load_execution_state", "complete_execution_state", "state_file.read_text", "sf.read_text"]):
+                        for handler in node.handlers:
+                            if handler.type is None:
+                                broad_handlers.append(f"{file_path.name}:{handler.lineno}: bare except:")
+                            elif isinstance(handler.type, ast.Name) and handler.type.id == "Exception":
+                                broad_handlers.append(f"{file_path.name}:{handler.lineno}: except Exception")
+                            elif isinstance(handler.type, ast.Tuple):
+                                names = [
+                                    elt.id if isinstance(elt, ast.Name) else getattr(elt, "attr", "")
+                                    for elt in handler.type.elts
+                                ]
+                                if "Exception" in names:
+                                    broad_handlers.append(f"{file_path.name}:{handler.lineno}: except (..., Exception, ...)")
+
+            self.assertEqual(
+                broad_handlers,
+                [],
+                f"{file_path.name} contains broad exception handlers in execution state blocks: {broad_handlers}",
+            )
+
 
 class TestStandardsCommentsAndExceptions(unittest.TestCase):
     """

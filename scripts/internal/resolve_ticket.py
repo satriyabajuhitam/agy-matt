@@ -125,7 +125,7 @@ def _mark_execution_state_completed(state_dir: Path) -> None:
                 if isinstance(data, dict):
                     data.setdefault("stages", {})["5_commit_and_resolve"] = "COMPLETED"
                     state_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    except Exception:
+    except (json.JSONDecodeError, OSError, ValueError):
         pass
 
 
@@ -320,13 +320,18 @@ def resolve_ticket_atomic(
             issues_dir if (issues_dir / "execution-state.json").is_file() else feature_dir
         )
     )
-    exec_state = load_execution_state(state_dir) if load_execution_state else None
+    exec_state: dict[str, Any] | None = None
+    if load_execution_state:
+        try:
+            exec_state = load_execution_state(state_dir)
+        except (json.JSONDecodeError, OSError, ValueError):
+            exec_state = None
     if not exec_state and (state_dir / "execution-state.json").is_file():
         try:
             raw_s = json.loads((state_dir / "execution-state.json").read_text(encoding="utf-8"))
             if isinstance(raw_s, dict):
                 exec_state = raw_s
-        except Exception:
+        except (json.JSONDecodeError, OSError, ValueError):
             exec_state = None
 
     if not exec_state:

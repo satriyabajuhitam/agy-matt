@@ -495,7 +495,7 @@ def _find_active_ticket(
                     sdata = json.loads(state_file.read_text(encoding="utf-8"))
                     if isinstance(sdata, dict) and str(sdata.get("ticketId", "")).strip() == cand_id:
                         score += 25
-                except Exception:
+                except (json.JSONDecodeError, OSError, ValueError):
                     pass
             if _is_ticket_in_progress(d, cand_id):
                 score += 10
@@ -679,7 +679,7 @@ def check_unsignaled_ticket_commits(
                         if isinstance(raw, dict) and str(raw.get("ticketId", "")).strip() == ticket_id:
                             matching_dirs.append(cd)
                             continue
-                    except Exception:
+                    except (json.JSONDecodeError, OSError, ValueError):
                         pass
                 other_dirs.append(cd)
         state_dirs_to_check = matching_dirs + other_dirs
@@ -691,14 +691,14 @@ def check_unsignaled_ticket_commits(
             if load_execution_state:
                 try:
                     exec_state = load_execution_state(sdir)
-                except Exception:
+                except (json.JSONDecodeError, OSError, ValueError):
                     exec_state = None
             if not exec_state:
                 try:
                     raw_data = json.loads(sf.read_text(encoding="utf-8"))
                     if isinstance(raw_data, dict):
                         exec_state = raw_data
-                except Exception:
+                except (json.JSONDecodeError, OSError, ValueError):
                     exec_state = None
 
             if exec_state is None:
