@@ -55,7 +55,6 @@ def init_execution_state(scratch_dir: Path | str, ticket_id: str) -> Dict[str, A
         "updatedAt": _get_utc_now_iso(),
     }
 
-    # Write atomically via temporary file
     temp_file = scratch_path / "execution-state.json.tmp"
     temp_file.write_text(json.dumps(state_data, indent=2) + "\n", encoding="utf-8")
     os.replace(temp_file, state_file)
@@ -91,7 +90,6 @@ def transition_execution_state(
     current_state["activeStage"] = next_stage
     stages = current_state.setdefault("stages", {})
 
-    # Apply standard transition semantics
     if next_stage == STAGE_3_ADAPTIVE_REVIEW:
         stages["2_builder"] = "COMPLETED"
         if stages.get("3_adaptive_review") == "PENDING":

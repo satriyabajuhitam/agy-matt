@@ -6046,8 +6046,135 @@ class TestResolutionStageGating(unittest.TestCase):
         self.assertEqual(len(errors), 0, f"validate_execution_state_invariants found unexpected errors: {[e.format() for e in errors]}")
 
 
+class TestStandardsCommentsAndExceptions(unittest.TestCase):
+    """
+    Verifies Ticket fix-cr-01: Remediate Fowler Smell #13 and Narrow Exception Handling ([FIX-01], [FIX-02], [FIX-03]).
+    Ensures scripts/internal/report_phase.py, scripts/internal/execution_state.py, and scripts/report-phase.sh
+    contain zero syntax-narrating 'what-comments', and scripts/internal/report_phase.py replaces broad
+    except Exception clauses with scoped expected exception classes.
+    """
+
+    def setUp(self):
+        self.report_phase_py = REPO_ROOT / "scripts" / "internal" / "report_phase.py"
+        self.execution_state_py = REPO_ROOT / "scripts" / "internal" / "execution_state.py"
+        self.report_phase_sh = REPO_ROOT / "scripts" / "report-phase.sh"
+
+    def test_fix_01_clean_comment_discipline_no_obvious_what_comments(self):
+        """[FIX-01] Obvious syntax-repeating comments are eliminated across phase reporting and execution state files."""
+        rp_content = self.report_phase_py.read_text(encoding="utf-8")
+        es_content = self.execution_state_py.read_text(encoding="utf-8")
+        sh_content = self.report_phase_sh.read_text(encoding="utf-8")
+
+        banned_comments_rp = [
+            "Ensure repository root is on sys.path",
+            "Default to CODE_REVIEW_RESULT",
+            "Try resolving via validator",
+            "If cwd is directly inside a feature dir under .scratch",
+            "Resolve commits to include in payload",
+            "Update activePhase in session.json",
+            "Resolve agentapi_client executable",
+        ]
+        for comment in banned_comments_rp:
+            self.assertNotIn(comment, rp_content, f"Found Fowler Smell #13 what-comment in report_phase.py: '{comment}'")
+
+        banned_comments_es = [
+            "Write atomically via temporary file",
+            "Apply standard transition semantics",
+        ]
+        for comment in banned_comments_es:
+            self.assertNotIn(comment, es_content, f"Found Fowler Smell #13 what-comment in execution_state.py: '{comment}'")
+
+        banned_comments_sh = [
+            "Forward default repository root if not explicitly provided by caller",
+        ]
+        for comment in banned_comments_sh:
+            self.assertNotIn(comment, sh_content, f"Found Fowler Smell #13 what-comment in report-phase.sh: '{comment}'")
+
+    def test_fix_02_narrow_exception_handling_in_report_phase(self):
+        """[FIX-02] report_phase.py contains zero broad 'except Exception' handlers and catches scoped exception classes."""
+        import ast
+
+        tree = ast.parse(self.report_phase_py.read_text(encoding="utf-8"))
+        broad_handlers = []
+        all_handler_types = []
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ExceptHandler):
+                if node.type is None:
+                    broad_handlers.append(f"Line {node.lineno}: bare except:")
+                elif isinstance(node.type, ast.Name) and node.type.id == "Exception":
+                    broad_handlers.append(f"Line {node.lineno}: except Exception")
+                elif isinstance(node.type, ast.Tuple):
+                    names = [
+                        elt.id if isinstance(elt, ast.Name) else getattr(elt, "attr", "")
+                        for elt in node.type.elts
+                    ]
+                    if "Exception" in names:
+                        broad_handlers.append(f"Line {node.lineno}: except (..., Exception, ...)")
+                    all_handler_types.append(tuple(names))
+                elif isinstance(node.type, (ast.Name, ast.Attribute)):
+                    type_name = getattr(node.type, "id", getattr(node.type, "attr", ""))
+                    all_handler_types.append((type_name,))
+
+        self.assertEqual(
+            len(broad_handlers),
+            0,
+            f"scripts/internal/report_phase.py must not contain broad except Exception handlers: {broad_handlers}",
+        )
+
+        flat_types = {t for tup in all_handler_types for t in tup}
+        self.assertIn("SubprocessError", flat_types, "Expected subprocess.SubprocessError handler in report_phase.py")
+        self.assertIn("OSError", flat_types, "Expected OSError handler in report_phase.py")
+        self.assertIn("ValueError", flat_types, "Expected ValueError handler in report_phase.py")
+
+    def test_fix_02_runtime_scoped_exception_handling_behavior(self):
+        """[FIX-02] report_phase_atomic gracefully handles scoped subprocess errors without unconstrained exception masking."""
+        from unittest.mock import patch
+        import subprocess
+
+        try:
+            from scripts.internal.report_phase import report_phase_atomic
+        except ImportError:
+            self.fail("scripts/internal/report_phase.py could not be imported")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "test-feature"
+            feat_dir.mkdir(parents=True, exist_ok=True)
+            (feat_dir / "session.json").write_text(
+                json.dumps({
+                    "feature": "test-feature",
+                    "commandCenterConversationId": "conv-cc-target-99",
+                    "createdAt": "2026-10-24T16:06:00Z",
+                    "activePhase": "implementation",
+                    "reviewedCommits": ["sha-test-01"],
+                }),
+                encoding="utf-8",
+            )
+
+            # Test SubprocessError handled gracefully
+            with patch("subprocess.run", side_effect=subprocess.SubprocessError("Simulated failure")):
+                exit_code, msg = report_phase_atomic(
+                    phase="code-review",
+                    verdict="PASS",
+                    feature_dir=feat_dir,
+                )
+                self.assertEqual(exit_code, 0, f"Expected 0, got {exit_code}: {msg}")
+                self.assertIn("ConnectRPC dispatch error: Simulated failure", msg)
+                self.assertIn("STOP TURN", msg)
+
+            # Test non-caught unexpected exception (e.g., TypeError or AssertionError) is NOT swallowed
+            with patch("subprocess.run", side_effect=TypeError("Unexpected programming bug")):
+                with self.assertRaises(TypeError):
+                    report_phase_atomic(
+                        phase="code-review",
+                        verdict="PASS",
+                        feature_dir=feat_dir,
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

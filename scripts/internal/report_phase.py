@@ -16,7 +16,6 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-# Ensure repository root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -109,7 +108,6 @@ def format_phase_signal(
             lines.append(f"commits_reviewed: {clean_commits}")
         return "\n".join(lines)
 
-    # Default to CODE_REVIEW_RESULT for code-review and other review phases
     std_axis = axis_standards.strip().upper() or clean_verdict
     spec_axis = axis_spec.strip().upper() or clean_verdict
     f_text = findings.strip() or summary.strip() or ("none" if clean_verdict == "PASS" else "Review findings identified")
@@ -140,7 +138,6 @@ def _discover_feature_dir(
             return p
         if p.name == "session.json" and p.is_file():
             return p.parent
-        # Try resolving via validator
         res = v._resolve_session_anchor_path(p, feature_slug=feature_slug)
         if res and res.is_file():
             return res.parent
@@ -171,7 +168,6 @@ def _discover_feature_dir(
                     if len(matched) == 1:
                         return matched[0]
                 return anchors[0].parent
-        # If cwd is directly inside a feature dir under .scratch
         if base.parent.name == ".scratch" and (base / "session.json").is_file():
             return base
 
@@ -239,7 +235,7 @@ def report_phase_atomic(
 
     try:
         anchor_data = validator.read_session_anchor(resolved_feat_dir, feature_slug=feature_slug)
-    except Exception as exc:
+    except (json.JSONDecodeError, OSError, ValueError) as exc:
         return PhaseReportResult(1, f"Error: Malformed session.json in {resolved_feat_dir}: {exc}")
 
     if not anchor_data:
@@ -256,7 +252,7 @@ def report_phase_atomic(
             try:
                 validator.persist_session_anchor(resolved_feat_dir, conversation_id=discovered_cid)
                 target_cid = discovered_cid
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     if not target_cid:
@@ -265,7 +261,6 @@ def report_phase_atomic(
             f"Error: session.json in {resolved_feat_dir} missing commandCenterConversationId.",
         )
 
-    # Resolve commits to include in payload
     clean_commits = commits.strip()
     if not clean_commits:
         reviewed = anchor_data.get("reviewedCommits", [])
@@ -285,7 +280,7 @@ def report_phase_atomic(
             )
             if res.returncode == 0 and res.stdout.strip():
                 clean_commits = res.stdout.strip()[:7]
-        except Exception:
+        except (subprocess.SubprocessError, OSError):
             pass
 
     signal_payload = format_phase_signal(
@@ -302,20 +297,19 @@ def report_phase_atomic(
 
     stop_banner = format_stop_turn_banner(clean_phase, clean_verdict)
 
-    # Self-Conversation Guard: Single-Tab ConnectRPC Bypass
     current_cid = (
         str(current_conversation_id).strip()
         if current_conversation_id is not None
         else os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
     )
 
-    # Update activePhase in session.json
     phase_to_record = active_phase or clean_phase
     try:
         validator.update_session_anchor(resolved_feat_dir, active_phase=phase_to_record)
-    except Exception as exc:
+    except (json.JSONDecodeError, OSError, ValueError) as exc:
         return PhaseReportResult(1, f"Error updating activePhase in session.json: {exc}")
 
+    # ConnectRPC self-dispatch causes deadlock when target matches caller session.
     if target_cid and current_cid and target_cid == current_cid:
         msg = (
             f"ℹ️ Single-tab execution detected (commandCenterConversationId matches current session: '{target_cid}').\n"
@@ -325,7 +319,6 @@ def report_phase_atomic(
         )
         return PhaseReportResult(0, msg, dispatched=False, payload=signal_payload, phase=clean_phase, verdict=clean_verdict)
 
-    # Resolve agentapi_client executable
     discovered_client = validator.find_agentapi_client(client_path)
     if not discovered_client:
         if client_path and str(client_path).strip():
@@ -373,7 +366,7 @@ def report_phase_atomic(
             f"{stop_banner}"
         )
         return PhaseReportResult(0, msg, dispatched=False, payload=signal_payload, phase=clean_phase, verdict=clean_verdict)
-    except Exception as exc:
+    except (subprocess.SubprocessError, OSError) as exc:
         msg = (
             f"⚠️ ConnectRPC dispatch error: {exc}\n"
             f"Phase '{clean_phase}' recorded in session.json.\n\n"

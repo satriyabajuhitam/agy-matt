@@ -57,7 +57,6 @@ main() {
         fi
     done
 
-    # Forward default repository root if not explicitly provided by caller
     FORWARD_ARGS=("$@")
     HAS_ROOT=false
     for arg in "$@"; do
