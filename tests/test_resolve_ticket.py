@@ -125,6 +125,261 @@ class TestResolveTicketPruneConnectRPC(unittest.TestCase):
         self.assertIn("**Status:** resolved", resolved_text)
 
 
+class TestResolveTicketAtomic(unittest.TestCase):
+    """
+    [RES-01] [RES-02] Verifies localized zero-dependency Atomic Ticket Resolution CLI Helper.
+    Updates ticket Status: resolved on disk, refreshes .scratch/<feature-slug>/task-graph.md
+    progress table to '✅ resolved', records verified commits in session.json,
+    and outputs human-readable confirmation and next-step execution commands to stdout
+    without ConnectRPC or network IPC calls.
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.py_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "atomic-resolution-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir, ticket_id="01")
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blocked_by: str = "None (Frontier - can start immediately)",
+        context: str = "spec.md#L10-L20",
+    ) -> Path:
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blocked_by}\n"
+            f"**Context:** {context}\n"
+            f"**Seam:** seam.py\n"
+            f"**Verification:** pytest\n"
+            f"**Guardrails:** strict\n\n"
+            f"## Description\nTicket description goes here.\n"
+        )
+        p = self.issues_dir / filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self) -> Path:
+        content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "## Dependency Graph (DAG)\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '    T01["01: Core Architecture"] --> T02["02: Worker Service"]\n'
+            "```\n\n"
+            "## Progress & Status Table\n\n"
+            "| Ticket | Title | Blockers | Status |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| **01** | Core Architecture | None (Frontier) | `ready-for-agent` |\n"
+            "| **02** | Worker Service | 01 | `ready-for-agent` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(content, encoding="utf-8")
+        return tg_path
+
+    def _create_session(self, reviewed_commits: list[str] | None = None) -> Path:
+        data = {
+            "feature": self.feature_slug,
+            "commandCenterConversationId": "test-conv-12345",
+            "createdAt": "2026-10-25T12:00:00Z",
+            "activePhase": "implementation",
+            "executionMode": "manual",
+            "fixLoopCount": 0,
+            "reviewedCommits": list(reviewed_commits or []),
+        }
+        session_path = self.feature_dir / "session.json"
+        session_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return session_path
+
+    def test_res01_pure_on_disk_ticket_resolution_and_task_graph_refresh(self):
+        """
+        [RES-01] Valid ticket ID and commit SHA passed to resolve-ticket.sh:
+        - Marks ticket Status: resolved on disk, preserving surrounding metadata formatting
+        - Refreshes corresponding ticket entry in task-graph.md to '✅ resolved'
+        - Records verified commit SHA in session.json reviewedCommits
+        - Outputs human-readable confirmation and next-step execution commands to stdout with exit code 0
+        - Performs zero ConnectRPC or network IPC calls.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="ready-for-agent", blocked_by="01")
+        tg = self._create_task_graph()
+        session_file = self._create_session()
+
+        commit_sha = "a1b2c3d4e5f6"
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "01",
+                commit_sha,
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Expected exit code 0, got {res.returncode}.\nStderr: {res.stderr}\nStdout: {res.stdout}")
+
+        # Verify ticket file updated on disk preserving metadata
+        ticket_content = ticket1.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", ticket_content)
+        self.assertIn("**Blocked by:** None (Frontier - can start immediately)", ticket_content)
+        self.assertIn("**Context:** spec.md#L10-L20", ticket_content)
+
+        # Verify task-graph.md progress table updated to ✅ resolved
+        tg_content = tg.read_text(encoding="utf-8")
+        self.assertIn("✅ resolved", tg_content)
+        self.assertTrue(
+            "| **01** | Core Architecture | None (Frontier) | `✅ resolved` |" in tg_content
+            or "| **01** | Core Architecture | None (Frontier) | ✅ resolved |" in tg_content,
+            f"task-graph.md table row for Ticket 01 not updated to ✅ resolved:\n{tg_content}",
+        )
+        # Ticket 02 should remain ready-for-agent
+        self.assertIn("ready-for-agent", tg_content)
+
+        # Verify session.json recorded the commit SHA
+        session_data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertIn(commit_sha, session_data.get("reviewedCommits", []))
+
+        # Verify stdout outputs confirmation and next-step execution command
+        self.assertIn("01", res.stdout)
+        self.assertIn("resolved", res.stdout.lower())
+        self.assertIn(commit_sha, res.stdout)
+        self.assertIn("/implement", res.stdout)
+        self.assertIn("02", res.stdout)
+
+        # Zero network IPC
+        self.assertNotIn("connectrpc", res.stdout.lower())
+        self.assertNotIn("connectrpc", res.stderr.lower())
+
+    def test_res01_shorthand_resolution_and_all_tickets_complete_celebration(self):
+        """
+        [RES-01] Validates shorthand ticket identifiers and final DAG milestone completion notice:
+        - Resolving the final ticket updates task-graph.md and outputs /code-review guidance.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="in-progress", blocked_by="01")
+        tg = self._create_task_graph()
+        # Initialize task-graph with Ticket 01 resolved
+        tg_init = tg.read_text(encoding="utf-8").replace("`ready-for-agent` |", "`✅ resolved` |", 1)
+        tg.write_text(tg_init, encoding="utf-8")
+        session_file = self._create_session(reviewed_commits=["a1b2c3d4e5f6"])
+
+        # Update execution state to ticket 02
+        _init_test_execution_state(self.feature_dir, ticket_id="02")
+
+        commit_sha = "f00ba4123456"
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "ticket-02",
+                commit_sha,
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Expected exit code 0, got {res.returncode}.\nStderr: {res.stderr}\nStdout: {res.stdout}")
+
+        ticket2_content = ticket2.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", ticket2_content)
+
+        tg_content = tg.read_text(encoding="utf-8")
+        self.assertTrue(
+            "| **02** | Worker Service | 01 | `✅ resolved` |" in tg_content
+            or "| **02** | Worker Service | 01 | ✅ resolved |" in tg_content,
+            f"task-graph.md row for Ticket 02 not updated to ✅ resolved:\n{tg_content}",
+        )
+
+        session_data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertIn(commit_sha, session_data.get("reviewedCommits", []))
+
+        # When 100% of tickets in DAG are resolved, stdout directs operator to downstream review
+        self.assertIn("100% complete", res.stdout)
+        self.assertIn("/code-review", res.stdout)
+
+    def test_res02_resilient_resolution_without_network_or_daemons(self):
+        """
+        [RES-02] Isolated host execution without network access:
+        - Successfully persists Status: resolved on disk
+        - Preserves verified commit on HEAD without error or timeout
+        - Exits cleanly with status code 0.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        tg = self._create_task_graph()
+        self._create_session()
+
+        env = os.environ.copy()
+        # Block network / agentapi environment variables
+        env.pop("AGENTAPI_URL", None)
+        env.pop("CONNECTRPC_PORT", None)
+
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "#01",
+                "c0ffee789012",
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=10,
+        )
+
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        self.assertIn("✅ resolved", tg.read_text(encoding="utf-8"))
+
+    def test_res02_commit_based_idempotency_preserves_state(self):
+        """
+        [RES-02] [IDEMP-01] Repeated invocations with the same commit SHA:
+        - Detects commit already recorded in session.json reviewedCommits
+        - Skips duplicate resolution and exits cleanly with code 0.
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        tg = self._create_task_graph()
+        self._create_session()
+
+        commit_sha = "deadbeef9999"
+
+        # First resolution
+        res1 = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res1.returncode, 0)
+        self.assertIn("✅ resolved", tg.read_text(encoding="utf-8"))
+
+        # Re-set execution state to allow second resolution attempt
+        _init_test_execution_state(self.feature_dir, ticket_id="01")
+
+        # Second resolution with identical commit SHA
+        res2 = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res2.returncode, 0)
+        self.assertIn("idempotent", res2.stdout.lower())
+        self.assertIn("✅ resolved", tg.read_text(encoding="utf-8"))
+
+
 class TestAtomicTicketResolution(unittest.TestCase):
     """
     Behavioral tests exercising the Atomic Ticket Resolution CLI Helper.

@@ -90,8 +90,22 @@ def _record_verified_commit_in_anchor(
     """
     try:
         anchor_file = validator._resolve_session_anchor_path(feature_dir)
-        if not anchor_file or not anchor_file.is_file():
+        if not anchor_file:
             return
+        if not anchor_file.is_file():
+            anchor_data = {
+                "feature": feature_dir.name,
+                "commandCenterConversationId": "",
+                "createdAt": "2026-10-25T00:00:00Z",
+                "activePhase": active_phase or "implementation",
+                "executionMode": "manual",
+                "fixLoopCount": 0,
+                "reviewedCommits": [clean_sha] if clean_sha else [],
+            }
+            anchor_file.parent.mkdir(parents=True, exist_ok=True)
+            anchor_file.write_text(json.dumps(anchor_data, indent=2) + "\n", encoding="utf-8")
+            return
+
         existing_anchor = validator.read_session_anchor(feature_dir)
         existing_commits: list[str] = []
         if existing_anchor and isinstance(existing_anchor.get("reviewedCommits"), list):
@@ -168,6 +182,152 @@ def format_dag_completion_notice(dag_complete: bool) -> str:
         "  /code-review\n"
         "  /pr"
     )
+
+
+def format_next_step_guidance(
+    issues_dir: Path,
+    validator: ManifestValidator,
+    dag_complete: bool,
+) -> str:
+    """
+    [RES-01] Formats next-step execution commands:
+    - If entire DAG is complete, emits 100% complete celebration directing operator to /code-review or /pr.
+    - If uncompleted tickets remain, inspects frontier and emits copy-pasteable '/implement <NN>' command.
+    """
+    if dag_complete:
+        return format_dag_completion_notice(True)
+
+    try:
+        tickets = validator.scan_tickets_from_tracker(issues_dir)
+        frontier = validator.calculate_unblocked_frontier(tickets)
+    except Exception:
+        frontier = []
+
+    if frontier:
+        next_id = str(frontier[0]).strip().lstrip("#")
+        if next_id.lower().startswith("ticket-"):
+            next_id = next_id[7:].strip()
+        if next_id.isdigit():
+            next_id = f"{int(next_id):02d}"
+        return (
+            "\n\nNext Steps:\n"
+            "Execute the next unblocked ticket:\n"
+            f"  /implement {next_id}"
+        )
+
+    return ""
+
+
+def update_task_graph_progress(
+    task_graph_path: Path | str,
+    ticket_ref: str,
+    new_status: str = "✅ resolved",
+    dag_complete: bool = False,
+) -> bool:
+    """
+    [RES-01] Refreshes the corresponding ticket entry in .scratch/<feature-slug>/task-graph.md
+    progress table to '✅ resolved', preserving surrounding table markdown and backtick formatting.
+    Also updates Mermaid DAG node label if present (e.g. marking '(Resolved)').
+    """
+    path = Path(task_graph_path)
+    if not path.is_file():
+        return False
+
+    raw_id = str(ticket_ref).strip()
+    id_without_ext = raw_id[:-3].strip() if raw_id.lower().endswith(".md") else raw_id
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", id_without_ext, re.IGNORECASE)
+    canonical_id = f"{int(m.group(1)):02d}" if m else id_without_ext
+    num_val = int(m.group(1)) if m else None
+
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+    newline = "\r\n" if "\r\n" in content else "\n"
+    lines = content.splitlines()
+    updated_lines: list[str] = []
+    table_header_found = False
+    ticket_col_idx = 1
+    status_col_idx = -2
+    table_updated = False
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("|") and not table_header_found:
+            cols = [c.strip() for c in stripped.split("|")]
+            lower_cols = [c.lower() for c in cols]
+            if any("ticket" in c for c in lower_cols) and any("status" in c for c in lower_cols):
+                table_header_found = True
+                for i, col in enumerate(cols):
+                    if any(k in col.lower() for k in ("ticket", "number", "id")):
+                        ticket_col_idx = i
+                    elif "status" in col.lower():
+                        status_col_idx = i
+                updated_lines.append(line)
+                continue
+
+        if stripped.startswith("|"):
+            if re.match(r"^\|(?:\s*:?-+:?\s*\|)+$", stripped):
+                updated_lines.append(line)
+                continue
+
+            cols = line.split("|")
+            effective_status_idx = status_col_idx if status_col_idx >= 0 else len(cols) + status_col_idx
+            if len(cols) > ticket_col_idx and len(cols) > effective_status_idx:
+                raw_cell = cols[ticket_col_idx].strip()
+                clean_cell = raw_cell.strip("*`# \t")
+                cell_m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", clean_cell, re.IGNORECASE)
+                cell_num = int(cell_m.group(1)) if cell_m else None
+
+                matches = False
+                if clean_cell.lower() == canonical_id.lower():
+                    matches = True
+                elif num_val is not None and cell_num is not None and num_val == cell_num:
+                    matches = True
+                elif num_val is not None and re.match(rf"^(?:ticket-|issue-|#)?0*{num_val}\b", clean_cell, re.IGNORECASE):
+                    matches = True
+
+                if matches:
+                    curr_status = cols[effective_status_idx].strip()
+                    has_backticks = curr_status.startswith("`") and curr_status.endswith("`")
+                    clean_new = new_status.strip().strip("`")
+                    if has_backticks:
+                        cols[effective_status_idx] = f" `{clean_new}` "
+                    else:
+                        cols[effective_status_idx] = f" {clean_new} "
+                    line = "|".join(cols)
+                    table_updated = True
+
+        if num_val is not None and not stripped.startswith("|"):
+            node_pattern = re.compile(rf'^\s*(T0*{num_val}\s*\[["\'])(.*?)(["\']\]\s*)$')
+            m_node = node_pattern.match(line)
+            if m_node:
+                node_label = m_node.group(2)
+                if "(Resolved)" not in node_label:
+                    node_label = re.sub(r"\s*\(Frontier\)", "", node_label)
+                    line = f'{m_node.group(1)}{node_label} (Resolved){m_node.group(3)}'
+
+        updated_lines.append(line)
+
+    joined_text = newline.join(updated_lines) + newline
+    if dag_complete and "100% complete" not in joined_text:
+        joined_text = re.sub(
+            r"^(#\s+Task\s+(?:Dashboard|Graph)[^\r\n]*)",
+            r"\1 (100% complete)",
+            joined_text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+
+    if table_updated or dag_complete:
+        try:
+            path.write_text(joined_text, encoding="utf-8")
+            return True
+        except OSError:
+            return False
+
+    return False
 
 
 def format_ticket_resolved_signal(
@@ -341,15 +501,25 @@ def resolve_ticket_atomic(
         )
     )
 
+    task_graph_candidates = [
+        feature_dir / "task-graph.md",
+        issues_dir / "task-graph.md",
+        search_dir / "task-graph.md",
+        search_dir / ".scratch" / feature_dir.name / "task-graph.md",
+    ]
+
     if is_commit_recorded:
         dag_complete = is_dag_completed(issues_dir, validator=validator)
+        for tg_candidate in task_graph_candidates:
+            if tg_candidate.is_file():
+                update_task_graph_progress(tg_candidate, canonical_id, "✅ resolved", dag_complete=dag_complete)
         _record_verified_commit_in_anchor(
             validator,
             feature_dir,
             clean_sha,
             active_phase="code-review" if dag_complete else None,
         )
-        completion_extra = format_dag_completion_notice(dag_complete)
+        completion_extra = format_next_step_guidance(issues_dir, validator, dag_complete)
         idemp_msg = (
             f"ℹ️ Commit '{clean_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
             f"Ticket resolution skipped (idempotent).{completion_extra}"
@@ -363,6 +533,10 @@ def resolve_ticket_atomic(
         return ResolutionResult(1, f"Error updating ticket status on disk for '{ticket_path}': {exc}")
 
     dag_complete = is_dag_completed(issues_dir, validator=validator)
+    for tg_candidate in task_graph_candidates:
+        if tg_candidate.is_file():
+            update_task_graph_progress(tg_candidate, canonical_id, "✅ resolved", dag_complete=dag_complete)
+
     _record_verified_commit_in_anchor(
         validator,
         feature_dir,
@@ -373,7 +547,7 @@ def resolve_ticket_atomic(
     # Structural discovery validation hook: discover_command_center availability check on validator
     _ = getattr(validator, "discover_command_center", None)
 
-    completion_extra = format_dag_completion_notice(dag_complete)
+    completion_extra = format_next_step_guidance(issues_dir, validator, dag_complete)
     confirm_msg = (
         f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').{completion_extra}"
     )
