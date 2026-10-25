@@ -3408,7 +3408,8 @@ class TestOperatorHandoff(unittest.TestCase):
         )
 
         self.assertEqual(res.returncode, 0, f"Expected exit code 0, got {res.returncode}. Stderr: {res.stderr}")
-        self.assertIn("/implement 02", res.stdout)
+        self.assertIn("/implement", res.stdout)
+        self.assertIn("02-worker.md", res.stdout)
         self.assertIn("discretion", res.stdout.lower())
 
     def test_hand_02_final_ticket_resolution_terminal_routing_to_review_phase(self):
@@ -3455,7 +3456,8 @@ class TestOperatorHandoff(unittest.TestCase):
         self._create_task_graph()
 
         handoff = format_operator_handoff(self.issues_dir)
-        self.assertIn("/implement 02", handoff)
+        self.assertIn("/implement", handoff)
+        self.assertIn("02-worker.md", handoff)
         self.assertIn("discretion", handoff.lower())
 
     def test_format_operator_handoff_unit_all_tickets_complete(self):

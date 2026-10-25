@@ -485,21 +485,11 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 
 ---
 
-### Track 25: Autonomous Cross-Conversation Main Flow Engine (ADR 0026) — Planning Complete (0/8 Tickets Ready) 🚀
-- **Status**: 🏁 Planning Complete (0/8 Tickets Ready). Refactoring `implement-spec` into an Autonomous Cross-Conversation Main Flow Engine that provisions Git worktrees, spawns concurrent worker sessions via ConnectRPC, merges slices atomically with fail-fast circuit breakers, and automates full-cycle transitions to code review, security audit, and draft pull request delivery.
-  - Architectural decisions locked in [`docs/adr/0026-autonomous-cross-conversation-main-flow-engine.md`](./docs/adr/0026-autonomous-cross-conversation-main-flow-engine.md).
-  - Living System Specification: [`docs/specs/implement-spec/spec.md`](./docs/specs/implement-spec/spec.md) (`Status: ready-for-agent`, 5 Requirements, 11 BDD Scenarios verified via `./scripts/verify-spec.sh --validate`).
-  - Issue tracker: [`.scratch/autonomous-main-flow-engine/issues/`](./.scratch/autonomous-main-flow-engine/issues/).
-  - Session anchor: [`.scratch/autonomous-main-flow-engine/session.json`](./.scratch/autonomous-main-flow-engine/session.json) (`executionMode: "autonomous"`, `activePhase: "implementation"`).
-  - Active Frontier: **Ticket 01 (Eliminate Legacy In-Session Swarm Invariants)**.
-- [ ] [**`01-prune-legacy-insession-swarm.md`**](./.scratch/autonomous-main-flow-engine/issues/01-prune-legacy-insession-swarm.md): Prune legacy in-session worktree swarm runbook from `skills/implement-spec/SKILL.md` and establish clean baseline ([PRUNE-01], [PRUNE-02]).
-- [ ] [**`02-command-center-ingestion-gate.md`**](./.scratch/autonomous-main-flow-engine/issues/02-command-center-ingestion-gate.md): Command Center swarm ingestion gate, session anchor verification, and integration branch initialization in `scripts/internal/swarm_dispatcher.py` ([INGEST-01], [INGEST-02]).
-- [ ] [**`03-worktree-provisioner-and-pool.md`**](./.scratch/autonomous-main-flow-engine/issues/03-worktree-provisioner-and-pool.md): Worktree provisioning and dynamic worker pool dispatch with concurrency cap of 2 ([POOL-01], [POOL-02]).
-- [ ] [**`04-atomic-integration-merge.md`**](./.scratch/autonomous-main-flow-engine/issues/04-atomic-integration-merge.md): Centralized atomic integration merge (`git merge --no-ff`) and Double-Verification Gate in Command Center terminal ([MERGE-01]).
-- [ ] [**`05-conflict-pause-fail-fast.md`**](./.scratch/autonomous-main-flow-engine/issues/05-conflict-pause-fail-fast.md): Conflict pause invariant and Fail-Fast Swarm Halt on merge contention or build regression ([MERGE-02]).
-- [ ] [**`06-full-cycle-code-review-and-fix-loop.md`**](./.scratch/autonomous-main-flow-engine/issues/06-full-cycle-code-review-and-fix-loop.md): Autonomous code review phase transition upon 100% DAG resolution and bounded review fix loop ([PHASE-01], [PHASE-02]).
-- [ ] [**`07-security-audit-and-pr-delivery.md`**](./.scratch/autonomous-main-flow-engine/issues/07-security-audit-and-pr-delivery.md): Trigger H conditional security audit dispatch and pull request delivery orchestration ([PHASE-03], [DELIV-01]).
-- [ ] [**`08-swarm-hygiene-teardown-and-runbook.md`**](./.scratch/autonomous-main-flow-engine/issues/08-swarm-hygiene-teardown-and-runbook.md): Autonomous swarm hygiene teardown (`prune-worktrees.sh --force`) and skill runbook refactor ([DELIV-02], [INTEG-01]).
+### Track 25: Autonomous Cross-Conversation Main Flow Engine (ADR 0026) — Deprecated & Superseded by ADR 0030 🛑
+- **Status**: 🛑 **Superseded & Abandoned via ADR 0030 (Track 29)**. The cross-conversation ConnectRPC coordination experiment was formally abandoned in favor of the developer-driven Manual Operator-Controlled Main Flow ([ADR 0030](./docs/adr/0030-return-to-manual-operator-controlled-main-flow.md)).
+  - Architectural decisions: [`docs/adr/0026-autonomous-cross-conversation-main-flow-engine.md`](./docs/adr/0026-autonomous-cross-conversation-main-flow-engine.md) (Superseded by [ADR 0030](./docs/adr/0030-return-to-manual-operator-controlled-main-flow.md)).
+  - Archived Draft Specification: [`docs/specs/implement-spec/spec.md`](./docs/specs/implement-spec/spec.md).
+  - Scratch state: Unmerged draft tickets and session files in `.scratch/autonomous-main-flow-engine/` purged during Track 29 retrospective.
 
 ---
 
@@ -561,14 +551,20 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 
 ---
 
-### Track 29: Return to Manual Operator-Controlled Main Flow (ADR 0030) — In Progress 🚀
-- **Status**: 🟢 **Completed & Fully Verified** (All 5 tickets resolved — 100% complete). Replaces cross-conversation ConnectRPC automation with a developer-driven, filesystem-as-truth main flow. Excises socket signaling and background courier auto-spawning in favor of explicit terminal guidance, local on-disk ticket mutation, and operator control across all 8 development phases (`/grill-with-docs` -> `/to-spec` -> `/to-tickets` -> `/implement` -> `/code-review` -> `/security-audit` -> `/pr` -> `/retro`).
+### Track 29: Return to Manual Operator-Controlled Main Flow (ADR 0030) — Pull Request #31 Published 🎉
+- **Status**: 🏁 **100% Track 29 Completed & Pull Request #31 Published**. Replaces cross-conversation ConnectRPC automation with a developer-driven, filesystem-as-truth main flow. Excises socket signaling and background courier auto-spawning in favor of explicit terminal guidance, local on-disk ticket mutation, and operator control across all 8 development phases (`/grill-with-docs` -> `/to-spec` -> `/to-tickets` -> `/implement` -> `/code-review` -> `/security-audit` -> `/pr` -> `/retro`). Reconciled delta specification into living system specification `docs/specs/implement/spec.md` with Additive Scenario Discipline, passed Two-Axis Code Review (Standards: PASS, Spec: PASS), cleared Trigger H Semantic Security Audit (0 Critical, 0 High, 3 Low Advisory), and published PR #31.
+  - Pull Request: [GitHub PR #31](https://github.com/satriyabajuhitam/agy-matt/pull/31) (Branch: `feat/manual-main-flow-engine`).
   - Architectural decisions locked in [`docs/adr/0030-return-to-manual-operator-controlled-main-flow.md`](./docs/adr/0030-return-to-manual-operator-controlled-main-flow.md).
-  - Formal Delta Spec authored at [`.scratch/manual-main-flow-engine/spec.md`](./.scratch/manual-main-flow-engine/spec.md).
-  - Target living spec: [`docs/specs/implement/spec.md`](./docs/specs/implement/spec.md).
+  - Formal Delta Spec authored at [`.scratch/manual-main-flow-engine/spec.md`](./.scratch/manual-main-flow-engine/spec.md) (`Status: resolved`).
+  - Target living spec: [`docs/specs/implement/spec.md`](./docs/specs/implement/spec.md) (reconciled in commit `afaf169`).
+  - Domain glossary updated in [`GLOSSARY.md`](./GLOSSARY.md) (2 terms: `Manual Operator-Controlled Main Flow`, `Filesystem-as-Truth Lifecycle`).
   - Issue tracker: [`.scratch/manual-main-flow-engine/issues/`](./.scratch/manual-main-flow-engine/issues/).
   - Task Dashboard: [`.scratch/manual-main-flow-engine/task-graph.md`](./.scratch/manual-main-flow-engine/task-graph.md).
-  - Active Frontier: **100% complete — All 5 tickets resolved. Ready for `/code-review` / `/pr`**.
+  - Session anchor: [`.scratch/manual-main-flow-engine/session.json`](./.scratch/manual-main-flow-engine/session.json) (`activePhase: "completed"`, `prUrl: "https://github.com/satriyabajuhitam/agy-matt/pull/31"`).
+  - Two-Axis Code Review: `PASS` (Standards: `PASS`, Spec: `PASS`).
+  - Security Audit: `PASS` (0 Critical, 0 High findings; 3 Low Advisory recorded in `.scratch/security/audit-manual-flow.md`).
+  - Active Frontier: **Track 29 Completed, Retrospective Concluded & Pull Request #31 Ready for Merge into `main`** 🎉.
+  - Retrospective audit: Candidate C1 (full explicit ticket path in `/implement` hand-offs) implemented in `scripts/internal/resolve_ticket.py`; Candidate C4 (obsolete `.scratch/autonomous-main-flow-engine/` purged); 842 tests passing.
 - [x] [**`01-prune-connectrpc-infrastructure.md`**](./.scratch/manual-main-flow-engine/issues/01-prune-connectrpc-infrastructure.md) *(Completed & Verified)*: Excised cross-conversation ConnectRPC infrastructure across `scripts/resolve-ticket.sh`, `scripts/internal/resolve_ticket.py`, `scripts/report-phase.sh`, `scripts/internal/report_phase.py`, and `scripts/internal/adaptive_gate.py` ([PRUNE-01], [PRUNE-02]). Preserved on-disk metadata updates, session anchor `reviewedCommits` idempotency, and airgap banners without synthetic IPC dispatch. 5 dedicated tests in `tests/test_resolve_ticket.py` and 5 in `tests/test_report_phase.py` passing, with 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`. Verified slice commit `0fad935`.
 - [x] [**`02-local-ticket-resolution-engine.md`**](./.scratch/manual-main-flow-engine/issues/02-local-ticket-resolution-engine.md) *(Completed & Verified)*: Implemented localized zero-dependency on-disk ticket resolution and task-graph progress dashboard refresh helper in `scripts/internal/resolve_ticket.py` and `scripts/resolve-ticket.sh` ([RES-01], [RES-02]). Validates commit SHA, updates ticket `Status: resolved`, refreshes `task-graph.md` progress table to `✅ resolved`, records verified commit SHA in `session.json`, and outputs clean next-step copy-pasteable execution commands (`/implement <NN>`) or 100% DAG celebration without network or ConnectRPC calls. Verified with 4 dedicated unit tests in `TestResolveTicketAtomic` (84 tests passing in `tests/test_resolve_ticket.py`, 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`). Verified slice commit `ec68f6f`.
 - [x] [**`03-local-phase-reporting-helper.md`**](./.scratch/manual-main-flow-engine/issues/03-local-phase-reporting-helper.md) *(Completed & Verified)*: Implemented zero-dependency local phase reporting CLI helper in `scripts/internal/report_phase.py` and `scripts/report-phase.sh` ([REPT-01]). Validates phase (`code-review`, `security-audit`) and verdict (`PASS`, `FAIL`), updates `activePhase` in `session.json`, formats evaluation summary and findings directly to stdout, and displays a prominent STOP TURN banner directing Recommend-and-Stop turn conclusion without ConnectRPC dependencies. Verified with dedicated test `test_rept_05_cli_script_local_phase_reporting_and_stop_turn_banner` in `tests/test_micro_swarm.py` (8 passing tests in `TestPhaseReporting`, 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`). Verified slice commit `e0541c4`.

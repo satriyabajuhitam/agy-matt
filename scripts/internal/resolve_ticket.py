@@ -295,13 +295,28 @@ def format_operator_handoff(
 
     if frontier:
         formatted_frontier: list[str] = []
+        target_issues_dir = (
+            base_path.parent if base_path.is_file()
+            else ((base_path / "issues") if (base_path / "issues").is_dir() else base_path)
+        )
         for raw_id in frontier:
             clean_id = str(raw_id).strip().lstrip("#")
             if clean_id.lower().startswith("ticket-"):
                 clean_id = clean_id[7:].strip()
             if clean_id.isdigit():
                 clean_id = f"{int(clean_id):02d}"
-            formatted_frontier.append(clean_id)
+
+            target_cmd = clean_id
+            if target_issues_dir.is_dir():
+                matches = sorted(target_issues_dir.glob(f"{clean_id}-*.md")) or sorted(target_issues_dir.glob(f"{clean_id}.md"))
+                if matches:
+                    candidate = matches[0]
+                    try:
+                        target_cmd = candidate.resolve().relative_to(Path.cwd().resolve()).as_posix()
+                    except Exception:
+                        target_cmd = candidate.as_posix()
+
+            formatted_frontier.append(target_cmd)
 
         next_commands = "\n".join(f"  /implement {tid}" for tid in formatted_frontier)
         return (
