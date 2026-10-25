@@ -3306,6 +3306,181 @@ Test ticket.
         )
 
 
+class TestOperatorHandoff(unittest.TestCase):
+    """
+    [HAND-01] [HAND-02] Behavioral and unit tests for Manual Operator Hand-Off
+    and Terminal Next-Step Recommendation Engine in scripts/internal/resolve_ticket.py.
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.py_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "operator-handoff-feat"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir, ticket_id="01")
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blocked_by: str = "None (Frontier - can start immediately)",
+        context: str = "spec.md#L10-L20",
+    ) -> Path:
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blocked_by}\n"
+            f"**Context:** {context}\n"
+            f"**Seam:** seam.py\n"
+            f"**Verification:** pytest\n"
+            f"**Guardrails:** strict\n\n"
+            f"## Description\nTicket description goes here.\n"
+        )
+        p = self.issues_dir / filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self) -> Path:
+        content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "## Dependency Graph (DAG)\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '    T01["01: Architecture Core"] --> T02["02: Worker Engine"]\n'
+            "```\n\n"
+            "## Progress & Status Table\n\n"
+            "| Ticket | Title | Blockers | Status |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| **01** | Architecture Core | None (Frontier) | `ready-for-agent` |\n"
+            "| **02** | Worker Engine | 01 | `ready-for-agent` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(content, encoding="utf-8")
+        return tg_path
+
+    def _create_session(self, reviewed_commits: list[str] | None = None) -> Path:
+        data = {
+            "feature": self.feature_slug,
+            "commandCenterConversationId": "test-conv-handoff",
+            "createdAt": "2026-10-25T12:00:00Z",
+            "activePhase": "implementation",
+            "executionMode": "manual",
+            "fixLoopCount": 0,
+            "reviewedCommits": list(reviewed_commits or []),
+        }
+        session_path = self.feature_dir / "session.json"
+        session_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return session_path
+
+    def test_hand_01_deterministic_terminal_handoff_recommendation_for_next_unblocked_ticket(self):
+        """
+        [HAND-01] GIVEN a ticket resolved via scripts/resolve-ticket.sh where uncompleted
+        downstream tickets exist in the feature DAG,
+        WHEN the script outputs its completion summary,
+        THEN it inspects the feature DAG to identify the next unblocked frontier ticket,
+        AND it prints an explicit copy-pasteable command (/implement <next-ticket>) to terminal stdout,
+        AND it directs the operator to execute the next ticket at their discretion.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Architecture Core", status="in-progress")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Engine", status="ready-for-agent", blocked_by="01")
+        tg = self._create_task_graph()
+        session_file = self._create_session()
+
+        commit_sha = "c0ffee112233"
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "01",
+                commit_sha,
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Expected exit code 0, got {res.returncode}. Stderr: {res.stderr}")
+        self.assertIn("/implement 02", res.stdout)
+        self.assertIn("discretion", res.stdout.lower())
+
+    def test_hand_02_final_ticket_resolution_terminal_routing_to_review_phase(self):
+        """
+        [HAND-02] GIVEN an execution of scripts/resolve-ticket.sh resolving the final pending ticket
+        in the feature DAG,
+        WHEN the script evaluates overall completion,
+        THEN it detects that 100% of tickets in the DAG are resolved,
+        AND it prints a milestone completion banner to stdout,
+        AND it outputs the explicit copy-pasteable recommendation to proceed to /code-review.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Architecture Core", status="resolved")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Engine", status="in-progress", blocked_by="01")
+        tg = self._create_task_graph()
+        tg_init = tg.read_text(encoding="utf-8").replace("`ready-for-agent` |", "`✅ resolved` |", 1)
+        tg.write_text(tg_init, encoding="utf-8")
+        session_file = self._create_session(reviewed_commits=["c0ffee112233"])
+        _init_test_execution_state(self.feature_dir, ticket_id="02")
+
+        commit_sha = "deadbeef4455"
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "02",
+                commit_sha,
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Expected exit code 0, got {res.returncode}. Stderr: {res.stderr}")
+        self.assertIn("100% of tickets in the DAG are resolved", res.stdout)
+        self.assertIn("=" * 80, res.stdout)
+        self.assertIn("/code-review", res.stdout)
+
+    def test_format_operator_handoff_unit_uncompleted_downstream(self):
+        """[HAND-01] format_operator_handoff generates copy-pasteable /implement with discretion notice."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        self._create_ticket("01-core.md", "01: Architecture Core", status="resolved")
+        self._create_ticket("02-worker.md", "02: Worker Engine", status="ready-for-agent", blocked_by="01")
+        self._create_task_graph()
+
+        handoff = format_operator_handoff(self.issues_dir)
+        self.assertIn("/implement 02", handoff)
+        self.assertIn("discretion", handoff.lower())
+
+    def test_format_operator_handoff_unit_all_tickets_complete(self):
+        """[HAND-02] format_operator_handoff generates milestone completion banner when all tickets resolved."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        self._create_ticket("01-core.md", "01: Architecture Core", status="resolved")
+        self._create_ticket("02-worker.md", "02: Worker Engine", status="resolved", blocked_by="01")
+        self._create_task_graph()
+
+        handoff = format_operator_handoff(self.issues_dir)
+        self.assertIn("100%", handoff)
+        self.assertIn("=" * 80, handoff)
+        self.assertIn("/code-review", handoff)
+
+    def test_format_operator_handoff_with_task_graph_file_directly(self):
+        """[HAND-01] format_operator_handoff parses task-graph.md directly when given file path."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        tg = self._create_task_graph()
+        handoff = format_operator_handoff(tg)
+        self.assertIn("/implement 01", handoff)
+        self.assertIn("discretion", handoff.lower())
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -175,13 +175,142 @@ def format_dag_completion_notice(dag_complete: bool) -> str:
     """Returns downstream review phase guidance when the entire DAG is complete."""
     if not dag_complete:
         return ""
+    border = "=" * 80
     return (
-        "\n🎉 All tickets in the feature DAG are resolved (100% complete)!\n\n"
+        f"\n{border}\n"
+        "🎉 FEATURE MILESTONE COMPLETE: 100% of tickets in the DAG are resolved!\n"
+        "All tickets in the feature DAG are resolved (100% complete)!\n"
+        f"{border}\n\n"
         "Next Steps:\n"
         "Proceed directly to downstream review phases:\n"
         "  /code-review\n"
         "  /pr"
     )
+
+
+def parse_task_graph_tickets(task_graph_path: Path | str) -> list[dict[str, Any]]:
+    """Parses ticket entries from .scratch/<feature-slug>/task-graph.md progress table."""
+    path = Path(task_graph_path).resolve()
+    if not path.is_file():
+        return []
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+
+    tickets: list[dict[str, Any]] = []
+    table_row_regex = re.compile(
+        r"^\s*\|\s*\*{0,2}(?:ticket-|issue-|#)?([0-9]{1,3})\*{0,2}\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|",
+        re.MULTILINE,
+    )
+    for match in table_row_regex.finditer(content):
+        tid_num = match.group(1).strip()
+        tid = f"{int(tid_num):02d}"
+        title = match.group(2).strip()
+        blockers_raw = match.group(3).strip()
+        status_raw = match.group(4).strip()
+
+        blockers: list[str] = []
+        if not re.search(r"\bnone\b", blockers_raw, re.IGNORECASE):
+            for b_match in re.finditer(r"\b([0-9]{1,3})\b", blockers_raw):
+                blockers.append(f"{int(b_match.group(1)):02d}")
+
+        tickets.append({
+            "id": tid,
+            "title": title,
+            "status": status_raw,
+            "blockers": blockers,
+        })
+    return tickets
+
+
+def format_operator_handoff(
+    tracker_dir_or_feature_dir: Path | str,
+    validator: ManifestValidator | None = None,
+    dag_complete: bool | None = None,
+    task_graph_path: Path | str | None = None,
+) -> str:
+    """
+    [HAND-01] [HAND-02] Formats operator hand-off and terminal execution recommendations:
+    - If uncompleted downstream tickets exist, inspects the feature DAG and prints
+      a clean copy-pasteable '/implement <NN>' command for the next unblocked frontier ticket,
+      directing the operator to execute it at their discretion ([HAND-01]).
+    - When 100% of tickets in the DAG are resolved, prints a milestone completion banner
+      directing the operator to proceed to '/code-review' ([HAND-02]).
+    """
+    v = validator or ManifestValidator()
+    base_path = Path(tracker_dir_or_feature_dir).resolve()
+
+    tg_file: Path | None = None
+    if task_graph_path:
+        p = Path(task_graph_path).resolve()
+        if p.is_file():
+            tg_file = p
+    elif base_path.is_file() and base_path.name.lower() == "task-graph.md":
+        tg_file = base_path
+    else:
+        for cand in [
+            base_path / "task-graph.md",
+            base_path.parent / "task-graph.md",
+            base_path / "issues" / "task-graph.md",
+        ]:
+            if cand.is_file():
+                tg_file = cand
+                break
+
+    if dag_complete is None:
+        if base_path.is_file() and base_path.name.lower() == "task-graph.md":
+            tg_tickets = parse_task_graph_tickets(base_path)
+            dag_complete = len(tg_tickets) > 0 and all(
+                ("resolved" in t["status"].lower() or "✅" in t["status"])
+                for t in tg_tickets
+            )
+        else:
+            dag_complete = is_dag_completed(base_path, validator=v)
+
+    if dag_complete:
+        return format_dag_completion_notice(True)
+
+    frontier: list[str] = []
+    if base_path.is_dir() or (base_path.is_file() and base_path.name.lower() != "task-graph.md"):
+        try:
+            tickets = v.scan_tickets_from_tracker(base_path)
+            if tickets:
+                frontier = v.calculate_unblocked_frontier(tickets)
+        except Exception:
+            frontier = []
+
+    if not frontier and tg_file and tg_file.is_file():
+        tg_tickets = parse_task_graph_tickets(tg_file)
+        if tg_tickets:
+            resolved_ids = {
+                t["id"] for t in tg_tickets
+                if "resolved" in t["status"].lower() or "✅" in t["status"]
+            }
+            for t in tg_tickets:
+                if t["id"] in resolved_ids:
+                    continue
+                if all(b in resolved_ids for b in t["blockers"]):
+                    frontier.append(t["id"])
+
+    if frontier:
+        formatted_frontier: list[str] = []
+        for raw_id in frontier:
+            clean_id = str(raw_id).strip().lstrip("#")
+            if clean_id.lower().startswith("ticket-"):
+                clean_id = clean_id[7:].strip()
+            if clean_id.isdigit():
+                clean_id = f"{int(clean_id):02d}"
+            formatted_frontier.append(clean_id)
+
+        next_commands = "\n".join(f"  /implement {tid}" for tid in formatted_frontier)
+        return (
+            "\n\nNext Steps:\n"
+            "Execute the next unblocked ticket at your discretion:\n"
+            f"{next_commands}"
+        )
+
+    return ""
 
 
 def format_next_step_guidance(
@@ -190,32 +319,11 @@ def format_next_step_guidance(
     dag_complete: bool,
 ) -> str:
     """
-    [RES-01] Formats next-step execution commands:
-    - If entire DAG is complete, emits 100% complete celebration directing operator to /code-review or /pr.
-    - If uncompleted tickets remain, inspects frontier and emits copy-pasteable '/implement <NN>' command.
+    [RES-01] Formats next-step execution commands.
+    Delegates to format_operator_handoff for backward compatibility.
     """
-    if dag_complete:
-        return format_dag_completion_notice(True)
+    return format_operator_handoff(issues_dir, validator=validator, dag_complete=dag_complete)
 
-    try:
-        tickets = validator.scan_tickets_from_tracker(issues_dir)
-        frontier = validator.calculate_unblocked_frontier(tickets)
-    except Exception:
-        frontier = []
-
-    if frontier:
-        next_id = str(frontier[0]).strip().lstrip("#")
-        if next_id.lower().startswith("ticket-"):
-            next_id = next_id[7:].strip()
-        if next_id.isdigit():
-            next_id = f"{int(next_id):02d}"
-        return (
-            "\n\nNext Steps:\n"
-            "Execute the next unblocked ticket:\n"
-            f"  /implement {next_id}"
-        )
-
-    return ""
 
 
 def update_task_graph_progress(
@@ -519,7 +627,7 @@ def resolve_ticket_atomic(
             clean_sha,
             active_phase="code-review" if dag_complete else None,
         )
-        completion_extra = format_next_step_guidance(issues_dir, validator, dag_complete)
+        completion_extra = format_operator_handoff(issues_dir, validator=validator, dag_complete=dag_complete)
         idemp_msg = (
             f"ℹ️ Commit '{clean_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
             f"Ticket resolution skipped (idempotent).{completion_extra}"
@@ -547,7 +655,7 @@ def resolve_ticket_atomic(
     # Structural discovery validation hook: discover_command_center availability check on validator
     _ = getattr(validator, "discover_command_center", None)
 
-    completion_extra = format_next_step_guidance(issues_dir, validator, dag_complete)
+    completion_extra = format_operator_handoff(issues_dir, validator=validator, dag_complete=dag_complete)
     confirm_msg = (
         f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').{completion_extra}"
     )
