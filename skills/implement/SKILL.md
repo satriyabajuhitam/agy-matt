@@ -41,7 +41,8 @@ flowchart TD
     subgraph PreFlight["1. Pre-Flight & Seam Establishment"]
         S1["Read Ticket & Spec (<= 2 files)<br/>([PRE-02])"] --> S_GATE{"Pre-Flight Ticket Rejection Gate<br/>([REJ-01], [REJ-02])"}
         S_GATE -- "Fail (Ambiguous/Incomplete)" --> S_REJ["🛑 HALT & REJECT<br/>Direct user to /to-tickets"]
-        S_GATE -- "Pass (Concrete Contracts)" --> S_ZERO["Zero Primary Session Pre-Execution<br/>([PRE-01], [PRE-02])"]
+        S_GATE -- "Pass (Concrete Contracts)" --> S_STATE["Init execution-state.json<br/>([STATE-01])"]
+        S_STATE --> S_ZERO["Zero Primary Session Pre-Execution<br/>([PRE-01], [PRE-02])"]
         S_ZERO --> S_CHECK{"Direct Flag (--direct)?"}
     end
 
@@ -52,7 +53,8 @@ flowchart TD
     subgraph SingleHopPipeline["Single-Hop Builder Pipeline"]
         S_CHECK -- No --> M1["Milestone 1: Dispatch Stage 1 Builder Subagent"]
         M1 --> W1["spec-implementer (Workspace: inherit)"]
-        W1 -->|send_message with Skeptical Report| ReviewGate{"Adaptive Review Gate<br/>([ADAPT-01], [ADAPT-02])"}
+        W1 -->|send_message with Skeptical Report| S_TRANS["Update execution-state.json<br/>([STATE-02])"]
+        S_TRANS --> ReviewGate{"Adaptive Review Gate<br/>([ADAPT-01], [ADAPT-02])"}
         ReviewGate -- "Risk Detected (Escalation Path)" --> M2["Milestone 2: Dispatch Stage 2 Improvement Worker"]
         M2 --> W2["code-reviewer (Workspace: inherit, Break-and-Fix)"]
         ReviewGate -- "Clean Leaf (Fast Path)" --> M3["Enter Double-Verification Gate"]
@@ -64,7 +66,8 @@ flowchart TD
         M3 --> V1
         V1 --> V2{"Exit Code 0?"}
         V2 -- No --> V_ERR["Halt & Diagnose Failure"]
-        V2 -- Yes --> S5["5. Completion Artifact & Git Commit"]
+        V2 -- Yes --> V_COMMIT["Coordinator Slice Commit<br/>([ORCH-03])"]
+        V_COMMIT --> S5["5. Completion Artifact & Git Commit"]
     end
 ```
 
@@ -100,8 +103,26 @@ flowchart TD
      If all 4 execution contracts are present and concrete, the Pre-Flight Ticket Rejection Gate clears with exit status 0, and execution immediately proceeds to subagent dispatch.
 4. **Autonomous Ticket Claiming Protocol ([LIFE-01])**:
    On Turn 1 (Ingestion & Pre-Flight), immediately once the Pre-Flight Ticket Rejection Gate clears with status 0, `/implement` MUST claim the ticket before dispatching background subagents. The primary orchestrator updates the ticket metadata to `Status: in-progress` (e.g. `**Status:** in-progress`) and immediately persists the update to the on-disk ticket file (`.scratch/<feature-slug>/issues/<NN>-*.md` or configured tracker path). Persisting the updated status to disk immediately ensures cross-session visibility: Command Center sessions and concurrent worker subagents immediately detect that the ticket is actively being worked on, preventing duplicate assignments and git branch collisions.
-5. **Verify Branch Alignment**: Verify that you are working on the intended branch (`git branch --show-current`).
-6. **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**:
+5. **Pre-Implementation Task List & Execution State Machine Initialization ([STATE-01])**:
+   On Turn 1 of `/implement <NN>` (and before dispatching background subagents), the Pipeline Coordinator MUST initialize and persist `.scratch/<feature-slug>/execution-state.json` to record stage-by-stage progression (`STAGE_1_PREFLIGHT` $\to$ `STAGE_2_BUILDER` $\to$ `STAGE_3_ADAPTIVE_REVIEW` $\to$ `STAGE_4_DOUBLE_VERIFY` $\to$ `STAGE_5_COMMIT_AND_RESOLVE`):
+   - **Execution State Schema**:
+     ```json
+     {
+       "ticketId": "<ticket-id>",
+       "activeStage": "STAGE_2_BUILDER",
+       "stages": {
+         "1_preflight": "COMPLETED",
+         "2_builder": "IN_PROGRESS",
+         "3_adaptive_review": "PENDING",
+         "4_double_verification": "PENDING",
+         "5_commit_and_resolve": "PENDING"
+       },
+       "updatedAt": "2026-10-24T23:00:00Z"
+     }
+     ```
+   - **Absolute Dispatch Gate Order**: The Pipeline Coordinator is **strictly prohibited from invoking `invoke_subagent` before `execution-state.json` is written to disk**. Persisting `execution-state.json` on Turn 1 guarantees that intermediate Stop hooks (`adaptive_gate.py`) recognize that the ticket is in active construction (`STAGE_2_BUILDER`), actively disarming premature Stop gate auto-healing resolution and duplicate signal dispatch.
+6. **Verify Branch Alignment**: Verify that you are working on the intended branch (`git branch --show-current`).
+7. **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**:
    Prior to dispatching background subagents, the primary orchestrator enforces strict pre-execution boundaries to preserve the primary context budget and prevent premature execution thrashing:
    - **Absolute Prohibition on Primary Session Test Runners ([PRE-01])**: The primary orchestrator is strictly barred from calling `run_command` with terminal test runners (e.g. `npm test`, `pytest`, `unittest`, `cargo test`, `go test`), compilers (`tsc`, `rustc`), linters, or build scripts (`./scripts/verify-build.sh`, `./scripts/verify-plugin-integrity.sh`) before subagent dispatch. All behavior test execution across the Red, Green, and Refactor phases is exclusively delegated to the background `spec-implementer` subagent (`Workspace: "inherit"`). The primary orchestrator only executes verification during Step 4 (Stage 3 Double-Verification Gate) after worker subagents complete.
    - **Bounded Pre-Flight File Reading ([PRE-02])**: File reading in the primary session prior to subagent dispatch is strictly restricted to at most two files:
@@ -110,12 +131,12 @@ flowchart TD
      Exploring, grepping, or reading unreferenced source files, extra specifications, or directory trees prior to dispatch is strictly prohibited to prevent context window bloat and conversational trajectory degradation.
    - **Fast Turn Dispatch ([PRE-02])**: The primary orchestrator MUST execute `invoke_subagent` on Turn 1 (when ticket and spec are ingested immediately) or Turn 2 of the session. Speculative pre-flight probing, unprompted codebase scanning, or conversational preambles before dispatch are strictly banned.
    - **Settled Technical Forks**: Confirm that all technical, behavioral, and structural forks in the ticket are settled by runnable proof or verified specifications in upstream planning. Under the **Empirical Question Classification Invariant**, never prompt the operator via `ask_question` for observable technical choices.
-7. **Dead-Code & Prune Verification (`[PRUNE]` / `[SUBTRACT]` Tickets)**: When executing a ticket designated with `[PRUNE]` or `[SUBTRACT]`:
+8. **Dead-Code & Prune Verification (`[PRUNE]` / `[SUBTRACT]` Tickets)**: When executing a ticket designated with `[PRUNE]` or `[SUBTRACT]`:
    - Strictly scope changes to eliminating dead code, unreferenced exports, obsolete wrapper functions, and unused dependencies. Do NOT introduce new feature logic or speculative abstractions.
    - Verify dead code elimination: check that deleted exports, obsolete symbols, or pruned imports have zero active call sites across the codebase (`grep` or symbol references).
    - Prune obsolete or dead tests associated with deleted legacy wrappers, preserving test coverage for remaining active behavior.
    - Enforce the **Reduced Baseline Invariant**: verify that `tsc --noEmit` reports 0 errors and the existing test suite passes with 100% green exit code on the cleaner, reduced baseline before concluding the ticket (verified in the primary session strictly during Step 4 Double-Verification Gate; never execute compilers or test runners in the primary session prior to subagent dispatch).
-8. **Autonomous Execution Routing & Builder Delegation ([ORCH-01], [ORCH-02])**:
+9. **Autonomous Execution Routing & Builder Delegation ([ORCH-01], [ORCH-02])**:
    Before initiating implementation, evaluate the execution routing:
    - **Direct Execution (`--direct`) ([ORCH-02])**: If the user explicitly provided the `--direct` flag (`/implement <ticket-ref> --direct`) for trivial 1-line maintenance, simple docstrings, or minor typos, execute the change directly within the primary session using strict TDD at the seam ([TDD Skill](../tdd/SKILL.md)), then jump to Step 4 (Double-Verification Gate). Background subagents are not spawned.
    - **Single-Hop Subagent Builder Delegation ([ORCH-01])**: Transitions to the **Pipeline Coordinator** persona. Do NOT write implementation code directly in the primary session (**Anti-Monolithic Invariant**). Proceeds to Step 2 to dispatch a single `spec-implementer` builder subagent (`Workspace: "inherit"`). Single-ticket implementation delegates the entire vertical slice TDD loop (Red $\to$ Green $\to$ Refactor) and compiler check (`tsc --noEmit`) to this single subagent in an isolated context, ensuring the primary chat session context window remains free from raw test runner logs and intermediate file edits, preventing Antigravity auto-compaction.
@@ -164,6 +185,7 @@ flowchart TD
      - Clean comment discipline (Fowler Smell #13 ban): Never write "What-comments" repeating syntax or narrating code.
      - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
      - Subagents report stage completion without ticket-level resolution status.
+     - Prohibition of Intermediate Commits [PRUNE-01]: Subagents MUST NOT execute git add or git commit; report stage completion via send_message with changes staged or in the working tree without committing to HEAD.
      - Anti-Lazy-Truncation: Full file replacements only.
      - Terminal output hygiene: observe [HYG-01] (targeted test runs) and [HYG-02] (line-bounded file inspection).
      - Host execution protocol: Run terminal commands with `BypassSandbox: true`.
@@ -197,7 +219,17 @@ flowchart TD
 
 ### Step 3: Adaptive Review Gate & Milestone 2 Notification (Stage 2 Improvement Worker On Escalation)
 
-1. **Autonomous Adaptive Review Routing Protocol ([ADAPT-01], [ADAPT-02])**:
+1. **Stage Transition & Execution State Machine Update ([STATE-02])**:
+   - **State Machine Transition Upon Builder Completion**:
+     GIVEN an active worker session where `execution-state.json` has `activeStage: "STAGE_2_BUILDER"`, WHEN the coordinator receives `send_message` with `stage_status: "BUILDER_GREEN"`, THEN the coordinator MUST immediately update `.scratch/<feature-slug>/execution-state.json`:
+     - Update `activeStage` to `"STAGE_3_ADAPTIVE_REVIEW"`.
+     - Update stage status `2_builder` to `"COMPLETED"`.
+     - Update stage status `3_adaptive_review` to `"IN_PROGRESS"`.
+     - Update `updatedAt` to current ISO timestamp.
+   - **Prohibition of Premature Ticket Resolution**:
+     The Pipeline Coordinator evaluates the Adaptive Review Gate (routing between Fast Path and Escalation Path) **without invoking `./scripts/resolve-ticket.sh`**. Ticket-level resolution is strictly prohibited at Stage 3. Receiving `stage_status: "BUILDER_GREEN"` is an intermediate stage milestone, not a ticket completion trigger.
+
+2. **Autonomous Adaptive Review Routing Protocol ([ADAPT-01], [ADAPT-02])**:
    Upon receiving the builder subagent's completion report via `send_message`, the Pipeline Coordinator autonomously evaluates empirical risk signals (attack surface changes, unverified 3-tier report hunks, or high retry counts) to route between the **Fast Path** and the **Escalation Path**:
 
    - **Fast Path (~80% Clean Leaf Tickets) ([ADAPT-01])**:
@@ -214,7 +246,7 @@ flowchart TD
        3. **High Fragility / Retries**: The builder required 3 or more retry cycles / test iterations to achieve green status.
      - **Coordinator Action**: The Pipeline Coordinator automatically escalates to Stage 2 and dispatches Stage 2 `code-reviewer` as an Active Improvement Worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`. Under the **Dual-Mode Reviewer Invariant (ADR 0025)**, dispatching via `TypeName: "self"` ensures the worker inherits file mutation tools to stress-test the implementation, break the prior attempt, patch defects and code smells in-place on the active workspace, and re-verify tests before completion, while [`agents/code-reviewer.md`](../../agents/code-reviewer.md) remains strictly read-only for passive diff audits.
 
-2. **Single-Notification Stream Invariant & Silent Pre-Call Dispatch ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
+3. **Single-Notification Stream Invariant & Silent Pre-Call Dispatch ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
    - **Turn 1 (Silent Dispatch)**: When review escalation is triggered, execute `invoke_subagent` silently without pre-call chat announcements, status chatter, or speculative progress text. For clean leaf tickets where review is bypassed via the Fast Path, Step 3 is skipped entirely.
    - **Turn 2 (Post-Dispatch Milestone 2 Notification)**: Once `invoke_subagent` returns the confirmed subagent ID, emit exactly one concise, single-line blockquote notification to the chat:
      ```markdown
@@ -222,7 +254,7 @@ flowchart TD
      ```
    - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have dispatched Stage 2..."*, *"Here is the current status..."*) are strictly prohibited. The message must consist exclusively of the single blockquote line. Immediately conclude the turn in reactive standby.
 
-3. **Dispatch Active Improvement Worker (On Escalation) & Dual-Mode Reviewer Invariant (ADR 0025)**:
+4. **Dispatch Active Improvement Worker (On Escalation) & Dual-Mode Reviewer Invariant (ADR 0025)**:
    When review is escalated, rather than a passive, read-only review, the Pipeline Coordinator dispatches the improvement worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`:
    - **Dual-Mode Reviewer Invariant (ADR 0025)**: While [`agents/code-reviewer.md`](../../agents/code-reviewer.md) remains strictly read-only for passive diff audits (with tools limited to `view_file`, `run_command`, `send_message`), Stage 2 in `/implement` requires active remediation. Dispatching via `TypeName: "self"` ensures the worker inherits file mutation tools (`write_to_file`, `replace_file_content`) to stress-test and patch defects in-place on the active workspace.
    - **`TypeName`**: `"self"`
@@ -260,6 +292,7 @@ flowchart TD
      - Clean comment discipline (Fowler Smell #13 ban): Never write "What-comments" repeating syntax or narrating code.
      - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
      - Subagents report stage completion without ticket-level resolution status.
+     - Prohibition of Intermediate Commits [PRUNE-01]: Subagents MUST NOT execute git add or git commit; report stage completion via send_message with changes staged or in the working tree without committing to HEAD.
      - Terminal output hygiene: observe [HYG-01] (targeted test runs) and [HYG-02] (line-bounded file inspection).
      - Host execution protocol: Run terminal commands with `BypassSandbox: true`.
      </strict_guardrails>
@@ -269,10 +302,10 @@ flowchart TD
      </completion_protocol>
      ````
 
-4. **Receive Improvement Report**:
+5. **Receive Improvement Report**:
    The improvement worker patches any minor defects, smell violations, or unverified edge cases in-place, verifies the build, and reports back via `send_message`. The primary session wakes up reactively.
 
-5. **Fail-Safe Escalation Degradation Protocol ([ESC-01], [ADR 0025](../../docs/adr/0025-dual-mode-improvement-worker-and-graceful-degradation.md))**:
+6. **Fail-Safe Escalation Degradation Protocol ([ESC-01], [ADR 0025](../../docs/adr/0025-dual-mode-improvement-worker-and-graceful-degradation.md))**:
    When Stage 2 Active Review subagent dispatch encounters an IPC timeout, rate limit error, or model quota exhaustion:
    - **Degradation Status**: The Pipeline Coordinator marks the escalation status as `ESCALATION_BYPASSED_TIMEOUT`.
    - **Explicit Risk Advisory**: Appends an explicit risk advisory to the ticket completion record and summary, highlighting that Stage 2 adversarial review was bypassed due to dispatch timeout / quota exhaustion and the implementation relies exclusively on Stage 1 builder verification and primary terminal double-verification.
@@ -306,10 +339,18 @@ Once worker execution has cleared either the **Fast Path** (clean leaf ticket wi
    - **Prohibition of Premature Victory**: Verbal declarations of success without recent, verifiable tool execution output in the primary session are treated as hallucinations.
    - If the verification fails, do NOT declare completion or update ticket status to resolved. Diagnose the failure, dispatch a targeted fix, or escalate to the operator if an architectural contradiction is detected.
 
+4. **Coordinator Commit Authority on Verified Slices ([ORCH-03])**:
+   - Intermediate subagents (`spec-implementer` and active improvement workers) executing in `Workspace: "inherit"` are intermediate workers strictly barred from creating intermediate git commits on HEAD ([PRUNE-01]). All code and test edits remain staged or in the working tree without committing.
+   - Upon successful Double-Verification exit code 0 in the primary session, the **Pipeline Coordinator** holds exclusive authority to create the single verified slice git commit on HEAD before advancing to Step 5:
+     ```bash
+     git commit -m "feat(<scope>): <concise description of verified slice>"
+     ```
+   - Concentrating git commit authority exclusively in the Pipeline Coordinator in Stage 4 guarantees that HEAD contains a verified, cleanly committed slice before advancing to Step 5 ticket-level resolution (`./scripts/resolve-ticket.sh <ticket-id> <commit-sha>`).
+
 ### Step 5: Completion Artifact & Branch Commit
 
-1. **Commit Verified Changes**:
-   Commit the verified changes to the current branch:
+1. **Commit Verified Changes (Coordinator Commit Authority [ORCH-03])**:
+   Commit the verified changes to the current branch if not already committed at the conclusion of Step 4:
    ```bash
    git commit -m "feat(<scope>): <concise description of verified slice>"
    ```

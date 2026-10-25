@@ -17,6 +17,23 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def _init_test_execution_state(feature_dir: Path, ticket_id: str = "01") -> None:
+    exec_file = feature_dir / "execution-state.json"
+    data = {
+        "ticketId": ticket_id,
+        "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+        "stages": {
+            "1_preflight": "COMPLETED",
+            "2_builder": "COMPLETED",
+            "3_adaptive_review": "COMPLETED",
+            "4_double_verification": "COMPLETED",
+            "5_commit_and_resolve": "IN_PROGRESS",
+        },
+        "updatedAt": "2026-10-24T17:00:00Z",
+    }
+    exec_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
 class TestResolveTicketScriptIntegrity(unittest.TestCase):
     """Tests scripts/resolve-ticket.sh file presence, permissions, and shebang."""
 
@@ -59,6 +76,7 @@ class TestAtomicTicketResolution(unittest.TestCase):
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir)
 
         self.bin_dir = self.test_root / "bin"
         self.bin_dir.mkdir(parents=True, exist_ok=True)
@@ -914,6 +932,7 @@ class TestAutoHealingStopGateSignalFallback(unittest.TestCase):
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir)
 
         self.bin_dir = self.test_root / "bin"
         self.bin_dir.mkdir(parents=True, exist_ok=True)
@@ -1243,6 +1262,7 @@ sys.exit(0)
         ticket_b.write_text("# 02: Beta\n\n**Status:** in-progress\n", encoding="utf-8")
         downstream_b = feature_b / "issues" / "03-gamma.md"
         downstream_b.write_text("# 03: Gamma\n\n**Status:** ready-for-agent\n", encoding="utf-8")
+        _init_test_execution_state(feature_b, ticket_id="02")
 
         anchor_b = feature_b / "session.json"
         anchor_b.write_text(json.dumps({
@@ -1303,6 +1323,7 @@ class TestStageGatedSingleDispatchInvariant(unittest.TestCase):
         self.feature_dir = self.scratch_dir / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir)
 
         self.bin_dir = self.test_root / "bin"
         self.bin_dir.mkdir(parents=True, exist_ok=True)
@@ -1718,6 +1739,7 @@ class TestSignalProtocolAndDiscovery(unittest.TestCase):
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir)
 
         self.bin_dir = self.test_root / "bin"
         self.bin_dir.mkdir(parents=True, exist_ok=True)
@@ -2129,6 +2151,7 @@ class TestWakeupAndSelfGuard(unittest.TestCase):
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir)
 
         self.bin_dir = self.test_root / "bin"
         self.bin_dir.mkdir(parents=True, exist_ok=True)
@@ -2494,6 +2517,7 @@ class TestAtomicResolutionAndDegradation(unittest.TestCase):
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir)
 
         self.bin_dir = self.test_root / "bin"
         self.bin_dir.mkdir(parents=True, exist_ok=True)
@@ -2932,6 +2956,7 @@ class TestStructuralDiscoveryCascade(unittest.TestCase):
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir)
 
         self.app_data_dir = self.test_root / ".gemini" / "antigravity"
         self.brain_dir = self.app_data_dir / "brain"

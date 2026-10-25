@@ -424,5 +424,26 @@ _Avoid_: Silent security bypass, untracked phase jumping, hidden routing decisio
 The deterministic control mechanism allowing operators to force `/security-audit` execution regardless of automated pattern matching, activated via `audit_required: true` in review payloads or `--audit` / `--force-audit` flags in Command Center invocations.
 _Avoid_: Inflexible pattern-only routing, unconfigurable phase bypass, hardcoded trigger gates
 
+**Ticket Execution State Machine**:
+The persistent JSON state tracking engine (`.scratch/<feature-slug>/execution-state.json`) initialized on Turn 1 of `/implement <NN>` that records stage-by-stage progression (`STAGE_1_PREFLIGHT` $\to$ `STAGE_2_BUILDER` $\to$ `STAGE_3_ADAPTIVE_REVIEW` $\to$ `STAGE_4_DOUBLE_VERIFY` $\to$ `STAGE_5_COMMIT_AND_RESOLVE`), preventing premature ticket resolution and guiding coordinator transitions after reactive wakeup.
+_Avoid_: Unrecorded in-memory execution stage, premature resolution dispatch, jumping from Stage 1 to resolution
+
+**State-Aware Stop Gate Disarm**:
+The defensive lifecycle guard in `scripts/internal/adaptive_gate.py` that checks `.scratch/<feature-slug>/execution-state.json` before evaluating unsignaled commits, actively disarming auto-healing signal dispatch while an active ticket remains in pre-verification stages (`STAGE_2_BUILDER`, `STAGE_3_ADAPTIVE_REVIEW`, `STAGE_4_DOUBLE_VERIFY`).
+_Avoid_: Intermediate subagent commit interception, duplicate TICKET_RESOLVED_SIGNAL dispatch, hijacking active worker sessions
+
+**Phase Reporting CLI Helper**:
+The zero-dependency CLI executable (`scripts/report-phase.sh`) standardizing post-implementation review and audit signal transmission (`CODE_REVIEW_RESULT`, `SECURITY_AUDIT_RESULT`) to the Command Center via ConnectRPC, updating `activePhase` in `session.json`, and enforcing an unambiguous STOP TURN directive.
+_Avoid_: Unstructured prose review reporting, manual agentapi_client invocation, off-piste PR authoring in audit sessions
+
+**Strict PR Airgap Invariant**:
+The phase boundary rule strictly forbidding review and security audit sessions (`/code-review`, `/security-audit`) from drafting pull request bodies, modifying `.scratch/pr-body.md`, or executing `gh pr create`, isolating PR authoring exclusively to dedicated `/pr` sessions or Command Center delivery dispatchers.
+_Avoid_: PR drafting in security audit session, leaking downstream responsibilities into evaluation phases, context contamination
+
+**Coordinator Commit Authority**:
+The architectural invariant concentrating Git commit creation exclusively in the primary Pipeline Coordinator session during Stage 4 following successful Double-Verification Gate clearance, barring background subagents in `Workspace: "inherit"` from creating intermediate commits on HEAD.
+_Avoid_: Intermediate subagent git commits, phantom HEAD mutations, premature stop gate triggers
+
+
 
 

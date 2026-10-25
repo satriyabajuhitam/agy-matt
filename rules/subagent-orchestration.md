@@ -56,11 +56,11 @@ The primary agent must evaluate user requests against these triggers and autonom
        </verification_gate>
 
        <strict_guardrails>
-       Strict TDD Red-Green-Refactor, zero unconstrained any, no internal mocking, preserve settled architecture, no lazy truncation. Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status. Host environment invariant: execute terminal commands with BypassSandbox: true.
+       Strict TDD Red-Green-Refactor, zero unconstrained any, no internal mocking, preserve settled architecture, no lazy truncation. Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status. Prohibition of Intermediate Commits [PRUNE-01]: Subagents MUST NOT execute git commit; report completion via send_message with changes staged or in the working tree without committing to HEAD. Host environment invariant: execute terminal commands with BypassSandbox: true.
        </strict_guardrails>
 
        <completion_protocol>
-       Report via send_message: status (COMPLETED), worktree branch ref, commit SHA, diff summary, and verification output.
+       Report via send_message: status (COMPLETED), worktree branch ref, diff summary, and verification output (without committing to HEAD).
        </completion_protocol>
        ```
   5. Upon receiving completion via `send_message`, merge the ticket branch into the integration branch, run `tsc --noEmit`, update the DAG frontier, and dispatch the next unblocked tickets.
@@ -83,6 +83,9 @@ The primary agent must evaluate user requests against these triggers and autonom
   - **Absolute Prohibition on Primary Session Test Runners ([PRE-01])**: The primary orchestrator is strictly barred from calling `run_command` with terminal test runners (`npm test`, `pytest`, `unittest`, `cargo test`, `go test`), compilers (`tsc`, `rustc`), linters, or build scripts (`./scripts/verify-build.sh`, `./scripts/verify-plugin-integrity.sh`) before subagent dispatch. All execution across Red, Green, and Refactor phases is exclusively delegated to the background `spec-implementer` subagent (`Workspace: "inherit"`). Primary session verification is strictly deferred until the Double-Verification Gate (Stage 3).
   - **Bounded Pre-Flight File Reading ([PRE-02])**: File reading in the primary session prior to subagent dispatch is strictly bounded to at most two files: the ticket Markdown file and the anchored specification section.
   - **Fast Turn Dispatch ([PRE-02])**: `invoke_subagent` must be executed on Turn 1 or Turn 2 of the primary session. Speculative pre-flight probing and conversational preambles before dispatch are strictly banned.
+- **Pre-Implementation Task List & Execution State Machine ([STATE-01], [STATE-02])**:
+  - **State Machine Initialization ([STATE-01])**: On Turn 1 of `/implement <NN>` (and before dispatching background subagents), the Pipeline Coordinator persists `.scratch/<feature-slug>/execution-state.json` containing `ticketId`, `activeStage: "STAGE_2_BUILDER"`, and stage statuses (`1_preflight: "COMPLETED"`, `2_builder: "IN_PROGRESS"`, `3_adaptive_review: "PENDING"`, `4_double_verification: "PENDING"`, `5_commit_and_resolve: "PENDING"`). The coordinator MUST NOT invoke subagent dispatch (`invoke_subagent`) before `execution-state.json` is written to disk.
+  - **Stage Transition Upon Builder Completion ([STATE-02])**: Upon receiving `send_message` with `stage_status: "BUILDER_GREEN"`, the coordinator updates `execution-state.json` to `activeStage: "STAGE_3_ADAPTIVE_REVIEW"` and `2_builder: "COMPLETED"`, and evaluates the Adaptive Review Gate without invoking `resolve-ticket.sh`.
 - **Fast Workspace Mode**: `Workspace: "inherit"` (executes directly against the active repository workspace without the disk and setup overhead of `.worktrees/`, branch cloning, or dependency symlinking).
 - **Single-Hop Subagent Builder Delegation & Direct Execution ([ORCH-01], [ORCH-02])**:
   The orchestrator evaluates ticket execution routing before dispatch:
@@ -310,11 +313,11 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 </verification_gate>
 
 <strict_guardrails>
-{Core invariants: zero any, no internal mocking, preserve settled architecture, no lazy truncation, Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status, and host environment invariant: execute terminal commands with BypassSandbox: true}
+{Core invariants: zero any, no internal mocking, preserve settled architecture, no lazy truncation, Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status, Prohibition of Intermediate Commits [PRUNE-01]: subagents report completion via send_message with changes staged or in the working tree without committing to HEAD, and host environment invariant: execute terminal commands with BypassSandbox: true}
 </strict_guardrails>
 
 <completion_protocol>
-{Reporting instructions via send_message: status, commit SHA, diff summary, and verification output}
+{Reporting instructions via send_message: status, diff summary, and verification output (without committing to HEAD)}
 </completion_protocol>
 ```
 
@@ -323,7 +326,7 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 2. `<context_pointers>`: High-signal pointers (`file.ts#L10-L50`) identifying relevant files without pasting file bodies.
 3. `<architectural_seam>`: The highest public boundary or seam where behavior is observed and verified.
 4. `<verification_gate>`: Deterministic shell command (`npm test`, `tsc --noEmit`, `./scripts/verify-plugin-integrity.sh`) providing indisputable proof.
-5. `<strict_guardrails>`: Mandatory engineering constraints (e.g. zero `any`, ban on mocking internals, anti-truncation, Ticket Mutation Prohibition: NEVER edit ticket files in `.scratch/` or set `Status: resolved`, subagents report stage completion without ticket-level resolution status, and host sandbox incompatibility: execute bash commands with `BypassSandbox: true`).
+5. `<strict_guardrails>`: Mandatory engineering constraints (e.g. zero `any`, ban on mocking internals, anti-truncation, Ticket Mutation Prohibition: NEVER edit ticket files in `.scratch/` or set `Status: resolved`, subagents report stage completion without ticket-level resolution status, Prohibition of Intermediate Commits [PRUNE-01] without committing to HEAD, and host sandbox incompatibility: execute bash commands with `BypassSandbox: true`).
 6. `<completion_protocol>`: Precise handover format for `send_message` so the parent orchestrator can reactively integrate without ambiguity.
 
 ---

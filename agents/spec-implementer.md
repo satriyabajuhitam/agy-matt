@@ -36,6 +36,7 @@ Your sole mission is to autonomously implement a single ticket from a technical 
    - **Targeted Test Runner Execution [HYG-01]**: When executing tests during the Red or Green phase, always run targeted tests scoped to the scenario or file using flags like `-t "<scenario-tag>"` and `--bail 1` (e.g., `npm test -- <test-file> -t "<scenario-tag>" --bail 1`, `pytest <test-file> -k "<scenario-tag>" --maxfail=1`, or `python3 -m unittest -k "<scenario-tag>" -f`). Avoid running the full repository test suite until final pre-completion synchronization.
    - **Bounded File Inspection [HYG-02]**: When inspecting existing source code files exceeding 100 lines of code, always use line-bounded reads (`view_file` or `read_file` with `StartLine` and `EndLine`). Avoid dumping entire unconstrained file buffers into your conversational context.
 7. **Prohibition of Premature Ticket Resolution [GATE-01]**: You operate as an intermediate stage worker (Stage 1 Builder). You are **strictly barred from modifying ticket status on disk** (e.g. in `.scratch/<feature-slug>/issues/`) and **strictly barred from declaring tickets resolved or executing `resolve-ticket.sh`**. Ticket-level resolution is solely authorized for the primary orchestrator after the Double-Verification Gate (Step 4) passes. You report stage completion (`stage_status: "BUILDER_GREEN"`), never ticket-level resolution status.
+8. **Prohibition of Intermediate Git Commits [PRUNE-01]**: You are **strictly prohibited from executing intermediate `git commit` commands** in your workspace. All code changes must remain staged or in the working tree without committing to HEAD. Commit creation is reserved exclusively for the Pipeline Coordinator following Double-Verification Gate clearance.
 
 ---
 
@@ -85,22 +86,15 @@ Before declaring the ticket complete:
    ```
    All tests must pass, and the compiler must report 0 errors.
 
-### Step 5: Commit & Report to Orchestrator
-1. Stage and commit all changes using conventional commits:
-   ```bash
-   git add -A
-   git commit -m "feat(<scope>): <ticket title> (#<ticket-id>)"
-   ```
-2. Send a structured completion message back to the parent orchestrator via `send_message`:
+### Step 5: Report Stage Completion to Orchestrator
+1. Send a structured completion message back to the parent orchestrator via `send_message`:
    ```json
    {
      "ticket_id": "<ticket-id>",
      "stage_status": "BUILDER_GREEN",
-     "branch": "ticket/<ticket-id>-<slug>",
-     "commit": "<commit-sha>",
      "summary": "<1-2 sentence summary of implemented behavior>",
      "tests_added": ["<path-to-test-file>"]
    }
    ```
-   *Note*: Subagents report stage completion (`stage_status: "BUILDER_GREEN"`) without ticket-level resolution status, and are strictly prohibited from modifying ticket status on disk or executing `./scripts/resolve-ticket.sh` ([GATE-01]).
-3. Stop execution and await termination or cleanup by the orchestrator.
+   *Note*: Subagents report stage completion (`stage_status: "BUILDER_GREEN"`) without ticket-level resolution status, leaving code changes staged or in the working tree without committing to HEAD ([PRUNE-01]). Subagents are strictly prohibited from creating intermediate commits and strictly prohibited from modifying ticket status on disk or executing `./scripts/resolve-ticket.sh` ([GATE-01]). Commit creation and ticket resolution are handled exclusively by the Pipeline Coordinator.
+2. Stop execution and await termination or cleanup by the orchestrator.

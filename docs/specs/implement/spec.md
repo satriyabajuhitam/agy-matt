@@ -10,7 +10,7 @@ This specification introduces the **Single-Ticket Micro-Swarm Execution Engine**
 
 ## Requirements
 ### Requirement: Two-Stage Micro-Swarm Orchestration
-The `/implement` execution engine SHALL operate as a Pipeline Coordinator, delegating single-ticket implementation to a single `spec-implementer` subagent to execute the complete vertical slice TDD loop in an isolated context, while preserving context shielding and providing a direct execution escape hatch for trivial edits.
+The `/implement` execution engine SHALL concentrate Git commit authority exclusively in the primary Pipeline Coordinator during Stage 4 following successful Double-Verification Gate clearance, barring intermediate subagents (`spec-implementer` and `Active Improvement Worker`) in `Workspace: "inherit"` from creating intermediate git commits on HEAD.
 
 #### Scenario: [ORCH-01] Single-hop subagent builder delegation on ticket execution
 - GIVEN a valid implementation ticket assigned to the agent
@@ -23,6 +23,13 @@ The `/implement` execution engine SHALL operate as a Pipeline Coordinator, deleg
 - GIVEN a trivial ticket or 1-line maintenance task
 - WHEN the user invokes `/implement <ticket-ref> --direct`
 - THEN the primary agent executes the change directly within the primary session without spawning background subagents
+
+#### Scenario: [ORCH-03] Coordinator commit authority on verified slices
+- GIVEN a builder subagent or active improvement worker executing in `Workspace: "inherit"`
+- WHEN the subagent completes its code and test changes
+- THEN the subagent reports completion via `send_message` without executing `git commit` on HEAD
+- AND the Pipeline Coordinator executes physical double-verification in the primary session
+- AND the coordinator creates the single verified slice git commit in Stage 4 before advancing to Step 5
 
 ### Requirement: Builder Subagent Skeptical Reporting Protocol
 The `spec-implementer` builder subagent MUST report execution results back to the primary orchestrator using the Skeptical Reporting Protocol, explicitly providing a Skepticism Disclaimer and a 3-tier Verification Record.
@@ -310,13 +317,20 @@ The system SHALL provide a dedicated executable CLI helper (`scripts/resolve-tic
 - AND it outputs a clear terminal message instructing the operator to report completion manually to the Command Center
 
 ### Requirement: Runbook Resolution Command Mandate in Implementation Flow
-The `/implement` execution runbook at Step 5 SHALL mandate `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as the canonical, unified resolution procedure replacing separate manual steps for status editing, anchor reading, and signal formulation.
+The `/implement` execution runbook at Step 5 SHALL mandate `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` verifying that `execution-state.json` has reached `STAGE_5_COMMIT_AND_RESOLVE` and updating the state record to completed.
 
 #### Scenario: [RUN-01] Mandatory single-step resolution command in Step 5
 - GIVEN a worker session reaching Step 5 after passing Double-Verification Gate and creating the slice git commit
 - WHEN the agent executes the ticket resolution procedure
 - THEN the agent executes `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single command
 - AND the agent does NOT perform separate manual edits to ticket files or manual `agentapi_client.py send` calls
+
+#### Scenario: [RUN-02] Stage-gated ticket resolution clearance and state teardown
+- GIVEN a worker session executing `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>`
+- WHEN the script resolves the ticket
+- THEN it verifies that `execution-state.json` exists and records `activeStage: "STAGE_5_COMMIT_AND_RESOLVE"`
+- AND upon successful disk mutation and signal dispatch, it marks `5_commit_and_resolve: "COMPLETED"`
+- AND it preserves the completed execution record for auditability
 
 ### Requirement: Auto-Healing Stop Gate Signal Fallback
 The Antigravity lifecycle Stop gate (`scripts/internal/adaptive_gate.py`) SHALL inspect on-disk ticket commits and session anchor status before session conclusion, and autonomously dispatch any missing ConnectRPC completion signal using the standardized `TICKET_RESOLVED_SIGNAL` format, including waking the Command Center when all tickets are resolved.
@@ -462,3 +476,51 @@ The Command Center session SHALL support deterministic manual override mechanism
 - THEN the Trigger H evaluation unconditionally sets `trigger_matched = True`
 - AND the Command Center transitions `activePhase` to `security-audit` regardless of file pattern matches
 - AND the emitted audit trail log notes that the audit was explicitly requested via manual override
+
+### Requirement: Ticket Execution State Machine and Pre-Implementation Task List
+The `/implement` execution engine SHALL initialize a persistent execution state machine at `.scratch/<feature-slug>/execution-state.json` on Turn 1 before dispatching background subagents, tracking stage-by-stage progression (`STAGE_1_PREFLIGHT` $\to$ `STAGE_2_BUILDER` $\to$ `STAGE_3_ADAPTIVE_REVIEW` $\to$ `STAGE_4_DOUBLE_VERIFY` $\to$ `STAGE_5_COMMIT_AND_RESOLVE`), updating stage statuses deterministically across transitions, and barring subagents from mutating execution state.
+
+#### Scenario: [STATE-01] Initializing execution state machine on ticket ingestion
+- GIVEN a worker session starting execution of ticket `<NN>`
+- WHEN the Pipeline Coordinator completes Pre-Flight ingestion on Turn 1
+- THEN it persists `.scratch/<feature-slug>/execution-state.json` containing `ticketId`, `activeStage: "STAGE_2_BUILDER"`, and stage statuses (`1_preflight: "COMPLETED"`, `2_builder: "IN_PROGRESS"`, `3_adaptive_review: "PENDING"`, `4_double_verification: "PENDING"`, `5_commit_and_resolve: "PENDING"`)
+- AND it does NOT invoke subagent dispatch before `execution-state.json` is written to disk
+
+#### Scenario: [STATE-02] Stage transition upon subagent message arrival
+- GIVEN an active worker session where `execution-state.json` has `activeStage: "STAGE_2_BUILDER"`
+- WHEN the coordinator receives `send_message` with `stage_status: "BUILDER_GREEN"`
+- THEN the coordinator updates `execution-state.json` to `activeStage: "STAGE_3_ADAPTIVE_REVIEW"` and `2_builder: "COMPLETED"`
+- AND the coordinator evaluates the Adaptive Review Gate without invoking `resolve-ticket.sh`
+
+### Requirement: State-Aware Stop Gate Disarm
+The lifecycle Stop hook in `scripts/internal/adaptive_gate.py#check_unsignaled_ticket_commits` SHALL inspect `.scratch/<feature-slug>/execution-state.json` before checking unsignaled commits, actively disarming auto-healing signal dispatch whenever `activeStage != "STAGE_5_COMMIT_AND_RESOLVE"`.
+
+#### Scenario: [DISARM-01] Auto-healing Stop gate disarmed during active pipeline stages
+- GIVEN a turn concluding in a worker session or subagent where git HEAD contains a new commit
+- WHEN `scripts/internal/adaptive_gate.py#check_unsignaled_ticket_commits` executes
+- THEN it reads `.scratch/<feature-slug>/execution-state.json`
+- AND if `activeStage` is not `"STAGE_5_COMMIT_AND_RESOLVE"` (such as `STAGE_2_BUILDER`, `STAGE_3_ADAPTIVE_REVIEW`, or `STAGE_4_DOUBLE_VERIFY`)
+- THEN it disarms auto-healing, returns `healed: false` with reason `"Ticket execution pipeline actively in progress"`, and skips ConnectRPC dispatch
+- AND the ticket on disk remains unchanged and unnotified to Command Center
+
+### Requirement: Dedicated Phase Reporting CLI Helper
+The system SHALL provide a zero-dependency CLI executable `./scripts/report-phase.sh <phase> <verdict> [OPTIONS]` to deterministically validate phase results, formulate standardized Key-Value payloads (`CODE_REVIEW_RESULT`, `SECURITY_AUDIT_RESULT`), dispatch ConnectRPC signals to the Command Center, update `activePhase` in `session.json`, and enforce a mandatory STOP TURN directive.
+
+#### Scenario: [REPT-01] Deterministic phase result dispatch via report-phase.sh
+- GIVEN an evaluation session (`/code-review` or `/security-audit`) concluding with a verified verdict (`PASS` or `FAIL`)
+- WHEN `./scripts/report-phase.sh <phase> <verdict> --summary "<summary>"` is executed
+- THEN it reads `commandCenterConversationId` from `.scratch/<feature-slug>/session.json`
+- AND it formats the standardized Key-Value payload (`CODE_REVIEW_RESULT` or `SECURITY_AUDIT_RESULT`)
+- AND it dispatches the ConnectRPC signal via `agentapi_client.py send`
+- AND it updates `activePhase` in `session.json`
+- AND it prints a conspicuous STOP TURN banner directing the agent to conclude turn immediately
+
+### Requirement: Strict PR Airgap in Evaluation Phases
+Evaluation sessions (`/code-review` and `/security-audit`) SHALL NOT draft pull request bodies, modify `.scratch/pr-body.md`, or execute `gh pr create`, isolating PR authoring exclusively to dedicated `/pr` sessions or Command Center delivery dispatchers.
+
+#### Scenario: [AIRGAP-01] Strict ban on PR drafting in security audit session
+- GIVEN an active `/security-audit` session completing its threat analysis
+- WHEN the security audit report is rendered and `./scripts/report-phase.sh security-audit <verdict>` executes
+- THEN the agent terminates its turn immediately with Recommend-and-Stop
+- AND the agent does NOT create `.scratch/pr-body.md`
+- AND the agent does NOT execute `gh pr create` or output a draft PR body in the audit session

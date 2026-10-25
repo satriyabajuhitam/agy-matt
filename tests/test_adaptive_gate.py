@@ -37,8 +37,20 @@ except ImportError:
     parse_constraints = None
     parse_hook_input = None
     resolve_verification_runner = None
-    run_adaptive_gate = None
-    should_bypass = None
+try:
+    from scripts.internal.execution_state import (
+        STAGE_1_PREFLIGHT,
+        STAGE_2_BUILDER,
+        STAGE_3_ADAPTIVE_REVIEW,
+        STAGE_4_DOUBLE_VERIFY,
+        STAGE_5_COMMIT_AND_RESOLVE,
+    )
+except ImportError:
+    STAGE_1_PREFLIGHT = "STAGE_1_PREFLIGHT"
+    STAGE_2_BUILDER = "STAGE_2_BUILDER"
+    STAGE_3_ADAPTIVE_REVIEW = "STAGE_3_ADAPTIVE_REVIEW"
+    STAGE_4_DOUBLE_VERIFY = "STAGE_4_DOUBLE_VERIFY"
+    STAGE_5_COMMIT_AND_RESOLVE = "STAGE_5_COMMIT_AND_RESOLVE"
 
 
 class TestAdaptiveGateUnit(unittest.TestCase):
@@ -721,13 +733,27 @@ class TestConstraintsQualityGate(unittest.TestCase):
             self.assertEqual(res, {})
 
 
-class TestStopGateSignalFallback(unittest.TestCase):
+def _init_test_execution_state(feature_dir: Path, ticket_id: str = "01") -> None:
+    exec_file = feature_dir / "execution-state.json"
+    data = {
+        "ticketId": ticket_id,
+        "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+        "stages": {
+            "1_preflight": "COMPLETED",
+            "2_builder": "COMPLETED",
+            "3_adaptive_review": "COMPLETED",
+            "4_double_verification": "COMPLETED",
+            "5_commit_and_resolve": "IN_PROGRESS",
+        },
+        "updatedAt": "2026-10-24T17:00:00Z",
+    }
+    exec_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+class BaseStopGateTestCase(unittest.TestCase):
     """
-    [HEAL-01] [SYNC-01] Auto-Healing Stop Gate Signal Fallback & Macro Phase Synchronization.
-    Verifies that the Antigravity Stop lifecycle gate detects unsignaled ticket commits in git HEAD,
-    evaluates DAG completion status, dispatches standardized TICKET_RESOLVED_SIGNAL Key-Value blocks
-    (dag_complete: false if downstream tickets remain, dag_complete: true if all tickets resolved),
-    and enforces macro phase synchronization without mass status mutations on ticket files.
+    Base test fixture for Stop Gate tests.
+    Provides git repo setup, mock ConnectRPC client fixtures, and ticket helpers.
     """
 
     def setUp(self):
@@ -746,6 +772,7 @@ class TestStopGateSignalFallback(unittest.TestCase):
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
+        _init_test_execution_state(self.feature_dir)
 
         self.bin_dir = self.test_root / "bin"
         self.bin_dir.mkdir(parents=True, exist_ok=True)
@@ -834,6 +861,16 @@ Ticket details here.
         anchor_path = self.feature_dir / "session.json"
         anchor_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return anchor_path
+
+
+class TestStopGateSignalFallback(BaseStopGateTestCase):
+    """
+    [HEAL-01] [SYNC-01] Auto-Healing Stop Gate Signal Fallback & Macro Phase Synchronization.
+    Verifies that the Antigravity Stop lifecycle gate detects unsignaled ticket commits in git HEAD,
+    evaluates DAG completion status, dispatches standardized TICKET_RESOLVED_SIGNAL Key-Value blocks
+    (dag_complete: false if downstream tickets remain, dag_complete: true if all tickets resolved),
+    and enforces macro phase synchronization without mass status mutations on ticket files.
+    """
 
     def test_heal_01_auto_healing_signal_fallback_downstream_remain(self):
         """
@@ -1098,6 +1135,230 @@ Ticket details here.
         self.assertEqual(data.get("ticket_id"), "01")
         self.assertEqual(data.get("commit_sha"), commit_sha)
         self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+class TestStateAwareStopGateDisarm(BaseStopGateTestCase):
+    """
+    [DISARM-01] State-Aware Stop Gate Disarm & [ORCH-03] Coordinator Commit Authority.
+    Verifies that check_unsignaled_ticket_commits actively disarms auto-healing when
+    activeStage != STAGE_5_COMMIT_AND_RESOLVE, preventing premature Command Center wakeup,
+    and confirms Coordinator Commit Authority is codified in skills/implement/SKILL.md.
+    """
+
+    def _create_execution_state(self, active_stage: str, ticket_id: str = "01") -> Path:
+        data = {
+            "ticketId": ticket_id,
+            "activeStage": active_stage,
+            "stages": {
+                "1_preflight": "COMPLETED",
+                "2_builder": "IN_PROGRESS" if active_stage == STAGE_2_BUILDER else "COMPLETED",
+                "3_adaptive_review": "IN_PROGRESS" if active_stage == STAGE_3_ADAPTIVE_REVIEW else "PENDING",
+                "4_double_verification": "IN_PROGRESS" if active_stage == STAGE_4_DOUBLE_VERIFY else "PENDING",
+                "5_commit_and_resolve": "IN_PROGRESS" if active_stage == STAGE_5_COMMIT_AND_RESOLVE else "PENDING",
+            },
+            "updatedAt": "2026-10-24T12:00:00Z",
+        }
+        state_file = self.feature_dir / "execution-state.json"
+        state_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return state_file
+
+    def test_disarm_01_builder_stage_disarms_auto_healing(self):
+        """[DISARM-01] Stop gate disarms auto-healing when activeStage is STAGE_2_BUILDER."""
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-disarm-builder")
+        self._create_execution_state(active_stage=STAGE_2_BUILDER, ticket_id="01")
+        self._git_commit("feat(signal): Task One slice (#01)")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertFalse(res.get("healed"), "Expected healed=False when stage is STAGE_2_BUILDER")
+        self.assertTrue(res.get("disarmed"), "Expected disarmed=True")
+        self.assertEqual(res.get("reason"), "Ticket execution pipeline actively in progress")
+        self.assertIn("**Status:** in-progress", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists(), "ConnectRPC client must not be invoked when disarmed")
+
+    def test_disarm_01_adaptive_review_stage_disarms_auto_healing(self):
+        """[DISARM-01] Stop gate disarms auto-healing when activeStage is STAGE_3_ADAPTIVE_REVIEW."""
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-disarm-review")
+        self._create_execution_state(active_stage=STAGE_3_ADAPTIVE_REVIEW, ticket_id="01")
+        self._git_commit("refactor(01): clean review changes")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertFalse(res.get("healed"))
+        self.assertTrue(res.get("disarmed"))
+        self.assertEqual(res.get("reason"), "Ticket execution pipeline actively in progress")
+        self.assertIn("**Status:** in-progress", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists())
+
+    def test_disarm_01_double_verify_stage_disarms_auto_healing(self):
+        """[DISARM-01] Stop gate disarms auto-healing when activeStage is STAGE_4_DOUBLE_VERIFY."""
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-disarm-verify")
+        self._create_execution_state(active_stage=STAGE_4_DOUBLE_VERIFY, ticket_id="01")
+        self._git_commit("feat(signal): Task One slice (#01)")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertFalse(res.get("healed"))
+        self.assertTrue(res.get("disarmed"))
+        self.assertEqual(res.get("reason"), "Ticket execution pipeline actively in progress")
+        self.assertIn("**Status:** in-progress", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists())
+
+    def test_disarm_01_commit_and_resolve_stage_permits_auto_healing(self):
+        """[DISARM-01] Stop gate permits auto-healing when activeStage is STAGE_5_COMMIT_AND_RESOLVE."""
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-heal-stage5")
+        self._create_execution_state(active_stage=STAGE_5_COMMIT_AND_RESOLVE, ticket_id="01")
+        commit_sha = self._git_commit("feat(signal): Task One finalized (#01)")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertTrue(res.get("healed"))
+        self.assertFalse(res.get("disarmed", False))
+        self.assertEqual(res.get("ticket_id"), "01")
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        self.assertTrue(self.invocation_log.exists())
+
+    def test_disarm_01_malformed_execution_state_disarms_auto_healing(self):
+        """[DISARM-01] Stop gate disarms auto-healing when execution-state.json is malformed."""
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-disarm-malformed")
+        state_file = self.feature_dir / "execution-state.json"
+        state_file.write_text("{corrupt: json content", encoding="utf-8")
+        self._git_commit("feat(signal): Task One slice (#01)")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertFalse(res.get("healed"))
+        self.assertTrue(res.get("disarmed"))
+        self.assertEqual(res.get("reason"), "Ticket execution pipeline actively in progress")
+        self.assertIn("**Status:** in-progress", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists())
+
+    def test_disarm_01_missing_active_stage_disarms_auto_healing(self):
+        """[DISARM-01] Stop gate disarms auto-healing when activeStage key is missing."""
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-disarm-missing-stage")
+        state_file = self.feature_dir / "execution-state.json"
+        state_file.write_text(json.dumps({"ticketId": "01", "stages": {}}), encoding="utf-8")
+        self._git_commit("feat(signal): Task One slice (#01)")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertFalse(res.get("healed"))
+        self.assertTrue(res.get("disarmed"))
+        self.assertEqual(res.get("reason"), "Ticket execution pipeline actively in progress")
+        self.assertIn("**Status:** in-progress", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists())
+
+    def test_disarm_01_empty_active_stage_disarms_auto_healing(self):
+        """[DISARM-01] Stop gate disarms auto-healing when activeStage is empty string or whitespace."""
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-disarm-empty-stage")
+        state_file = self.feature_dir / "execution-state.json"
+        state_file.write_text(json.dumps({"ticketId": "01", "activeStage": "   "}), encoding="utf-8")
+        self._git_commit("feat(signal): Task One slice (#01)")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertFalse(res.get("healed"))
+        self.assertTrue(res.get("disarmed"))
+        self.assertEqual(res.get("reason"), "Ticket execution pipeline actively in progress")
+        self.assertIn("**Status:** in-progress", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists())
+
+    def test_disarm_01_multiple_feature_folders_disarms_auto_healing(self):
+        """[DISARM-01] Stop gate disarms when another feature folder has an active execution pipeline."""
+        other_feature = self.feature_dir.parent / "00-prior-feature"
+        other_issues = other_feature / "issues"
+        other_issues.mkdir(parents=True, exist_ok=True)
+        other_ticket = other_issues / "01-task.md"
+        other_ticket.write_text("# 01: Prior Task\n**Status:** in-progress\n", encoding="utf-8")
+
+        ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="in-progress")
+        self._create_session_anchor(conversation_id="conv-cc-disarm-multi")
+        self._create_execution_state(active_stage=STAGE_2_BUILDER, ticket_id="01")
+        self._git_commit("feat(signal): Task One slice (#01)")
+
+        res = check_unsignaled_ticket_commits(
+            repo_dir=self.test_root,
+            client_path=self.mock_client_path,
+        )
+
+        self.assertFalse(res.get("healed"))
+        self.assertTrue(res.get("disarmed"))
+        self.assertEqual(res.get("reason"), "Ticket execution pipeline actively in progress")
+        self.assertIn("**Status:** in-progress", ticket1.read_text(encoding="utf-8"))
+        self.assertFalse(self.invocation_log.exists())
+
+    def test_orch_03_skills_implement_step4_and_step5_coordinator_commit_authority(self):
+        """[ORCH-03] skills/implement/SKILL.md Step 4 and Step 5 codify Coordinator Commit Authority."""
+        import re
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(implement_path.is_file(), "skills/implement/SKILL.md must exist")
+        content = implement_path.read_text(encoding="utf-8")
+        self.assertIn("[ORCH-03]", content, "skills/implement/SKILL.md must reference [ORCH-03]")
+        self.assertIn("Coordinator Commit Authority", content, "skills/implement/SKILL.md must document Coordinator Commit Authority")
+        step4_match = re.search(r"### Step 4:.*?(?=### Step 5:)", content, re.DOTALL)
+        self.assertIsNotNone(step4_match, "skills/implement/SKILL.md must define Step 4")
+        step4_text = step4_match.group(0)
+        self.assertIn("git commit -m", step4_text, "Step 4 must contain git commit -m for Coordinator Commit Authority")
+        self.assertRegex(step4_text, r"(?i)exclusive authority", "Step 4 must document exclusive authority of Pipeline Coordinator")
+
+    def test_fix_01_ast_no_broad_exceptions_in_state_inspection_blocks(self):
+        """[FIX-01] adaptive_gate.py execution state blocks must not catch broad Exception."""
+        import ast
+
+        gate_path = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+        self.assertTrue(gate_path.is_file(), "scripts/internal/adaptive_gate.py must exist")
+        tree = ast.parse(gate_path.read_text(encoding="utf-8"))
+
+        broad_handlers = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Try):
+                code = ast.unparse(node)
+                if any(x in code for x in ["execution-state", "load_execution_state", "state_file.read_text", "sf.read_text"]):
+                    for handler in node.handlers:
+                        if handler.type is None:
+                            broad_handlers.append(f"Line {handler.lineno}: bare except:")
+                        elif isinstance(handler.type, ast.Name) and handler.type.id == "Exception":
+                            broad_handlers.append(f"Line {handler.lineno}: except Exception")
+                        elif isinstance(handler.type, ast.Tuple):
+                            names = [
+                                elt.id if isinstance(elt, ast.Name) else getattr(elt, "attr", "")
+                                for elt in handler.type.elts
+                            ]
+                            if "Exception" in names:
+                                broad_handlers.append(f"Line {handler.lineno}: except (..., Exception, ...)")
+
+        self.assertEqual(
+            broad_handlers,
+            [],
+            f"scripts/internal/adaptive_gate.py contains broad exception handlers in execution state blocks: {broad_handlers}",
+        )
 
 
 if __name__ == "__main__":

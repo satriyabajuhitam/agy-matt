@@ -5351,8 +5351,866 @@ class TestDualDomainSecurityGateIntegrity(unittest.TestCase):
         self.assertIn("dual-domain security gate", content.lower())
 
 
+class TestSubagentIntermediateCommitPrune(unittest.TestCase):
+    """
+    Verifies Ticket 01: [PRUNE] Eliminate Subagent Intermediate Git Commits ([PRUNE-01]).
+    Ensures intermediate subagents in Workspace: "inherit" do not execute git commit or git add,
+    eliminating phantom HEAD commits and Stop gate auto-healing false triggers,
+    and reserving commit authority exclusively for the Pipeline Coordinator.
+    """
+
+    def setUp(self):
+        self.spec_implementer_path = REPO_ROOT / "agents" / "spec-implementer.md"
+        self.implement_skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.subagent_orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.guardrails_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+
+        self.assertTrue(self.spec_implementer_path.is_file(), "agents/spec-implementer.md must exist")
+        self.assertTrue(self.implement_skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.assertTrue(self.subagent_orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.assertTrue(self.guardrails_path.is_file(), "rules/gemini-behavior-guardrails.md must exist")
+
+        self.spec_implementer_content = self.spec_implementer_path.read_text(encoding="utf-8")
+        self.implement_skill_content = self.implement_skill_path.read_text(encoding="utf-8")
+        self.subagent_orch_content = self.subagent_orch_path.read_text(encoding="utf-8")
+        self.guardrails_content = self.guardrails_path.read_text(encoding="utf-8")
+
+    def test_prune_01_spec_implementer_step5_excises_git_commit_and_git_add(self):
+        """[PRUNE-01] agents/spec-implementer.md Step 5 excises git add and git commit, reporting completion without HEAD commits."""
+        step5_match = re.search(r"### Step 5:.*", self.spec_implementer_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "agents/spec-implementer.md must define Step 5")
+        step5_text = step5_match.group(0)
+
+        # 1. git commit and git add must be excised from Step 5
+        self.assertNotIn("git commit", step5_text, "agents/spec-implementer.md Step 5 must NOT instruct subagents to execute git commit")
+        self.assertNotIn("git add", step5_text, "agents/spec-implementer.md Step 5 must NOT instruct subagents to execute git add")
+
+        # 2. Subagent completion payload must not include commit SHA
+        self.assertNotIn('"commit": "<commit-sha>"', step5_text, "agents/spec-implementer.md Step 5 completion schema must not request commit SHA")
+        self.assertIn('"stage_status": "BUILDER_GREEN"', step5_text, "agents/spec-implementer.md Step 5 must retain stage_status: BUILDER_GREEN")
+
+        # 3. Explicit instruction to leave changes staged or in working tree without committing to HEAD
+        self.assertRegex(
+            step5_text,
+            r"(?i)(?:staged or in the working tree without committing to HEAD|without committing to HEAD)",
+            "agents/spec-implementer.md Step 5 must state changes remain staged or in working tree without committing to HEAD",
+        )
+
+    def test_prune_01_implement_skill_subagent_templates_excise_commits(self):
+        """[PRUNE-01] skills/implement/SKILL.md subagent prompt templates in Step 2 and Step 3 prohibit subagent git commits."""
+        # Step 2: Builder prompt template
+        step2_match = re.search(r"### Step 2:.*?(?=### Step 3:)", self.implement_skill_content, re.DOTALL)
+        self.assertIsNotNone(step2_match, "skills/implement/SKILL.md must define Step 2")
+        step2_text = step2_match.group(0)
+
+        self.assertIn("[PRUNE-01]", step2_text, "skills/implement/SKILL.md Step 2 must reference [PRUNE-01]")
+        self.assertRegex(
+            step2_text,
+            r"(?i)without committing to HEAD",
+            "skills/implement/SKILL.md Step 2 prompt template must mandate reporting without committing to HEAD",
+        )
+
+        # Step 3: Active Improvement Worker prompt template
+        step3_match = re.search(r"### Step 3:.*?(?=### Step 4:)", self.implement_skill_content, re.DOTALL)
+        self.assertIsNotNone(step3_match, "skills/implement/SKILL.md must define Step 3")
+        step3_text = step3_match.group(0)
+
+        self.assertIn("[PRUNE-01]", step3_text, "skills/implement/SKILL.md Step 3 must reference [PRUNE-01]")
+        self.assertRegex(
+            step3_text,
+            r"(?i)without committing to HEAD",
+            "skills/implement/SKILL.md Step 3 prompt template must mandate reporting without committing to HEAD",
+        )
+
+        # Step 5 must still contain centralized coordinator commit
+        step5_match = re.search(r"### Step 5:.*", self.implement_skill_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must define Step 5")
+        step5_text = step5_match.group(0)
+        self.assertIn("git commit -m", step5_text, "skills/implement/SKILL.md Step 5 must maintain coordinator git commit")
+
+    def test_prune_01_rules_subagent_orchestration_excises_subagent_commit(self):
+        """[PRUNE-01] rules/subagent-orchestration.md brief templates excise commit instructions from subagent completion protocol."""
+        self.assertIn("[PRUNE-01]", self.subagent_orch_content, "rules/subagent-orchestration.md must reference [PRUNE-01]")
+        self.assertRegex(
+            self.subagent_orch_content,
+            r"(?i)without committing to HEAD",
+            "rules/subagent-orchestration.md must mandate subagents report without committing to HEAD",
+        )
+
+    def test_prune_01_rules_gemini_behavior_guardrails_prohibits_subagent_commits(self):
+        """[PRUNE-01] rules/gemini-behavior-guardrails.md Section 4 prohibits subagent intermediate git commits."""
+        self.assertIn("[PRUNE-01]", self.guardrails_content, "rules/gemini-behavior-guardrails.md Section 4 must reference [PRUNE-01]")
+        self.assertRegex(
+            self.guardrails_content,
+            r"(?i)(?:intermediate git commits?|intermediate `git commit`|without committing to HEAD)",
+            "rules/gemini-behavior-guardrails.md Section 4 must prohibit intermediate git commits by subagents",
+        )
+
+
+class TestTicketExecutionStateMachine(unittest.TestCase):
+    """
+    Verifies Ticket 02: Ticket Execution State Machine & Pre-Implementation Task List ([STATE-01], [STATE-02]).
+    Asserts that /implement initializes .scratch/<feature-slug>/execution-state.json on Turn 1 before subagent dispatch,
+    and transitions activeStage to STAGE_3_ADAPTIVE_REVIEW upon receiving BUILDER_GREEN without invoking resolve-ticket.sh.
+    """
+
+    def setUp(self):
+        self.implement_skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.subagent_orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.exec_state_path = REPO_ROOT / "scripts" / "internal" / "execution_state.py"
+
+        self.assertTrue(self.implement_skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.assertTrue(self.subagent_orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+
+        self.implement_skill_content = self.implement_skill_path.read_text(encoding="utf-8")
+        self.subagent_orch_content = self.subagent_orch_path.read_text(encoding="utf-8")
+
+    def test_state_01_preflight_initializes_execution_state_machine_before_dispatch(self):
+        """[STATE-01] Pre-Flight on Turn 1 initializes .scratch/<slug>/execution-state.json before subagent dispatch."""
+        # 1. Verify skills/implement/SKILL.md Step 1 incorporates [STATE-01]
+        step1_match = re.search(r"### Step 1:.*?(?=### Step 2:)", self.implement_skill_content, re.DOTALL)
+        self.assertIsNotNone(step1_match, "skills/implement/SKILL.md must define Step 1")
+        step1_text = step1_match.group(0)
+
+        self.assertIn("[STATE-01]", step1_text, "skills/implement/SKILL.md Step 1 must reference [STATE-01]")
+        self.assertIn("execution-state.json", step1_text, "skills/implement/SKILL.md Step 1 must document execution-state.json")
+        self.assertIn('"activeStage": "STAGE_2_BUILDER"', step1_text, "skills/implement/SKILL.md Step 1 must document activeStage: STAGE_2_BUILDER")
+        self.assertIn('"1_preflight": "COMPLETED"', step1_text)
+        self.assertIn('"2_builder": "IN_PROGRESS"', step1_text)
+        self.assertIn('"3_adaptive_review": "PENDING"', step1_text)
+        self.assertIn('"4_double_verification": "PENDING"', step1_text)
+        self.assertIn('"5_commit_and_resolve": "PENDING"', step1_text)
+
+        # Pre-dispatch ordering check: must not invoke invoke_subagent before execution-state.json is written
+        self.assertRegex(
+            step1_text,
+            r"(?i)(?:before dispatching|before invoking `?invoke_subagent`?|must not invoke.*dispatch before)",
+            "skills/implement/SKILL.md Step 1 must mandate persisting execution-state.json before subagent dispatch",
+        )
+
+        # 2. Verify rules/subagent-orchestration.md Sub-Trigger A2 incorporates [STATE-01]
+        self.assertIn("[STATE-01]", self.subagent_orch_content, "rules/subagent-orchestration.md must reference [STATE-01]")
+        self.assertIn("execution-state.json", self.subagent_orch_content)
+        self.assertIn("STAGE_2_BUILDER", self.subagent_orch_content)
+
+        # 3. Verify execution_state.py helper initializes correct state structure
+        self.assertTrue(self.exec_state_path.is_file(), "scripts/internal/execution_state.py must exist")
+        from scripts.internal import execution_state
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            scratch_dir = Path(tmpdir)
+            state = execution_state.init_execution_state(scratch_dir, "02")
+            state_file = scratch_dir / "execution-state.json"
+            self.assertTrue(state_file.is_file(), "init_execution_state must write execution-state.json to disk")
+
+            saved_data = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved_data["ticketId"], "02")
+            self.assertEqual(saved_data["activeStage"], "STAGE_2_BUILDER")
+            self.assertEqual(saved_data["stages"]["1_preflight"], "COMPLETED")
+            self.assertEqual(saved_data["stages"]["2_builder"], "IN_PROGRESS")
+            self.assertEqual(saved_data["stages"]["3_adaptive_review"], "PENDING")
+            self.assertEqual(saved_data["stages"]["4_double_verification"], "PENDING")
+            self.assertEqual(saved_data["stages"]["5_commit_and_resolve"], "PENDING")
+            self.assertIn("updatedAt", saved_data)
+
+    def test_state_02_stage_transition_upon_subagent_message_arrival(self):
+        """[STATE-02] Receiving BUILDER_GREEN transitions execution-state.json to STAGE_3_ADAPTIVE_REVIEW without resolve-ticket.sh."""
+        # 1. Verify skills/implement/SKILL.md Step 3 incorporates [STATE-02]
+        step3_match = re.search(r"### Step 3:.*?(?=### Step 4:)", self.implement_skill_content, re.DOTALL)
+        self.assertIsNotNone(step3_match, "skills/implement/SKILL.md must define Step 3")
+        step3_text = step3_match.group(0)
+
+        self.assertIn("[STATE-02]", step3_text, "skills/implement/SKILL.md Step 3 must reference [STATE-02]")
+        self.assertIn("STAGE_3_ADAPTIVE_REVIEW", step3_text, "skills/implement/SKILL.md Step 3 must transition to STAGE_3_ADAPTIVE_REVIEW")
+        self.assertRegex(
+            step3_text,
+            r"(?i)(?:2_builder.*?COMPLETED|COMPLETED.*?2_builder)",
+            "skills/implement/SKILL.md Step 3 must mark 2_builder as COMPLETED",
+        )
+        self.assertRegex(
+            step3_text,
+            r"(?i)(?:without invoking `?\./scripts/resolve-ticket\.sh`?|without invoking `?resolve-ticket\.sh`?|without premature resolution)",
+            "skills/implement/SKILL.md Step 3 must prohibit invoking resolve-ticket.sh upon Stage 1 completion",
+        )
+
+        # 2. Verify rules/subagent-orchestration.md incorporates [STATE-02]
+        self.assertIn("[STATE-02]", self.subagent_orch_content, "rules/subagent-orchestration.md must reference [STATE-02]")
+
+        # 3. Verify execution_state.py transition logic
+        self.assertTrue(self.exec_state_path.is_file(), "scripts/internal/execution_state.py must exist")
+        from scripts.internal import execution_state
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            scratch_dir = Path(tmpdir)
+            execution_state.init_execution_state(scratch_dir, "02")
+            updated = execution_state.transition_execution_state(
+                scratch_dir,
+                execution_state.STAGE_3_ADAPTIVE_REVIEW,
+                {"2_builder": "COMPLETED", "3_adaptive_review": "IN_PROGRESS"},
+            )
+            state_file = scratch_dir / "execution-state.json"
+            saved_data = json.loads(state_file.read_text(encoding="utf-8"))
+
+            self.assertEqual(saved_data["activeStage"], "STAGE_3_ADAPTIVE_REVIEW")
+            self.assertEqual(saved_data["stages"]["2_builder"], "COMPLETED")
+            self.assertEqual(saved_data["stages"]["3_adaptive_review"], "IN_PROGRESS")
+
+    def test_state_03_execution_state_cli_and_helpers(self):
+        """[STATE-01][STATE-02] CLI commands for execution_state.py support init, transition, and show."""
+        self.assertTrue(self.exec_state_path.is_file(), "scripts/internal/execution_state.py must exist")
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            scratch_dir = Path(tmpdir)
+            # 1. CLI init
+            proc = subprocess.run(
+                [sys.executable, str(self.exec_state_path), "init", str(scratch_dir), "05"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"CLI init failed: {proc.stderr}")
+            self.assertIn("STAGE_2_BUILDER", proc.stdout)
+
+            # 2. CLI transition
+            proc2 = subprocess.run(
+                [sys.executable, str(self.exec_state_path), "transition", str(scratch_dir), "STAGE_3_ADAPTIVE_REVIEW"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc2.returncode, 0, f"CLI transition failed: {proc2.stderr}")
+            self.assertIn("STAGE_3_ADAPTIVE_REVIEW", proc2.stdout)
+
+            # 3. CLI show
+            proc3 = subprocess.run(
+                [sys.executable, str(self.exec_state_path), "show", str(scratch_dir)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc3.returncode, 0, f"CLI show failed: {proc3.stderr}")
+            loaded = json.loads(proc3.stdout.strip())
+            self.assertEqual(loaded["ticketId"], "05")
+            self.assertEqual(loaded["activeStage"], "STAGE_3_ADAPTIVE_REVIEW")
+            self.assertEqual(loaded["stages"]["2_builder"], "COMPLETED")
+
+
+class TestPhaseReportingCLI(unittest.TestCase):
+    """
+    Verifies Ticket 04: Dedicated Phase Reporting CLI & Strict PR Airgap ([REPT-01], [AIRGAP-01]).
+    Ensures scripts/report-phase.sh and scripts/internal/report_phase.py format standardized
+    Key-Value payloads, dispatch ConnectRPC signals, update session.json activePhase,
+    print a conspicuous STOP TURN banner, and enforce the Strict PR Airgap in skills and rules.
+    """
+
+    def setUp(self):
+        self.report_phase_sh = REPO_ROOT / "scripts" / "report-phase.sh"
+        self.report_phase_py = REPO_ROOT / "scripts" / "internal" / "report_phase.py"
+        self.security_audit_skill = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
+        self.guardrails_rules = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.validator = ManifestValidator()
+
+    def _create_test_session(self, tmpdir: Path, active_phase: str = "implementation") -> Path:
+        feat_dir = tmpdir / ".scratch" / "test-feature"
+        feat_dir.mkdir(parents=True, exist_ok=True)
+        session_file = feat_dir / "session.json"
+        data = {
+            "feature": "test-feature",
+            "commandCenterConversationId": "conv-cc-target-99",
+            "createdAt": "2026-10-24T16:06:00Z",
+            "activePhase": active_phase,
+            "fixLoopCount": 0,
+            "reviewedCommits": ["sha-test-01", "sha-test-02"],
+        }
+        session_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return feat_dir
+
+    def test_rept_01_code_review_pass_dispatch_and_stop_turn_banner(self):
+        """[REPT-01] report-phase.sh code-review PASS dispatches CODE_REVIEW_RESULT, updates session.json, prints STOP TURN banner."""
+        from unittest.mock import patch
+        import subprocess
+
+        try:
+            from scripts.internal.report_phase import report_phase_atomic
+        except ImportError:
+            self.fail("scripts/internal/report_phase.py could not be imported (RED phase)")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = self._create_test_session(Path(tmpdir))
+
+            mock_proc = subprocess.CompletedProcess(
+                args=["python3", "agentapi_client.py", "send", "conv-cc-target-99", "payload"],
+                returncode=0,
+                stdout="Signal dispatched\n",
+                stderr="",
+            )
+
+            with patch("subprocess.run", return_value=mock_proc) as mock_run:
+                exit_code, msg = report_phase_atomic(
+                    phase="code-review",
+                    verdict="PASS",
+                    feature_dir=feat_dir,
+                    summary="Standards and Spec conformant",
+                )
+
+                self.assertEqual(exit_code, 0, f"report_phase_atomic failed: {msg}")
+                self.assertIn("STOP TURN", msg)
+                self.assertIn("Recommend-and-Stop", msg)
+
+                # Check session.json updated activePhase
+                session_data = json.loads((feat_dir / "session.json").read_text(encoding="utf-8"))
+                self.assertEqual(session_data["activePhase"], "code-review")
+
+                # Verify mock_run called with agentapi_client.py send
+                self.assertTrue(mock_run.called)
+                cmd_args = mock_run.call_args[0][0]
+                self.assertIn("send", cmd_args)
+                self.assertIn("conv-cc-target-99", cmd_args)
+
+                # Verify payload format
+                payload = cmd_args[-1]
+                self.assertIn("CODE_REVIEW_RESULT", payload)
+                self.assertIn("verdict: PASS", payload)
+                self.assertIn("axis_standards: PASS", payload)
+                self.assertIn("axis_spec: PASS", payload)
+                self.assertIn("findings: Standards and Spec conformant", payload)
+                self.assertIn("commits_reviewed: sha-test-01 sha-test-02", payload)
+
+    def test_rept_02_security_audit_pass_and_fail_dispatch(self):
+        """[REPT-01] report-phase.sh security-audit formats SECURITY_AUDIT_RESULT for PASS and FAIL."""
+        from unittest.mock import patch
+        import subprocess
+
+        try:
+            from scripts.internal.report_phase import report_phase_atomic
+        except ImportError:
+            self.fail("scripts/internal/report_phase.py could not be imported (RED phase)")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = self._create_test_session(Path(tmpdir))
+
+            mock_proc = subprocess.CompletedProcess(
+                args=["cmd"],
+                returncode=0,
+                stdout="OK\n",
+                stderr="",
+            )
+
+            # Test PASS
+            with patch("subprocess.run", return_value=mock_proc) as mock_run:
+                exit_code, msg = report_phase_atomic(
+                    phase="security-audit",
+                    verdict="PASS",
+                    feature_dir=feat_dir,
+                    summary="0 Critical, 0 High findings",
+                )
+                self.assertEqual(exit_code, 0)
+                self.assertIn("STOP TURN", msg)
+                cmd_args = mock_run.call_args[0][0]
+                payload = cmd_args[-1]
+                self.assertIn("SECURITY_AUDIT_RESULT", payload)
+                self.assertIn("verdict: PASS", payload)
+                self.assertIn("critical_findings: 0", payload)
+                self.assertIn("high_findings: 0", payload)
+                self.assertIn("findings: 0 Critical, 0 High findings", payload)
+
+                session_data = json.loads((feat_dir / "session.json").read_text(encoding="utf-8"))
+                self.assertEqual(session_data["activePhase"], "security-audit")
+
+            # Test FAIL
+            with patch("subprocess.run", return_value=mock_proc) as mock_run:
+                exit_code, msg = report_phase_atomic(
+                    phase="security-audit",
+                    verdict="FAIL",
+                    feature_dir=feat_dir,
+                    critical_findings=1,
+                    high_findings=2,
+                    summary="IDOR vulnerability detected",
+                )
+                self.assertEqual(exit_code, 0)
+                self.assertIn("STOP TURN", msg)
+                cmd_args = mock_run.call_args[0][0]
+                payload = cmd_args[-1]
+                self.assertIn("SECURITY_AUDIT_RESULT", payload)
+                self.assertIn("verdict: FAIL", payload)
+                self.assertIn("critical_findings: 1", payload)
+                self.assertIn("high_findings: 2", payload)
+                self.assertIn("findings: IDOR vulnerability detected", payload)
+
+    def test_rept_03_argument_validation_and_error_handling(self):
+        """[REPT-01] Validates phase and verdict arguments, rejecting invalid options."""
+        try:
+            from scripts.internal.report_phase import report_phase_atomic
+        except ImportError:
+            self.fail("scripts/internal/report_phase.py could not be imported (RED phase)")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = self._create_test_session(Path(tmpdir))
+
+            # Invalid phase
+            exit_code, msg = report_phase_atomic(phase="invalid-phase", verdict="PASS", feature_dir=feat_dir)
+            self.assertNotEqual(exit_code, 0)
+            self.assertIn("Invalid phase", msg)
+
+            # Invalid verdict
+            exit_code, msg = report_phase_atomic(phase="code-review", verdict="MAYBE", feature_dir=feat_dir)
+            self.assertNotEqual(exit_code, 0)
+            self.assertIn("Invalid verdict", msg)
+
+            # Missing session.json
+            empty_dir = Path(tmpdir) / "empty"
+            empty_dir.mkdir()
+            exit_code, msg = report_phase_atomic(phase="code-review", verdict="PASS", feature_dir=empty_dir)
+            self.assertNotEqual(exit_code, 0)
+            self.assertIn("session.json", msg)
+
+    def test_rept_04_cli_script_permissions_and_execution(self):
+        """[REPT-01] scripts/report-phase.sh is executable and runs successfully with --help."""
+        import subprocess
+
+        self.assertTrue(self.report_phase_sh.is_file(), "scripts/report-phase.sh must exist")
+        mode = os.stat(self.report_phase_sh).st_mode
+        self.assertTrue(bool(mode & 0o111), "scripts/report-phase.sh must be executable (0755)")
+
+        content = self.report_phase_sh.read_text(encoding="utf-8")
+        self.assertTrue(content.startswith("#!/usr/bin/env bash"), "scripts/report-phase.sh must start with #!/usr/bin/env bash shebang")
+
+        proc = subprocess.run([str(self.report_phase_sh), "--help"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("report-phase.sh", proc.stdout)
+        self.assertIn("<phase>", proc.stdout)
+        self.assertIn("<verdict>", proc.stdout)
+
+    def test_airgap_01_security_audit_skill_bans_pr_drafting(self):
+        """[AIRGAP-01] skills/security-audit/SKILL.md Step 5 strictly bans drafting PR bodies or executing gh pr create."""
+        self.assertTrue(self.security_audit_skill.is_file(), "skills/security-audit/SKILL.md must exist")
+        content = self.security_audit_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[AIRGAP-01]", content, "skills/security-audit/SKILL.md must reference [AIRGAP-01]")
+        self.assertIn("scripts/report-phase.sh", content, "skills/security-audit/SKILL.md must direct to run scripts/report-phase.sh")
+        self.assertRegex(
+            content,
+            r"(?i)(?:ban(?:ned|s)?.*?pr|strictly (?:bar(?:red)?|prohibit(?:ed)?).*?(?:pr|pull request|gh pr create|\.scratch/pr-body\.md))",
+            "skills/security-audit/SKILL.md must strictly ban drafting PR bodies or executing gh pr create",
+        )
+
+    def test_airgap_02_gemini_behavior_guardrails_bans_pr_drafting_in_evaluation(self):
+        """[AIRGAP-01] rules/gemini-behavior-guardrails.md codifies the Strict PR Airgap Invariant."""
+        self.assertTrue(self.guardrails_rules.is_file(), "rules/gemini-behavior-guardrails.md must exist")
+        content = self.guardrails_rules.read_text(encoding="utf-8")
+
+        self.assertIn("[AIRGAP-01]", content, "rules/gemini-behavior-guardrails.md must reference [AIRGAP-01]")
+        self.assertRegex(
+            content,
+            r"(?i)strict pr airgap",
+            "rules/gemini-behavior-guardrails.md must document the Strict PR Airgap Invariant",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)(?:gh pr create|\.scratch/pr-body\.md)",
+            "rules/gemini-behavior-guardrails.md must explicitly prohibit gh pr create and .scratch/pr-body.md in evaluation sessions",
+        )
+
+    def test_airgap_03_execution_does_not_create_pr_body_or_execute_gh_pr(self):
+        """[AIRGAP-01] Running report_phase_atomic does not produce .scratch/pr-body.md."""
+        from unittest.mock import patch
+        import subprocess
+
+        try:
+            from scripts.internal.report_phase import report_phase_atomic
+        except ImportError:
+            self.fail("scripts/internal/report_phase.py could not be imported (RED phase)")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = self._create_test_session(Path(tmpdir))
+
+            mock_proc = subprocess.CompletedProcess(args=["cmd"], returncode=0, stdout="OK\n", stderr="")
+            with patch("subprocess.run", return_value=mock_proc):
+                report_phase_atomic(
+                    phase="security-audit",
+                    verdict="PASS",
+                    feature_dir=feat_dir,
+                    summary="Clean audit",
+                )
+
+            pr_body = feat_dir / "pr-body.md"
+            self.assertFalse(pr_body.exists(), ".scratch/pr-body.md must not be created by report_phase_atomic")
+
+
+class TestResolutionStageGating(unittest.TestCase):
+    """
+    Verifies Ticket 05: Resolution Stage-Gating, Living Spec Reconciliation & Mechanical Integrity ([RUN-02], [EVAL-01]).
+    Ensures scripts/resolve-ticket.sh and resolve_ticket_atomic verify that execution-state.json
+    has reached STAGE_5_COMMIT_AND_RESOLVE before allowing resolution, mark 5_commit_and_resolve: COMPLETED,
+    and preserve the state record. Also asserts all 7 delta scenarios are present in the living spec.
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.report_phase_sh = REPO_ROOT / "scripts" / "report-phase.sh"
+        self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+        self.validator = ManifestValidator()
+
+    def _create_test_env(self, tmpdir: Path, active_stage: str | None = None, ticket_id: str = "01") -> tuple[Path, Path, Path]:
+        feat_dir = tmpdir / ".scratch" / "test-feature"
+        issues_dir = feat_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        ticket_file = issues_dir / f"{ticket_id}-test-task.md"
+        ticket_file.write_text(
+            f"# {ticket_id}: Test Task\n\n**Status:** ready-for-agent\n**Context:** none\n**Seam:** none\n\n## Description\nTask\n",
+            encoding="utf-8",
+        )
+
+        session_file = feat_dir / "session.json"
+        session_file.write_text(
+            json.dumps({
+                "feature": "test-feature",
+                "commandCenterConversationId": "conv-cc-gating-01",
+                "createdAt": "2026-10-24T17:00:00Z",
+                "activePhase": "implementation",
+                "fixLoopCount": 0,
+                "reviewedCommits": [],
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        if active_stage is not None:
+            exec_state_file = feat_dir / "execution-state.json"
+            exec_state_file.write_text(
+                json.dumps({
+                    "ticketId": ticket_id,
+                    "activeStage": active_stage,
+                    "stages": {
+                        "1_preflight": "COMPLETED",
+                        "2_builder": "COMPLETED" if active_stage != "STAGE_2_BUILDER" else "IN_PROGRESS",
+                        "3_adaptive_review": "COMPLETED" if active_stage in ("STAGE_4_DOUBLE_VERIFY", "STAGE_5_COMMIT_AND_RESOLVE") else "PENDING",
+                        "4_double_verification": "COMPLETED" if active_stage == "STAGE_5_COMMIT_AND_RESOLVE" else "PENDING",
+                        "5_commit_and_resolve": "IN_PROGRESS" if active_stage == "STAGE_5_COMMIT_AND_RESOLVE" else "PENDING",
+                    },
+                    "updatedAt": "2026-10-24T17:01:00Z",
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+        return feat_dir, issues_dir, ticket_file
+
+    def test_run_02_resolution_fails_if_execution_state_missing(self):
+        """[RUN-02] resolve_ticket_atomic fails if execution-state.json is missing from scratch dir."""
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir, issues_dir, ticket_file = self._create_test_env(Path(tmpdir), active_stage=None)
+
+            exit_code, msg = resolve_ticket_atomic(
+                ticket_ref="01",
+                commit_sha="a1b2c3d4",
+                root_dir=Path(tmpdir),
+                tracker_dir=issues_dir,
+                current_conversation_id="conv-cc-gating-01",
+            )
+            self.assertNotEqual(exit_code, 0, "Resolution must fail when execution-state.json is missing")
+            self.assertIn("execution-state.json", msg)
+
+    def test_run_02_resolution_fails_if_active_stage_not_stage_5(self):
+        """[RUN-02] resolve_ticket_atomic fails if activeStage is not STAGE_5_COMMIT_AND_RESOLVE."""
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir, issues_dir, ticket_file = self._create_test_env(Path(tmpdir), active_stage="STAGE_2_BUILDER")
+
+            exit_code, msg = resolve_ticket_atomic(
+                ticket_ref="01",
+                commit_sha="a1b2c3d4",
+                root_dir=Path(tmpdir),
+                tracker_dir=issues_dir,
+                current_conversation_id="conv-cc-gating-01",
+            )
+            self.assertNotEqual(exit_code, 0, "Resolution must fail when activeStage is STAGE_2_BUILDER")
+            self.assertIn("STAGE_5_COMMIT_AND_RESOLVE", msg)
+
+            # Also verify STAGE_4_DOUBLE_VERIFY fails
+            exec_file = feat_dir / "execution-state.json"
+            state = json.loads(exec_file.read_text(encoding="utf-8"))
+            state["activeStage"] = "STAGE_4_DOUBLE_VERIFY"
+            exec_file.write_text(json.dumps(state), encoding="utf-8")
+
+            exit_code2, msg2 = resolve_ticket_atomic(
+                ticket_ref="01",
+                commit_sha="a1b2c3d4",
+                root_dir=Path(tmpdir),
+                tracker_dir=issues_dir,
+                current_conversation_id="conv-cc-gating-01",
+            )
+            self.assertNotEqual(exit_code2, 0, "Resolution must fail when activeStage is STAGE_4_DOUBLE_VERIFY")
+            self.assertIn("STAGE_5_COMMIT_AND_RESOLVE", msg2)
+
+    def test_run_02_resolution_succeeds_when_active_stage_5_and_marks_completed(self):
+        """[RUN-02] When activeStage is STAGE_5_COMMIT_AND_RESOLVE, resolve_ticket_atomic marks 5_commit_and_resolve: COMPLETED."""
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir, issues_dir, ticket_file = self._create_test_env(Path(tmpdir), active_stage="STAGE_5_COMMIT_AND_RESOLVE")
+
+            exit_code, msg = resolve_ticket_atomic(
+                ticket_ref="01",
+                commit_sha="a1b2c3d4",
+                root_dir=Path(tmpdir),
+                tracker_dir=issues_dir,
+                current_conversation_id="conv-cc-gating-01",
+            )
+            self.assertEqual(exit_code, 0, f"Resolution must succeed at STAGE_5_COMMIT_AND_RESOLVE: {msg}")
+
+            # Verify ticket status resolved on disk
+            updated_ticket = ticket_file.read_text(encoding="utf-8")
+            self.assertIn("resolved", updated_ticket)
+
+            # Verify execution-state.json preserved on disk and updated
+            exec_file = feat_dir / "execution-state.json"
+            self.assertTrue(exec_file.is_file(), "execution-state.json must be preserved for auditability")
+            saved_state = json.loads(exec_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved_state["stages"]["5_commit_and_resolve"], "COMPLETED")
+
+    def test_run_02_cli_resolve_ticket_sh_verifies_stage_gating(self):
+        """[RUN-02] CLI scripts/resolve-ticket.sh enforces stage gating and exits 1 when execution state is missing/invalid."""
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 1. Missing execution-state.json -> fails
+            feat_dir, issues_dir, ticket_file = self._create_test_env(Path(tmpdir), active_stage=None)
+            cmd = [
+                str(self.script_path),
+                "01",
+                "a1b2c3d4",
+                "--root", str(tmpdir),
+                "--tracker-dir", str(issues_dir),
+                "--current-conversation-id", "conv-cc-gating-01",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 1, f"Expected returncode 1 when state missing, got {proc.returncode}")
+            self.assertIn("execution-state.json", proc.stderr)
+
+            # 2. Valid STAGE_5_COMMIT_AND_RESOLVE -> succeeds
+            exec_file = feat_dir / "execution-state.json"
+            exec_file.write_text(
+                json.dumps({
+                    "ticketId": "01",
+                    "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+                    "stages": {
+                        "1_preflight": "COMPLETED",
+                        "2_builder": "COMPLETED",
+                        "3_adaptive_review": "COMPLETED",
+                        "4_double_verification": "COMPLETED",
+                        "5_commit_and_resolve": "IN_PROGRESS",
+                    },
+                    "updatedAt": "2026-10-24T17:05:00Z",
+                }),
+                encoding="utf-8",
+            )
+            proc2 = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(proc2.returncode, 0, f"Expected returncode 0 when state valid, got {proc2.returncode}: {proc2.stderr}")
+            saved_state = json.loads(exec_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved_state["stages"]["5_commit_and_resolve"], "COMPLETED")
+
+    def test_eval_01_report_phase_sh_permissions_and_shebang(self):
+        """[EVAL-01] scripts/report-phase.sh has 0755 permissions and proper shebang."""
+        self.assertTrue(self.report_phase_sh.is_file(), "scripts/report-phase.sh must exist")
+        mode = self.report_phase_sh.stat().st_mode & 0o777
+        self.assertEqual(mode, 0o755, f"scripts/report-phase.sh must have 0755 permissions, got {oct(mode)}")
+        content = self.report_phase_sh.read_text(encoding="utf-8")
+        self.assertTrue(content.startswith("#!/usr/bin/env bash"), "scripts/report-phase.sh must start with #!/usr/bin/env bash")
+
+    def test_eval_01_all_seven_delta_scenarios_present_in_living_spec(self):
+        """[EVAL-01] All 7 delta scenarios from Track 28 are reconciled and present in docs/specs/implement/spec.md."""
+        self.assertTrue(self.living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
+        spec_content = self.living_spec_path.read_text(encoding="utf-8")
+
+        required_scenarios = [
+            "[STATE-01]",
+            "[STATE-02]",
+            "[DISARM-01]",
+            "[REPT-01]",
+            "[AIRGAP-01]",
+            "[ORCH-03]",
+            "[RUN-02]",
+        ]
+        for sc in required_scenarios:
+            self.assertIn(sc, spec_content, f"docs/specs/implement/spec.md must contain reconciled scenario {sc}")
+
+    def test_eval_01_manifest_validator_execution_state_invariants(self):
+        """[EVAL-01] ManifestValidator.validate_execution_state_invariants validates Track 28 invariants."""
+        self.assertTrue(
+            hasattr(self.validator, "validate_execution_state_invariants"),
+            "ManifestValidator must implement validate_execution_state_invariants",
+        )
+        scanned, errors = self.validator.validate_execution_state_invariants(REPO_ROOT)
+        self.assertGreater(scanned, 0)
+        self.assertEqual(len(errors), 0, f"validate_execution_state_invariants found unexpected errors: {[e.format() for e in errors]}")
+
+    def test_run_02_fix_02_ast_zero_broad_exceptions_in_state_handling_blocks(self):
+        """[FIX-02] resolve_ticket.py and adaptive_gate.py Track 28 state blocks must not catch broad Exception."""
+        import ast
+
+        resolve_py = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        gate_py = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+
+        for file_path in [resolve_py, gate_py]:
+            tree = ast.parse(file_path.read_text(encoding="utf-8"))
+            broad_handlers = []
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Try):
+                    code = ast.unparse(node)
+                    if any(x in code for x in ["execution-state", "load_execution_state", "complete_execution_state", "state_file.read_text", "sf.read_text"]):
+                        for handler in node.handlers:
+                            if handler.type is None:
+                                broad_handlers.append(f"{file_path.name}:{handler.lineno}: bare except:")
+                            elif isinstance(handler.type, ast.Name) and handler.type.id == "Exception":
+                                broad_handlers.append(f"{file_path.name}:{handler.lineno}: except Exception")
+                            elif isinstance(handler.type, ast.Tuple):
+                                names = [
+                                    elt.id if isinstance(elt, ast.Name) else getattr(elt, "attr", "")
+                                    for elt in handler.type.elts
+                                ]
+                                if "Exception" in names:
+                                    broad_handlers.append(f"{file_path.name}:{handler.lineno}: except (..., Exception, ...)")
+
+            self.assertEqual(
+                broad_handlers,
+                [],
+                f"{file_path.name} contains broad exception handlers in execution state blocks: {broad_handlers}",
+            )
+
+
+class TestStandardsCommentsAndExceptions(unittest.TestCase):
+    """
+    Verifies Ticket fix-cr-01: Remediate Fowler Smell #13 and Narrow Exception Handling ([FIX-01], [FIX-02], [FIX-03]).
+    Ensures scripts/internal/report_phase.py, scripts/internal/execution_state.py, and scripts/report-phase.sh
+    contain zero syntax-narrating 'what-comments', and scripts/internal/report_phase.py replaces broad
+    except Exception clauses with scoped expected exception classes.
+    """
+
+    def setUp(self):
+        self.report_phase_py = REPO_ROOT / "scripts" / "internal" / "report_phase.py"
+        self.execution_state_py = REPO_ROOT / "scripts" / "internal" / "execution_state.py"
+        self.report_phase_sh = REPO_ROOT / "scripts" / "report-phase.sh"
+
+    def test_fix_01_clean_comment_discipline_no_obvious_what_comments(self):
+        """[FIX-01] Obvious syntax-repeating comments are eliminated across phase reporting and execution state files."""
+        rp_content = self.report_phase_py.read_text(encoding="utf-8")
+        es_content = self.execution_state_py.read_text(encoding="utf-8")
+        sh_content = self.report_phase_sh.read_text(encoding="utf-8")
+
+        banned_comments_rp = [
+            "Ensure repository root is on sys.path",
+            "Default to CODE_REVIEW_RESULT",
+            "Try resolving via validator",
+            "If cwd is directly inside a feature dir under .scratch",
+            "Resolve commits to include in payload",
+            "Update activePhase in session.json",
+            "Resolve agentapi_client executable",
+        ]
+        for comment in banned_comments_rp:
+            self.assertNotIn(comment, rp_content, f"Found Fowler Smell #13 what-comment in report_phase.py: '{comment}'")
+
+        banned_comments_es = [
+            "Write atomically via temporary file",
+            "Apply standard transition semantics",
+        ]
+        for comment in banned_comments_es:
+            self.assertNotIn(comment, es_content, f"Found Fowler Smell #13 what-comment in execution_state.py: '{comment}'")
+
+        banned_comments_sh = [
+            "Forward default repository root if not explicitly provided by caller",
+        ]
+        for comment in banned_comments_sh:
+            self.assertNotIn(comment, sh_content, f"Found Fowler Smell #13 what-comment in report-phase.sh: '{comment}'")
+
+    def test_fix_02_narrow_exception_handling_in_report_phase(self):
+        """[FIX-02] report_phase.py contains zero broad 'except Exception' handlers and catches scoped exception classes."""
+        import ast
+
+        tree = ast.parse(self.report_phase_py.read_text(encoding="utf-8"))
+        broad_handlers = []
+        all_handler_types = []
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ExceptHandler):
+                if node.type is None:
+                    broad_handlers.append(f"Line {node.lineno}: bare except:")
+                elif isinstance(node.type, ast.Name) and node.type.id == "Exception":
+                    broad_handlers.append(f"Line {node.lineno}: except Exception")
+                elif isinstance(node.type, ast.Tuple):
+                    names = [
+                        elt.id if isinstance(elt, ast.Name) else getattr(elt, "attr", "")
+                        for elt in node.type.elts
+                    ]
+                    if "Exception" in names:
+                        broad_handlers.append(f"Line {node.lineno}: except (..., Exception, ...)")
+                    all_handler_types.append(tuple(names))
+                elif isinstance(node.type, (ast.Name, ast.Attribute)):
+                    type_name = getattr(node.type, "id", getattr(node.type, "attr", ""))
+                    all_handler_types.append((type_name,))
+
+        self.assertEqual(
+            len(broad_handlers),
+            0,
+            f"scripts/internal/report_phase.py must not contain broad except Exception handlers: {broad_handlers}",
+        )
+
+        flat_types = {t for tup in all_handler_types for t in tup}
+        self.assertIn("SubprocessError", flat_types, "Expected subprocess.SubprocessError handler in report_phase.py")
+        self.assertIn("OSError", flat_types, "Expected OSError handler in report_phase.py")
+        self.assertIn("ValueError", flat_types, "Expected ValueError handler in report_phase.py")
+
+    def test_fix_02_runtime_scoped_exception_handling_behavior(self):
+        """[FIX-02] report_phase_atomic gracefully handles scoped subprocess errors without unconstrained exception masking."""
+        from unittest.mock import patch
+        import subprocess
+
+        try:
+            from scripts.internal.report_phase import report_phase_atomic
+        except ImportError:
+            self.fail("scripts/internal/report_phase.py could not be imported")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "test-feature"
+            feat_dir.mkdir(parents=True, exist_ok=True)
+            (feat_dir / "session.json").write_text(
+                json.dumps({
+                    "feature": "test-feature",
+                    "commandCenterConversationId": "conv-cc-target-99",
+                    "createdAt": "2026-10-24T16:06:00Z",
+                    "activePhase": "implementation",
+                    "reviewedCommits": ["sha-test-01"],
+                }),
+                encoding="utf-8",
+            )
+
+            # Test SubprocessError handled gracefully
+            with patch("subprocess.run", side_effect=subprocess.SubprocessError("Simulated failure")):
+                exit_code, msg = report_phase_atomic(
+                    phase="code-review",
+                    verdict="PASS",
+                    feature_dir=feat_dir,
+                )
+                self.assertEqual(exit_code, 0, f"Expected 0, got {exit_code}: {msg}")
+                self.assertIn("ConnectRPC dispatch error: Simulated failure", msg)
+                self.assertIn("STOP TURN", msg)
+
+            # Test non-caught unexpected exception (e.g., TypeError or AssertionError) is NOT swallowed
+            with patch("subprocess.run", side_effect=TypeError("Unexpected programming bug")):
+                with self.assertRaises(TypeError):
+                    report_phase_atomic(
+                        phase="code-review",
+                        verdict="PASS",
+                        feature_dir=feat_dir,
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+
+
 
 
 
