@@ -562,14 +562,15 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 ---
 
 ### Track 29: Return to Manual Operator-Controlled Main Flow (ADR 0030) — In Progress 🚀
-- **Status**: 🟡 **In Progress** (Ticket 01 resolved). Replaces cross-conversation ConnectRPC automation with a developer-driven, filesystem-as-truth main flow. Excises socket signaling and background courier auto-spawning in favor of explicit terminal guidance, local on-disk ticket mutation, and operator control across all 8 development phases (`/grill-with-docs` -> `/to-spec` -> `/to-tickets` -> `/implement` -> `/code-review` -> `/security-audit` -> `/pr` -> `/retro`).
+- **Status**: 🟡 **In Progress** (Tickets 01 and 02 resolved). Replaces cross-conversation ConnectRPC automation with a developer-driven, filesystem-as-truth main flow. Excises socket signaling and background courier auto-spawning in favor of explicit terminal guidance, local on-disk ticket mutation, and operator control across all 8 development phases (`/grill-with-docs` -> `/to-spec` -> `/to-tickets` -> `/implement` -> `/code-review` -> `/security-audit` -> `/pr` -> `/retro`).
   - Architectural decisions locked in [`docs/adr/0030-return-to-manual-operator-controlled-main-flow.md`](./docs/adr/0030-return-to-manual-operator-controlled-main-flow.md).
   - Formal Delta Spec authored at [`.scratch/manual-main-flow-engine/spec.md`](./.scratch/manual-main-flow-engine/spec.md).
   - Target living spec: [`docs/specs/implement/spec.md`](./docs/specs/implement/spec.md).
   - Issue tracker: [`.scratch/manual-main-flow-engine/issues/`](./.scratch/manual-main-flow-engine/issues/).
   - Task Dashboard: [`.scratch/manual-main-flow-engine/task-graph.md`](./.scratch/manual-main-flow-engine/task-graph.md).
-  - Active Frontier: **Ticket 02 and Ticket 03 ready for execution**.
+  - Active Frontier: **Ticket 03 ready for execution**.
 - [x] [**`01-prune-connectrpc-infrastructure.md`**](./.scratch/manual-main-flow-engine/issues/01-prune-connectrpc-infrastructure.md) *(Completed & Verified)*: Excised cross-conversation ConnectRPC infrastructure across `scripts/resolve-ticket.sh`, `scripts/internal/resolve_ticket.py`, `scripts/report-phase.sh`, `scripts/internal/report_phase.py`, and `scripts/internal/adaptive_gate.py` ([PRUNE-01], [PRUNE-02]). Preserved on-disk metadata updates, session anchor `reviewedCommits` idempotency, and airgap banners without synthetic IPC dispatch. 5 dedicated tests in `tests/test_resolve_ticket.py` and 5 in `tests/test_report_phase.py` passing, with 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`. Verified slice commit `0fad935`.
+- [x] [**`02-local-ticket-resolution-engine.md`**](./.scratch/manual-main-flow-engine/issues/02-local-ticket-resolution-engine.md) *(Completed & Verified)*: Implemented localized zero-dependency on-disk ticket resolution and task-graph progress dashboard refresh helper in `scripts/internal/resolve_ticket.py` and `scripts/resolve-ticket.sh` ([RES-01], [RES-02]). Validates commit SHA, updates ticket `Status: resolved`, refreshes `task-graph.md` progress table to `✅ resolved`, records verified commit SHA in `session.json`, and outputs clean next-step copy-pasteable execution commands (`/implement <NN>`) or 100% DAG celebration without network or ConnectRPC calls. Verified with 4 dedicated unit tests in `TestResolveTicketAtomic` (84 tests passing in `tests/test_resolve_ticket.py`, 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`). Verified slice commit `ec68f6f`.
 
 
 
