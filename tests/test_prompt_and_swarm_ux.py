@@ -2653,6 +2653,206 @@ class TestRetrospectiveEnvironmentImprovements(unittest.TestCase):
         self.assertIn("git branch -f", content)
 
 
+class TestExecutionState(unittest.TestCase):
+    """
+    Test suite verifying Ticket Execution State Machine and Runbook Resolution Mandate ([RUN-01], [RUN-02]).
+    Covers Ticket 04: Runbook Step 5 Ticket Resolution Mandate & Execution State Clearance.
+    """
+
+    def test_run_01_runbook_step_5_mandates_single_step_resolve_ticket_sh(self):
+        """
+        [RUN-01] GIVEN a worker session reaching Step 5 after passing Double-Verification Gate and creating the slice git commit,
+        WHEN the agent executes the ticket resolution procedure,
+        THEN the agent executes ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> as a single command,
+        AND the agent does NOT perform separate manual edits to ticket files,
+        AND the agent does NOT invoke ConnectRPC or background signaling daemons.
+        """
+        runbook_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(runbook_path.is_file(), "skills/implement/SKILL.md must exist")
+        content = runbook_path.read_text(encoding="utf-8")
+
+        self.assertIn("[RUN-01]", content)
+        self.assertIn("Runbook Resolution Command Mandate in Implementation Flow", content)
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain '### Step 5:' section")
+        s5 = step5_match.group(0)
+
+        self.assertIn("./scripts/resolve-ticket.sh <ticket-id> <commit-sha>", s5)
+        self.assertTrue(
+            "single" in s5.lower() and "command" in s5.lower(),
+            "Step 5 must mandate resolve-ticket.sh as a single command",
+        )
+        self.assertTrue(
+            "manual edits to ticket" in s5.lower() or "separate manual edits" in s5.lower(),
+            "Step 5 must explicitly prohibit separate manual edits to ticket files",
+        )
+        self.assertTrue(
+            "not invoke connectrpc" in s5.lower() or "without attempting any connectrpc" in s5.lower() or "does not invoke connectrpc" in s5.lower(),
+            "Step 5 must explicitly prohibit invoking ConnectRPC or background signaling daemons",
+        )
+
+    def test_run_02_runbook_documents_execution_state_stage_gating_and_clearance(self):
+        """
+        [RUN-02] GIVEN a worker session executing ./scripts/resolve-ticket.sh <ticket-id> <commit-sha>,
+        WHEN the script resolves the ticket,
+        THEN it verifies that execution-state.json exists and records activeStage: "STAGE_5_COMMIT_AND_RESOLVE",
+        AND it marks 5_commit_and_resolve: "COMPLETED" in execution-state.json,
+        AND it preserves the completed execution record on disk for auditability.
+        """
+        runbook_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        content = runbook_path.read_text(encoding="utf-8")
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain '### Step 5:' section")
+        s5 = step5_match.group(0)
+
+        self.assertIn("[RUN-02]", s5)
+        self.assertIn("execution-state.json", s5)
+        self.assertIn("STAGE_5_COMMIT_AND_RESOLVE", s5)
+        self.assertIn("5_commit_and_resolve", s5)
+        self.assertIn("COMPLETED", s5)
+        self.assertTrue(
+            "auditability" in s5.lower() or "preserve" in s5.lower(),
+            "Step 5 must document preserving execution record on disk for auditability",
+        )
+
+    def test_run_02_resolve_ticket_atomic_fails_if_execution_state_missing(self):
+        """[RUN-02] resolve_ticket_atomic fails if execution-state.json is missing from scratch dir."""
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            feat_dir = tmp_path / ".scratch" / "test-feat"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            ticket_file = issues_dir / "01-sample.md"
+            ticket_file.write_text("# 01: Sample\n\n**Status:** in-progress\n", encoding="utf-8")
+
+            exit_code, msg = resolve_ticket_atomic(
+                ticket_ref="01",
+                commit_sha="c0ffee12",
+                root_dir=tmp_path,
+                tracker_dir=issues_dir,
+            )
+            self.assertNotEqual(exit_code, 0, "Resolution must fail when execution-state.json is missing")
+            self.assertIn("execution-state.json", msg)
+            self.assertIn("STAGE_5_COMMIT_AND_RESOLVE", msg)
+
+    def test_run_02_resolve_ticket_atomic_fails_if_active_stage_not_stage_5(self):
+        """[RUN-02] resolve_ticket_atomic fails if activeStage is not STAGE_5_COMMIT_AND_RESOLVE."""
+        from scripts.internal.execution_state import (
+            STAGE_2_BUILDER,
+            STAGE_4_DOUBLE_VERIFY,
+            STAGE_5_COMMIT_AND_RESOLVE,
+            init_execution_state,
+        )
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            feat_dir = tmp_path / ".scratch" / "test-feat"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            ticket_file = issues_dir / "01-sample.md"
+            ticket_file.write_text("# 01: Sample\n\n**Status:** in-progress\n", encoding="utf-8")
+
+            init_execution_state(feat_dir, "01")
+
+            exit_code, msg = resolve_ticket_atomic(
+                ticket_ref="01",
+                commit_sha="c0ffee12",
+                root_dir=tmp_path,
+                tracker_dir=issues_dir,
+            )
+            self.assertNotEqual(exit_code, 0, "Resolution must fail when activeStage is STAGE_2_BUILDER")
+            self.assertIn("STAGE_5_COMMIT_AND_RESOLVE", msg)
+
+            exec_file = feat_dir / "execution-state.json"
+            state = json.loads(exec_file.read_text(encoding="utf-8"))
+            state["activeStage"] = STAGE_4_DOUBLE_VERIFY
+            exec_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+            exit_code2, msg2 = resolve_ticket_atomic(
+                ticket_ref="01",
+                commit_sha="c0ffee12",
+                root_dir=tmp_path,
+                tracker_dir=issues_dir,
+            )
+            self.assertNotEqual(exit_code2, 0, "Resolution must fail when activeStage is STAGE_4_DOUBLE_VERIFY")
+            self.assertIn("STAGE_5_COMMIT_AND_RESOLVE", msg2)
+
+    def test_run_02_resolve_ticket_atomic_succeeds_at_stage_5_and_marks_completed(self):
+        """[RUN-02] resolve_ticket_atomic marks 5_commit_and_resolve: COMPLETED and preserves execution-state.json."""
+        from scripts.internal.execution_state import (
+            STAGE_5_COMMIT_AND_RESOLVE,
+            init_execution_state,
+            load_execution_state,
+            transition_execution_state,
+        )
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            feat_dir = tmp_path / ".scratch" / "test-feat"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            ticket_file = issues_dir / "01-sample.md"
+            ticket_file.write_text("# 01: Sample\n\n**Status:** in-progress\n", encoding="utf-8")
+
+            init_execution_state(feat_dir, "01")
+            transition_execution_state(feat_dir, STAGE_5_COMMIT_AND_RESOLVE)
+
+            exit_code, msg = resolve_ticket_atomic(
+                ticket_ref="01",
+                commit_sha="c0ffee12",
+                root_dir=tmp_path,
+                tracker_dir=issues_dir,
+            )
+            self.assertEqual(exit_code, 0, f"Resolution must succeed at STAGE_5_COMMIT_AND_RESOLVE: {msg}")
+
+            ticket_text = ticket_file.read_text(encoding="utf-8")
+            self.assertIn("**Status:** resolved", ticket_text)
+
+            exec_state = load_execution_state(feat_dir)
+            self.assertIsNotNone(exec_state, "execution-state.json must be preserved on disk for auditability")
+            self.assertEqual(exec_state["stages"]["5_commit_and_resolve"], "COMPLETED")
+            self.assertEqual(exec_state["activeStage"], STAGE_5_COMMIT_AND_RESOLVE)
+
+    def test_run_02_complete_execution_state_unit_behavior(self):
+        """[RUN-02] complete_execution_state marks 5_commit_and_resolve as COMPLETED and validates activeStage."""
+        from scripts.internal.execution_state import (
+            STAGE_2_BUILDER,
+            STAGE_5_COMMIT_AND_RESOLVE,
+            complete_execution_state,
+            init_execution_state,
+            load_execution_state,
+            transition_execution_state,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            feat_dir = tmp_path / ".scratch" / "test-feat"
+
+            with self.assertRaises(FileNotFoundError):
+                complete_execution_state(feat_dir)
+
+            init_execution_state(feat_dir, "01")
+
+            with self.assertRaises(ValueError):
+                complete_execution_state(feat_dir)
+
+            transition_execution_state(feat_dir, STAGE_5_COMMIT_AND_RESOLVE)
+
+            completed_state = complete_execution_state(feat_dir)
+            self.assertEqual(completed_state["stages"]["5_commit_and_resolve"], "COMPLETED")
+            self.assertEqual(completed_state["activeStage"], STAGE_5_COMMIT_AND_RESOLVE)
+
+            on_disk = load_execution_state(feat_dir)
+            self.assertIsNotNone(on_disk)
+            self.assertEqual(on_disk["stages"]["5_commit_and_resolve"], "COMPLETED")
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -113,13 +113,22 @@ def transition_execution_state(
     return current_state
 
 
-def complete_execution_state(scratch_dir: Path | str) -> Dict[str, Any]:
+def complete_execution_state(
+    scratch_dir: Path | str,
+    require_stage_5: bool = True,
+) -> Dict[str, Any]:
     """[RUN-02] Marks 5_commit_and_resolve as COMPLETED and preserves the completed execution record for auditability."""
     scratch_path = Path(scratch_dir).resolve()
     state_file = scratch_path / "execution-state.json"
     current_state = load_execution_state(scratch_path)
     if not current_state:
         raise FileNotFoundError(f"execution-state.json not found in {scratch_path}")
+
+    active_stage = str(current_state.get("activeStage") or "").strip()
+    if require_stage_5 and active_stage != STAGE_5_COMMIT_AND_RESOLVE:
+        raise ValueError(
+            f"Cannot complete execution state: activeStage is '{active_stage}', expected '{STAGE_5_COMMIT_AND_RESOLVE}' [RUN-02]"
+        )
 
     stages = current_state.setdefault("stages", {})
     stages["5_commit_and_resolve"] = "COMPLETED"
