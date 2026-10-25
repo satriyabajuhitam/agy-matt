@@ -5277,7 +5277,6 @@ class TestDualDomainSecurityGateIntegrity(unittest.TestCase):
         self.assertIn("[RES-01]", content)
         self.assertIn("[RES-02]", content)
         self.assertIn("[RUN-01]", content)
-        self.assertIn("[HEAL-01]", content)
         self.assertIn("[DISC-01]", content)
         self.assertIn("[DISC-02]", content)
         self.assertIn("[ORCH-01]", content)
