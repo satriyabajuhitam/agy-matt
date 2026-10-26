@@ -159,6 +159,9 @@ The primary agent must evaluate user requests against these triggers and autonom
      - The primary orchestrator MUST independently execute the physical project verification command (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) via terminal command in the primary session after the worker pipeline finishes and before declaring the ticket resolved.
      - Emits Milestone 3 Notification:
        `> 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary terminal...`
+     - **Bounded Verification Output Invariant ([BND-01], [BND-02], [ADR 0031](../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
+       - **Compressed Summary on Clean Exit Code 0 ([BND-01])**: When double-verification commands exit with code 0, the coordinator emits only a concise summary notification indicating test counts and clean exit status to the chat transcript, and does NOT dump hundreds of lines of passing test traces into the primary context.
+       - **Verbose Diagnostic Restriction to Failures ([BND-02])**: When any double-verification command fails with non-zero exit status, the coordinator prints the relevant error diagnostics and failing assertions to the chat transcript to facilitate immediate root-cause diagnosis.
      - Only when this physical command exits with status code 0 and clean output may the orchestrator declare the ticket resolved, commit changes, and present the completion artifact to the developer.
   5. **Token-Preserving Milestone Notification Stream & Single-Notification Stream Invariant**:
      - Governed by the **Single-Notification Stream Invariant** ([ADR 0017](../docs/adr/0017-swarm-ux-and-single-notification-stream.md)).

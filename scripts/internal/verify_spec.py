@@ -963,7 +963,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     # Mode 2: --reconcile <delta_file> [--target <living_spec>] [--dry-run]
     rec_parser = subparsers.add_parser("reconcile", help="Reconcile delta spec into living spec with Additive Scenario Merging")
-    rec_parser.add_argument("delta_file", help="Path to Delta Specification (.scratch/*/spec.md)")
+    rec_parser.add_argument("delta_file", nargs="?", default=None, help="Path to Delta Specification (.scratch/*/spec.md)")
     rec_parser.add_argument("--target", help="Explicit target Living Specification (default: inferred from Target Spec header)")
     rec_parser.add_argument("--dry-run", action="store_true", help="Output reconciled spec to stdout without modifying disk")
 
@@ -1038,9 +1038,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif command == "reconcile":
         reconciler = SpecReconciler()
         dry_run = args.get("dry_run", False)
+        delta_arg = args.get("delta_file")
+        if not delta_arg:
+            discovered_spec, _ = auto_discover_spec_and_issues(None, None)
+            if not discovered_spec:
+                print("Error: Delta spec not provided and auto-discovery found no .scratch/*/spec.md", file=sys.stderr)
+                return 1
+            delta_arg = str(discovered_spec)
         try:
             output = reconciler.reconcile_files(
-                delta_path=args["delta_file"],
+                delta_path=delta_arg,
                 target_path=args.get("target"),
                 dry_run=dry_run,
             )
@@ -1048,7 +1055,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 sys.stdout.write(output)
             else:
                 target_desc = args.get("target") or "inferred living spec target"
-                print(f"✓ Successfully reconciled {args['delta_file']} into {target_desc}")
+                print(f"✓ Successfully reconciled {delta_arg} into {target_desc}")
             return 0
         except Exception as exc:
             print(f"Error during reconciliation: {exc}", file=sys.stderr)

@@ -7656,6 +7656,99 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_bounded_verification_output_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 31 Bounded Verification Output Invariants ([BND-01], [BND-02], ADR 0031):
+        1. rules/subagent-orchestration.md specifies bounded verification output ([BND-01], [BND-02])
+        2. skills/implement/SKILL.md Step 4 specifies bounded verification output ([BND-01], [BND-02])
+        3. rules/operational-invariants.md summarizes Bounded Verification Output Invariant ([BND-01], [BND-02])
+        4. rules/AGENTS.md summarizes Bounded Verification Output Invariant ([BND-01], [BND-02])
+        5. docs/specs/implement/spec.md defines Bounded Verification Output Invariant ([BND-01], [BND-02])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 5
+
+        root = Path(root_dir)
+        orch_rule = root / "rules" / "subagent-orchestration.md"
+        implement_skill = root / "skills" / "implement" / "SKILL.md"
+        op_rule = root / "rules" / "operational-invariants.md"
+        agents_rule = root / "rules" / "AGENTS.md"
+        spec_file = root / "docs" / "specs" / "implement" / "spec.md"
+
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                orch_content = orch_rule.read_text(encoding="utf-8")
+                if "[BND-01]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/subagent-orchestration.md must reference scenario [BND-01]"))
+                if "[BND-02]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/subagent-orchestration.md must reference scenario [BND-02]"))
+                if not re.search(r"(?i)concise\s+summary\s+notification", orch_content):
+                    errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/subagent-orchestration.md must require concise summary notification"))
+                if not re.search(r"(?i)not\s+dump\s+hundreds\s+of\s+lines\s+of\s+passing\s+test\s+traces", orch_content):
+                    errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/subagent-orchestration.md must prohibit dumping passing test traces"))
+                if not re.search(r"(?i)error\s+diagnostics\s+and\s+failing\s+assertions", orch_content):
+                    errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/subagent-orchestration.md must mandate error diagnostics and failing assertions on failure"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            try:
+                skill_content = implement_skill.read_text(encoding="utf-8")
+                if "[BND-01]" not in skill_content:
+                    errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "skills/implement/SKILL.md must reference scenario [BND-01]"))
+                if "[BND-02]" not in skill_content:
+                    errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "skills/implement/SKILL.md must reference scenario [BND-02]"))
+                if not re.search(r"(?i)concise\s+summary\s+notification", skill_content):
+                    errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "skills/implement/SKILL.md must require concise summary notification"))
+                if not re.search(r"(?i)dump(?:ing)?\s+hundreds\s+of\s+lines\s+of\s+passing\s+test\s+traces", skill_content):
+                    errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "skills/implement/SKILL.md must prohibit dumping passing test traces"))
+                if not re.search(r"(?i)error\s+diagnostics(?:,\s+stack\s+traces,)?\s+and\s+failing\s+assertions", skill_content):
+                    errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "skills/implement/SKILL.md must mandate error diagnostics on failure"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        if not op_rule.is_file():
+            errors.append(ValidationError(op_rule, "BOUNDED_VERIFICATION_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            try:
+                op_content = op_rule.read_text(encoding="utf-8")
+                if "[BND-01]" not in op_content or "[BND-02]" not in op_content:
+                    errors.append(ValidationError(op_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/operational-invariants.md must reference scenarios [BND-01] and [BND-02]"))
+                if "Bounded Verification Output" not in op_content:
+                    errors.append(ValidationError(op_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/operational-invariants.md must summarize Bounded Verification Output Invariant"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
+
+        if not agents_rule.is_file():
+            errors.append(ValidationError(agents_rule, "BOUNDED_VERIFICATION_VIOLATION", "Missing required rule 'rules/AGENTS.md'"))
+        else:
+            try:
+                agents_content = agents_rule.read_text(encoding="utf-8")
+                if "[BND-01]" not in agents_content or "[BND-02]" not in agents_content:
+                    errors.append(ValidationError(agents_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/AGENTS.md must reference scenarios [BND-01] and [BND-02]"))
+                if "Bounded Verification Output" not in agents_content:
+                    errors.append(ValidationError(agents_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/AGENTS.md must summarize Bounded Verification Output Invariant"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
+
+        if not spec_file.is_file():
+            errors.append(ValidationError(spec_file, "BOUNDED_VERIFICATION_VIOLATION", "Missing required living spec 'docs/specs/implement/spec.md'"))
+        else:
+            try:
+                spec_content = spec_file.read_text(encoding="utf-8")
+                if "[BND-01]" not in spec_content or "[BND-02]" not in spec_content:
+                    errors.append(ValidationError(spec_file, "BOUNDED_VERIFICATION_VIOLATION", "docs/specs/implement/spec.md must reference scenario [BND-01] and [BND-02]"))
+                if "Bounded Verification Output" not in spec_content:
+                    errors.append(ValidationError(spec_file, "BOUNDED_VERIFICATION_VIOLATION", "docs/specs/implement/spec.md must define Bounded Verification Output Invariant"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(spec_file, "FILE_READ_ERROR", f"Could not read {spec_file.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -8515,6 +8608,12 @@ def run_integrity_check(
     all_errors.extend(impr_errors)
     if verbose or not impr_errors:
         reporter.report_success("active improvement worker & failure lineage invariants", impr_scanned)
+
+    # 3zg. Bounded verification output invariants (Track 31 [BND-01], [BND-02], ADR 0031)
+    bnd_scanned, bnd_errors = manifest_validator.validate_bounded_verification_output_invariants(root_dir)
+    all_errors.extend(bnd_errors)
+    if verbose or not bnd_errors:
+        reporter.report_success("bounded verification output invariants", bnd_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

@@ -6688,6 +6688,146 @@ class TestEphemeralWorkerContext(unittest.TestCase):
             self.assertTrue(any("rules/operational-invariants.md must reference scenarios [EPHM-01] and [EPHM-02]" in e.message for e in mut_errs4))
 
 
+class TestBoundedVerificationOutput(unittest.TestCase):
+    """Verifies Ticket 04: Bounded Verification Output Invariant & Spec Reconciliation ([BND-01], [BND-02])."""
+
+    def setUp(self):
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.skill_content = self.skill_path.read_text(encoding="utf-8")
+
+        self.op_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.assertTrue(self.op_path.is_file(), "rules/operational-invariants.md must exist")
+        self.op_content = self.op_path.read_text(encoding="utf-8")
+
+        self.agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(self.agents_path.is_file(), "rules/AGENTS.md must exist")
+        self.agents_content = self.agents_path.read_text(encoding="utf-8")
+
+        self.spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+        self.assertTrue(self.spec_path.is_file(), "docs/specs/implement/spec.md must exist")
+        self.spec_content = self.spec_path.read_text(encoding="utf-8")
+
+    def test_bnd_01_compressed_summary_output_on_clean_verification_clearance(self):
+        """[BND-01] Coordinator emits concise summary on clean exit code 0 and does not dump passing test traces."""
+        self.assertIn("[BND-01]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [BND-01]")
+        self.assertIn("[BND-01]", self.skill_content, "skills/implement/SKILL.md must reference scenario [BND-01]")
+        self.assertIn("[BND-01]", self.op_content, "rules/operational-invariants.md must reference scenario [BND-01]")
+        self.assertIn("[BND-01]", self.agents_content, "rules/AGENTS.md must reference scenario [BND-01]")
+        self.assertIn("[BND-01]", self.spec_content, "docs/specs/implement/spec.md must reference scenario [BND-01]")
+
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)concise\s+summary\s+notification",
+            "rules/subagent-orchestration.md must require concise summary notification on clean clearance",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)not\s+dump\s+hundreds\s+of\s+lines\s+of\s+passing\s+test\s+traces",
+            "rules/subagent-orchestration.md must prohibit dumping passing test traces into primary context",
+        )
+
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)concise\s+summary\s+notification",
+            "skills/implement/SKILL.md must require concise summary notification on clean clearance",
+        )
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)dump(?:ing)?\s+hundreds\s+of\s+lines\s+of\s+passing\s+test\s+traces",
+            "skills/implement/SKILL.md must prohibit dumping passing test traces into primary context",
+        )
+
+    def test_bnd_02_verbose_terminal_log_restriction_to_non_zero_exit_failures(self):
+        """[BND-02] Coordinator prints relevant error diagnostics and failing assertions only on non-zero exit failures."""
+        self.assertIn("[BND-02]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [BND-02]")
+        self.assertIn("[BND-02]", self.skill_content, "skills/implement/SKILL.md must reference scenario [BND-02]")
+        self.assertIn("[BND-02]", self.op_content, "rules/operational-invariants.md must reference scenario [BND-02]")
+        self.assertIn("[BND-02]", self.agents_content, "rules/AGENTS.md must reference scenario [BND-02]")
+        self.assertIn("[BND-02]", self.spec_content, "docs/specs/implement/spec.md must reference scenario [BND-02]")
+
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)error\s+diagnostics\s+and\s+failing\s+assertions",
+            "rules/subagent-orchestration.md must mandate error diagnostics and failing assertions on non-zero failure",
+        )
+
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)error\s+diagnostics(?:,\s+stack\s+traces,)?\s+and\s+failing\s+assertions",
+            "skills/implement/SKILL.md must mandate error diagnostics and failing assertions on non-zero failure",
+        )
+
+    def test_bnd_03_validator_detects_clean_invariants_and_missing_tags(self):
+        """[BND-01/02] ManifestValidator verifies bounded verification output invariants across valid and corrupted trees."""
+        validator = ManifestValidator()
+        self.assertTrue(
+            hasattr(validator, "validate_bounded_verification_output_invariants"),
+            "ManifestValidator must implement validate_bounded_verification_output_invariants",
+        )
+        count, errors = validator.validate_bounded_verification_output_invariants(REPO_ROOT)
+        self.assertEqual(count, 5, f"Expected 5 invariants scanned, got {count}")
+        self.assertEqual(errors, [], f"Expected 0 errors on clean workspace, got: {errors}")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tmp_rules = tmp_root / "rules"
+            tmp_rules.mkdir(parents=True, exist_ok=True)
+            tmp_skills = tmp_root / "skills" / "implement"
+            tmp_skills.mkdir(parents=True, exist_ok=True)
+            tmp_specs = tmp_root / "docs" / "specs" / "implement"
+            tmp_specs.mkdir(parents=True, exist_ok=True)
+
+            _, missing_errs = validator.validate_bounded_verification_output_invariants(tmp_root)
+            self.assertTrue(any("rules/subagent-orchestration.md" in e.message for e in missing_errs))
+            self.assertTrue(any("skills/implement/SKILL.md" in e.message for e in missing_errs))
+            self.assertTrue(any("rules/operational-invariants.md" in e.message for e in missing_errs))
+            self.assertTrue(any("rules/AGENTS.md" in e.message for e in missing_errs))
+            self.assertTrue(any("docs/specs/implement/spec.md" in e.message for e in missing_errs))
+
+            (tmp_rules / "subagent-orchestration.md").write_text(self.orch_content, encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(self.skill_content, encoding="utf-8")
+            (tmp_rules / "operational-invariants.md").write_text(self.op_content, encoding="utf-8")
+            (tmp_rules / "AGENTS.md").write_text(self.agents_content, encoding="utf-8")
+            (tmp_specs / "spec.md").write_text(self.spec_content, encoding="utf-8")
+
+            _, clean_tmp_errs = validator.validate_bounded_verification_output_invariants(tmp_root)
+            self.assertEqual(clean_tmp_errs, [])
+
+            (tmp_rules / "subagent-orchestration.md").write_text(
+                self.orch_content.replace("[BND-01]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, mut_errs = validator.validate_bounded_verification_output_invariants(tmp_root)
+            self.assertTrue(any("rules/subagent-orchestration.md must reference scenario [BND-01]" in e.message for e in mut_errs))
+
+            (tmp_rules / "subagent-orchestration.md").write_text(self.orch_content, encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(
+                self.skill_content.replace("[BND-02]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, mut_errs2 = validator.validate_bounded_verification_output_invariants(tmp_root)
+            self.assertTrue(any("skills/implement/SKILL.md must reference scenario [BND-02]" in e.message for e in mut_errs2))
+
+            (tmp_skills / "SKILL.md").write_text(self.skill_content, encoding="utf-8")
+            (tmp_specs / "spec.md").write_text(
+                self.spec_content.replace("[BND-01]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, mut_errs3 = validator.validate_bounded_verification_output_invariants(tmp_root)
+            self.assertTrue(any("docs/specs/implement/spec.md must reference scenario [BND-01]" in e.message for e in mut_errs3))
+
+    def test_bnd_04_spec_reconciliation_and_coverage(self):
+        """[BND-01/02] Living spec includes reconciled Bounded Verification Output Invariant and scenario coverage."""
+        self.assertIn("### Requirement: Bounded Verification Output Invariant", self.spec_content)
+        self.assertIn("#### Scenario: [BND-01] Compressed summary output on successful double-verification clearance", self.spec_content)
+        self.assertIn("#### Scenario: [BND-02] Verbose terminal log restriction to non-zero exit failures", self.spec_content)
+
+
 if __name__ == "__main__":
     unittest.main()
 

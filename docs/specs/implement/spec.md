@@ -46,14 +46,20 @@ The `spec-implementer` builder subagent MUST report execution results back to th
 - THEN the subagent halts further retries and immediately sends a failure diagnostic message to the orchestrator for developer consultation
 
 ### Requirement: Active Improvement Worker Adversarial Review
-The Stage 2 `code-reviewer` subagent MUST act as an Active Improvement Worker, receiving the ticket and `<prior_attempt>`, auditing code against standards and acceptance criteria, directly patching minor defects or code smells in-place (`Workspace: "inherit"`), and re-verifying the test suite.
+The Stage 2 improvement worker (`code-reviewer` in active mode) MUST independently understand the task from `<original_task>`, formulate falsifiable failure vectors to break the prior implementation, patch defects in-place on the active workspace (`Workspace: "inherit"`), expand the test suite, and report findings via structured failure lineage.
 
 #### Scenario: [IMPR-01] Adversarial inspection and in-place defect remediation
-- GIVEN the builder subagent has completed Stage 1 with staged code changes
-- WHEN the orchestrator invokes the Stage 2 improvement worker with the ticket and `<prior_attempt>`
-- THEN the improvement worker actively tests hypotheses to break the prior implementation
-- AND the improvement worker directly fixes any discovered Fowler code smells, type flaws, or missing edge-case assertions in-place on the active workspace
-- AND the improvement worker re-executes the test suite to confirm green exit status before reporting back
+- GIVEN a freshly spawned Stage 2 improvement worker receiving a Three-Tag handoff brief
+- WHEN beginning its review and improvement cycle
+- THEN the improvement worker actively tests hypotheses and writes new edge-case tests to break the prior attempt
+- AND the improvement worker directly fixes discovered defects, race conditions, and code smells in-place on the workspace
+- AND the improvement worker confirms all tests pass cleanly with exit code 0 before reporting completion
+
+#### Scenario: [IMPR-02] Structured failure lineage and what the prior attempt got wrong reporting
+- GIVEN the Stage 2 improvement worker has remediated code defects and expanded tests
+- WHEN composing its completion report back to the coordinator
+- THEN the report MUST contain a structured "What the prior attempt got wrong" section enumerating Input, Expected, Actual, and Root Cause for each resolved issue
+- AND the report MUST include an explicit Skepticism Disclaimer and 3-tier Verification Record
 
 ### Requirement: Double-Verification Terminal Gate
 The primary orchestrator MUST independently execute physical targeted verification in the primary session scoped to the ticket seam and compiler check after the worker pipeline finishes and before declaring the ticket resolved.
@@ -454,3 +460,48 @@ The ticket resolution and phase reporting engines SHALL format copy-pasteable 1-
 - THEN it detects that 100% of tickets in the DAG are resolved
 - AND it prints a milestone completion banner to stdout
 - AND it outputs the explicit copy-pasteable recommendation to proceed to `/code-review`
+
+### Requirement: Ephemeral Worker Context and Session Isolation
+The `/implement` execution engine SHALL execute sequential worker stages (Stage 1 Builder and Stage 2 Active Improvement Worker) in distinct, newly spawned subagent sessions possessing 100% clean conversation histories, and is strictly barred from reusing subagent conversation IDs across pipeline stages.
+
+#### Scenario: [EPHM-01] Mandatory distinct subagent spawn for Stage 2 improvement worker
+- GIVEN Stage 1 Builder execution has completed and produced staged changes
+- WHEN the coordinator advances to Stage 2
+- THEN the coordinator spawns a brand-new subagent instance via `invoke_subagent` with a clean conversation ID
+- AND the new worker starts with zero token history from Stage 1 tool calls, compiler traces, or file reads
+
+#### Scenario: [EPHM-02] Absolute prohibition of cross-stage session reuse
+- GIVEN the primary Pipeline Coordinator in `/implement`
+- WHEN transitioning between Stage 1 Builder and Stage 2 Active Improvement Worker
+- THEN the coordinator is strictly prohibited from sending review instructions via `send_message` to the Stage 1 subagent ID
+- AND all cross-stage communication is mediated exclusively by spawning fresh subagents with structured summaries
+
+### Requirement: Three-Tag Worker Handoff Contract
+The `/implement` execution engine SHALL encapsulate state transitions between sequential subagents in a standardized Three-Tag Markdown enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`), prohibiting raw tool call traces or unconstrained conversational transcripts in handoff briefs.
+
+#### Scenario: [TAG-01] Structured three-tag prompt enclosure formatting
+- GIVEN the Pipeline Coordinator preparing the brief for the Stage 2 improvement worker
+- WHEN formatting the prompt
+- THEN the brief encapsulates the original ticket requirements verbatim within `<original_task>`
+- AND the brief encapsulates the Stage 1 completion summary, modified files, and Skepticism Disclaimer within `<prior_attempt>`
+- AND the brief encapsulates the active break-and-fix directives within `<instructions>`
+
+#### Scenario: [TAG-02] Minimal semantic boundary passing without raw execution log dumps
+- GIVEN state handoff between pipeline workers
+- WHEN composing handoff messages
+- THEN the coordinator passes only structured markdown summaries and file pointers
+- AND the coordinator is strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs into the subagent prompt
+
+### Requirement: Bounded Verification Output Invariant
+The primary Pipeline Coordinator SHALL bound terminal test runner outputs displayed in the primary chat session during Stage 4 Double-Verification Gate clearance, emitting compressed status lines upon success and reserving verbose diagnostics exclusively for non-zero failures.
+
+#### Scenario: [BND-01] Compressed summary output on successful double-verification clearance
+- GIVEN the primary coordinator executing the Double-Verification Gate terminal commands (`tsc --noEmit && npm test ...`)
+- WHEN the verification commands exit with code 0
+- THEN the coordinator emits only a concise summary notification indicating test counts and clean exit status to the chat transcript
+- AND the coordinator does NOT dump hundreds of lines of passing test traces into the primary context
+
+#### Scenario: [BND-02] Verbose terminal log restriction to non-zero exit failures
+- GIVEN the primary coordinator executing Double-Verification Gate commands
+- WHEN any command fails with non-zero exit status
+- THEN the coordinator prints the relevant error diagnostics and failing assertions to the chat transcript to facilitate debugging

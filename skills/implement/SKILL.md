@@ -356,13 +356,17 @@ Once worker execution has cleared either the **Fast Path** (clean leaf ticket wi
    *(or `./scripts/verify-build.sh` or targeted test runner command like `pytest <test-file> -k "<scenario-tag>"` / `python3 -m unittest <test-file> -k "<scenario-tag>"` based on project repository conventions).*
    - **Targeted Seam Isolation**: Keep verification scoped strictly to the ticket seam to protect context tokens. Full repository-wide regression suites are deferred to pull request creation.
 
-3. **Verify Terminal Output as Ground Truth**:
+3. **Bounded Verification Output Invariant ([BND-01], [BND-02], [ADR 0031](../../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
+   - **Compressed Summary on Clean Exit Code 0 ([BND-01])**: When double-verification commands exit with code 0, the coordinator emits only a concise summary notification indicating test counts and clean exit status to the chat transcript, and does NOT dump hundreds of lines of passing test traces into the primary context.
+   - **Verbose Diagnostic Restriction to Failures ([BND-02])**: When any double-verification command fails with non-zero exit status, the coordinator prints the relevant error diagnostics, stack traces, and failing assertions to the chat transcript to facilitate immediate root-cause diagnosis.
+
+4. **Verify Terminal Output as Ground Truth**:
    - The orchestrator must verify exit code 0 before updating ticket status to resolved or proceeding to commit creation.
    - The command must exit with status code 0 and zero diagnostic warnings.
    - **Prohibition of Premature Victory**: Verbal declarations of success without recent, verifiable tool execution output in the primary session are treated as hallucinations.
    - If the verification fails, do NOT declare completion or update ticket status to resolved. Diagnose the failure, dispatch a targeted fix, or escalate to the operator if an architectural contradiction is detected.
 
-4. **Coordinator Commit Authority on Verified Slices ([ORCH-03])**:
+5. **Coordinator Commit Authority on Verified Slices ([ORCH-03])**:
    - Intermediate subagents (`spec-implementer` and active improvement workers) executing in `Workspace: "inherit"` are intermediate workers strictly barred from creating intermediate git commits on HEAD ([PRUNE-01]). All code and test edits remain staged or in the working tree without committing.
    - Upon successful Double-Verification exit code 0 in the primary session, the **Pipeline Coordinator** holds exclusive authority to create the single verified slice git commit on HEAD before advancing to Step 5:
      ```bash
