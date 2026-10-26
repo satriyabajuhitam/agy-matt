@@ -542,6 +542,9 @@ def update_task_graph_progress(
                 if len(cols) > ticket_col_idx and len(cols) > effective_status_idx:
                     raw_cell = cols[ticket_col_idx].strip()
                     clean_cell = raw_cell.strip("*`# \t")
+                    link_m = re.match(r"^\[(.*?)\](?:\(.*\))?$", clean_cell)
+                    if link_m:
+                        clean_cell = link_m.group(1).strip("*`# \t")
                     cell_m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", clean_cell, re.IGNORECASE)
                     cell_num = int(cell_m.group(1)) if cell_m else None
 
