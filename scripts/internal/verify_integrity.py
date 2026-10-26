@@ -3242,8 +3242,8 @@ class ManifestValidator:
     ) -> str:
         """
         [BRIEF-01] Builds the complete Structured Session Brief for downstream phases (/code-review, /security-audit, /pr).
-        Contains spec line references, delta spec path, commit SHAs, architectural seams, and ConnectRPC report-back instructions
-        targeting $ANTIGRAVITY_CONVERSATION_ID with the machine-readable verdict payload format.
+        Contains spec line references, delta spec path, commit SHAs, architectural seams, and local terminal
+        reporting directives with Recommend-and-Stop turn conclusion.
         """
         phase_cmd = phase if phase.startswith("/") else f"/{phase}"
         clean_phase = phase_cmd.lstrip("/").lower()
@@ -3259,7 +3259,12 @@ class ManifestValidator:
         if branch:
             commits_line = f"{commits_str} (branch: {branch})" if commits_str else f"(branch: {branch})"
 
-        cid = (conversation_id or "").strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
+        if "security-audit" in clean_phase:
+            reporting_line = "Reporting:  ./scripts/report-phase.sh security-audit <verdict> --summary \"<summary>\" (conclude with Recommend-and-Stop)"
+        elif clean_phase == "pr":
+            reporting_line = "Reporting:  Local completion / PR submission (conclude with Recommend-and-Stop)"
+        else:
+            reporting_line = "Reporting:  ./scripts/report-phase.sh code-review <verdict> --summary \"<summary>\" (conclude with Recommend-and-Stop)"
 
         lines = [
             phase_cmd,
@@ -3267,7 +3272,7 @@ class ManifestValidator:
             f"Delta:      {delta_spec_path or '.scratch/<feature-slug>/spec.md'}",
             f"Commits:    {commits_line or '<sha>'}",
             f"Seam:       {seam or '<target/seam#Section>'}",
-            f"Report-Back: agentapi_client.py send {cid} with payload format below",
+            reporting_line,
             "",
             "```",
         ]
@@ -3598,8 +3603,8 @@ class ManifestValidator:
     ) -> str:
         """
         [BRIEF-02] Builds the complete Structured Session Brief for /security-audit phase.
-        Includes audited commit range, attack surface file paths as the seam, and ConnectRPC
-        report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID.
+        Includes audited commit range, attack surface file paths as the seam, and terminal
+        reporting directives via ./scripts/report-phase.sh security-audit without ConnectRPC instructions.
         """
         if not attack_surfaces:
             seam_str = ""
@@ -3615,6 +3620,30 @@ class ManifestValidator:
             commits=commits,
             branch=branch,
             seam=seam_str or "public attack surface",
+            conversation_id=conversation_id,
+            as_fenced_block=as_fenced_block,
+        )
+
+    def synthesize_security_audit_session_brief(
+        self,
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        commits: list[str] | str | None = "",
+        branch: str = "",
+        attack_surfaces: list[str] | str | None = "",
+        conversation_id: str = "",
+        as_fenced_block: bool = False,
+    ) -> str:
+        """
+        [BRIEF-02] Synthesizes complete Structured Session Brief for /security-audit phase with terminal
+        reporting directives via ./scripts/report-phase.sh security-audit and Recommend-and-Stop turn conclusion.
+        """
+        return self.build_security_audit_brief(
+            spec_path=spec_path,
+            delta_spec_path=delta_spec_path,
+            commits=commits,
+            branch=branch,
+            attack_surfaces=attack_surfaces,
             conversation_id=conversation_id,
             as_fenced_block=as_fenced_block,
         )
@@ -3994,7 +4023,7 @@ class ManifestValidator:
             f"Delta:      {delta_spec_path or '.scratch/<feature-slug>/spec.md'}",
             f"Commits:    {commits_line or '<sha>'}",
             f"Seam:       {seam or '<target/seam#Section>'}",
-            f"Report-Back: agentapi_client.py send {cid} with payload format below",
+            "Reporting:  Execute resolve-ticket.sh or local completion (conclude with Recommend-and-Stop)",
             "",
             "### Acceptance Criteria (Fix Scope)",
             *criteria_lines,
@@ -4012,6 +4041,39 @@ class ManifestValidator:
         if as_fenced_block:
             return f"````markdown\n{body}\n````"
         return body
+
+    def synthesize_fix_session_brief(
+        self,
+        findings: str | list[Any] | dict[str, Any] | None,
+        failing_commits: list[str] | str = "",
+        seam: str = "",
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        ticket_id: str | int = "fix",
+        conversation_id: str = "",
+        branch: str = "",
+        as_fenced_block: bool = False,
+    ) -> str:
+        """
+        [FIX-01] Synthesizes structured Fix Brief for /implement <NN> worker sessions:
+        - Downstream 1-line handoff command (/implement fix or /implement <ticket_id>).
+        - Spec and Delta context pointers.
+        - Failing commit SHAs as Context anchors with optional branch.
+        - Target architectural seam requiring remediation.
+        - Terminal Recommend-and-Stop reporting directives without ConnectRPC instructions.
+        - Review findings formatted as Given/When/Then acceptance criteria.
+        """
+        return self.build_fix_brief(
+            findings=findings,
+            failing_commits=failing_commits,
+            seam=seam,
+            spec_path=spec_path,
+            delta_spec_path=delta_spec_path,
+            ticket_id=ticket_id,
+            conversation_id=conversation_id,
+            branch=branch,
+            as_fenced_block=as_fenced_block,
+        )
 
     def evaluate_circuit_breaker(
         self,
@@ -4148,7 +4210,7 @@ class ManifestValidator:
         if effective_branch:
             commits_line = f"{commits_str} (branch: {effective_branch})" if commits_str else f"(branch: {effective_branch})"
 
-        cid = (conversation_id or "").strip() or str(anchor_data.get("commandCenterConversationId", "")).strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip() or "<COMMAND_CENTER_CONVERSATION_ID>"
+        cid = (conversation_id or "").strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip() or "<COMMAND_CENTER_CONVERSATION_ID>"
 
         feature_slug = str(anchor_data.get("feature", "") or anchor_data.get("featureSlug", "")).strip()
         eff_spec = spec_path or str(anchor_data.get("specPath", "")).strip() or "docs/specs/<domain>/spec.md"
@@ -4164,7 +4226,7 @@ class ManifestValidator:
             f"Delta:      {eff_delta}",
             f"Commits:    {commits_line or '<sha>'}",
             f"Seam:       {eff_seam}",
-            f"Report-Back: agentapi_client.py send {cid} with payload format below",
+            "Reporting:  Local completion / PR submission (conclude with Recommend-and-Stop)",
             "",
             "### Verification Summary",
             "- All post-implementation quality gates passed (Code Review & Verification Suite: PASSED)",
@@ -6741,10 +6803,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to code-review phase"))
                     if "session brief" not in s5.lower():
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Structured Session Brief generation"))
-                    if "report-back" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Report-Back instructions in brief"))
-                    if "antigravity_conversation_id" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document targeting $ANTIGRAVITY_CONVERSATION_ID"))
+                    if "recommend-and-stop" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Recommend-and-Stop directives in brief"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
 
@@ -6788,10 +6848,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to security-audit"))
                     if "/pr" not in s5:
                         errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to /pr"))
-                    if "report-back" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Report-Back instructions in brief"))
-                    if "antigravity_conversation_id" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document targeting $ANTIGRAVITY_CONVERSATION_ID"))
+                    if "recommend-and-stop" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Recommend-and-Stop directives in brief"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
 

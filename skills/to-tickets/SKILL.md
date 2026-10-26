@@ -145,7 +145,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
   - **The Report-Back Loop & Session Anchor Resolution ([ANCH-01], [STATE-01])**: Worker sessions read `.scratch/<feature-slug>/session.json` to inspect feature state, keeping individual ticket definitions completely decoupled from ephemeral session IDs. When transitioning between SDLC phases, the Command Center updates `activePhase`, `fixLoopCount`, and `reviewedCommits` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]). Explicitly instruct the developer that they may also return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or the Structured Session Brief for `/code-review` when all tickets are finished).
   - **Macro Phase Synchronization ([SYNC-01])**: The Command Center decouples micro-level ticket resolution on disk (`Status: resolved`) from macro-level feature phase progression (`implementation` $\to$ `code-review` $\to$ `security-audit` $\to$ `pr`). Individual ticket markdown files in `.scratch/<feature-slug>/issues/*.md` remain locked at `Status: resolved` without mass status mutations or resetting across downstream review phases, while the Command Center exclusively updates `activePhase` in `.scratch/<feature-slug>/session.json` to coordinate phase progression ([SYNC-01]).
   - **Command Center Autonomous Reaction and Task Dashboard Refresh Loop ([REACT-01], [REACT-02], [BRIEF-01])**:
-    - **Autonomous Disk Re-Scan ([REACT-01])**: When the Command Center receives an injected `USER_INPUT` completion signal turn from a worker session (dispatched via `agentapi_client.py send`), the Command Center model planner automatically re-scans `.scratch/<feature-slug>/issues/` on disk to inspect updated ticket frontmatter (`Status: resolved`).
+    - **Autonomous Disk Re-Scan ([REACT-01])**: When the user or worker indicates ticket completion (or upon receiving turn handoff), the Command Center automatically re-scans `.scratch/<feature-slug>/issues/` on disk to inspect updated ticket frontmatter (`Status: resolved`).
     - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard artifact (`task-graph.md`) in place:
       - Marks the completed ticket as `✅ resolved` in the status progress table.
       - Updates the interactive Mermaid DAG (`graph TD`) to reflect resolved states and highlight newly unblocked frontier tickets.
@@ -154,7 +154,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
       - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (`/implement <NN>`) for all active frontier tickets simultaneously ([DASH-02]).
       - If all active frontier tickets are currently in-progress, emits the standby notification ([DASH-03]).
       - If all tickets in the task DAG have `Status: resolved`, updates the Task Dashboard artifact to reflect `100% complete`, transitions `activePhase: "code-review"` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]), renders a completion milestone celebration, and generates a complete Structured Session Brief for `/code-review` ([BRIEF-01]):
-        - Includes target spec line references (`Spec: docs/specs/...#Lxx-Lyy`), delta spec path (`Delta: .scratch/<feature-slug>/spec.md`), reviewed commit SHAs with branch name (`Commits: <sha1> <sha2> (branch: <branch>)`), architectural seams (`Seam: <seam>`), and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID` (`Report-Back: agentapi_client.py send <target-id> with payload format below`).
+        - Includes target spec line references (`Spec: docs/specs/...#Lxx-Lyy`), delta spec path (`Delta: .scratch/<feature-slug>/spec.md`), reviewed commit SHAs with branch name (`Commits: <sha1> <sha2> (branch: <branch>)`), architectural seams (`Seam: <seam>`), and terminal reporting directives (`Reporting: ./scripts/report-phase.sh code-review <verdict> --summary "<summary>" (conclude with Recommend-and-Stop)`), directing the subagent or operator to conclude turn with Recommend-and-Stop without ConnectRPC signaling.
         - Strictly prohibits emitting a bare 1-line command without context pointers ([BRIEF-01]).
         - Example Structured Session Brief block rendered in chat:
           ````markdown
@@ -163,7 +163,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
           Delta:      .scratch/<feature-slug>/spec.md
           Commits:    <sha1> <sha2> (branch: <branch-name>)
           Seam:       <path/to/seam.md#Section>
-          Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+          Reporting:  ./scripts/report-phase.sh code-review <verdict> --summary "<summary>" (conclude with Recommend-and-Stop)
 
           ```
           CODE_REVIEW_RESULT
@@ -177,7 +177,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
 
   - **Phase Routing State Machine & Dual-Domain Security Audit Gate ([ROUTE-01], [BRIEF-02], [ROUTE-03], [ROUTE-04])**:
     - **Inbound Verdict Signal Ingestion & Explicit Manual Override ([ROUTE-04])**:
-      When the Command Center receives an injected `CODE_REVIEW_RESULT` signal via ConnectRPC (`agentapi_client.py send`), the Command Center parses the `verdict:` field (`PASS` or `FAIL`).
+      When the Command Center receives an evaluation report or inspects results from `./scripts/report-phase.sh`, the Command Center parses the `verdict:` field (`PASS` or `FAIL`).
       If the inbound review payload specifies `audit_required: true` OR the Command Center is invoked with `--audit` or `--force-audit`, Trigger H evaluation unconditionally sets `trigger_matched = True` regardless of pattern matching.
     - **Dual-Domain Attack Surface Matrix Evaluation ([ROUTE-01])**:
       On `verdict: PASS`, the Command Center evaluates the committed diff against the Dual-Domain Attack Surface Matrix:
@@ -191,14 +191,14 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
       - **Attack Surface Modified or Override $\to$ Security Audit**: If any modified files match Domain A or Domain B, or manual override is active, the Command Center transitions `activePhase: "security-audit"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/security-audit` ([BRIEF-02]).
       - **No Attack Surface Modified $\to$ PR**: If modified files are strictly confined to non-attack surfaces (documentation, living specs, ADRs, glossary, skills, or pure test files), the Command Center transitions `activePhase: "pr"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/pr` ([ROUTE-01]).
     - **Structured Security Audit Brief Generation ([BRIEF-02])**:
-      The generated `/security-audit` brief contains target spec line references, delta spec path, reviewed commit SHAs with branch name, attack surface file paths (Domain A or Domain B) as the seam, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`:
+      The generated `/security-audit` brief contains target spec line references, delta spec path, reviewed commit SHAs with branch name, attack surface file paths (Domain A or Domain B) as the seam, and terminal reporting directives enforcing local execution via `./scripts/report-phase.sh` and turn conclusion with Recommend-and-Stop without ConnectRPC signaling:
       ````markdown
       /security-audit
       Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
       Delta:      .scratch/<feature-slug>/spec.md
       Commits:    <sha1> <sha2> (branch: <branch-name>)
       Seam:       <attack-surface-file-paths>
-      Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+      Reporting:  ./scripts/report-phase.sh security-audit <verdict> --summary "<summary>" (conclude with Recommend-and-Stop)
 
       ```
       SECURITY_AUDIT_RESULT
@@ -216,7 +216,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
       - If the verdict remains unresolved after fallback scanning (e.g. pending status or ambiguous text), the Command Center presents the raw report to the human operator for 1-click confirmation (`[Confirm PASS]` or `[Confirm FAIL]`) without crashing the session.
     - **Automated Fix Brief Synthesis on Failure ([FIX-01])**:
       - When an inbound review or audit signal reports `verdict: FAIL` (or if either review axis reports `FAIL`), the Command Center increments `fixLoopCount` in `.scratch/<feature-slug>/session.json` and updates `activePhase: "fix"` immediately on disk.
-      - Synthesizes a structured Fix Brief containing review findings formatted as Given/When/Then acceptance criteria, the failing commit SHA, the target architectural seam, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`.
+      - Synthesizes a structured Fix Brief containing review findings formatted as Given/When/Then acceptance criteria, the failing commit SHA, the target architectural seam, and terminal completion directives enforcing Recommend-and-Stop without ConnectRPC signaling.
       - Emits a minimal 1-line handoff command for a fresh worker session (e.g. `/implement fix` or `/implement <NN>`).
       - Example Fix Brief block rendered in chat:
         ````markdown
@@ -225,7 +225,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
         Delta:      .scratch/<feature-slug>/spec.md
         Commits:    <failing-sha> (branch: <branch-name>)
         Seam:       <path/to/seam#Section>
-        Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+        Reporting:  ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> (conclude with Recommend-and-Stop)
 
         ### Acceptance Criteria (Fix Scope)
         - [ ] **[FIX-01]**: GIVEN failing review finding '<finding>', WHEN remediation is implemented at <seam>, THEN the issue is resolved and all verification tests pass.
@@ -268,14 +268,14 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
     - **Final Quality Gate Resolution**:
       - When all post-implementation quality gates pass (either code review PASS without attack surface modifications, or security audit PASS), the Command Center transitions `activePhase: "pr"` in `.scratch/<feature-slug>/session.json` immediately on disk.
     - **Structured Session Brief for /pr (`build_pr_brief`)**:
-      - Generates the complete Structured Session Brief for `/pr` with target spec, delta spec, reviewed commits with branch name, seam pointer, ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`, and a verification summary:
+      - Generates the complete Structured Session Brief for `/pr` with target spec, delta spec, reviewed commits with branch name, seam pointer, terminal completion instructions directing turn conclusion with Recommend-and-Stop without ConnectRPC signaling, and a verification summary:
         ````markdown
         /pr
         Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
         Delta:      .scratch/<feature-slug>/spec.md
         Commits:    <sha1> <sha2> (branch: <branch-name>)
         Seam:       skills/pr/SKILL.md
-        Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+        Reporting:  Local completion / PR submission (conclude with Recommend-and-Stop)
 
         ### Verification Summary
         - All post-implementation quality gates passed (Code Review & Verification Suite: PASSED)
