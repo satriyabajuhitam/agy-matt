@@ -43,7 +43,7 @@ Tickets produced by `/to-tickets` are already fully specified and tagged with `r
 - **No Confirmation Round-Trips**: Never ask *"Would you like me to generate the starter prompt?"* or require opt-in permission before displaying executable commands.
 - **Immediate Actionability & Lean Ergonomics**: Automatically provide immediate execution handoffs without prompting. In accordance with ADR 0015, enforce strict separation of concerns between visual reporting and chat interaction:
   - **Visual Task Dashboard Artifact [DASH-01]**: Dedicated exclusively to visual progress tracking (interactive Mermaid DAG and status progress table). Prohibit raw starter prompt code blocks in artifacts.
-  - **Command Center Chat Stream [DASH-02]**: Delivers conversational context, frontier progress updates, and minimal, copy-pasteable 1-line execution commands (e.g., `/implement 01` or `/implement .scratch/<slug>/issues/01-<slug>.md`). Under **Multi-Frontier Handoff**, when the DAG yields multiple unblocked frontier tickets, Command Center MUST emit 1-line execution commands for ALL active frontier tickets simultaneously, enabling immediate parallel worker session execution. Prohibits multi-line prompt blocks with redundant Context, Seam, or Verification lines in chat.
+  - **Command Center Chat Stream [DASH-02]**: Delivers conversational context, frontier progress updates, and minimal, copy-pasteable 1-line execution commands using the explicit ticket path (e.g., `/implement .scratch/<feature-slug>/issues/01-<slug>.md` rather than bare shorthand `/implement 01` to prevent ticket collisions when multiple Command Center sessions are open). Under **Multi-Frontier Handoff**, when the DAG yields multiple unblocked frontier tickets, Command Center MUST emit 1-line execution commands for ALL active frontier tickets simultaneously, enabling immediate parallel worker session execution. Prohibits multi-line prompt blocks with redundant Context, Seam, or Verification lines in chat.
 
 ### 6. Upstream Ticket Generation Standards & Tracer-Bullet Slicing Ceiling ([UP-01], [UP-02])
 Every ticket produced by `/to-tickets` must declare unambiguous, binding execution contracts and strictly adhere to the tracer-bullet slicing ceiling to ensure downstream worker subagents in `/implement` execute immediately without exploratory hesitation:
@@ -108,7 +108,6 @@ Write each ticket as a separate file under `.scratch/<feature-slug>/issues/<NN>-
 - *Never combine tickets into a single monolithic file.*
 - **Command Center Session Anchor Persistence ([ANCH-01])**:
   When task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`, the engine MUST persist `.scratch/<feature-slug>/session.json` containing:
-  - `commandCenterConversationId`: Set to the active conversation ID (resolvable via `$ANTIGRAVITY_CONVERSATION_ID`, conversation context, or environment variable).
   - `feature`: Set to `<feature-slug>`.
   - `createdAt`: ISO-8601 UTC timestamp.
   - `activePhase`: Set to `"implementation"` initially, updated to `"code-review"`, `"security-audit"`, or `"pr"` across phase transitions ([STATE-01]).
@@ -140,13 +139,13 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
     - **Chat Recommendation Filtering**: Strictly exclude tickets with `Status: in-progress` or `Status: resolved` from the copy-pasteable 1-line execution recommendations in chat. Only unblocked tickets with `Status: ready-for-agent` are emitted as executable `/implement <NN>` commands.
     - **Standby Notification**: If ALL active frontier tickets are currently `in-progress`, the Command Center must NOT emit duplicate `/implement` commands; instead, it outputs a standby notification awaiting worker completion:
       `> ⏳ Standby: All active frontier tickets are currently in-progress. Awaiting worker completion before calculating downstream unblocked tickets.`
-  - **Multi-Frontier Handoff [DASH-02]**: Format the Command Center chat handoff recommendations as minimal, copy-pasteable 1-line execution commands for ALL unblocked frontier tickets (e.g., `/implement 01` and `/implement 02`). If multiple frontier tickets are unblocked, emit the 1-line command for each active frontier ticket simultaneously so the developer can launch parallel worker sessions immediately.
+  - **Multi-Frontier Handoff [DASH-02]**: Format the Command Center chat handoff recommendations as minimal, copy-pasteable 1-line execution commands using the explicit ticket path for ALL unblocked frontier tickets (e.g., `/implement .scratch/<feature-slug>/issues/01-<title>.md`). Emitting explicit relative paths is mandatory to prevent ticket collisions when multiple Command Center sessions or feature tracks are concurrently open in `.scratch/`. (Shorthand `/implement 01` is retained solely as a backward-compatible single-track fallback). If multiple frontier tickets are unblocked, emit the 1-line command for each active frontier ticket simultaneously so the developer can launch parallel worker sessions immediately.
   - **Strict Prohibition on Multi-Line Prompt Blocks in Chat**: Explicitly prohibit printing multi-line prompt blocks with redundant Context, Seam, Verification, or Guardrails lines in chat. Downstream `/implement` autonomously ingests all execution metadata from ticket key-values.
   - Instruct the developer to open a fresh conversation tab (Worker Session) for isolated TDD execution of any frontier ticket.
-  - **The Report-Back Loop & Session Anchor Resolution ([ANCH-01], [STATE-01])**: Worker sessions read `.scratch/<feature-slug>/session.json` to resolve `commandCenterConversationId` for cross-conversation completion signaling, keeping individual ticket definitions completely decoupled from ephemeral session IDs. When transitioning between SDLC phases, the Command Center updates `activePhase`, `fixLoopCount`, and `reviewedCommits` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]). Explicitly instruct the developer that they may also return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or the Structured Session Brief for `/code-review` when all tickets are finished).
+  - **The Report-Back Loop & Session Anchor Resolution ([ANCH-01], [STATE-01])**: Worker sessions read `.scratch/<feature-slug>/session.json` to inspect feature state, keeping individual ticket definitions completely decoupled from ephemeral session IDs. When transitioning between SDLC phases, the Command Center updates `activePhase`, `fixLoopCount`, and `reviewedCommits` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]). Explicitly instruct the developer that they may also return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or the Structured Session Brief for `/code-review` when all tickets are finished).
   - **Macro Phase Synchronization ([SYNC-01])**: The Command Center decouples micro-level ticket resolution on disk (`Status: resolved`) from macro-level feature phase progression (`implementation` $\to$ `code-review` $\to$ `security-audit` $\to$ `pr`). Individual ticket markdown files in `.scratch/<feature-slug>/issues/*.md` remain locked at `Status: resolved` without mass status mutations or resetting across downstream review phases, while the Command Center exclusively updates `activePhase` in `.scratch/<feature-slug>/session.json` to coordinate phase progression ([SYNC-01]).
   - **Command Center Autonomous Reaction and Task Dashboard Refresh Loop ([REACT-01], [REACT-02], [BRIEF-01])**:
-    - **Autonomous Disk Re-Scan ([REACT-01])**: When the Command Center receives an injected `USER_INPUT` completion signal turn from a worker session (dispatched via `agentapi_client.py send`), the Command Center model planner automatically re-scans `.scratch/<feature-slug>/issues/` on disk to inspect updated ticket frontmatter (`Status: resolved`).
+    - **Autonomous Disk Re-Scan ([REACT-01])**: When the user or worker indicates ticket completion (or upon receiving turn handoff), the Command Center automatically re-scans `.scratch/<feature-slug>/issues/` on disk to inspect updated ticket frontmatter (`Status: resolved`).
     - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard artifact (`task-graph.md`) in place:
       - Marks the completed ticket as `✅ resolved` in the status progress table.
       - Updates the interactive Mermaid DAG (`graph TD`) to reflect resolved states and highlight newly unblocked frontier tickets.
@@ -155,7 +154,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
       - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (`/implement <NN>`) for all active frontier tickets simultaneously ([DASH-02]).
       - If all active frontier tickets are currently in-progress, emits the standby notification ([DASH-03]).
       - If all tickets in the task DAG have `Status: resolved`, updates the Task Dashboard artifact to reflect `100% complete`, transitions `activePhase: "code-review"` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]), renders a completion milestone celebration, and generates a complete Structured Session Brief for `/code-review` ([BRIEF-01]):
-        - Includes target spec line references (`Spec: docs/specs/...#Lxx-Lyy`), delta spec path (`Delta: .scratch/<feature-slug>/spec.md`), reviewed commit SHAs with branch name (`Commits: <sha1> <sha2> (branch: <branch>)`), architectural seams (`Seam: <seam>`), and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID` (`Report-Back: agentapi_client.py send <commandCenterConversationId> with payload format below`).
+        - Includes target spec line references (`Spec: docs/specs/...#Lxx-Lyy`), delta spec path (`Delta: .scratch/<feature-slug>/spec.md`), reviewed commit SHAs with branch name (`Commits: <sha1> <sha2> (branch: <branch>)`), architectural seams (`Seam: <seam>`), and terminal reporting directives (`Reporting: ./scripts/report-phase.sh code-review <verdict> --summary "<summary>" (conclude with Recommend-and-Stop)`), directing the subagent or operator to conclude turn with Recommend-and-Stop without ConnectRPC signaling.
         - Strictly prohibits emitting a bare 1-line command without context pointers ([BRIEF-01]).
         - Example Structured Session Brief block rendered in chat:
           ````markdown
@@ -164,7 +163,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
           Delta:      .scratch/<feature-slug>/spec.md
           Commits:    <sha1> <sha2> (branch: <branch-name>)
           Seam:       <path/to/seam.md#Section>
-          Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+          Reporting:  ./scripts/report-phase.sh code-review <verdict> --summary "<summary>" (conclude with Recommend-and-Stop)
 
           ```
           CODE_REVIEW_RESULT
@@ -178,12 +177,12 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
 
   - **Phase Routing State Machine & Dual-Domain Security Audit Gate ([ROUTE-01], [BRIEF-02], [ROUTE-03], [ROUTE-04])**:
     - **Inbound Verdict Signal Ingestion & Explicit Manual Override ([ROUTE-04])**:
-      When the Command Center receives an injected `CODE_REVIEW_RESULT` signal via ConnectRPC (`agentapi_client.py send`), the Command Center parses the `verdict:` field (`PASS` or `FAIL`).
+      When the Command Center receives an evaluation report or inspects results from `./scripts/report-phase.sh`, the Command Center parses the `verdict:` field (`PASS` or `FAIL`).
       If the inbound review payload specifies `audit_required: true` OR the Command Center is invoked with `--audit` or `--force-audit`, Trigger H evaluation unconditionally sets `trigger_matched = True` regardless of pattern matching.
     - **Dual-Domain Attack Surface Matrix Evaluation ([ROUTE-01])**:
       On `verdict: PASS`, the Command Center evaluates the committed diff against the Dual-Domain Attack Surface Matrix:
       - **Domain A (Web & Application Endpoints)**: `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or files declaring `'use server'`.
-      - **Domain B (CLI, Tooling & Platform Infrastructure)**: Shell scripts (`scripts/**/*.sh`), internal execution scripts (`scripts/internal/**/*.py`), process execution helpers (`subprocess`, `os.system`), SQLite database queries (`sqlite3`), lifecycle hooks (`hooks.json`, `hooks/**/*.sh`), and IPC clients (`agentapi_client.py`).
+      - **Domain B (CLI, Tooling & Platform Infrastructure)**: Shell scripts (`scripts/**/*.sh`), internal execution scripts (`scripts/internal/**/*.py`), process execution helpers (`subprocess`, `os.system`), SQLite database queries (`sqlite3`), and lifecycle hooks (`hooks.json`, `hooks/**/*.sh`).
     - **Security Decision Audit Trail ([ROUTE-03])**:
       The Command Center outputs an explicit single-line log blockquote to chat during post-code-review phase routing, declaring whether the security audit phase was activated or bypassed along with exact file matches or clean evaluation reason, eliminating silent phase jumps:
       - Bypassed: `> 🛡️ Security Gate: Bypassed (0 attack surface files detected in diff). Advancing directly to /pr.`
@@ -192,14 +191,14 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
       - **Attack Surface Modified or Override $\to$ Security Audit**: If any modified files match Domain A or Domain B, or manual override is active, the Command Center transitions `activePhase: "security-audit"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/security-audit` ([BRIEF-02]).
       - **No Attack Surface Modified $\to$ PR**: If modified files are strictly confined to non-attack surfaces (documentation, living specs, ADRs, glossary, skills, or pure test files), the Command Center transitions `activePhase: "pr"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/pr` ([ROUTE-01]).
     - **Structured Security Audit Brief Generation ([BRIEF-02])**:
-      The generated `/security-audit` brief contains target spec line references, delta spec path, reviewed commit SHAs with branch name, attack surface file paths (Domain A or Domain B) as the seam, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`:
+      The generated `/security-audit` brief contains target spec line references, delta spec path, reviewed commit SHAs with branch name, attack surface file paths (Domain A or Domain B) as the seam, and terminal reporting directives enforcing local execution via `./scripts/report-phase.sh` and turn conclusion with Recommend-and-Stop without ConnectRPC signaling:
       ````markdown
       /security-audit
       Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
       Delta:      .scratch/<feature-slug>/spec.md
       Commits:    <sha1> <sha2> (branch: <branch-name>)
       Seam:       <attack-surface-file-paths>
-      Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+      Reporting:  ./scripts/report-phase.sh security-audit <verdict> --summary "<summary>" (conclude with Recommend-and-Stop)
 
       ```
       SECURITY_AUDIT_RESULT
@@ -217,7 +216,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
       - If the verdict remains unresolved after fallback scanning (e.g. pending status or ambiguous text), the Command Center presents the raw report to the human operator for 1-click confirmation (`[Confirm PASS]` or `[Confirm FAIL]`) without crashing the session.
     - **Automated Fix Brief Synthesis on Failure ([FIX-01])**:
       - When an inbound review or audit signal reports `verdict: FAIL` (or if either review axis reports `FAIL`), the Command Center increments `fixLoopCount` in `.scratch/<feature-slug>/session.json` and updates `activePhase: "fix"` immediately on disk.
-      - Synthesizes a structured Fix Brief containing review findings formatted as Given/When/Then acceptance criteria, the failing commit SHA, the target architectural seam, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`.
+      - Synthesizes a structured Fix Brief containing review findings formatted as Given/When/Then acceptance criteria, the failing commit SHA, the target architectural seam, and terminal completion directives enforcing Recommend-and-Stop without ConnectRPC signaling.
       - Emits a minimal 1-line handoff command for a fresh worker session (e.g. `/implement fix` or `/implement <NN>`).
       - Example Fix Brief block rendered in chat:
         ````markdown
@@ -226,7 +225,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
         Delta:      .scratch/<feature-slug>/spec.md
         Commits:    <failing-sha> (branch: <branch-name>)
         Seam:       <path/to/seam#Section>
-        Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+        Reporting:  ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> (conclude with Recommend-and-Stop)
 
         ### Acceptance Criteria (Fix Scope)
         - [ ] **[FIX-01]**: GIVEN failing review finding '<finding>', WHEN remediation is implemented at <seam>, THEN the issue is resolved and all verification tests pass.
@@ -269,14 +268,14 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
     - **Final Quality Gate Resolution**:
       - When all post-implementation quality gates pass (either code review PASS without attack surface modifications, or security audit PASS), the Command Center transitions `activePhase: "pr"` in `.scratch/<feature-slug>/session.json` immediately on disk.
     - **Structured Session Brief for /pr (`build_pr_brief`)**:
-      - Generates the complete Structured Session Brief for `/pr` with target spec, delta spec, reviewed commits with branch name, seam pointer, ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`, and a verification summary:
+      - Generates the complete Structured Session Brief for `/pr` with target spec, delta spec, reviewed commits with branch name, seam pointer, terminal completion instructions directing turn conclusion with Recommend-and-Stop without ConnectRPC signaling, and a verification summary:
         ````markdown
         /pr
         Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
         Delta:      .scratch/<feature-slug>/spec.md
         Commits:    <sha1> <sha2> (branch: <branch-name>)
         Seam:       skills/pr/SKILL.md
-        Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID> with payload format below
+        Reporting:  Local completion / PR submission (conclude with Recommend-and-Stop)
 
         ### Verification Summary
         - All post-implementation quality gates passed (Code Review & Verification Suite: PASSED)

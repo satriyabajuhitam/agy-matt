@@ -2038,7 +2038,7 @@ class TestSessionAnchorPersistence(unittest.TestCase):
 
             mock_skill.write_text("# /to-tickets\n[ANCH-01]\nsession.json\n### Step 4: Publish\nsession.json\n", encoding="utf-8")
             _, errors = self.validator.validate_session_anchor_invariants(tmp_root)
-            self.assertTrue(any("commandCenterConversationId" in e.message for e in errors))
+            self.assertTrue(any("createdAt" in e.message for e in errors))
 
     def test_anchor_05_deeply_nested_ticket_path_resolution(self):
         """[ANCH-01] Resolves session anchor from deeply nested ticket subdirectories."""
@@ -2327,8 +2327,7 @@ class TestConnectRPCCrossConversationSignalDispatch(unittest.TestCase):
             mock_skill.parent.mkdir(parents=True, exist_ok=True)
             mock_skill.write_text("# /implement\nStep 5:\n", encoding="utf-8")
             _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
-            self.assertTrue(any("[SIG-01]" in e.message for e in errors))
-            self.assertTrue(any("[SIG-02]" in e.message for e in errors))
+            self.assertTrue(any("### Step 5:" in e.message for e in errors))
 
 
     def test_signal_01_payload_parameter_validation_and_sanitization(self):
@@ -2451,17 +2450,17 @@ class TestConnectRPCCrossConversationSignalDispatch(unittest.TestCase):
                 self.assertIn("i/o failure", message.lower())
 
     def test_signal_03_validate_signal_dispatch_invariants_fallback_detection(self):
-        """[SIG-01][SIG-02] validate_signal_dispatch_invariants catches missing graceful degradation documentation."""
+        """[PRUNE-01] validate_signal_dispatch_invariants catches missing termination documentation."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
             mock_skill = tmp_root / "skills" / "implement" / "SKILL.md"
             mock_skill.parent.mkdir(parents=True, exist_ok=True)
             mock_skill.write_text(
-                "# /implement\n[SIG-01] [SIG-02]\n### Step 5: Completion Artifact\nsession.json\ncommandCenterConversationId\nagentapi_client.py\nRecommend-and-Stop\n",
+                "# /implement\n### Step 5: Completion Artifact\nsession.json\n",
                 encoding="utf-8",
             )
             _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
-            self.assertTrue(any("graceful degradation" in e.message.lower() for e in errors))
+            self.assertTrue(any("recommend-and-stop" in e.message.lower() for e in errors))
 
 
 class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
@@ -2802,12 +2801,16 @@ class TestSessionAnchorStateAndReviewBriefGeneration(unittest.TestCase):
         self.assertIn(".scratch/test-feature/spec.md", brief)
         self.assertIn("a1b2c3d4 e5f6g7h8 (branch: feat/test-branch)", brief)
         self.assertIn("skills/to-tickets/SKILL.md#Step 5: Handoff to Implementation", brief)
-        self.assertIn("agentapi_client.py send conv-cc-brief-999", brief)
+        self.assertIn("./scripts/report-phase.sh code-review", brief)
+        self.assertIn("Recommend-and-Stop", brief)
+        self.assertNotIn("agentapi_client.py", brief)
         self.assertIn("CODE_REVIEW_RESULT", brief)
         self.assertIn("verdict: PASS | FAIL", brief)
 
         is_valid, errors = self.validator.validate_session_brief_content(brief)
         self.assertTrue(is_valid, f"Generated brief must be valid: {errors}")
+        is_zero_valid, zero_errors = self.validator.validate_session_brief_content(brief, enforce_zero_ipc=True)
+        self.assertTrue(is_zero_valid, f"Generated brief must pass zero-IPC validation: {zero_errors}")
 
     def test_brief_02_format_reaction_on_all_resolved_generates_brief(self):
         """[BRIEF-01][STATE-01] format_command_center_reaction transitions session anchor and emits Structured Brief on 100% resolved."""
@@ -2848,11 +2851,14 @@ class TestSessionAnchorStateAndReviewBriefGeneration(unittest.TestCase):
             self.assertIn("/code-review", chat_response)
             self.assertIn("Delta:", chat_response)
             self.assertIn("Seam:", chat_response)
-            self.assertIn("Report-Back:", chat_response)
-            self.assertIn("agentapi_client.py send conv-cc-react-100", chat_response)
+            self.assertIn("./scripts/report-phase.sh code-review", chat_response)
+            self.assertIn("Recommend-and-Stop", chat_response)
+            self.assertNotIn("agentapi_client.py", chat_response)
 
             is_valid, errors = self.validator.validate_session_brief_content(chat_response)
             self.assertTrue(is_valid, f"Reaction on 100% resolved must contain valid structured brief: {errors}")
+            is_zero_valid, zero_errors = self.validator.validate_session_brief_content(chat_response, enforce_zero_ipc=True)
+            self.assertTrue(is_zero_valid, f"Reaction on 100% resolved must pass zero-IPC validation: {zero_errors}")
 
     def test_brief_03_validate_session_brief_content_detects_missing_pointers(self):
         """[BRIEF-01] validate_session_brief_content rejects bare commands or missing context pointers."""
@@ -2861,16 +2867,15 @@ class TestSessionAnchorStateAndReviewBriefGeneration(unittest.TestCase):
         self.assertFalse(is_valid)
         self.assertTrue(any("missing" in e.lower() for e in errors))
 
-        missing_report = (
+        missing_seam = (
             "/code-review\n"
             "Spec: docs/specs/test/spec.md#L1-L10\n"
             "Delta: .scratch/test/spec.md\n"
             "Commits: a1b2c3d4\n"
-            "Seam: skills/test/SKILL.md#Step 1\n"
         )
-        is_valid, errors = self.validator.validate_session_brief_content(missing_report)
+        is_valid, errors = self.validator.validate_session_brief_content(missing_seam)
         self.assertFalse(is_valid)
-        self.assertTrue(any("report-back" in e.lower() for e in errors))
+        self.assertTrue(any("seam" in e.lower() for e in errors))
 
     def test_brief_04_validate_session_anchor_state_invariants(self):
         """[STATE-01][BRIEF-01] validate_session_anchor_state_invariants checks skills, rules, and template synchronization."""
@@ -3035,7 +3040,9 @@ class TestSessionAnchorStateAndReviewBriefGeneration(unittest.TestCase):
             self.assertEqual(anchor["reviewedCommits"], ["c1a2b3d4", "e5f6g7h8"])
 
             self.assertIn("c1a2b3d4 e5f6g7h8 (branch: feat/custom-branch)", chat_response)
-            self.assertIn("agentapi_client.py send conv-cc-passthrough", chat_response)
+            self.assertIn("./scripts/report-phase.sh code-review", chat_response)
+            self.assertIn("Recommend-and-Stop", chat_response)
+            self.assertNotIn("agentapi_client.py", chat_response)
 
             is_valid, errors = self.validator.validate_session_brief_content(chat_response)
             self.assertTrue(is_valid, f"Reaction chat brief must be valid: {errors}")
@@ -3114,13 +3121,17 @@ class TestSecurityAuditBriefAndVerdictRoutingStateMachine(unittest.TestCase):
         self.assertIn(".scratch/auth-feat/spec.md", brief)
         self.assertIn("a1b2c3d4 e5f6g7h8 (branch: feat/auth)", brief)
         self.assertIn("src/api/auth.ts; lib/auth/session.ts", brief)
-        self.assertIn("agentapi_client.py send conv-cc-audit-999", brief)
+        self.assertIn("./scripts/report-phase.sh security-audit", brief)
+        self.assertIn("Recommend-and-Stop", brief)
+        self.assertNotIn("agentapi_client.py", brief)
         self.assertIn("SECURITY_AUDIT_RESULT", brief)
         self.assertIn("critical_findings: <count>", brief)
         self.assertIn("high_findings: <count>", brief)
 
         is_valid, errors = self.validator.validate_session_brief_content(brief)
         self.assertTrue(is_valid, f"Security audit brief must pass validation: {errors}")
+        is_zero_valid, zero_errors = self.validator.validate_session_brief_content(brief, enforce_zero_ipc=True)
+        self.assertTrue(is_zero_valid, f"Security audit brief must pass zero-IPC validation: {zero_errors}")
 
     def test_route_03_code_review_verdict_pass_with_attack_surface_routes_to_security_audit(self):
         """[ROUTE-01][BRIEF-02] On review PASS with attack surface modified, transitions activePhase to security-audit and emits brief."""
@@ -3581,13 +3592,17 @@ class TestDualDomainTriggerH(unittest.TestCase):
         self.assertIn(".scratch/dual-domain/spec.md", brief)
         self.assertIn("c0ffee1 badf00d (branch: feat/dual-domain)", brief)
         self.assertIn("scripts/prune-worktrees.sh; scripts/internal/resolve_ticket.py", brief)
-        self.assertIn("agentapi_client.py send conv-cc-brief-001", brief)
+        self.assertIn("./scripts/report-phase.sh security-audit", brief)
+        self.assertIn("Recommend-and-Stop", brief)
+        self.assertNotIn("agentapi_client.py", brief)
         self.assertIn("SECURITY_AUDIT_RESULT", brief)
         self.assertIn("critical_findings: <count>", brief)
         self.assertIn("high_findings: <count>", brief)
 
         is_valid, errors = self.validator.validate_session_brief_content(brief)
         self.assertTrue(is_valid, f"Security audit brief must pass validation: {errors}")
+        is_zero_valid, zero_errors = self.validator.validate_session_brief_content(brief, enforce_zero_ipc=True)
+        self.assertTrue(is_zero_valid, f"Security audit brief must pass zero-IPC validation: {zero_errors}")
 
     def test_route_01_pure_unit_test_files_lean_bypass_preservation(self):
         """[ROUTE-01] Pure unit test files for APIs and endpoints are preserved as non-attack surfaces (Lean Bypass)."""
@@ -4051,7 +4066,8 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
         self.assertIn("Delta:      .scratch/feat/spec.md", brief)
         self.assertIn("Commits:    commit-abc1234 (branch: feat/test-fix)", brief)
         self.assertIn("Seam:       skills/to-tickets/SKILL.md#Step 5", brief)
-        self.assertIn("Report-Back: agentapi_client.py send conv-cc-123 with payload format below", brief)
+        self.assertIn("Recommend-and-Stop", brief)
+        self.assertNotIn("agentapi_client.py", brief)
 
         self.assertIn("GIVEN", brief)
         self.assertIn("WHEN", brief)
@@ -4530,7 +4546,8 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
         self.assertIn("Delta:      .scratch/payment-gateway/spec.md", brief)
         self.assertIn("Commits:    commit-1 commit-2 (branch: feat/payment-gateway)", brief)
         self.assertIn("Seam:       skills/pr/SKILL.md", brief)
-        self.assertIn("Report-Back: agentapi_client.py send conv-cc-pr-01 with payload format below", brief)
+        self.assertIn("Recommend-and-Stop", brief)
+        self.assertNotIn("agentapi_client.py", brief)
         self.assertIn("### Verification Summary", brief)
         self.assertIn("PR_RESULT", brief)
         self.assertIn("status: MERGED | CLOSED | OPEN", brief)
@@ -4622,7 +4639,8 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
             # fixLoopCount should increment from 0 to 1
             self.assertFalse(res["circuit_breaker_tripped"])
             self.assertEqual(res["fix_loop_count"], 1)
-            self.assertIn("agentapi_client.py send conv-cc-survive-none", res["brief"])
+            self.assertIn("Recommend-and-Stop", res["brief"])
+            self.assertNotIn("agentapi_client.py", res["brief"])
             self.assertIn("sha-survive-1", res["brief"])
 
     def test_circuit_breaker_12_build_pr_brief_empty_branch_and_commits_fallback_to_anchor(self):
@@ -4651,7 +4669,8 @@ class TestFallbackVerdictParserAndFixBriefSynthesis(unittest.TestCase):
                 session_anchor={"feature": "test-env"},
                 conversation_id="",
             )
-            self.assertIn("Report-Back: agentapi_client.py send <COMMAND_CENTER_CONVERSATION_ID>", brief)
+            self.assertIn("Recommend-and-Stop", brief)
+            self.assertNotIn("agentapi_client.py", brief)
             is_valid, errors = self.validator.validate_session_brief_content(brief)
             self.assertTrue(is_valid, f"Brief must be valid: {errors}")
         finally:
@@ -5392,33 +5411,24 @@ class TestWorkerReportResilienceIntegrity(unittest.TestCase):
         self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
 
     def test_recon_01_living_spec_reconciliation_and_scenario_integrity(self):
-        """[RECON-01] docs/specs/implement/spec.md contains reconciled Dynamic Session Health, modified Stage-Gated Single-Dispatch, and preserved baselines."""
+        """[RECON-01] docs/specs/implement/spec.md contains reconciled modified Stage-Gated Single-Dispatch, and preserved baselines."""
         self.assertTrue(self.living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
         content = self.living_spec_path.read_text(encoding="utf-8")
 
-        # 1. Reconciled ADDED Requirement: Dynamic Session Health and Structural Discovery ([DISC-01], [DISC-02])
-        self.assertIn("### Requirement: Dynamic Session Health and Structural Discovery", content)
-        self.assertIn("[DISC-01]", content)
-        self.assertIn("[DISC-02]", content)
-        self.assertIn("Brain artifact fingerprint discovery on stale session anchor", content)
-        self.assertIn("Command history inspection fallback and conspicuous manual banner", content)
-        self.assertIn("task-graph.md", content)
-        self.assertIn("conversations_fts", content)
-
-        # 2. Reconciled MODIFIED Requirement: Stage-Gated Single-Dispatch Invariant ([GATE-01], [IDEMP-01])
+        # 1. Reconciled MODIFIED Requirement: Stage-Gated Single-Dispatch Invariant ([GATE-01], [IDEMP-01])
         self.assertIn("### Requirement: Stage-Gated Single-Dispatch Invariant", content)
         self.assertIn("[GATE-01]", content)
-        self.assertIn("Prohibition of premature ticket resolution and signal dispatch across intermediate stages", content)
+        self.assertIn("Prohibition of premature ticket resolution across intermediate stages", content)
         self.assertIn("explicitly forbids editing ticket markdown files in `.scratch/` or setting `Status: resolved`", content)
         self.assertIn("primary Pipeline Coordinator is strictly barred from concluding its turn upon receiving `send_message`", content)
         self.assertIn("independently executes the Double-Verification Gate and Step 5 `resolve-ticket.sh`", content)
 
         self.assertIn("[IDEMP-01]", content)
-        self.assertIn("Commit-based ticket resolution idempotency and duplicate dispatch prevention", content)
+        self.assertIn("Commit-based ticket resolution idempotency without signal dispatch", content)
         self.assertIn("reviewedCommits", content)
-        self.assertIn("skips ConnectRPC signal dispatch and outputs an idempotent confirmation message with exit code 0", content)
+        self.assertIn("outputs an idempotent confirmation message with exit code 0", content)
 
-        # 3. Preserved baseline requirements and scenarios
+        # 2. Preserved baseline requirements and scenarios
         self.assertIn("### Requirement: Two-Stage Micro-Swarm Orchestration", content)
         self.assertIn("[ORCH-01]", content)
         self.assertIn("[ORCH-02]", content)
@@ -5428,7 +5438,7 @@ class TestWorkerReportResilienceIntegrity(unittest.TestCase):
         self.assertIn("### Requirement: Adaptive Review Gate", content)
         self.assertIn("### Requirement: Fail-Safe Escalation Degradation", content)
 
-        # 4. Validates 100% cleanly against SpecValidator
+        # 3. Validates 100% cleanly against SpecValidator
         from scripts.internal.verify_spec import SpecValidator
         spec_validator = SpecValidator()
         res = spec_validator.validate_file(self.living_spec_path, strict=True, workspace_root=REPO_ROOT)
@@ -5487,11 +5497,11 @@ class TestWorkerReportResilienceIntegrity(unittest.TestCase):
             _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
             self.assertTrue(any(e.category == "STRUCTURAL_DISCOVERY_VIOLATION" for e in errs))
 
-            # 5. Corrupt living spec (remove Dynamic Session Health requirement)
+            # 5. Corrupt living spec (remove Stage-Gated Single-Dispatch requirement)
             verify_file.write_text(orig_verify, encoding="utf-8")
             spec_file = temp_root / "docs" / "specs" / "implement" / "spec.md"
             orig_spec = spec_file.read_text(encoding="utf-8")
-            spec_file.write_text(orig_spec.replace("### Requirement: Dynamic Session Health and Structural Discovery", "### Requirement: Corrupted"), encoding="utf-8")
+            spec_file.write_text(orig_spec.replace("### Requirement: Stage-Gated Single-Dispatch Invariant", "### Requirement: Corrupted"), encoding="utf-8")
             _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
             self.assertTrue(any(e.category == "LIVING_SPEC_RECONCILIATION_VIOLATION" for e in errs))
 
@@ -5515,42 +5525,32 @@ class TestDualDomainSecurityGateIntegrity(unittest.TestCase):
         self.assertTrue(living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
         content = living_spec_path.read_text(encoding="utf-8")
 
-        # 1. Reconciled MODIFIED Scenario: [ROUTE-01] with Dual-Domain Attack Surface Matrix
-        self.assertIn("[ROUTE-01]", content)
-        self.assertIn("Dual-Domain Attack Surface Matrix", content)
-        self.assertIn("Domain A (Web & Application Endpoints", content)
-        self.assertIn("Domain B (CLI, Tooling & Platform Infrastructure", content)
-        self.assertIn("scripts/**/*.sh", content)
-        self.assertIn("agentapi_client.py", content)
-
-        # 2. Reconciled MODIFIED Scenario: [BRIEF-02] with Dual-Domain Trigger H match
+        # 1. Reconciled MODIFIED Scenario: [BRIEF-02] with Dual-Domain Trigger H match
         self.assertIn("[BRIEF-02]", content)
-        self.assertIn("Structured security-audit session brief generation on Dual-Domain Trigger H match", content)
+        self.assertIn("Terminal-bounded security-audit session brief generation", content)
 
-        # 3. Reconciled ADDED Requirement: Security Decision Audit Trail and Transparency ([ROUTE-03])
+        # 2. Reconciled ADDED Requirement: Security Decision Audit Trail and Transparency ([ROUTE-03])
         self.assertIn("### Requirement: Security Decision Audit Trail and Transparency", content)
         self.assertIn("[ROUTE-03]", content)
+        self.assertIn("Dual-Domain Attack Surface Matrix", content)
         self.assertIn("Single-line audit trail emission on review phase routing", content)
         self.assertIn("single-line blockquote log in chat", content)
 
-        # 4. Reconciled ADDED Requirement: Explicit Manual Audit Override ([ROUTE-04])
+        # 3. Reconciled ADDED Requirement: Explicit Manual Audit Override ([ROUTE-04])
         self.assertIn("### Requirement: Explicit Manual Audit Override", content)
         self.assertIn("[ROUTE-04]", content)
         self.assertIn("Manual security audit enforcement via payload or CLI flag", content)
         self.assertIn("audit_required: true", content)
         self.assertIn("--force-audit", content)
 
-        # 5. Preserved baseline requirements and scenarios
+        # 4. Preserved baseline requirements and scenarios
         self.assertIn("[BRIEF-01]", content)
-        self.assertIn("[ROUTE-02]", content)
         self.assertIn("[FIX-01]", content)
         self.assertIn("[FIX-02]", content)
         self.assertIn("[STATE-01]", content)
         self.assertIn("[RES-01]", content)
         self.assertIn("[RES-02]", content)
         self.assertIn("[RUN-01]", content)
-        self.assertIn("[DISC-01]", content)
-        self.assertIn("[DISC-02]", content)
         self.assertIn("[ORCH-01]", content)
         self.assertIn("[ORCH-02]", content)
         self.assertIn("[GATE-01]", content)
@@ -6827,9 +6827,481 @@ class TestBoundedVerificationOutput(unittest.TestCase):
         self.assertIn("#### Scenario: [BND-01] Compressed summary output on successful double-verification clearance", self.spec_content)
         self.assertIn("#### Scenario: [BND-02] Verbose terminal log restriction to non-zero exit failures", self.spec_content)
 
+class TestPruneLegacyConnectRPCConstraintsAndAnchors(unittest.TestCase):
+    """
+    Verifies Ticket 01 [PRUNE-01] and [PRUNE-02] invariants:
+    - [PRUNE-01]: Manifest integrity validator no longer mandates presence of agentapi_client.py send,
+      [SIG-01], [SIG-02], or commandCenterConversationId in skills or briefs.
+    - [PRUNE-02]: commandCenterConversationId is removed from default template properties in
+      templates/session-anchor.json and anchor generation runbooks in skills/to-tickets/SKILL.md.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_prune_01_validator_no_longer_mandates_connectrpc_or_signal_tags(self):
+        """[PRUNE-01] validate_signal_dispatch_invariants does not require [SIG-01], [SIG-02], agentapi_client, or commandCenterConversationId."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill = tmp_root / "skills" / "implement" / "SKILL.md"
+            mock_skill.parent.mkdir(parents=True, exist_ok=True)
+            mock_skill.write_text(
+                "# /implement\n### Step 5: Pre-Completion Sync & Verification\nsession.json\nRecommend-and-Stop\n",
+                encoding="utf-8",
+            )
+            scanned, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertEqual(scanned, 1)
+            forbidden_terms = ["[SIG-01]", "[SIG-02]", "commandCenterConversationId", "agentapi_client.py"]
+            for err in errors:
+                for term in forbidden_terms:
+                    self.assertNotIn(term.lower(), err.message.lower(), f"Unexpected mandate for pruned term '{term}': {err.message}")
+            self.assertEqual(errors, [], f"Expected 0 errors, got: {[e.message for e in errors]}")
+
+    def test_prune_01_brief_validators_no_longer_mandate_agentapi_client_send(self):
+        """[PRUNE-01] validate_session_brief_content and validate_fix_brief_invariants do not require agentapi_client.py send."""
+        session_brief = (
+            "/code-review\n"
+            "Spec: docs/specs/test/spec.md#L1-L10\n"
+            "Delta: .scratch/test/spec.md\n"
+            "Commits: a1b2c3d4\n"
+            "Seam: skills/test/SKILL.md#Step 1\n"
+        )
+        is_valid, errors = self.validator.validate_session_brief_content(session_brief)
+        self.assertTrue(is_valid, f"Session brief without agentapi_client.py should be valid: {errors}")
+        self.assertFalse(any("agentapi_client" in e.lower() for e in errors))
+
+        fix_brief = (
+            "/implement fix\n"
+            "Spec: docs/specs/implement/spec.md\n"
+            "Delta: .scratch/feat/spec.md\n"
+            "Commits: sha1234 (branch: feat/fix)\n"
+            "Seam: src/auth.ts\n\n"
+            "### Acceptance Criteria (Fix Scope)\n"
+            "- [ ] **[FIX-01]**: GIVEN failing test, WHEN fix applied, THEN test passes.\n"
+        )
+        is_fix_valid, fix_errors = self.validator.validate_fix_brief_invariants(fix_brief)
+        self.assertTrue(is_fix_valid, f"Fix brief without agentapi_client.py should be valid: {fix_errors}")
+        self.assertFalse(any("agentapi_client" in e.lower() for e in fix_errors))
+
+    def test_prune_02_templates_session_anchor_excludes_conversation_id(self):
+        """[PRUNE-02] templates/session-anchor.json excludes commandCenterConversationId and preserves required fields."""
+        template_file = REPO_ROOT / "templates" / "session-anchor.json"
+        self.assertTrue(template_file.is_file(), "templates/session-anchor.json must exist")
+        data = json.loads(template_file.read_text(encoding="utf-8"))
+        self.assertNotIn("commandCenterConversationId", data)
+        for req in ("feature", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
+            self.assertIn(req, data)
+
+    def test_prune_02_skills_to_tickets_excludes_command_center_conversation_id(self):
+        """[PRUNE-02] skills/to-tickets/SKILL.md does not mandate commandCenterConversationId."""
+        skill_file = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        content = skill_file.read_text(encoding="utf-8")
+        self.assertNotIn("commandCenterConversationId", content)
+
+
+class TestZeroIPCIntegrityValidation(unittest.TestCase):
+    """
+    Verifies Ticket 02 [ZERO-01] and [ZERO-02] invariants:
+    - [ZERO-01]: validate_signal_dispatch_invariants verifies absence of agentapi_client.py
+      dispatch directives in skills/implement/SKILL.md, and validate_session_brief_content asserts
+      that session briefs use local terminal Recommend-and-Stop directives instead of ConnectRPC
+      report-back instructions, triggering validation failures on cross-conversation IPC.
+    - [ZERO-02]: creation or validation of .scratch/<feature-slug>/session.json produces a schema
+      containing feature, createdAt, activePhase, fixLoopCount, reviewedCommits, and zero occurrences
+      of commandCenterConversationId.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_zero_01_signal_dispatch_invariants_rejects_agentapi_client_and_cross_conversation_ipc(self):
+        """[ZERO-01] validate_signal_dispatch_invariants actively rejects agentapi_client.py dispatch, [SIG-01]/[SIG-02], and conversationId in SKILL.md."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill = tmp_root / "skills" / "implement" / "SKILL.md"
+            mock_skill.parent.mkdir(parents=True, exist_ok=True)
+
+            # Test 1: Rejects agentapi_client.py send
+            mock_skill.write_text(
+                "# /implement\n### Step 5: Conclude & Resolve Ticket\nsession.json\nRecommend-and-Stop\nagentapi_client.py send conv-123\n",
+                encoding="utf-8",
+            )
+            scanned, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertEqual(scanned, 1)
+            self.assertTrue(any("agentapi_client" in e.message.lower() for e in errors), f"Expected agentapi_client rejection, got: {[e.message for e in errors]}")
+
+            # Test 2: Rejects legacy [SIG-01] tag
+            mock_skill.write_text(
+                "# /implement\n### Step 5: Conclude & Resolve Ticket\nsession.json\nRecommend-and-Stop\n[SIG-01] signal dispatch\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertTrue(any("[sig-01]" in e.message.lower() for e in errors), f"Expected [SIG-01] rejection, got: {[e.message for e in errors]}")
+
+            # Test 3: Rejects legacy [SIG-02] tag
+            mock_skill.write_text(
+                "# /implement\n### Step 5: Conclude & Resolve Ticket\nsession.json\nRecommend-and-Stop\n[SIG-02] fallback\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertTrue(any("[sig-02]" in e.message.lower() for e in errors), f"Expected [SIG-02] rejection, got: {[e.message for e in errors]}")
+
+            # Test 4: Rejects commandCenterConversationId
+            mock_skill.write_text(
+                "# /implement\n### Step 5: Conclude & Resolve Ticket\nsession.json\nRecommend-and-Stop\ncommandCenterConversationId\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertTrue(any("commandcenterconversationid" in e.message.lower() for e in errors), f"Expected commandCenterConversationId rejection, got: {[e.message for e in errors]}")
+
+            # Test 5: Clean zero-IPC skill passes with 0 errors
+            mock_skill.write_text(
+                "# /implement\n### Step 5: Conclude & Resolve Ticket\nsession.json\nRecommend-and-Stop\n",
+                encoding="utf-8",
+            )
+            scanned, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertEqual(scanned, 1)
+            self.assertEqual(errors, [])
+
+    def test_zero_01_session_brief_content_asserts_terminal_recommend_and_stop_and_rejects_ipc(self):
+        """[ZERO-01] validate_session_brief_content asserts Recommend-and-Stop and rejects ConnectRPC / agentapi_client.py."""
+        # Brief with agentapi_client.py send must fail when enforce_zero_ipc=True
+        legacy_brief = (
+            "/code-review\n"
+            "Spec: docs/specs/test/spec.md#L1-L10\n"
+            "Delta: .scratch/test/spec.md\n"
+            "Commits: a1b2c3d4\n"
+            "Seam: skills/test/SKILL.md#Step 1\n"
+            "Report-Back: agentapi_client.py send conv-999\n"
+            "Recommend-and-Stop\n"
+        )
+        is_valid, errors = self.validator.validate_session_brief_content(legacy_brief, enforce_zero_ipc=True)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("cross-conversation" in e.lower() or "agentapi_client" in e.lower() or "connectrpc" in e.lower() for e in errors))
+
+        # Brief without Recommend-and-Stop must fail when enforce_zero_ipc=True
+        no_stop_brief = (
+            "/code-review\n"
+            "Spec: docs/specs/test/spec.md#L1-L10\n"
+            "Delta: .scratch/test/spec.md\n"
+            "Commits: a1b2c3d4\n"
+            "Seam: skills/test/SKILL.md#Step 1\n"
+        )
+        is_valid, errors = self.validator.validate_session_brief_content(no_stop_brief, enforce_zero_ipc=True)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("recommend-and-stop" in e.lower() for e in errors))
+
+        # Clean zero-IPC brief with Recommend-and-Stop passes
+        clean_brief = (
+            "/code-review\n"
+            "Spec: docs/specs/test/spec.md#L1-L10\n"
+            "Delta: .scratch/test/spec.md\n"
+            "Commits: a1b2c3d4\n"
+            "Seam: skills/test/SKILL.md#Step 1\n"
+            "Conclude turn immediately following Recommend-and-Stop discipline.\n"
+        )
+        is_valid, errors = self.validator.validate_session_brief_content(clean_brief, enforce_zero_ipc=True)
+        self.assertTrue(is_valid, f"Clean zero-IPC brief must be valid: {errors}")
+
+    def test_zero_02_session_anchor_schema_purity_and_zero_conversation_ids(self):
+        """[ZERO-02] validate_session_anchor_schema enforces required keys and zero occurrences of commandCenterConversationId."""
+        self.assertTrue(hasattr(self.validator, "validate_session_anchor_schema"))
+
+        # Valid schema with all required keys and zero conversation IDs
+        valid_schema = {
+            "feature": "test-feature",
+            "createdAt": "2026-10-26T00:00:00+00:00",
+            "activePhase": "implementation",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["a1b2c3d4"],
+        }
+        is_valid, errors = self.validator.validate_session_anchor_schema(valid_schema)
+        self.assertTrue(is_valid, f"Valid schema should pass: {errors}")
+        self.assertEqual(errors, [])
+
+        # Schema containing commandCenterConversationId must be rejected
+        polluted_schema = dict(valid_schema)
+        polluted_schema["commandCenterConversationId"] = "conv-forbidden-123"
+        is_valid, errors = self.validator.validate_session_anchor_schema(polluted_schema)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("commandCenterConversationId" in e for e in errors))
+
+        # Schema missing required keys must be rejected
+        for key in ("feature", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
+            incomplete = dict(valid_schema)
+            del incomplete[key]
+            is_valid, errors = self.validator.validate_session_anchor_schema(incomplete)
+            self.assertFalse(is_valid, f"Schema missing '{key}' must be rejected")
+            self.assertTrue(any(key in e for e in errors))
+
+    def test_zero_02_persist_session_anchor_creates_pure_schema_without_conversation_id(self):
+        """[ZERO-02] persist_session_anchor creates session.json containing required keys and zero conversation IDs."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "pure-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            anchor_path = self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                feature_slug="pure-feature",
+            )
+            self.assertTrue(anchor_path.is_file())
+            content = json.loads(anchor_path.read_text(encoding="utf-8"))
+
+            # Must contain the 5 required fields
+            for key in ("feature", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
+                self.assertIn(key, content)
+
+            # Must have zero occurrences of commandCenterConversationId
+            self.assertNotIn("commandCenterConversationId", content)
+
+            # Validates against validate_session_anchor_schema
+            is_valid, errors = self.validator.validate_session_anchor_schema(anchor_path)
+            self.assertTrue(is_valid, f"Generated session.json must pass schema validation: {errors}")
+
+
+class TestTerminalBoundedSessionBriefSynthesis(unittest.TestCase):
+    """
+    Verifies Ticket 04 [BRIEF-01] and [BRIEF-02] invariants:
+    - [BRIEF-01]: When task tickets are resolved, Command Center synthesizes a Structured Session
+      Brief for /code-review containing target spec line anchors, delta spec path, reviewed commit SHAs,
+      and architectural seams, directing the operator/subagent to conclude with local terminal reporting
+      via ./scripts/report-phase.sh without Report-Back: agentapi_client.py send, passing validate_session_brief_content(..., enforce_zero_ipc=True).
+    - [BRIEF-02]: When code review reports verdict: PASS with modified attack surfaces, Command Center
+      generates a Structured Session Brief for /security-audit specifying audited commit range, attack
+      surface files as seams, and terminal reporting via ./scripts/report-phase.sh or local completion
+      without ConnectRPC instructions, passing validate_session_brief_content(..., enforce_zero_ipc=True).
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_brief_01_terminal_bounded_code_review_session_brief_generation(self):
+        """[BRIEF-01] Generates Structured Session Brief for /code-review with terminal reporting and zero IPC."""
+        brief = self.validator.build_session_brief(
+            phase="code-review",
+            spec_path="docs/specs/implement/spec.md#L56-L70",
+            delta_spec_path=".scratch/test-feature/spec.md",
+            commits=["sha100", "sha200"],
+            branch="feat/test-branch",
+            seam="scripts/internal/verify_integrity.py#build_session_brief",
+        )
+
+        # Context pointers
+        self.assertIn("/code-review", brief)
+        self.assertIn("docs/specs/implement/spec.md#L56-L70", brief)
+        self.assertIn(".scratch/test-feature/spec.md", brief)
+        self.assertIn("sha100 sha200 (branch: feat/test-branch)", brief)
+        self.assertIn("scripts/internal/verify_integrity.py#build_session_brief", brief)
+
+        # Terminal reporting directive
+        self.assertIn("./scripts/report-phase.sh code-review", brief)
+        self.assertIn("Recommend-and-Stop", brief)
+
+        # Absolute zero-IPC prohibition
+        self.assertNotIn("agentapi_client", brief.lower())
+        self.assertNotIn("connectrpc", brief.lower())
+        self.assertNotIn("commandcenterconversationid", brief.lower())
+
+        # Zero-IPC validator check
+        is_valid, errors = self.validator.validate_session_brief_content(brief, enforce_zero_ipc=True)
+        self.assertTrue(is_valid, f"Generated code-review brief must pass zero-IPC validation: {errors}")
+
+    def test_brief_01_command_center_reaction_emits_terminal_bounded_brief(self):
+        """[BRIEF-01] format_command_center_reaction emits terminal-bounded brief when all tickets are resolved."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "terminal-feat"
+            issues_dir = feature_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                conversation_id="conv-terminal",
+                feature_slug="terminal-feat",
+            )
+
+            spec_file = feature_dir / "spec.md"
+            spec_file.write_text("# Spec\n### Requirement: Test\n#### Scenario: [T-01] Test\n", encoding="utf-8")
+
+            (issues_dir / "01-a.md").write_text(
+                "# 01: A\n**Status:** resolved\n**Blocked by:** none\n**Context:** docs/specs/t/spec.md#L1-L10\n**Seam:** seam#A\n**Verification:** test\n",
+                encoding="utf-8",
+            )
+
+            chat_response, dashboard = self.validator.format_command_center_reaction(
+                tracker_dir_or_feature_dir=issues_dir,
+                commits=["sha001"],
+                branch="feat/terminal-feat",
+            )
+
+            self.assertIn("100% complete", chat_response)
+            self.assertIn("/code-review", chat_response)
+            self.assertIn("./scripts/report-phase.sh code-review", chat_response)
+            self.assertIn("Recommend-and-Stop", chat_response)
+            self.assertNotIn("agentapi_client", chat_response.lower())
+
+            is_valid, errors = self.validator.validate_session_brief_content(chat_response, enforce_zero_ipc=True)
+            self.assertTrue(is_valid, f"Reaction chat brief must pass zero-IPC validation: {errors}")
+
+    def test_brief_02_terminal_bounded_security_audit_session_brief_generation(self):
+        """[BRIEF-02] build_security_audit_brief and synthesize_security_audit_session_brief enforce terminal reporting."""
+        attack_surfaces = ["src/api/auth.ts", "scripts/deploy.sh"]
+        brief = self.validator.build_security_audit_brief(
+            spec_path="docs/specs/auth/spec.md#L20-L50",
+            delta_spec_path=".scratch/auth-feat/spec.md",
+            commits=["sec1", "sec2"],
+            branch="feat/sec-audit",
+            attack_surfaces=attack_surfaces,
+        )
+
+        self.assertIn("/security-audit", brief)
+        self.assertIn("docs/specs/auth/spec.md#L20-L50", brief)
+        self.assertIn(".scratch/auth-feat/spec.md", brief)
+        self.assertIn("sec1 sec2 (branch: feat/sec-audit)", brief)
+        self.assertIn("src/api/auth.ts; scripts/deploy.sh", brief)
+        self.assertIn("./scripts/report-phase.sh security-audit", brief)
+        self.assertIn("Recommend-and-Stop", brief)
+        self.assertNotIn("agentapi_client", brief.lower())
+        self.assertNotIn("connectrpc", brief.lower())
+
+        is_valid, errors = self.validator.validate_session_brief_content(brief, enforce_zero_ipc=True)
+        self.assertTrue(is_valid, f"Security audit brief must pass zero-IPC validation: {errors}")
+
+        # Check synthesize_security_audit_session_brief method presence and equivalence
+        self.assertTrue(hasattr(self.validator, "synthesize_security_audit_session_brief"))
+        syn_brief = self.validator.synthesize_security_audit_session_brief(
+            spec_path="docs/specs/auth/spec.md#L20-L50",
+            delta_spec_path=".scratch/auth-feat/spec.md",
+            commits=["sec1", "sec2"],
+            branch="feat/sec-audit",
+            attack_surfaces=attack_surfaces,
+        )
+        self.assertEqual(syn_brief, brief)
+
+    def test_brief_02_synthesize_fix_session_brief_and_pr_brief_terminal_bounded(self):
+        """[BRIEF-01][BRIEF-02] synthesize_fix_session_brief and build_pr_brief enforce terminal Recommend-and-Stop."""
+        # Fix brief synthesis
+        self.assertTrue(hasattr(self.validator, "synthesize_fix_session_brief"))
+        fix_brief = self.validator.synthesize_fix_session_brief(
+            findings="Session token validation flaw in auth middleware",
+            failing_commits=["fail1"],
+            seam="src/middleware.ts",
+            spec_path="docs/specs/auth/spec.md",
+            delta_spec_path=".scratch/auth/spec.md",
+            ticket_id="03",
+        )
+        self.assertIn("/implement 03", fix_brief)
+        self.assertIn("GIVEN", fix_brief)
+        self.assertIn("WHEN", fix_brief)
+        self.assertIn("THEN", fix_brief)
+        self.assertIn("Recommend-and-Stop", fix_brief)
+        self.assertNotIn("agentapi_client", fix_brief.lower())
+
+        is_fix_valid, fix_errors = self.validator.validate_fix_brief_invariants(fix_brief)
+        self.assertTrue(is_fix_valid, f"Fix brief must be valid: {fix_errors}")
+
+        # PR brief synthesis
+        pr_brief = self.validator.build_pr_brief(
+            session_anchor={"feature": "test-pr", "reviewedCommits": ["pr1"]},
+            branch="feat/test-pr",
+        )
+        self.assertIn("/pr", pr_brief)
+        self.assertIn("Recommend-and-Stop", pr_brief)
+        self.assertNotIn("agentapi_client", pr_brief.lower())
+
+        is_pr_valid, pr_errors = self.validator.validate_session_brief_content(pr_brief, enforce_zero_ipc=True)
+        self.assertTrue(is_pr_valid, f"PR brief must pass zero-IPC validation: {pr_errors}")
+
+
+
+class TestStageGatedGuardrailsAndLivingSpecReconciliation(unittest.TestCase):
+    """
+    Verifies Ticket 06 [GATE-01] and living spec reconciliation invariants:
+    - [GATE-01]: GIVEN an active worker session executing Stage 1 (Builder) or Stage 2 (Active Improvement Worker),
+      WHEN a subagent or intermediate stage receives its task brief, THEN the brief's <strict_guardrails> explicitly
+      forbids editing ticket markdown files in .scratch/ or setting Status: resolved, AND the subagent reports stage
+      completion without ticket-level resolution status, AND the primary Pipeline Coordinator is strictly barred from
+      concluding its turn upon receiving send_message, AND the primary Pipeline Coordinator independently executes the
+      Double-Verification Gate and Step 5 resolve-ticket.sh.
+    - Living Spec Reconciliation: docs/specs/implement/spec.md is reconciled with the Zero-IPC Delta Specification,
+      capturing Zero-IPC lifecycle guarantees and updating GLOSSARY.md.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+        self.implement_skill = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.subagent_rule = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.guardrails_rule = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.glossary = REPO_ROOT / "GLOSSARY.md"
+
+    def test_gate_01_brief_templates_strictly_forbid_ticket_mutation_and_ipc(self):
+        """[GATE-01] Brief templates in implement/SKILL.md strictly forbid editing .scratch/ tickets and IPC."""
+        self.assertTrue(self.implement_skill.is_file())
+        content = self.implement_skill.read_text(encoding="utf-8")
+
+        # Step 2 builder brief guardrails
+        self.assertRegex(
+            content,
+            r"(?is)Ticket Mutation.*?Prohibition.*?NEVER edit ticket (?:markdown )?files in \.scratch/.*?Status: resolved",
+            "Step 2 builder brief must forbid editing ticket markdown files in .scratch/",
+        )
+        self.assertRegex(
+            content,
+            r"(?is)NEVER attempt cross-conversation ConnectRPC signaling.*?agentapi_client",
+            "Step 2 builder brief must forbid cross-conversation ConnectRPC signaling",
+        )
+        self.assertIn("Subagents report stage completion without ticket-level resolution status", content)
+
+    def test_gate_01_coordinator_continuation_and_exclusivity_codified(self):
+        """[GATE-01] rules/subagent-orchestration.md and rules/gemini-behavior-guardrails.md codify continuation mandate."""
+        orch_content = self.subagent_rule.read_text(encoding="utf-8")
+        guard_content = self.guardrails_rule.read_text(encoding="utf-8")
+
+        for c in (orch_content, guard_content):
+            self.assertRegex(
+                c,
+                r"(?is)strictly (?:barred|prohibited) from concluding its turn upon receiving [`]?send_message",
+                "Must bar coordinator from concluding turn upon receiving send_message",
+            )
+            self.assertRegex(
+                c,
+                r"(?is)resolve-ticket\.sh",
+                "Must direct coordinator to execute resolve-ticket.sh in Step 5",
+            )
+
+    def test_gate_01_glossary_defines_stage_gated_and_zero_ipc_invariants(self):
+        """[GATE-01] GLOSSARY.md defines Stage-Gated Single-Dispatch Invariant and Zero-IPC Lifecycle Invariant."""
+        self.assertTrue(self.glossary.is_file())
+        content = self.glossary.read_text(encoding="utf-8")
+        self.assertIn("Stage-Gated Single-Dispatch Invariant", content)
+        self.assertIn("Zero-IPC", content)
+
+    def test_gate_01_living_spec_reconciliation_zero_ipc_guarantees(self):
+        """[GATE-01] docs/specs/implement/spec.md contains reconciled Stage-Gated Single-Dispatch and Zero-IPC guarantees."""
+        self.assertTrue(self.living_spec_path.is_file())
+        content = self.living_spec_path.read_text(encoding="utf-8")
+
+        # Reconciled Stage-Gated Single-Dispatch Invariant
+        self.assertIn("### Requirement: Stage-Gated Single-Dispatch Invariant", content)
+        self.assertIn("[GATE-01]", content)
+        self.assertIn("[IDEMP-01]", content)
+        self.assertIn("operating purely on disk with commit-based idempotency", content)
+        self.assertNotIn("or dispatching ConnectRPC completion signals", content)
+
+        # Reconciled Zero-IPC Filesystem-as-Truth Lifecycle Invariant
+        self.assertIn("### Requirement: Zero-IPC Filesystem-as-Truth Lifecycle Invariant", content)
+        self.assertIn("[ZERO-01]", content)
+        self.assertIn("[ZERO-02]", content)
+
+        # Removed requirements must not be present
+        self.assertNotIn("### Requirement: Dynamic Session Health and Structural Discovery", content)
+        self.assertNotIn("### Requirement: Machine-Readable Verdict Signal Parsing and Routing State Machine", content)
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
 
 
 

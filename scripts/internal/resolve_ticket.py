@@ -8,6 +8,7 @@ Zero third-party dependencies; implements [RES-01], [RES-02], and [PRUNE-01].
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -78,6 +79,41 @@ def is_dag_completed(
     )
 
 
+def _resolve_session_anchor_file(validator: ManifestValidator, feature_dir: Path) -> Path | None:
+    try:
+        anchor_file = validator._resolve_session_anchor_path(feature_dir)
+        if anchor_file:
+            return anchor_file
+    except Exception:
+        pass
+    if feature_dir.name == "issues":
+        return feature_dir.parent / "session.json"
+    return feature_dir / "session.json"
+
+
+def _read_session_anchor_data(validator: ManifestValidator, feature_dir: Path) -> dict[str, Any] | None:
+    """
+    [IDEMP-01] Reads session anchor (.scratch/<feature-slug>/session.json).
+    Decoupled from commandCenterConversationId to support pure on-disk schema.
+    """
+    try:
+        data = validator.read_session_anchor(feature_dir)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+
+    session_file = _resolve_session_anchor_file(validator, feature_dir)
+    if session_file and session_file.is_file():
+        try:
+            raw = json.loads(session_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return raw
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    return None
+
+
 def _record_verified_commit_in_anchor(
     validator: ManifestValidator,
     feature_dir: Path,
@@ -85,43 +121,74 @@ def _record_verified_commit_in_anchor(
     active_phase: str | None = None,
 ) -> None:
     """
-    [STATE-01] Records verified slice commit SHA and synchronizes phase in session.json.
+    [STATE-01] [IDEMP-01] [ZERO-02] Records verified slice commit SHA and synchronizes phase in session.json.
+    Works purely on disk with zero legacy commandCenterConversationId coupling.
     Non-fatal if anchor is absent or malformed.
     """
     try:
-        anchor_file = validator._resolve_session_anchor_path(feature_dir)
+        anchor_file = _resolve_session_anchor_file(validator, feature_dir)
         if not anchor_file:
             return
+
+        clean_sha_val = clean_sha.strip()
+        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
         if not anchor_file.is_file():
-            anchor_data = {
+            anchor_data: dict[str, Any] = {
                 "feature": feature_dir.name,
-                "commandCenterConversationId": "",
-                "createdAt": "2026-10-25T00:00:00Z",
+                "createdAt": now_utc,
                 "activePhase": active_phase or "implementation",
                 "executionMode": "manual",
                 "fixLoopCount": 0,
-                "reviewedCommits": [clean_sha] if clean_sha else [],
+                "reviewedCommits": [clean_sha_val] if clean_sha_val else [],
             }
             anchor_file.parent.mkdir(parents=True, exist_ok=True)
             anchor_file.write_text(json.dumps(anchor_data, indent=2) + "\n", encoding="utf-8")
             return
 
-        existing_anchor = validator.read_session_anchor(feature_dir)
+        existing_anchor = _read_session_anchor_data(validator, feature_dir) or {}
         existing_commits: list[str] = []
-        if existing_anchor and isinstance(existing_anchor.get("reviewedCommits"), list):
-            existing_commits = list(existing_anchor.get("reviewedCommits"))
+        if isinstance(existing_anchor.get("reviewedCommits"), list):
+            existing_commits = [str(c).strip() for c in existing_anchor.get("reviewedCommits", [])]
+
         needs_update = False
-        if clean_sha and clean_sha not in existing_commits:
-            existing_commits.append(clean_sha)
+        norm_sha = clean_sha_val.lower()
+        existing_norms = [c.lower() for c in existing_commits]
+        if norm_sha and norm_sha not in existing_norms:
+            existing_commits.append(clean_sha_val)
             needs_update = True
-        if active_phase is not None and (not existing_anchor or existing_anchor.get("activePhase") != active_phase):
+
+        if active_phase is not None and existing_anchor.get("activePhase") != active_phase:
             needs_update = True
+
+        # Purge legacy commandCenterConversationId to strictly satisfy [ZERO-02] pure schema
+        if "commandCenterConversationId" in existing_anchor:
+            needs_update = True
+
         if needs_update:
-            validator.update_session_anchor(
-                feature_dir,
-                active_phase=active_phase,
-                reviewed_commits=existing_commits,
-            )
+            try:
+                data = json.loads(anchor_file.read_text(encoding="utf-8")) if anchor_file.is_file() else {}
+            except (OSError, json.JSONDecodeError, ValueError):
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+
+            data.pop("commandCenterConversationId", None)
+            if "feature" not in data:
+                data["feature"] = feature_dir.name
+            if "createdAt" not in data:
+                data["createdAt"] = now_utc
+            if active_phase is not None:
+                data["activePhase"] = active_phase
+            elif "activePhase" not in data:
+                data["activePhase"] = "implementation"
+            if "executionMode" not in data:
+                data["executionMode"] = "manual"
+            if "fixLoopCount" not in data:
+                data["fixLoopCount"] = 0
+            data["reviewedCommits"] = existing_commits
+
+            anchor_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     except (OSError, json.JSONDecodeError, ValueError):
         pass
 
@@ -374,6 +441,7 @@ def update_task_graph_progress(
     ticket_col_idx = 1
     status_col_idx = -2
     table_updated = False
+    graph_updated = False
 
     for line in lines:
         stripped = line.strip()
@@ -423,13 +491,22 @@ def update_task_graph_progress(
                     table_updated = True
 
         if num_val is not None and not stripped.startswith("|"):
-            node_pattern = re.compile(rf'^\s*(T0*{num_val}\s*\[["\'])(.*?)(["\']\]\s*)$')
-            m_node = node_pattern.match(line)
-            if m_node:
-                node_label = m_node.group(2)
-                if "(Resolved)" not in node_label:
-                    node_label = re.sub(r"\s*\(Frontier\)", "", node_label)
-                    line = f'{m_node.group(1)}{node_label} (Resolved){m_node.group(3)}'
+            node_pattern = re.compile(rf'\b(T0*{num_val}\s*\[(["\']))([^"\'\r\n]*?)\2\]')
+
+            def _replace_node_label(match: re.Match[str]) -> str:
+                nonlocal graph_updated
+                prefix = match.group(1)
+                quote = match.group(2)
+                label = match.group(3)
+                if "(Resolved)" not in label:
+                    clean_label = re.sub(r"\s*\(Frontier\)", "", label).strip()
+                    label = f"{clean_label} (Resolved)"
+                    graph_updated = True
+                return f"{prefix}{label}{quote}]"
+
+            line, sub_count = node_pattern.subn(_replace_node_label, line)
+            if sub_count > 0:
+                graph_updated = True
 
         updated_lines.append(line)
 
@@ -443,7 +520,7 @@ def update_task_graph_progress(
             flags=re.MULTILINE,
         )
 
-    if table_updated or dag_complete:
+    if table_updated or graph_updated or dag_complete:
         try:
             path.write_text(joined_text, encoding="utf-8")
             return True
@@ -606,21 +683,19 @@ def resolve_ticket_atomic(
     # [IDEMP-01] Commit-Based Idempotency Guard (ADR 0027):
     # Idempotency is anchored strictly to verified git commit SHAs in session.json (reviewedCommits),
     # rather than mutable on-disk markdown frontmatter.
-    anchor_data: dict[str, Any] | None = None
-    try:
-        anchor_data = validator.read_session_anchor(feature_dir)
-    except Exception:
-        anchor_data = None
+    anchor_data = _read_session_anchor_data(validator, feature_dir)
 
     existing_commits: list[str] = []
     if anchor_data and isinstance(anchor_data.get("reviewedCommits"), list):
         existing_commits = [str(c).strip() for c in anchor_data.get("reviewedCommits", [])]
 
+    clean_sha_norm = clean_sha.lower()
+    existing_commits_norm = [c.lower() for c in existing_commits]
     is_commit_recorded = (
-        clean_sha in existing_commits
+        clean_sha_norm in existing_commits_norm
         or any(
-            (len(c) >= 7 and len(clean_sha) >= 7 and (clean_sha.startswith(c) or c.startswith(clean_sha)))
-            for c in existing_commits
+            (len(c) >= 7 and len(clean_sha_norm) >= 7 and (clean_sha_norm.startswith(c) or c.startswith(clean_sha_norm)))
+            for c in existing_commits_norm
         )
     )
 
@@ -631,11 +706,16 @@ def resolve_ticket_atomic(
         search_dir / ".scratch" / feature_dir.name / "task-graph.md",
     ]
 
+    seen_tg_paths: set[Path] = set()
+
     if is_commit_recorded:
         dag_complete = is_dag_completed(issues_dir, validator=validator)
         for tg_candidate in task_graph_candidates:
             if tg_candidate.is_file():
-                update_task_graph_progress(tg_candidate, canonical_id, "✅ resolved", dag_complete=dag_complete)
+                resolved_tg = tg_candidate.resolve()
+                if resolved_tg not in seen_tg_paths:
+                    seen_tg_paths.add(resolved_tg)
+                    update_task_graph_progress(tg_candidate, canonical_id, "✅ resolved", dag_complete=dag_complete)
         _record_verified_commit_in_anchor(
             validator,
             feature_dir,
@@ -658,7 +738,10 @@ def resolve_ticket_atomic(
     dag_complete = is_dag_completed(issues_dir, validator=validator)
     for tg_candidate in task_graph_candidates:
         if tg_candidate.is_file():
-            update_task_graph_progress(tg_candidate, canonical_id, "✅ resolved", dag_complete=dag_complete)
+            resolved_tg = tg_candidate.resolve()
+            if resolved_tg not in seen_tg_paths:
+                seen_tg_paths.add(resolved_tg)
+                update_task_graph_progress(tg_candidate, canonical_id, "✅ resolved", dag_complete=dag_complete)
 
     _record_verified_commit_in_anchor(
         validator,

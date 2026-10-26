@@ -61,7 +61,7 @@ These standards govern prompt authoring across the `agy-matt` ecosystem, includi
 - **Command Center Session (`/to-tickets`, `/implement-spec`)**:
   - Holds authoritative inception context, architectural rationale, and complete task graph state.
   - **Clean Visual Task Dashboards [DASH-01]**: Synthesizes clean visual task graph artifacts containing only the interactive Mermaid dependency DAG (`graph TD`) and Markdown status progress table. Strictly prohibits raw starter prompt code blocks in artifacts.
-  - **Single-Line Chat Stream Recommendations [DASH-02]**: Delivers minimal, copy-pasteable 1-line execution commands in chat (e.g., `/implement 01` or `/implement .scratch/<slug>/issues/01-<slug>.md`). Strictly avoids printing multi-line prompt blocks containing redundant Context, Seam, or Verification lines.
+  - **Single-Line Chat Stream Recommendations [DASH-02]**: Delivers minimal, copy-pasteable 1-line execution commands in chat using explicit paths (e.g., `/implement .scratch/<feature-slug>/issues/01-<slug>.md`, with `/implement 01` shorthand fallback) to prevent multi-CC ticket collisions. Strictly avoids printing multi-line prompt blocks containing redundant Context, Seam, or Verification lines.
 - **Worker Session (`/implement`)**:
   - Ephemeral, single-ticket focus.
   - Ingests first-class execution metadata directly from ticket files autonomously without operator prompting.

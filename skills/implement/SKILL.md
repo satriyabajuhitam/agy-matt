@@ -17,7 +17,7 @@ Instead of running implementation and code review sequentially within a degradin
 > When `/implement` is invoked, the planning phase is sealed. Do not interview the user, reopen settled architecture decisions, or propose alternative designs. Turn the upstream requirements into clean, committed, verified code.
 
 > **Operational Invariant: The Stage-Gated Single-Dispatch Invariant ([GATE-01])**
-> Intermediate workers (subagents in Stage 1 or Stage 2) and primary worker sessions are **strictly prohibited from updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh`** before Step 4 (Double-Verification Gate) exits with code 0. Ticket-level resolution on disk and ConnectRPC signal dispatch are strictly stage-gated to Step 5, guaranteed to execute exactly once per ticket.
+> Intermediate workers (subagents in Stage 1 or Stage 2) and primary worker sessions are **strictly prohibited from updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh`** before Step 4 (Double-Verification Gate) exits with code 0. Ticket-level resolution on disk is strictly stage-gated to Step 5, guaranteed to execute exactly once per ticket.
 
 ---
 
@@ -25,7 +25,7 @@ Instead of running implementation and code review sequentially within a degradin
 
 | Work State | Action |
 | :--- | :--- |
-| **A ticket on the issue tracker** | **Run `/implement <NN>` (e.g. `/implement 01`) or `/implement <ticket_ref>`** |
+| **A ticket on the issue tracker** | **Run `/implement .scratch/<feature-slug>/issues/<NN>-<title>.md` (Authoritative explicit path) or shorthand `/implement 01` (Single-feature fallback)** |
 | A spec whose build spans multiple sessions | Run `/to-tickets` first, then `/implement` per ticket (or `/implement-spec`) |
 | A spec or plan that fits in a single session | Run `/implement` directly against the spec |
 | Unsettled idea or fuzzy requirements | Run `/grill-with-docs` first |
@@ -77,10 +77,10 @@ flowchart TD
 
 ### Step 1: Intelligent Ticket Ingestion, Shorthand Resolution & Pre-Flight
 
-1. **Intelligent Ticket Ingestion & Shorthand Resolution ([ING-01])**:
+1. **Intelligent Ticket Ingestion & Explicit Path Priority ([ING-01])**:
    - `/implement` supports minimal one-line invocations:
-     - **Shorthand Syntax**: `/implement <NN>` (e.g. `/implement 01` or `/implement 2`). When invoked with a 1- or 2-digit number, `/implement` autonomously locates and reads `.scratch/<feature-slug>/issues/<NN>-*.md` (or the matching ticket file in the active feature directory) without prompting the user for the full file path.
-     - **Explicit Path Syntax**: `/implement <ticket-path>` (e.g. `/implement .scratch/<feature-slug>/issues/01-prune.md` or `docs/tickets/`).
+     - **Authoritative Explicit Path Syntax (Strictly Recommended)**: `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md` (e.g. `/implement .scratch/ephemeral-swarm-and-context-hygiene/issues/01-ephemeral-worker-context-and-session-isolation.md`). Emitting and invoking explicit ticket paths is strictly recommended across all multi-track environments to eliminate ambiguity and prevent ticket collisions when multiple Command Center sessions are concurrently open.
+     - **Shorthand Syntax (Single-Feature Fallback)**: `/implement <NN>` (e.g. `/implement 01` or `/implement 2`). When invoked with a 1- or 2-digit number in single-feature environments, `/implement` locates and reads `.scratch/<feature-slug>/issues/<NN>-*.md` without prompting the user for the full file path.
    - The engine proceeds autonomously without asking or prompting the operator for file paths or confirmation.
 2. **Autonomous Execution Metadata Extraction ([ING-02])**:
    - Read the assigned ticket directly from the issue tracker (`.scratch/<feature-slug>/issues/<NN>-*.md` or configured tracker in [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md)).
@@ -183,7 +183,7 @@ flowchart TD
      - No mocking internals; stub only external I/O boundaries.
      - Given/When/Then Scenario Binding: Every scenario tagged in the ticket MUST map 1:1 to an automated behavior test.
      - Clean comment discipline (Fowler Smell #13 ban): Never write "What-comments" repeating syntax or narrating code.
-     - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
+     - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved, and NEVER attempt cross-conversation ConnectRPC signaling or invoke agentapi_client. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
      - Subagents report stage completion without ticket-level resolution status.
      - Prohibition of Intermediate Commits [PRUNE-01]: Subagents MUST NOT execute git add or git commit; report stage completion via send_message with changes staged or in the working tree without committing to HEAD.
      - Anti-Lazy-Truncation: Full file replacements only.
@@ -305,7 +305,7 @@ flowchart TD
      - No mocking internals; stub only external I/O boundaries.
      - Anti-Lazy-Truncation: Full file replacements only.
      - Clean comment discipline (Fowler Smell #13 ban): Never write "What-comments" repeating syntax or narrating code.
-     - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
+     - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved, and NEVER attempt cross-conversation ConnectRPC signaling or invoke agentapi_client. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
      - Subagents report stage completion without ticket-level resolution status.
      - Prohibition of Intermediate Commits [PRUNE-01]: Subagents MUST NOT execute git add or git commit; report stage completion via send_message with changes staged or in the working tree without committing to HEAD.
      - Terminal output hygiene: observe [HYG-01] (targeted test runs) and [HYG-02] (line-bounded file inspection).
@@ -372,7 +372,7 @@ Once worker execution has cleared either the **Fast Path** (clean leaf ticket wi
      ```bash
      git commit -m "feat(<scope>): <concise description of verified slice>"
      ```
-   - Concentrating git commit authority exclusively in the Pipeline Coordinator in Stage 4 guarantees that HEAD contains a verified, cleanly committed slice before advancing to Step 5 ticket-level resolution (`./scripts/resolve-ticket.sh <ticket-id> <commit-sha>`).
+   - Concentrating git commit authority exclusively in the Pipeline Coordinator in Stage 4 guarantees that HEAD contains a verified, cleanly committed slice before advancing to Step 5 ticket-level resolution (`[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`).
 
 ### Step 5: Completion Artifact & Branch Commit
 
@@ -382,43 +382,32 @@ Once worker execution has cleared either the **Fast Path** (clean leaf ticket wi
    git commit -m "feat(<scope>): <concise description of verified slice>"
    ```
    *Note*: `.scratch/` is intentionally git-ignored for local issue tracking and scratch work; do not attempt to stage `.scratch/` files. Only stage tracked repository code, tests, and configurations.
-2. **Runbook Resolution Command Mandate in Implementation Flow (`./scripts/resolve-ticket.sh`) ([RUN-01], [RUN-02], [LIFE-02], [WAKE-01], [SIG-01], [GATE-01], [IDEMP-01], [SYNC-01])**:
-   Immediately after the Stage 3 Double-Verification Gate exits with code 0 and the slice git commit is created, `/implement` MUST resolve the ticket on disk by executing `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single command before rendering the completion artifact:
+2. **Runbook Resolution Command Mandate in Implementation Flow (`resolve-ticket.sh`) ([RUN-01], [RUN-02], [LIFE-02], [GATE-01], [IDEMP-01], [SYNC-01])**:
+   Immediately after the Stage 3 Double-Verification Gate exits with code 0 and the slice git commit is created, `/implement` MUST resolve the ticket on disk by executing the resilient script resolution command cascade as a single command before rendering the completion artifact:
    ```bash
-   ./scripts/resolve-ticket.sh <ticket-id> <commit-sha>
+   [ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>
    ```
-   - **Mandatory Single-Step Resolution Command ([RUN-01])**: GIVEN a worker session reaching Step 5 after passing Double-Verification Gate and creating the slice git commit, WHEN the agent executes the ticket resolution procedure, THEN the agent executes `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single command, AND the agent does NOT perform separate manual edits to ticket files in `.scratch/`, AND the agent does NOT invoke ConnectRPC or background signaling daemons (`agentapi_client.py`).
+   - **Mandatory Single-Step Resilient Resolution Command ([RUN-01])**: GIVEN a worker session reaching Step 5 after passing Double-Verification Gate and creating the slice git commit, WHEN the agent executes the ticket resolution procedure, THEN the agent executes the resilient script resolution command (`[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`), AND the resolution command executes successfully with exit code 0 regardless of whether the workspace is the plugin root or a consumer workspace (eliminating Exit Code 127 in consumer workspaces), AND the agent does NOT perform separate manual edits to ticket files in `.scratch/`, AND the agent does NOT invoke ConnectRPC or background signaling daemons (`agentapi_client.py`).
    - **Stage-Gated Ticket Resolution Clearance and State Teardown ([RUN-02])**: GIVEN a worker session executing `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>`, WHEN the script resolves the ticket, THEN it verifies that `execution-state.json` exists and records `activeStage: "STAGE_5_COMMIT_AND_RESOLVE"`, AND it marks `5_commit_and_resolve: "COMPLETED"` in `execution-state.json`, AND it preserves the completed execution record on disk for auditability.
    - **Stage-Gated Single-Dispatch Invariant ([GATE-01])**: Primary worker sessions and subagents are **strictly prohibited** from updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh` during Stage 1 or Stage 2 before the Double-Verification Gate (Step 4) exits with code 0. Subagents report stage completion (`stage_status: "BUILDER_GREEN"`) without ticket-level resolution status. The Pipeline Coordinator holds exclusive authority over Stage 3 Double-Verification, commit creation, and Step 5 `resolve-ticket.sh` execution. Ticket-level resolution and state clearance are strictly stage-gated to Step 5.
-   - **Commit-Based Idempotency & Duplicate Dispatch Prevention ([IDEMP-01])**: When `./scripts/resolve-ticket.sh` evaluates a resolution request, it inspects `session.json` to determine whether the exact `commit-sha` is already recorded in `reviewedCommits`. If already recorded, it skips ConnectRPC signal dispatch and outputs an idempotent confirmation message with exit code 0. If not yet recorded, it updates on-disk ticket status to `Status: resolved`, records the commit SHA in `session.json`, updates `execution-state.json`, and records completed state even if the ticket file on disk was already marked resolved.
+   - **Commit-Based Idempotency & Duplicate Dispatch Prevention ([IDEMP-01])**: When `./scripts/resolve-ticket.sh` evaluates a resolution request, it inspects `session.json` to determine whether the exact `commit-sha` is already recorded in `reviewedCommits`. If already recorded, it outputs an idempotent confirmation message with exit code 0. If not yet recorded, it updates on-disk ticket status to `Status: resolved`, records the commit SHA in `session.json`, updates `execution-state.json`, and records completed state even if the ticket file on disk was already marked resolved.
    - **Autonomous On-Disk Resolution ([LIFE-02])**: The helper validates inputs, updates the ticket metadata to `Status: resolved` (e.g. `**Status:** resolved`), and atomically updates its on-disk status to `Status: resolved` on the ticket file (`.scratch/<feature-slug>/issues/<NN>-*.md`) before rendering the completion artifact.
-   - **Last-Ticket Full Wakeup Invariant ([WAKE-01])**: The helper evaluates DAG completion. If all tickets in the DAG reach `Status: resolved`, it updates `session.json` (`activePhase: "code-review"`, records the commit) and dispatches `TICKET_RESOLVED_SIGNAL` with `dag_complete: true`, waking the Command Center autonomously to celebrate the 100% complete milestone and synthesize the Structured Session Brief for `/code-review` ([WAKE-01]).
+   - **DAG Completion Evaluation & Review Phase Transition**: The helper evaluates DAG completion. If all tickets in the DAG reach `Status: resolved`, it updates `session.json` (`activePhase: "code-review"`, records the commit), celebrating the 100% complete milestone and directing the operator to the Structured Session Brief for `/code-review`.
    - **Macro Phase Synchronization ([SYNC-01])**: Micro-level ticket files in `.scratch/<feature-slug>/issues/*.md` remain locked at `Status: resolved` without mass status mutations during post-implementation review phases (`code-review`, `security-audit`, `pr`, `fix`). Macro feature progression is coordinated exclusively via `activePhase` in `.scratch/<feature-slug>/session.json` ([SYNC-01]).
-   - **ConnectRPC Cross-Conversation Signal Dispatch ([SIG-01])**: The helper reads `commandCenterConversationId` from `.scratch/<feature-slug>/session.json`, records the slice commit SHA, and dispatches the asynchronous completion notification via `agentapi_client.py send` (located dynamically via Dynamic Client Discovery) to wake the Command Center autonomously using the standardized `TICKET_RESOLVED_SIGNAL` format:
-     ```text
-     TICKET_RESOLVED_SIGNAL
-     ticket_id: <NN>
-     commit_sha: <commit-sha>
-     branch: <branch-name>
-     dag_complete: false | true
-     summary: Ticket <NN> has been resolved and committed (commit: <commit-sha>). Status: resolved.
-     ```
-   - **Graceful Degradation Fallback ([SIG-02])**: If the session anchor is missing, or the ConnectRPC call encounters an unreachable language server, or execution occurs in a zero-dependency standalone environment without signaling daemons, the helper catches the condition, leaves on-disk resolution and execution-state record intact, and exits cleanly with instructions to report completion manually without crashing.
 3. **Render Completion Artifact**:
-   Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user, detailing the verified criteria, 3-tier verification record, double-verification status, and signal dispatch status.
-4. **Phase Boundary Transition (Report-Back Hygiene) & Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**:
+   Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user, detailing the verified criteria, 3-tier verification record, double-verification status, and on-disk ticket resolution status.
+4. **Phase Boundary Transition (Terminal Hand-off & Session Conclusion) & Single-Ticket Termination Invariant ([RUN-03], [TERM-01], [TERM-02])**:
    - **Single-Ticket Termination Invariant & Anti-Frontier-Draining ([TERM-01], [TERM-02])**:
      - Execution under `/implement <ticket-ref>` is strictly bounded to the assigned ticket.
      - Upon rendering the completion artifact with the handoff command for the next unblocked ticket, the orchestrator MUST immediately conclude its turn (**Recommend-and-Stop**) without invoking further tools or subagents.
      - The orchestrator is **strictly barred from recalculating the DAG frontier or claiming downstream tickets in the same session**.
      - Autonomous DAG frontier recalculation and multi-ticket worker dispatch is exclusively permitted under `/implement-spec` ([TERM-02]); single-ticket execution under `/implement` categorically rejects draining the frontier.
-   - **Report-Back Instruction**:
-     - **When all tickets in DAG are resolved ([WAKE-01])**: Direct the developer to downstream review phases or return to the Command Center:
-       > *"🎉 All tickets in the feature DAG are resolved (100% complete)! Cross-conversation signal dispatched to Command Center. Return to your Command Center session (`/to-tickets`) to inspect the 100% celebration and receive the Structured Session Brief for `/code-review`, or proceed directly to `/code-review` / `/pr`."*
-     - **When signal dispatch succeeded ([SIG-01])**: Inform the developer that the completion signal was automatically dispatched to the Command Center:
-       > *"✅ Ticket `<NN>` completed and verified. Cross-conversation completion signal dispatched to Command Center. Return to your Command Center session (`/to-tickets`) to inspect the updated Task Dashboard and receive the next frontier handoff."*
-     - **When signal dispatch was skipped or degraded ([SIG-02])**: Instruct the developer to return to the **Command Center session** (the original `/to-tickets` conversation) and report completion manually:
-       > *"⚠️ Ticket `<NN>` completed and verified on disk, but signal dispatch was skipped or unreachable. Return to your Command Center session (`/to-tickets`) and report: `Ticket <NN> completed` manually to proceed."*
+   - **Terminal Hand-off Guidance & Session Conclusion (Report-Back Instruction) ([RUN-03])**:
+     - GIVEN an implementation ticket successfully resolved on disk via `resolve-ticket.sh`, WHEN the agent renders the completion response, THEN the agent emits a concise completion summary indicating the next unblocked ticket command (`/implement <next-ticket>`) or review phase recommendation (`/code-review`), AND the agent does NOT output any claim of dispatching cross-conversation signals to Command Center, AND the agent terminates its turn immediately following Recommend-and-Stop discipline.
+     - **When all tickets in DAG are resolved**: Direct the developer to downstream review phases:
+       > *"🎉 All tickets in the feature DAG are resolved (100% complete)! Conclude turn immediately following Recommend-and-Stop discipline, or proceed directly to `/code-review` / `/pr`."*
+     - **When unblocked frontier tickets remain**: Inform the developer of the completed ticket and provide the next frontier handoff command:
+       > *"✅ Ticket `<NN>` completed and verified on disk. Conclude turn immediately following Recommend-and-Stop discipline. Proceed to the next frontier ticket: `/implement .scratch/<feature-slug>/issues/<next-ticket>.md`."*
    - **No Downstream Prompt Generation**: Do NOT attempt to generate downstream ticket prompts or `/code-review` prompts from within this session. This preserves context window hygiene and ensures all subsequent prompts are synthesized by the Command Center agent holding complete architectural inception context.
 
 ---
@@ -445,7 +434,7 @@ When executing assigned tickets, models and agents frequently rationalize shortc
 | *"I should run the tests or check the compiler in the primary session before dispatching the subagent to see if the baseline passes."* | **Zero Primary Session Pre-Execution Invariant ([PRE-01]).** Running test runners, compilers, or build scripts in the primary session before dispatch pollutes the context window with heavy terminal traces and wastes orchestrator budget. All test execution across Red, Green, and Refactor phases belongs strictly in the background subagent. |
 | *"I should inspect multiple source files and grep the codebase in the primary session to prepare a deeper prompt."* | **Bounded Pre-Flight File Reading & Fast Turn Dispatch ([PRE-02]).** The primary orchestrator is restricted to reading at most two files (the ticket Markdown and the anchored spec section) and must invoke `invoke_subagent` on Turn 1 or Turn 2. The background worker in `Workspace: "inherit"` performs deep code exploration. |
 | *"Now that this ticket is done and unblocks downstream tickets, I should just recalculate the DAG frontier and implement the next ticket in this same session."* | **Single-Ticket Termination Invariant & Anti-Frontier-Draining ([TERM-01], [TERM-02]).** Execution under `/implement` is strictly bounded to the assigned ticket. Recalculating the DAG frontier and claiming downstream tickets in the same session is categorically forbidden; multi-ticket frontier draining is exclusively reserved for `/implement-spec`. Conclude its turn immediately (Recommend-and-Stop) with the next-ticket handoff command. |
-| *"I can mark the ticket resolved or run `resolve-ticket.sh` as soon as the Stage 1 builder reports green."* | **Stage-Gated Single-Dispatch Invariant ([GATE-01]).** Subagents and intermediate stages are intermediate workers. Premature disk resolution or signal dispatch wakes the Command Center before independent double-verification passes, corrupting the feature DAG. Ticket resolution and signal dispatch are strictly reserved for Step 5 after Step 4 double-verification exits code 0. |
+| *"I can mark the ticket resolved or run `resolve-ticket.sh` as soon as the Stage 1 builder reports green."* | **Stage-Gated Single-Dispatch Invariant ([GATE-01]).** Subagents and intermediate stages are intermediate workers. Premature disk resolution corrupts the feature DAG before independent double-verification passes. Ticket resolution on disk is strictly reserved for Step 5 after Step 4 double-verification exits code 0. |
 | *"Stage 2 review dispatch timed out or hit a quota limit; I'll retry in a loop or downgrade to a cheaper model (`flash`)."* | **Fail-Safe Escalation Degradation ([ESC-01], [ADR 0025](../../docs/adr/0025-dual-mode-improvement-worker-and-graceful-degradation.md)).** Looping retries or downgrading to low-reasoning models causes pipeline deadlocks or hallucinated reviews. Mark `ESCALATION_BYPASSED_TIMEOUT`, append an explicit risk advisory to the ticket completion summary, and advance directly to the Stage 3 Double-Verification Gate in the primary terminal. |
 
 ---

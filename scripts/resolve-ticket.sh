@@ -11,7 +11,24 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || (cd "${SCRIPT_DIR}/.." && pwd))"
+
+find_scratch_root() {
+    local cur="$(pwd)"
+    while [ "$cur" != "/" ] && [ -n "$cur" ]; do
+        if [ -d "$cur/.scratch" ]; then
+            echo "$cur"
+            return 0
+        fi
+        cur="$(dirname "$cur")"
+    done
+    if [ -d "${SCRIPT_DIR}/../../../../.scratch" ]; then
+        (cd "${SCRIPT_DIR}/../../../.." && pwd)
+        return 0
+    fi
+    return 1
+}
+
+REPO_ROOT="$(find_scratch_root 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null || (cd "${SCRIPT_DIR}/.." && pwd))"
 
 if ! command -v python3 >/dev/null 2>&1; then
     echo "Error: python3 is required for resolve-ticket.sh." >&2

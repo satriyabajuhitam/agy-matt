@@ -2996,6 +2996,276 @@ class TestThreeTagWorkerHandoff(unittest.TestCase):
             _, skill_errs = validator.validate_three_tag_worker_handoff_invariants(tmp_root)
             self.assertTrue(any("skills/implement/SKILL.md must reference scenario [TAG-01]" in e.message for e in skill_errs))
 
+class TestResilientRunbookResolution(unittest.TestCase):
+    """
+    Test suite verifying Resilient Plugin-Aware Ticket Resolution and Runbook Remediation ([RUN-01], [RUN-03]).
+    Covers Ticket 03: Resilient Resolution Path and Runbook Remediation.
+    """
+
+    def setUp(self):
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+
+    def test_runbook_resolution_run_01_mandates_resilient_command_cascade(self):
+        """
+        [RUN-01] GIVEN a worker session reaching Step 5 after passing Double-Verification Gate and creating the slice git commit,
+        WHEN the agent executes the ticket resolution procedure,
+        THEN the agent executes the resilient script resolution command:
+        `[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`
+        AND the agent does NOT perform separate manual edits to ticket files,
+        AND the agent does NOT invoke ConnectRPC or background signaling daemons (agentapi_client.py),
+        AND Step 5 cleans out legacy fallback sections [SIG-01] and [SIG-02].
+        """
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        content = self.skill_path.read_text(encoding="utf-8")
+
+        self.assertIn("[RUN-01]", content)
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain '### Step 5:' section")
+        s5 = step5_match.group(0)
+
+        # Mandate the resilient command cascade
+        resilient_cmd = (
+            '[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> '
+            '|| .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>'
+        )
+        self.assertIn(resilient_cmd, s5)
+
+        # Negative checks
+        self.assertNotIn("[SIG-01]", s5)
+        self.assertNotIn("[SIG-02]", s5)
+        self.assertNotRegex(s5, r"(?i)agentapi_client(?:\.py)?\s+send")
+        self.assertIn("does not perform separate manual edits to ticket files", s5.lower())
+        self.assertIn("does not invoke connectrpc or background signaling daemons", s5.lower())
+
+    def test_runbook_resolution_run_01_execution_in_plugin_root_and_consumer_workspace(self):
+        """
+        [RUN-01] Resilient command cascade executes successfully with exit code 0
+        in both the plugin root and in a consumer workspace layout.
+        """
+        from scripts.internal.execution_state import (
+            STAGE_5_COMMIT_AND_RESOLVE,
+            init_execution_state,
+            transition_execution_state,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+
+            # --- Case 1: Plugin root workspace (./scripts/resolve-ticket.sh exists) ---
+            plugin_root = tmp_root / "plugin_root"
+            plugin_root.mkdir()
+            scripts_dir = plugin_root / "scripts"
+            scripts_dir.mkdir()
+            internal_dir = scripts_dir / "internal"
+            internal_dir.mkdir()
+
+            (scripts_dir / "resolve-ticket.sh").write_text(
+                (REPO_ROOT / "scripts" / "resolve-ticket.sh").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (scripts_dir / "resolve-ticket.sh").chmod(0o755)
+            (internal_dir / "resolve_ticket.py").write_text(
+                (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (internal_dir / "execution_state.py").write_text(
+                (REPO_ROOT / "scripts" / "internal" / "execution_state.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (internal_dir / "verify_integrity.py").write_text(
+                (REPO_ROOT / "scripts" / "internal" / "verify_integrity.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+
+            feat_dir = plugin_root / ".scratch" / "my-feature"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            ticket_file = issues_dir / "01-test.md"
+            ticket_file.write_text("# 01: Test Ticket\n\n**Status:** in-progress\n", encoding="utf-8")
+            (feat_dir / "session.json").write_text(
+                json.dumps({
+                    "feature": "my-feature",
+                    "createdAt": "2026-10-26T00:00:00Z",
+                    "activePhase": "implementation",
+                    "fixLoopCount": 0,
+                    "reviewedCommits": [],
+                }, indent=2),
+                encoding="utf-8",
+            )
+            init_execution_state(feat_dir, "01")
+            transition_execution_state(feat_dir, STAGE_5_COMMIT_AND_RESOLVE)
+
+            cmd = (
+                '[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh 01 c0ffee01 '
+                '|| .agents/plugins/agy-matt/scripts/resolve-ticket.sh 01 c0ffee01'
+            )
+            proc = subprocess.run(
+                ["bash", "-c", cmd],
+                cwd=str(plugin_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"Plugin root run failed: {proc.stderr}\nStdout: {proc.stdout}")
+            self.assertIn("**Status:** resolved", ticket_file.read_text(encoding="utf-8"))
+
+            consumer_root = tmp_root / "consumer_root"
+            consumer_root.mkdir()
+            consumer_plugin_scripts = consumer_root / ".agents" / "plugins" / "agy-matt" / "scripts"
+            consumer_plugin_scripts.mkdir(parents=True)
+            consumer_internal = consumer_plugin_scripts / "internal"
+            consumer_internal.mkdir()
+
+            (consumer_plugin_scripts / "resolve-ticket.sh").write_text(
+                (REPO_ROOT / "scripts" / "resolve-ticket.sh").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (consumer_plugin_scripts / "resolve-ticket.sh").chmod(0o755)
+            (consumer_internal / "resolve_ticket.py").write_text(
+                (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (consumer_internal / "execution_state.py").write_text(
+                (REPO_ROOT / "scripts" / "internal" / "execution_state.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (consumer_internal / "verify_integrity.py").write_text(
+                (REPO_ROOT / "scripts" / "internal" / "verify_integrity.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+
+            self.assertFalse((consumer_root / "scripts" / "resolve-ticket.sh").exists())
+
+            c_feat_dir = consumer_root / ".scratch" / "consumer-feature"
+            c_issues_dir = c_feat_dir / "issues"
+            c_issues_dir.mkdir(parents=True)
+            c_ticket_file = c_issues_dir / "02-consumer.md"
+            c_ticket_file.write_text("# 02: Consumer Ticket\n\n**Status:** in-progress\n", encoding="utf-8")
+            (c_feat_dir / "session.json").write_text(
+                json.dumps({
+                    "feature": "consumer-feature",
+                    "createdAt": "2026-10-26T00:00:00Z",
+                    "activePhase": "implementation",
+                    "fixLoopCount": 0,
+                    "reviewedCommits": [],
+                }, indent=2),
+                encoding="utf-8",
+            )
+            init_execution_state(c_feat_dir, "02")
+            transition_execution_state(c_feat_dir, STAGE_5_COMMIT_AND_RESOLVE)
+
+            cmd_consumer = (
+                '[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh 02 c0ffee02 '
+                '|| .agents/plugins/agy-matt/scripts/resolve-ticket.sh 02 c0ffee02'
+            )
+            proc2 = subprocess.run(
+                ["bash", "-c", cmd_consumer],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc2.returncode, 0, f"Consumer workspace run failed: {proc2.stderr}\nStdout: {proc2.stdout}")
+            self.assertIn("**Status:** resolved", c_ticket_file.read_text(encoding="utf-8"))
+
+    def test_runbook_resolution_run_01_monorepo_subproject_resolution(self):
+        """
+        [RUN-01] Resilient command cascade resolves ticket successfully in a monorepo
+        subproject workspace where parent is a git repo but .scratch lives in subproject.
+        """
+        from scripts.internal.execution_state import (
+            STAGE_5_COMMIT_AND_RESOLVE,
+            init_execution_state,
+            transition_execution_state,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+
+            subprocess.run(["git", "init"], cwd=str(tmp_root), check=True, capture_output=True)
+
+            subproject_root = tmp_root / "packages" / "app"
+            subproject_root.mkdir(parents=True)
+
+            consumer_plugin_scripts = subproject_root / ".agents" / "plugins" / "agy-matt" / "scripts"
+            consumer_plugin_scripts.mkdir(parents=True)
+            consumer_internal = consumer_plugin_scripts / "internal"
+            consumer_internal.mkdir()
+
+            (consumer_plugin_scripts / "resolve-ticket.sh").write_text(
+                (REPO_ROOT / "scripts" / "resolve-ticket.sh").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (consumer_plugin_scripts / "resolve-ticket.sh").chmod(0o755)
+            (consumer_internal / "resolve_ticket.py").write_text(
+                (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (consumer_internal / "execution_state.py").write_text(
+                (REPO_ROOT / "scripts" / "internal" / "execution_state.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (consumer_internal / "verify_integrity.py").write_text(
+                (REPO_ROOT / "scripts" / "internal" / "verify_integrity.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+
+            c_feat_dir = subproject_root / ".scratch" / "monorepo-feature"
+            c_issues_dir = c_feat_dir / "issues"
+            c_issues_dir.mkdir(parents=True)
+            c_ticket_file = c_issues_dir / "03-monorepo.md"
+            c_ticket_file.write_text("# 03: Monorepo Ticket\n\n**Status:** in-progress\n", encoding="utf-8")
+            (c_feat_dir / "session.json").write_text(
+                json.dumps({
+                    "feature": "monorepo-feature",
+                    "createdAt": "2026-10-26T00:00:00Z",
+                    "activePhase": "implementation",
+                    "fixLoopCount": 0,
+                    "reviewedCommits": [],
+                }, indent=2),
+                encoding="utf-8",
+            )
+            init_execution_state(c_feat_dir, "03")
+            transition_execution_state(c_feat_dir, STAGE_5_COMMIT_AND_RESOLVE)
+
+            cmd_subproject = (
+                '[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh 03 c0ffee03 '
+                '|| .agents/plugins/agy-matt/scripts/resolve-ticket.sh 03 c0ffee03'
+            )
+            proc = subprocess.run(
+                ["bash", "-c", cmd_subproject],
+                cwd=str(subproject_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"Monorepo subproject run failed: {proc.stderr}\nStdout: {proc.stdout}")
+            self.assertIn("**Status:** resolved", c_ticket_file.read_text(encoding="utf-8"))
+
+    def test_runbook_resolution_run_03_terminal_hand_off_and_no_signal_claims(self):
+        """
+        [RUN-03] GIVEN an implementation ticket successfully resolved on disk via resolve-ticket.sh,
+        WHEN the agent renders the completion response,
+        THEN the agent emits a concise completion summary indicating the next unblocked ticket command
+        (/implement <next-ticket>) or review phase recommendation (/code-review),
+        AND the agent does NOT output any claim of dispatching cross-conversation signals to Command Center,
+        AND the agent terminates its turn immediately following Recommend-and-Stop discipline.
+        """
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        content = self.skill_path.read_text(encoding="utf-8")
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain '### Step 5:' section")
+        s5 = step5_match.group(0)
+
+        self.assertIn("[RUN-03]", s5)
+        self.assertIn("Terminal Hand-off Guidance", s5)
+        self.assertIn("/implement", s5)
+        self.assertIn("/code-review", s5)
+        self.assertIn("recommend-and-stop", s5.lower())
+
+        self.assertIn("does not output any claim of dispatching cross-conversation signals to command center", s5.lower())
+        self.assertNotIn("dispatched signal to command center", s5.lower())
+        self.assertNotIn("command center conversation", s5.lower())
+        self.assertNotRegex(s5, r"(?i)agentapi_client(?:\.py)?\s+send")
+
 
 if __name__ == "__main__":
     unittest.main()

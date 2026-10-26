@@ -216,34 +216,19 @@ The `/to-tickets` task deconstruction engine SHALL persist a session anchor file
 - AND individual ticket markdown files remain clean domain specifications without hardcoded conversation identifiers
 
 ### Requirement: Structured Session Brief Generation
-The Command Center session SHALL generate a context-rich Structured Session Brief (including spec line references, delta spec path, commit SHAs, target architectural seams, and ConnectRPC report-back instructions) whenever initiating downstream phases (`/code-review`, `/security-audit`, `/implement fix`, `/pr`).
+The Command Center session SHALL generate context-rich Structured Session Briefs (including spec line references, delta spec path, commit SHAs, and target architectural seams) for downstream phases (`/code-review`, `/security-audit`, `/implement fix`, `/pr`) with terminal Recommend-and-Stop directives, strictly barring `Report-Back: agentapi_client.py send` instructions.
 
-#### Scenario: [BRIEF-01] Structured code-review session brief generation on all tickets resolved
+#### Scenario: [BRIEF-01] Terminal-bounded code-review session brief generation
 - GIVEN a task graph DAG in the Command Center where all implementation tickets have reached `Status: resolved`
 - WHEN the Command Center formats the downstream phase handoff
-- THEN it generates a complete Structured Session Brief containing target spec line anchors, delta spec path, reviewed commit SHAs, architectural seams, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`
-- AND it does NOT output a bare 1-line command without context pointers
+- THEN it generates a complete Structured Session Brief containing target spec line anchors, delta spec path, reviewed commit SHAs, and architectural seams
+- AND the brief directs the subagent or operator to conclude with local terminal reporting without `Report-Back: agentapi_client.py send`
 
-#### Scenario: [BRIEF-02] Structured security-audit session brief generation on Dual-Domain Trigger H match
-- GIVEN a code-review phase that reports `verdict: PASS`
-- WHEN the Command Center evaluates the committed diff against the Dual-Domain Attack Surface Matrix and detects modified attack surfaces
-- THEN the Command Center generates a Structured Session Brief for `/security-audit` containing the audited commit range, the detected attack surface file paths (including shell scripts, subprocess callers, or web endpoints) as the seam, and ConnectRPC report-back instructions targeting `$ANTIGRAVITY_CONVERSATION_ID`
-
-### Requirement: Machine-Readable Verdict Signal Parsing and Routing State Machine
-The Command Center session SHALL parse structured verdict payloads (`CODE_REVIEW_RESULT`, `SECURITY_AUDIT_RESULT`) received via ConnectRPC (`agentapi_client.py send`), transition through the Phase Routing State Machine, and determine the next action deterministically using the Dual-Domain Attack Surface Matrix.
-
-#### Scenario: [ROUTE-01] Deterministic phase transition on review PASS with Dual-Domain Attack Surface Matrix
-- GIVEN a Command Center session receiving an injected `CODE_REVIEW_RESULT` payload with `verdict: PASS`
-- WHEN the Command Center model planner evaluates the verdict against the Dual-Domain Attack Surface Matrix
-- THEN it evaluates both Domain A (Web & Application Endpoints: `api/`, `routes/`, `server-actions/`, `*.action.ts`, `middleware.ts`, `auth/`, `'use server'`) and Domain B (CLI, Tooling & Platform Infrastructure: `scripts/**/*.sh`, `scripts/internal/**/*.py` using `subprocess` or `sqlite3`, `hooks.json`, `hooks/**/*.sh`, and `agentapi_client.py`)
-- AND if any modified files match Domain A or Domain B, it transitions `activePhase` to `security-audit` and outputs the security audit brief
-- AND if modified files are strictly confined to non-attack surfaces (documentation, living specs, ADRs, glossary, skills, or pure test files), it transitions `activePhase` to `pr` and outputs the `/pr` brief
-
-#### Scenario: [ROUTE-02] Non-blocking fallback parser on malformed verdict payloads
-- GIVEN an inbound review or audit payload that deviates from standard key-value formatting
-- WHEN the Command Center parses the message content
-- THEN it executes a regex fallback scanner to identify `PASS` or `FAIL` tokens
-- AND if the verdict remains unresolved after fallback scanning, it presents the raw report to the human operator for 1-click confirmation without crashing
+#### Scenario: [BRIEF-02] Terminal-bounded security-audit session brief generation
+- GIVEN a code-review phase that reports `verdict: PASS` with modified attack surfaces
+- WHEN the Command Center generates a Structured Session Brief for `/security-audit`
+- THEN the brief specifies the audited commit range and target attack surface files as seams
+- AND the brief enforces terminal reporting via `./scripts/report-phase.sh` or local completion without ConnectRPC instructions
 
 ### Requirement: Automated Fix Loop and Circuit Breaker
 The Command Center session SHALL generate a targeted Fix Brief for a worker session when a review or audit returns `verdict: FAIL`, route back to the failing phase once the fix is committed, and enforce a circuit breaker ceiling (`fixLoopCount > 2`).
@@ -271,7 +256,7 @@ The Command Center session SHALL persist its active phase, commit tracking list,
 - AND the updated state is persisted on disk immediately
 
 ### Requirement: Atomic Ticket Resolution CLI Helper
-The system SHALL provide a dedicated zero-dependency executable CLI helper (`scripts/resolve-ticket.sh`) that updates ticket status on disk, records commit SHAs, refreshes the Task Dashboard progress table, and prints concise completion guidance directly to the terminal stdout in a single atomic invocation (`./scripts/resolve-ticket.sh <ticket-id> <commit-sha>`).
+The system SHALL provide a dedicated zero-dependency executable CLI helper (`scripts/resolve-ticket.sh`) that updates ticket status on disk, records commit SHAs, refreshes the Task Dashboard progress table, and prints concise completion guidance directly to terminal stdout in a single atomic invocation, operating without any reliance on `commandCenterConversationId` or network IPC.
 
 #### Scenario: [RES-01] Pure on-disk ticket resolution and local dashboard update
 - GIVEN a valid ticket ID and commit SHA passed to `scripts/resolve-ticket.sh`
@@ -289,14 +274,15 @@ The system SHALL provide a dedicated zero-dependency executable CLI helper (`scr
 - AND it exits cleanly with status code 0
 
 ### Requirement: Runbook Resolution Command Mandate in Implementation Flow
-The `/implement` execution runbook at Step 5 SHALL mandate executing `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single command, verifying that on-disk execution state reaches completion and presenting immediate next-step instructions.
+The `/implement` execution runbook at Step 5 SHALL mandate executing ticket resolution via a resilient path fallback mechanism supporting both direct repository scripts and workspace-scoped plugin scripts (`[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`), terminating execution cleanly with Recommend-and-Stop without invoking ConnectRPC, background signaling daemons, or manual ticket file mutations.
 
-#### Scenario: [RUN-01] Mandatory single-step resolution command in Step 5
-- GIVEN a worker session reaching Step 5 after passing Double-Verification Gate and creating the slice git commit
+#### Scenario: [RUN-01] Resilient plugin-aware resolution command in Step 5
+- GIVEN a worker session reaching Step 5 after passing the Double-Verification Gate and creating the verified slice git commit
 - WHEN the agent executes the ticket resolution procedure
-- THEN the agent executes `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single command
+- THEN the agent executes the resilient script resolution command (`[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`)
+- AND the resolution command executes successfully with exit code 0 regardless of whether the workspace is the plugin root or a consumer workspace
 - AND the agent does NOT perform separate manual edits to ticket files
-- AND the agent does NOT invoke ConnectRPC or background signaling daemons
+- AND the agent does NOT invoke ConnectRPC or background signaling daemons (`agentapi_client.py`)
 
 #### Scenario: [RUN-02] Stage-gated ticket resolution clearance and state teardown
 - GIVEN a worker session executing `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>`
@@ -305,10 +291,17 @@ The `/implement` execution runbook at Step 5 SHALL mandate executing `./scripts/
 - AND it marks `5_commit_and_resolve: "COMPLETED"` in `execution-state.json`
 - AND it preserves the completed execution record on disk for auditability
 
-### Requirement: Stage-Gated Single-Dispatch Invariant
-The implementation engine SHALL enforce strict stage-gated signal boundaries prohibiting subagents and intermediate worker stages from resolving tickets or dispatching ConnectRPC completion signals, guaranteeing that `./scripts/resolve-ticket.sh` and completion signals are invoked exactly once per ticket at the final conclusion of Step 5 after the Double-Verification Gate exits with code 0.
+#### Scenario: [RUN-03] Terminal hand-off guidance and session conclusion
+- GIVEN an implementation ticket successfully resolved on disk via `resolve-ticket.sh`
+- WHEN the agent renders the completion response
+- THEN the agent emits a concise completion summary indicating the next unblocked ticket command (`/implement <next-ticket>`) or review phase recommendation (`/code-review`)
+- AND the agent does NOT output any claim of dispatching cross-conversation signals to Command Center
+- AND the agent terminates its turn immediately following Recommend-and-Stop discipline
 
-#### Scenario: [GATE-01] Prohibition of premature ticket resolution and signal dispatch across intermediate stages
+### Requirement: Stage-Gated Single-Dispatch Invariant
+The implementation engine SHALL enforce strict stage-gated boundaries prohibiting subagents and intermediate worker stages from resolving tickets, guaranteeing that `resolve-ticket.sh` is invoked exactly once per ticket at the final conclusion of Step 5 after the Double-Verification Gate exits with code 0, operating purely on disk with commit-based idempotency.
+
+#### Scenario: [GATE-01] Prohibition of premature ticket resolution across intermediate stages
 - GIVEN an active worker session executing Stage 1 (Builder) or Stage 2 (Active Improvement Worker)
 - WHEN a subagent or intermediate stage receives its task brief
 - THEN the brief's `<strict_guardrails>` explicitly forbids editing ticket markdown files in `.scratch/` or setting `Status: resolved`
@@ -316,12 +309,12 @@ The implementation engine SHALL enforce strict stage-gated signal boundaries pro
 - AND the primary Pipeline Coordinator is strictly barred from concluding its turn upon receiving `send_message`
 - AND the primary Pipeline Coordinator independently executes the Double-Verification Gate and Step 5 `resolve-ticket.sh`
 
-#### Scenario: [IDEMP-01] Commit-based ticket resolution idempotency and duplicate dispatch prevention
+#### Scenario: [IDEMP-01] Commit-based ticket resolution idempotency without signal dispatch
 - GIVEN a ticket resolution invocation via `scripts/resolve-ticket.sh <ticket-id> <commit-sha>`
 - WHEN `scripts/resolve-ticket.sh` evaluates the resolution request
 - THEN it inspects `session.json` to determine whether the exact `commit-sha` is already recorded in `reviewedCommits`
-- AND if the commit SHA is already recorded, it skips ConnectRPC signal dispatch and outputs an idempotent confirmation message with exit code 0
-- AND if the commit SHA is NOT yet recorded, it updates on-disk ticket status to `Status: resolved`, records the commit SHA in `session.json`, and executes ConnectRPC signal dispatch to the Command Center even if the ticket file on disk was already marked resolved
+- AND if the commit SHA is already recorded, it outputs an idempotent confirmation message with exit code 0
+- AND if the commit SHA is NOT yet recorded, it updates on-disk ticket status to `Status: resolved` and records the commit SHA in `session.json` without executing any network or ConnectRPC signaling
 
 ### Requirement: Adaptive Review Gate
 The `/implement` execution engine SHALL autonomously evaluate empirical risk signals from builder completion reports and ticket metadata to route execution between a Fast Path (skipping Stage 2 review for clean leaf tickets) and an Escalation Path, dispatching Stage 2 `code-reviewer` as an Active Improvement Worker using `TypeName: "self"` with `Workspace: "inherit"` to inherit full write capabilities for in-place patching while keeping `agents/code-reviewer.md` strictly read-only for passive audits.
@@ -359,28 +352,11 @@ The `/implement` execution engine SHALL handle Stage 2 review worker dispatch ti
 - AND the coordinator advances directly to the Stage 3 Double-Verification Gate in the primary terminal (`./scripts/verify-build.sh` or targeted test command)
 - AND the coordinator does NOT execute unbounded retry loops or downgrade to low-reasoning models
 
-### Requirement: Dynamic Session Health and Structural Discovery
-The ticket resolution engine SHALL actively verify the health of the target Command Center conversation ID via ConnectRPC metadata inspection and autonomously discover active Command Center sessions using structural evidence rather than fragile conversation titles if the target conversation ID returns HTTP 404.
-
-#### Scenario: [DISC-01] Brain artifact fingerprint discovery on stale session anchor
-- GIVEN an active worker session executing `resolve-ticket.sh <ticket-id> <commit-sha>` where `commandCenterConversationId` in `session.json` returns HTTP 404
-- WHEN the helper initiates ConnectRPC signal dispatch
-- THEN the helper inspects local brain artifact paths (`<appDataDir>/brain/<id>/task-graph.md`) to discover the most recent active conversation that physically authored or updated the feature task dashboard
-- AND the helper automatically updates `commandCenterConversationId` in `.scratch/<feature-slug>/session.json` with the discovered ID
-- AND the helper dispatches `agentapi_client.py send <discovered_id>` with the completion signal payload
-
-#### Scenario: [DISC-02] Command history inspection fallback and conspicuous manual banner
-- GIVEN a worker session resolving a ticket where `commandCenterConversationId` returns HTTP 404 and no matching brain artifact is discoverable
-- WHEN the helper evaluates structural discovery fallbacks
-- THEN the helper queries the SQLite full-text index (`conversations_fts`) for the most recent conversation executing `/to-tickets` or `/implement-spec` in the same workspace
-- AND if structural discovery succeeds, it updates `session.json` and routes dispatch to the discovered session
-- AND if all structural discovery attempts fail, it prints a conspicuous copy-pasteable manual report block in the terminal and chat without throwing unhandled exceptions
-
 ### Requirement: Security Decision Audit Trail and Transparency
-The Command Center session SHALL output an explicit single-line log blockquote to chat during post-code-review phase routing, declaring whether the security audit phase was activated or bypassed along with the exact file matches or clean evaluation reason, eliminating silent phase jumps.
+The Command Center session SHALL output an explicit single-line log blockquote to chat during post-code-review phase routing, declaring whether the security audit phase was activated or bypassed based on evaluation against the Dual-Domain Attack Surface Matrix along with the exact file matches or clean evaluation reason, eliminating silent phase jumps.
 
 #### Scenario: [ROUTE-03] Single-line audit trail emission on review phase routing
-- GIVEN a Command Center session evaluating an inbound `CODE_REVIEW_RESULT` payload with `verdict: PASS`
+- GIVEN a review verdict evaluated against the Dual-Domain Attack Surface Matrix
 - WHEN the Command Center determines the next downstream phase (`security-audit` or `pr`)
 - THEN it emits an explicit single-line blockquote log in chat stating whether the security gate was bypassed or activated
 - AND if bypassed, the log explicitly states that 0 attack surface files were detected before advancing to `/pr`
@@ -505,3 +481,19 @@ The primary Pipeline Coordinator SHALL bound terminal test runner outputs displa
 - GIVEN the primary coordinator executing Double-Verification Gate commands
 - WHEN any command fails with non-zero exit status
 - THEN the coordinator prints the relevant error diagnostics and failing assertions to the chat transcript to facilitate debugging
+
+### Requirement: Zero-IPC Filesystem-as-Truth Lifecycle Invariant
+The plugin manifest validator and test suite MUST enforce the absolute prohibition of ConnectRPC cross-conversation signaling, validating that `skills/implement/SKILL.md`, `skills/to-tickets/SKILL.md`, and helper scripts contain zero references to `agentapi_client.py send`, `[SIG-01]`, `[SIG-02]`, or `commandCenterConversationId`.
+
+#### Scenario: [ZERO-01] Integrity validation of zero-IPC lifecycle across skills
+- GIVEN the plugin integrity validator running `scripts/internal/verify_integrity.py`
+- WHEN evaluating `validate_signal_dispatch_invariants` and `validate_session_brief_content`
+- THEN the validator verifies the absence of `agentapi_client.py` dispatch directives in `skills/implement/SKILL.md`
+- AND the validator asserts that session briefs use local terminal Recommend-and-Stop directives instead of ConnectRPC report-back instructions
+- AND any presence of cross-conversation IPC triggers a validation failure
+
+#### Scenario: [ZERO-02] Session anchor schema purity without conversation identifiers
+- GIVEN the creation or validation of `.scratch/<feature-slug>/session.json`
+- WHEN inspecting the JSON keys
+- THEN the schema contains `feature`, `createdAt`, `activePhase`, `fixLoopCount`, and `reviewedCommits`
+- AND the schema contains zero occurrences of `commandCenterConversationId`

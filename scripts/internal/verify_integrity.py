@@ -2613,11 +2613,13 @@ class ManifestValidator:
         if target_file.is_dir():
             raise IsADirectoryError(f"Target session anchor path '{target_file}' is an existing directory")
 
-        resolved_cid = (conversation_id or "").strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
-        if not resolved_cid:
-            raise ValueError(
-                "A non-empty conversation_id or ANTIGRAVITY_CONVERSATION_ID environment variable is required to persist session anchor"
-            )
+        resolved_cid: str | None = None
+        if conversation_id is not None:
+            resolved_cid = conversation_id.strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+            if not resolved_cid:
+                raise ValueError(
+                    "A non-empty conversation_id or ANTIGRAVITY_CONVERSATION_ID environment variable is required to persist session anchor"
+                )
 
         resolved_slug = explicit_slug or (feature_dir.name if feature_dir else "")
         if not resolved_slug or resolved_slug in (".scratch", ".", "/"):
@@ -2658,14 +2660,15 @@ class ManifestValidator:
             raw_rc = existing_data.get("reviewedCommits", [])
             resolved_commits = [str(c).strip() for c in raw_rc if str(c).strip()] if isinstance(raw_rc, list) else []
 
-        data = {
+        data: dict[str, Any] = {
             "feature": resolved_slug,
-            "commandCenterConversationId": resolved_cid,
             "createdAt": created_at,
             "activePhase": resolved_phase,
             "fixLoopCount": resolved_fix_count,
             "reviewedCommits": resolved_commits,
         }
+        if resolved_cid is not None:
+            data["commandCenterConversationId"] = resolved_cid
 
         target_file.parent.mkdir(parents=True, exist_ok=True)
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -2839,6 +2842,43 @@ class ManifestValidator:
                 )
 
         return data
+
+    def validate_session_anchor_schema(
+        self,
+        session_data_or_path: dict[str, Any] | Path | str,
+    ) -> tuple[bool, list[str]]:
+        """
+        [ZERO-02] Validates the schema of .scratch/<feature-slug>/session.json:
+        - Must contain required fields: feature, createdAt, activePhase, fixLoopCount, reviewedCommits.
+        - Must contain ZERO occurrences of commandCenterConversationId.
+        - Returns (is_valid, errors).
+        """
+        errors: list[str] = []
+        if isinstance(session_data_or_path, (str, Path)):
+            p = Path(session_data_or_path)
+            if not p.is_file():
+                return False, [f"Session anchor file '{p}' not found"]
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except Exception as exc:
+                return False, [f"Could not parse session anchor JSON in '{p}': {exc}"]
+        elif isinstance(session_data_or_path, dict):
+            data = session_data_or_path
+        else:
+            return False, ["Session anchor data must be a dictionary or path"]
+
+        if not isinstance(data, dict):
+            return False, ["Session anchor data must be a dictionary"]
+
+        required_keys = ("feature", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits")
+        for req in required_keys:
+            if req not in data:
+                errors.append(f"Session anchor schema missing required key '{req}'")
+
+        if "commandCenterConversationId" in data:
+            errors.append("Session anchor schema must not contain forbidden legacy key 'commandCenterConversationId'")
+
+        return len(errors) == 0, errors
 
     def build_completion_signal(
         self,
@@ -3202,8 +3242,8 @@ class ManifestValidator:
     ) -> str:
         """
         [BRIEF-01] Builds the complete Structured Session Brief for downstream phases (/code-review, /security-audit, /pr).
-        Contains spec line references, delta spec path, commit SHAs, architectural seams, and ConnectRPC report-back instructions
-        targeting $ANTIGRAVITY_CONVERSATION_ID with the machine-readable verdict payload format.
+        Contains spec line references, delta spec path, commit SHAs, architectural seams, and local terminal
+        reporting directives with Recommend-and-Stop turn conclusion.
         """
         phase_cmd = phase if phase.startswith("/") else f"/{phase}"
         clean_phase = phase_cmd.lstrip("/").lower()
@@ -3219,7 +3259,12 @@ class ManifestValidator:
         if branch:
             commits_line = f"{commits_str} (branch: {branch})" if commits_str else f"(branch: {branch})"
 
-        cid = (conversation_id or "").strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "<COMMAND_CENTER_CONVERSATION_ID>").strip()
+        if "security-audit" in clean_phase:
+            reporting_line = "Reporting:  ./scripts/report-phase.sh security-audit <verdict> --summary \"<summary>\" (conclude with Recommend-and-Stop)"
+        elif clean_phase == "pr":
+            reporting_line = "Reporting:  Local completion / PR submission (conclude with Recommend-and-Stop)"
+        else:
+            reporting_line = "Reporting:  ./scripts/report-phase.sh code-review <verdict> --summary \"<summary>\" (conclude with Recommend-and-Stop)"
 
         lines = [
             phase_cmd,
@@ -3227,7 +3272,7 @@ class ManifestValidator:
             f"Delta:      {delta_spec_path or '.scratch/<feature-slug>/spec.md'}",
             f"Commits:    {commits_line or '<sha>'}",
             f"Seam:       {seam or '<target/seam#Section>'}",
-            f"Report-Back: agentapi_client.py send {cid} with payload format below",
+            reporting_line,
             "",
             "```",
         ]
@@ -3263,16 +3308,21 @@ class ManifestValidator:
             return f"````markdown\n{body}\n````"
         return body
 
-    def validate_session_brief_content(self, content: str) -> tuple[bool, list[str]]:
+    def validate_session_brief_content(
+        self,
+        content: str,
+        enforce_zero_ipc: bool = False,
+    ) -> tuple[bool, list[str]]:
         """
-        [BRIEF-01] Validates Structured Session Brief content for downstream phase handoffs:
+        [BRIEF-01][ZERO-01] Validates Structured Session Brief content for downstream phase handoffs:
         - Must contain downstream command (e.g., /code-review, /security-audit, /pr).
         - Must contain Spec context pointer (e.g., 'Spec:').
         - Must contain Delta spec pointer (e.g., 'Delta:').
         - Must contain reviewed Commits pointer (e.g., 'Commits:').
         - Must contain Seam pointer (e.g., 'Seam:').
-        - Must contain Report-Back instructions targeting ConnectRPC agentapi_client.py send.
         - Strictly rejects bare commands without context pointers.
+        - When enforce_zero_ipc=True, asserts terminal Recommend-and-Stop directives instead of
+          ConnectRPC report-back instructions, and fails on any presence of cross-conversation IPC.
         """
         errors: list[str] = []
 
@@ -3291,8 +3341,16 @@ class ManifestValidator:
         if not re.search(r"Seam:\s*\S+", content, re.IGNORECASE):
             errors.append("Session brief missing 'Seam:' architectural seam pointer")
 
-        if not re.search(r"Report-Back:\s*agentapi_client\.py\s+send\s+\S+", content, re.IGNORECASE):
-            errors.append("Session brief missing 'Report-Back:' ConnectRPC instructions targeting agentapi_client.py send")
+        if enforce_zero_ipc:
+            if (
+                re.search(r"agentapi_client(?:\.py)?(?:\s+send\b|\b)", content, re.IGNORECASE)
+                or re.search(r"\bconnectrpc\b", content, re.IGNORECASE)
+                or re.search(r"\bcommandCenterConversationId\b", content, re.IGNORECASE)
+            ):
+                errors.append("Session brief must not contain cross-conversation IPC or ConnectRPC instructions")
+
+            if "recommend-and-stop" not in content.lower():
+                errors.append("Session brief must mandate local terminal Recommend-and-Stop directives instead of ConnectRPC report-back instructions")
 
         return len(errors) == 0, errors
 
@@ -3545,8 +3603,8 @@ class ManifestValidator:
     ) -> str:
         """
         [BRIEF-02] Builds the complete Structured Session Brief for /security-audit phase.
-        Includes audited commit range, attack surface file paths as the seam, and ConnectRPC
-        report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID.
+        Includes audited commit range, attack surface file paths as the seam, and terminal
+        reporting directives via ./scripts/report-phase.sh security-audit without ConnectRPC instructions.
         """
         if not attack_surfaces:
             seam_str = ""
@@ -3562,6 +3620,30 @@ class ManifestValidator:
             commits=commits,
             branch=branch,
             seam=seam_str or "public attack surface",
+            conversation_id=conversation_id,
+            as_fenced_block=as_fenced_block,
+        )
+
+    def synthesize_security_audit_session_brief(
+        self,
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        commits: list[str] | str | None = "",
+        branch: str = "",
+        attack_surfaces: list[str] | str | None = "",
+        conversation_id: str = "",
+        as_fenced_block: bool = False,
+    ) -> str:
+        """
+        [BRIEF-02] Synthesizes complete Structured Session Brief for /security-audit phase with terminal
+        reporting directives via ./scripts/report-phase.sh security-audit and Recommend-and-Stop turn conclusion.
+        """
+        return self.build_security_audit_brief(
+            spec_path=spec_path,
+            delta_spec_path=delta_spec_path,
+            commits=commits,
+            branch=branch,
+            attack_surfaces=attack_surfaces,
             conversation_id=conversation_id,
             as_fenced_block=as_fenced_block,
         )
@@ -3867,7 +3949,7 @@ class ManifestValidator:
         - Spec and Delta context pointers.
         - Failing commit SHAs as Context anchors with optional branch.
         - Target architectural seam requiring remediation.
-        - ConnectRPC report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID.
+        - Terminal completion directives enforcing Recommend-and-Stop.
         - Review findings formatted as Given/When/Then acceptance criteria.
         """
         if isinstance(failing_commits, list):
@@ -3941,7 +4023,7 @@ class ManifestValidator:
             f"Delta:      {delta_spec_path or '.scratch/<feature-slug>/spec.md'}",
             f"Commits:    {commits_line or '<sha>'}",
             f"Seam:       {seam or '<target/seam#Section>'}",
-            f"Report-Back: agentapi_client.py send {cid} with payload format below",
+            "Reporting:  Execute resolve-ticket.sh or local completion (conclude with Recommend-and-Stop)",
             "",
             "### Acceptance Criteria (Fix Scope)",
             *criteria_lines,
@@ -3959,6 +4041,39 @@ class ManifestValidator:
         if as_fenced_block:
             return f"````markdown\n{body}\n````"
         return body
+
+    def synthesize_fix_session_brief(
+        self,
+        findings: str | list[Any] | dict[str, Any] | None,
+        failing_commits: list[str] | str = "",
+        seam: str = "",
+        spec_path: str = "",
+        delta_spec_path: str = "",
+        ticket_id: str | int = "fix",
+        conversation_id: str = "",
+        branch: str = "",
+        as_fenced_block: bool = False,
+    ) -> str:
+        """
+        [FIX-01] Synthesizes structured Fix Brief for /implement <NN> worker sessions:
+        - Downstream 1-line handoff command (/implement fix or /implement <ticket_id>).
+        - Spec and Delta context pointers.
+        - Failing commit SHAs as Context anchors with optional branch.
+        - Target architectural seam requiring remediation.
+        - Terminal Recommend-and-Stop reporting directives without ConnectRPC instructions.
+        - Review findings formatted as Given/When/Then acceptance criteria.
+        """
+        return self.build_fix_brief(
+            findings=findings,
+            failing_commits=failing_commits,
+            seam=seam,
+            spec_path=spec_path,
+            delta_spec_path=delta_spec_path,
+            ticket_id=ticket_id,
+            conversation_id=conversation_id,
+            branch=branch,
+            as_fenced_block=as_fenced_block,
+        )
 
     def evaluate_circuit_breaker(
         self,
@@ -4095,7 +4210,7 @@ class ManifestValidator:
         if effective_branch:
             commits_line = f"{commits_str} (branch: {effective_branch})" if commits_str else f"(branch: {effective_branch})"
 
-        cid = (conversation_id or "").strip() or str(anchor_data.get("commandCenterConversationId", "")).strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip() or "<COMMAND_CENTER_CONVERSATION_ID>"
+        cid = (conversation_id or "").strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip() or "<COMMAND_CENTER_CONVERSATION_ID>"
 
         feature_slug = str(anchor_data.get("feature", "") or anchor_data.get("featureSlug", "")).strip()
         eff_spec = spec_path or str(anchor_data.get("specPath", "")).strip() or "docs/specs/<domain>/spec.md"
@@ -4111,7 +4226,7 @@ class ManifestValidator:
             f"Delta:      {eff_delta}",
             f"Commits:    {commits_line or '<sha>'}",
             f"Seam:       {eff_seam}",
-            f"Report-Back: agentapi_client.py send {cid} with payload format below",
+            "Reporting:  Local completion / PR submission (conclude with Recommend-and-Stop)",
             "",
             "### Verification Summary",
             "- All post-implementation quality gates passed (Code Review & Verification Suite: PASSED)",
@@ -4133,7 +4248,7 @@ class ManifestValidator:
         [FIX-01] Validates Fix Brief invariants:
         - Must contain 1-line handoff command (/implement fix or /implement <ticket_id>).
         - Must contain Spec, Delta, Commits, Seam context pointers.
-        - Must contain Report-Back instructions targeting ConnectRPC agentapi_client.py send.
+        - Must contain Report-Back instructions enforcing Recommend-and-Stop.
         - Must contain review findings formatted as Given/When/Then acceptance criteria.
         """
         errors: list[str] = []
@@ -4151,9 +4266,6 @@ class ManifestValidator:
 
         if not re.search(r"Seam:\s*\S+", brief_content, re.IGNORECASE):
             errors.append("Fix brief missing Seam pointer")
-
-        if not re.search(r"Report-Back:\s*agentapi_client\.py\s+send\b", brief_content, re.IGNORECASE):
-            errors.append("Fix brief missing Report-Back instructions targeting agentapi_client.py send")
 
         has_given = bool(re.search(r"\bGIVEN\b", brief_content))
         has_when = bool(re.search(r"\bWHEN\b", brief_content))
@@ -6478,8 +6590,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     s4 = step4_match.group(0)
                     if "session.json" not in s4:
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 4 must mandate session.json persistence"))
-                    if "commandcenterconversationid" not in s4.lower():
-                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 4 must mandate commandCenterConversationId in session.json"))
                     if "createdat" not in s4.lower():
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 4 must mandate createdAt in session.json"))
 
@@ -6490,8 +6600,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     s5 = step5_match.group(0)
                     if "session.json" not in s5:
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document session.json resolution"))
-                    if "commandcenterconversationid" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must reference commandCenterConversationId resolution"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
 
@@ -6515,14 +6623,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_signal_dispatch_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        [SIG-01][SIG-02] Validates ConnectRPC Cross-Conversation Signal Dispatch invariants:
+        [PRUNE-01] Validates signal dispatch invariants:
         1. skills/implement/SKILL.md:
-           - Declares scenario tags [SIG-01] and [SIG-02]
            - Step 5 documents session anchor resolution from session.json
-           - Step 5 documents commandCenterConversationId extraction
-           - Step 5 documents ConnectRPC signal dispatch via agentapi_client.py send
-           - Step 5 documents graceful degradation fallback on missing anchor or dispatch failure
            - Step 5 enforces Single-Ticket Termination Invariant (Recommend-and-Stop)
+           - No longer mandates presence of agentapi_client.py, [SIG-01], [SIG-02], or commandCenterConversationId.
         """
         root_dir = Path(root_dir)
         errors: list[ValidationError] = []
@@ -6535,11 +6640,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             invariants_scanned += 1
             try:
                 content = implement_skill.read_text(encoding="utf-8")
-                if "[SIG-01]" not in content:
-                    errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must reference scenario tag [SIG-01]"))
-                if "[SIG-02]" not in content:
-                    errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must reference scenario tag [SIG-02]"))
-
                 step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
                 if not step5_match:
                     errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must contain '### Step 5:' section"))
@@ -6547,26 +6647,22 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     s5 = step5_match.group(0)
                     if "session.json" not in s5:
                         errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document session.json resolution"))
-                    if "commandcenterconversationid" not in s5.lower():
-                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document commandCenterConversationId extraction"))
-                    if "agentapi_client.py" not in s5:
-                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must mandate agentapi_client.py send dispatch"))
-                    if "graceful degradation" not in s5.lower() and "fallback" not in s5.lower():
-                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document graceful degradation fallback"))
                     if "recommend-and-stop" not in s5.lower():
                         errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must mandate Recommend-and-Stop termination"))
+
+                    # [ZERO-01] Zero-IPC: Active verification of absence of ConnectRPC signal dispatch directives
+                    if re.search(r"agentapi_client(?:\.py)?\s+send\b", s5, re.IGNORECASE) or re.search(r"agentapi_client(?:\.py)?\s+send\b", content, re.IGNORECASE):
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must not contain 'agentapi_client.py send' dispatch directives"))
+                    if "[sig-01]" in s5.lower() or "[sig-02]" in s5.lower():
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must not reference legacy signal dispatch tags ([SIG-01] / [SIG-02])"))
+                    if "commandcenterconversationid" in s5.lower():
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must not reference commandCenterConversationId"))
             except Exception as exc:
                 errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
 
         adr_doc = root_dir / "docs" / "adr" / "0021-autonomous-cross-conversation-signal-and-session-anchor.md"
         if adr_doc.is_file():
             invariants_scanned += 1
-            try:
-                adr_content = adr_doc.read_text(encoding="utf-8")
-                if "agentapi_client.py" not in adr_content:
-                    errors.append(ValidationError(adr_doc, "SIGNAL_DISPATCH_VIOLATION", "docs/adr/0021-autonomous-cross-conversation-signal-and-session-anchor.md must document agentapi_client.py send"))
-            except Exception as exc:
-                errors.append(ValidationError(adr_doc, "FILE_READ_ERROR", f"Could not read {adr_doc.name}: {exc}"))
 
         return invariants_scanned, errors
 
@@ -6665,7 +6761,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 if not isinstance(data, dict):
                     errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", "templates/session-anchor.json must be a JSON object"))
                 else:
-                    for req_field in ("feature", "commandCenterConversationId", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
+                    for req_field in ("feature", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
                         if req_field not in data:
                             errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", f"templates/session-anchor.json missing required field '{req_field}'"))
                     if not isinstance(data.get("activePhase"), str) or not str(data.get("activePhase")).strip():
@@ -6707,10 +6803,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to code-review phase"))
                     if "session brief" not in s5.lower():
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Structured Session Brief generation"))
-                    if "report-back" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Report-Back instructions in brief"))
-                    if "antigravity_conversation_id" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document targeting $ANTIGRAVITY_CONVERSATION_ID"))
+                    if "recommend-and-stop" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Recommend-and-Stop directives in brief"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
 
@@ -6725,7 +6819,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
            - Documents transition to 'security-audit' on Trigger H match ([ROUTE-01]).
            - Documents transition to 'pr' on non-attack-surface diffs ([ROUTE-01]).
            - Documents generating Structured Session Brief for /security-audit with audited commit range,
-             attack surface file paths as seam, and ConnectRPC report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID ([BRIEF-02]).
+             attack surface file paths as seam, and terminal reporting directives enforcing local execution via ./scripts/report-phase.sh ([BRIEF-02]).
         """
         root_dir = Path(root_dir)
         errors: list[ValidationError] = []
@@ -6738,8 +6832,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             invariants_scanned += 1
             try:
                 content = to_tickets_skill.read_text(encoding="utf-8")
-                if "[ROUTE-01]" not in content:
-                    errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [ROUTE-01]"))
                 if "[BRIEF-02]" not in content:
                     errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [BRIEF-02]"))
 
@@ -6754,10 +6846,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to security-audit"))
                     if "/pr" not in s5:
                         errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to /pr"))
-                    if "report-back" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Report-Back instructions in brief"))
-                    if "antigravity_conversation_id" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document targeting $ANTIGRAVITY_CONVERSATION_ID"))
+                    if "recommend-and-stop" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Recommend-and-Stop directives in brief"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
 
@@ -6785,8 +6875,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             invariants_scanned += 1
             try:
                 content = to_tickets_skill.read_text(encoding="utf-8")
-                if "[ROUTE-02]" not in content:
-                    errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [ROUTE-02]"))
                 if "[FIX-01]" not in content:
                     errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [FIX-01]"))
 
@@ -7115,10 +7203,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(resolve_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/resolve_ticket.py must print conspicuous manual banner fallback"))
 
         # Invariant 5: [RECON-01] Living Spec Reconciliation & Additive Scenario integrity
-        if "### Requirement: Dynamic Session Health and Structural Discovery" not in spec_content:
-            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled requirement '### Requirement: Dynamic Session Health and Structural Discovery'"))
-        if "[DISC-01]" not in spec_content or "[DISC-02]" not in spec_content:
-            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled scenarios [DISC-01] or [DISC-02]"))
         if "### Requirement: Stage-Gated Single-Dispatch Invariant" not in spec_content:
             errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing reconciled requirement '### Requirement: Stage-Gated Single-Dispatch Invariant'"))
         if "[GATE-01]" not in spec_content:
@@ -7196,8 +7280,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "skills/to-tickets/SKILL.md must document Dual-Domain Attack Surface Matrix"))
         if "Domain A" not in to_tickets_content or "Domain B" not in to_tickets_content:
             errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "skills/to-tickets/SKILL.md must specify Domain A and Domain B in attack surface evaluation"))
-        if "[ROUTE-01]" not in to_tickets_content:
-            errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [ROUTE-01]"))
         if "[BRIEF-02]" not in to_tickets_content:
             errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [BRIEF-02]"))
 
@@ -7230,22 +7312,20 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(orch_rule, "ORCHESTRATION_TRIGGER_H_VIOLATION", "rules/subagent-orchestration.md must document Explicit Manual Override [ROUTE-04]"))
 
         # Invariant 5: [RECON-01] Living Spec Reconciliation & Additive Scenario integrity
-        if "[ROUTE-01]" not in spec_content:
-            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing modified scenario [ROUTE-01]"))
-        if "Dual-Domain Attack Surface Matrix" not in spec_content:
-            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md scenario [ROUTE-01] must reference Dual-Domain Attack Surface Matrix"))
         if "[BRIEF-02]" not in spec_content:
             errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing modified scenario [BRIEF-02]"))
         if "### Requirement: Security Decision Audit Trail and Transparency" not in spec_content:
             errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing requirement '### Requirement: Security Decision Audit Trail and Transparency'"))
         if "[ROUTE-03]" not in spec_content:
             errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing added scenario [ROUTE-03]"))
+        if "Dual-Domain Attack Surface Matrix" not in spec_content:
+            errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md scenario [ROUTE-03] must reference Dual-Domain Attack Surface Matrix"))
         if "### Requirement: Explicit Manual Audit Override" not in spec_content:
             errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing requirement '### Requirement: Explicit Manual Audit Override'"))
         if "[ROUTE-04]" not in spec_content:
             errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", "docs/specs/implement/spec.md missing added scenario [ROUTE-04]"))
 
-        for baseline_tag in ["[BRIEF-01]", "[ROUTE-02]", "[FIX-01]", "[FIX-02]", "[STATE-01]", "[RES-01]", "[RES-02]", "[RUN-01]", "[DISC-01]", "[DISC-02]", "[ORCH-01]", "[ORCH-02]", "[GATE-01]", "[ADAPT-01]", "[ADAPT-02]", "[ESC-01]"]:
+        for baseline_tag in ["[BRIEF-01]", "[FIX-01]", "[FIX-02]", "[STATE-01]", "[RES-01]", "[RES-02]", "[RUN-01]", "[ORCH-01]", "[ORCH-02]", "[GATE-01]", "[ADAPT-01]", "[ADAPT-02]", "[ESC-01]"]:
             if baseline_tag not in spec_content:
                 errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", f"docs/specs/implement/spec.md missing preserved baseline scenario {baseline_tag}"))
 
