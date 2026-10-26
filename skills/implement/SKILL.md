@@ -258,11 +258,17 @@ flowchart TD
    - **Mandatory Ephemeral Worker Context & Session Isolation ([EPHM-01], [EPHM-02], [ADR 0031](../../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
      - **Brand-New Subagent Instance via `invoke_subagent` ([EPHM-01])**: When advancing to Stage 2, the Pipeline Coordinator spawns a brand-new subagent instance via `invoke_subagent` with a clean conversation ID. The new worker starts with zero token history from Stage 1 tool calls, compiler traces, or file reads, ensuring a pristine context window completely insulated from prior execution bloat.
      - **Prohibition of Cross-Stage Session Reuse ([EPHM-02])**: The Pipeline Coordinator is strictly prohibited from sending review instructions via `send_message` to the Stage 1 subagent ID. Reusing subagent conversation IDs across pipeline stages is categorically forbidden; all cross-stage communication and stage transitions are mediated exclusively by spawning fresh subagents with structured summaries.
+   - **Standardized Three-Tag Worker Handoff Contract ([TAG-01], [TAG-02], [ADR 0031](../../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
+     - **Structured Three-Tag Prompt Enclosure ([TAG-01])**: GIVEN the Pipeline Coordinator preparing the brief for the Stage 2 improvement worker, WHEN formatting the prompt, THEN the brief encapsulates state transitions adhering to [`templates/worker-handoff.md`](../../templates/worker-handoff.md):
+       1. The brief encapsulates the original ticket requirements verbatim within `<original_task>`.
+       2. The brief encapsulates the Stage 1 completion summary, modified files, and Skepticism Disclaimer within `<prior_attempt>`.
+       3. The brief encapsulates the active break-and-fix directives within `<instructions>`.
+     - **Minimal Semantic Boundary Passing Without Raw Execution Log Dumps ([TAG-02])**: GIVEN state handoff between pipeline workers, WHEN composing handoff messages, THEN the coordinator passes only structured markdown summaries and file pointers. The coordinator is **strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs into the subagent prompt**.
    - **Dual-Mode Reviewer Invariant (ADR 0025)**: While [`agents/code-reviewer.md`](../../agents/code-reviewer.md) remains strictly read-only for passive diff audits (with tools limited to `view_file`, `run_command`, `send_message`), Stage 2 in `/implement` requires active remediation. Dispatching via `TypeName: "self"` ensures the worker inherits file mutation tools (`write_to_file`, `replace_file_content`) to stress-test and patch defects in-place on the active workspace.
    - **`TypeName`**: `"self"`
    - **`Role`**: `"Active Improvement Worker (<ticket-id>)"`
    - **`Workspace`**: `"inherit"` (Executes directly in the active workspace to patch issues in-place)
-   - **`Prompt`**: Formatted with the Structured Subagent Brief containing `<original_task>` and `<prior_attempt>`:
+   - **`Prompt`**: Formatted with the standardized Three-Tag Markdown enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`):
 
      ````markdown
      <role_and_objective>
@@ -271,21 +277,28 @@ flowchart TD
 
      <original_task>
      - Ticket: <ticket-path>
-     - Acceptance Criteria: <criteria-summary>
-     - Public Seam: <architectural-seam>
+     - Context & Seam: <tested-architectural-boundary>
+     - Acceptance Criteria: <criteria-summary-and-bdd-scenarios>
+     - Guardrails: Strict TDD, zero any, host execution protocol
      </original_task>
 
      <prior_attempt>
-     - Builder Report & 3-Tier Verification Record: <builder-summary>
-     - Staged Changes: Inspect git diff in the workspace
+     - Builder Completion Summary: <builder-summary>
+     - Modified Files: Inspect git diff in the workspace
+     - Skepticism Disclaimer & 3-Tier Verification Record: Deep, Shallow, Unverified status from Stage 1
      </prior_attempt>
 
-     <adversarial_mandate>
-     1. Understand independently: Comprehend the required public seam behavior without assuming the Stage 1 implementation is correct.
+     <instructions>
+     A prior worker attempted this task. Its code changes are already present on disk, and its report is provided in the <prior_attempt> tag. Follow your Step 1–4 workflow:
+     1. Understand independently: Comprehend the required public seam behavior from <original_task> without assuming the Stage 1 implementation is correct.
      2. Break the prior attempt: Actively test hypotheses to find edge-case failures, unhandled error conditions, type flaws (`any`, loose casts), or Fowler code smells (especially Smell #13 Obvious Comments).
      3. Fix in-place: Directly modify code, tests, and types in-place on the active workspace (Workspace: "inherit").
      4. Re-verify: Re-execute the test suite and compiler checks (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) to confirm green exit status before reporting back.
-     </adversarial_mandate>
+
+     Passing constraints:
+     - Pass only structured markdown summaries and file pointers.
+     - Strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs.
+     </instructions>
 
      <strict_guardrails>
      - Zero tolerance on `any` and blind type assertions (`as TargetType`).
@@ -451,3 +464,4 @@ Halt implementation immediately if any of these red flags are detected:
 - Updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh` during Stage 1 or Stage 2 before the Double-Verification Gate exits code 0 (violates the Stage-Gated Single-Dispatch Invariant [GATE-01]).
 - Reusing subagent conversation IDs across pipeline stages or sending review instructions via `send_message` to the Stage 1 subagent ID instead of spawning a brand-new subagent instance via `invoke_subagent` with a clean conversation ID and zero token history (violates Mandatory Ephemeral Worker Context & Session Isolation [EPHM-01], [EPHM-02]).
 - Subagents declaring ticket completion (`status: "COMPLETED"`) or attempting to resolve tickets on disk instead of reporting stage completion (`stage_status: "BUILDER_GREEN"`).
+- Dumping raw terminal test runner outputs, verbose compiler logs, or unconstrained conversational transcripts into Stage 2 handoff briefs instead of structured summaries within the Three-Tag Markdown enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`) (violates Three-Tag Worker Handoff Contract [TAG-01], [TAG-02]).

@@ -7448,6 +7448,78 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_three_tag_worker_handoff_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 31 Three-Tag Worker Handoff Contract invariants ([TAG-01], [TAG-02], ADR 0031):
+        1. templates/worker-handoff.md defines standardized three-tag enclosure (<original_task>, <prior_attempt>, <instructions>) ([TAG-01])
+        2. templates/worker-handoff.md prohibits dumping raw terminal test runner outputs or verbose compiler logs ([TAG-02])
+        3. skills/implement/SKILL.md Step 3 references [TAG-01] and [TAG-02] and prohibits raw log dumping
+        4. rules/subagent-orchestration.md and rules/operational-invariants.md reference [TAG-01] and [TAG-02]
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 4
+
+        root = Path(root_dir)
+        template_file = root / "templates" / "worker-handoff.md"
+        implement_skill = root / "skills" / "implement" / "SKILL.md"
+        orch_rule = root / "rules" / "subagent-orchestration.md"
+        op_rule = root / "rules" / "operational-invariants.md"
+
+        if not template_file.is_file():
+            errors.append(ValidationError(template_file, "WORKER_HANDOFF_VIOLATION", "Missing required template 'templates/worker-handoff.md'"))
+        else:
+            try:
+                t_content = template_file.read_text(encoding="utf-8")
+                for tag in ("<original_task>", "</original_task>", "<prior_attempt>", "</prior_attempt>", "<instructions>", "</instructions>"):
+                    if tag not in t_content:
+                        errors.append(ValidationError(template_file, "WORKER_HANDOFF_VIOLATION", f"templates/worker-handoff.md must define tag '{tag}'"))
+                if not re.search(r"(?i)strictly\s+prohibited\s+from\s+dumping\s+raw\s+terminal\s+test\s+runner\s+outputs\s+or\s+verbose\s+compiler\s+logs", t_content):
+                    errors.append(ValidationError(template_file, "WORKER_HANDOFF_VIOLATION", "templates/worker-handoff.md must prohibit dumping raw terminal test runner outputs or verbose compiler logs"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(template_file, "FILE_READ_ERROR", f"Could not read {template_file.name}: {exc}"))
+
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "WORKER_HANDOFF_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "[TAG-01]" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "WORKER_HANDOFF_VIOLATION", "skills/implement/SKILL.md must reference scenario [TAG-01]"))
+                if "[TAG-02]" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "WORKER_HANDOFF_VIOLATION", "skills/implement/SKILL.md must reference scenario [TAG-02]"))
+                if not re.search(r"(?i)passes\s+only\s+structured\s+markdown\s+summaries\s+and\s+file\s+pointers", imp_content):
+                    errors.append(ValidationError(implement_skill, "WORKER_HANDOFF_VIOLATION", "skills/implement/SKILL.md must require passing only structured markdown summaries and file pointers"))
+                if not re.search(r"(?i)strictly\s+prohibited\s+from\s+dumping\s+raw\s+terminal\s+test\s+runner\s+outputs\s+or\s+verbose\s+compiler\s+logs", imp_content):
+                    errors.append(ValidationError(implement_skill, "WORKER_HANDOFF_VIOLATION", "skills/implement/SKILL.md must prohibit dumping raw terminal test runner outputs or verbose compiler logs"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "WORKER_HANDOFF_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                orch_content = orch_rule.read_text(encoding="utf-8")
+                if "[TAG-01]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "WORKER_HANDOFF_VIOLATION", "rules/subagent-orchestration.md must reference scenario [TAG-01]"))
+                if "[TAG-02]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "WORKER_HANDOFF_VIOLATION", "rules/subagent-orchestration.md must reference scenario [TAG-02]"))
+                if not re.search(r"(?i)strictly\s+prohibited\s+from\s+dumping\s+raw\s+terminal\s+test\s+runner\s+outputs\s+or\s+verbose\s+compiler\s+logs", orch_content):
+                    errors.append(ValidationError(orch_rule, "WORKER_HANDOFF_VIOLATION", "rules/subagent-orchestration.md must prohibit dumping raw terminal test runner outputs or verbose compiler logs"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        if not op_rule.is_file():
+            errors.append(ValidationError(op_rule, "WORKER_HANDOFF_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            try:
+                op_content = op_rule.read_text(encoding="utf-8")
+                if "[TAG-01]" not in op_content or "[TAG-02]" not in op_content:
+                    errors.append(ValidationError(op_rule, "WORKER_HANDOFF_VIOLATION", "rules/operational-invariants.md must reference scenarios [TAG-01] and [TAG-02]"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -8295,6 +8367,12 @@ def run_integrity_check(
     all_errors.extend(ephm_errors)
     if verbose or not ephm_errors:
         reporter.report_success("ephemeral worker context & session isolation invariants", ephm_scanned)
+
+    # 3ze. Three-tag worker handoff contract invariants (Track 31 [TAG-01], [TAG-02], ADR 0031)
+    tag_scanned, tag_errors = manifest_validator.validate_three_tag_worker_handoff_invariants(root_dir)
+    all_errors.extend(tag_errors)
+    if verbose or not tag_errors:
+        reporter.report_success("three-tag worker handoff contract invariants", tag_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)
