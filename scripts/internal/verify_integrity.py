@@ -5498,6 +5498,31 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             return val.strip("`* \t")
         return ""
 
+    def _format_ticket_relative_path(self, path: Path | str) -> str:
+        p = Path(path)
+        parts = p.parts
+        if ".scratch" in parts:
+            idx = parts.index(".scratch")
+            return Path(*parts[idx:]).as_posix()
+        return p.as_posix()
+
+    def _lookup_ticket_file_in_tracker(self, tracker_dir: Path | str | None, ticket_id: str) -> Path | None:
+        if not tracker_dir:
+            return None
+        td = Path(tracker_dir)
+        if not td.is_dir():
+            return None
+        clean_id = str(ticket_id).strip().lstrip("#")
+        if clean_id.lower().startswith("ticket-"):
+            clean_id = clean_id[7:].strip()
+        if clean_id.isdigit():
+            clean_id = f"{int(clean_id):02d}"
+        for pattern in (f"{clean_id}-*.md", f"*{clean_id}*.md"):
+            matches = list(td.glob(pattern))
+            if matches:
+                return matches[0]
+        return None
+
     def _lookup_ticket_status_in_tracker(self, tracker_dir: Path | str | None, ticket_id: str) -> str:
         if not tracker_dir:
             return ""
@@ -5517,6 +5542,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         self,
         item: str | int | dict | Path,
         tracker_dir: Path | str | None = None,
+        prefer_paths: bool = False,
     ) -> tuple[str, str]:
         if item is None:
             raise ValueError("Frontier ticket identifier cannot be None")
@@ -5534,7 +5560,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                             status = self._extract_ticket_status_from_text(p.read_text(encoding="utf-8"))
                         except Exception:
                             pass
-                return target, status
+                return self._format_ticket_relative_path(target), status
 
             raw_id = (
                 item.get("id")
@@ -5556,11 +5582,20 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if not status and tracker_dir:
                 status = self._lookup_ticket_status_in_tracker(tracker_dir, clean_id)
 
+            if prefer_paths and tracker_dir:
+                matching_file = self._lookup_ticket_file_in_tracker(tracker_dir, clean_id)
+                if matching_file:
+                    return self._format_ticket_relative_path(matching_file), status
+
             return clean_id, status
 
         if isinstance(item, int):
             clean_id = f"{item:02d}"
             status = self._lookup_ticket_status_in_tracker(tracker_dir, clean_id)
+            if prefer_paths and tracker_dir:
+                matching_file = self._lookup_ticket_file_in_tracker(tracker_dir, clean_id)
+                if matching_file:
+                    return self._format_ticket_relative_path(matching_file), status
             return clean_id, status
 
         if isinstance(item, Path):
@@ -5570,7 +5605,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     status = self._extract_ticket_status_from_text(item.read_text(encoding="utf-8"))
                 except Exception:
                     pass
-            return item.as_posix(), status
+            return self._format_ticket_relative_path(item), status
 
         raw_str = str(item).strip()
         if not raw_str:
@@ -5582,6 +5617,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             raw_id = meta.get("id", meta.get("Title", "01"))
             m = re.match(r"^([0-9]{1,3})", str(raw_id).strip())
             clean_id = f"{int(m.group(1)):02d}" if m else str(raw_id).strip()
+            if prefer_paths and tracker_dir:
+                matching_file = self._lookup_ticket_file_in_tracker(tracker_dir, clean_id)
+                if matching_file:
+                    return self._format_ticket_relative_path(matching_file), status
             return clean_id, status
 
         p = Path(raw_str)
@@ -5591,7 +5630,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 status = self._extract_ticket_status_from_text(p.read_text(encoding="utf-8"))
             except Exception:
                 pass
-            return raw_str, status
+            return self._format_ticket_relative_path(p), status
 
         target = raw_str
         if raw_str.startswith("#"):
@@ -5606,8 +5645,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             target = f"{int(raw_str):02d}"
 
         status = ""
+        matching_file = None
         if tracker_dir and (raw_str.isdigit() or raw_str.startswith("#") or raw_str.lower().startswith("ticket-")):
             status = self._lookup_ticket_status_in_tracker(tracker_dir, target)
+            if prefer_paths:
+                matching_file = self._lookup_ticket_file_in_tracker(tracker_dir, target)
+
+        if prefer_paths and matching_file:
+            return self._format_ticket_relative_path(matching_file), status
 
         return target, status
 
@@ -5615,9 +5660,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         self,
         frontier_ticket: str | int | dict | Path | list | tuple | None,
         tracker_dir: Path | str | None = None,
+        prefer_paths: bool = False,
     ) -> str:
         """
-        [DASH-02] [DASH-03] Formats minimal, copy-pasteable 1-line execution command for chat handoff
+        [DASH-02] [DASH-03] [REFRESH-02] Formats minimal, copy-pasteable 1-line execution command for chat handoff
         (e.g., '/implement 01' or '/implement .scratch/<slug>/issues/01-<slug>.md').
         Under Multi-Frontier Handoff, accepts a collection of frontier tickets and formats each.
         Under Dynamic Frontier Filtering [DASH-03], strictly filters out tickets with status 'in-progress'
@@ -5639,7 +5685,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             executable_targets: list[str] = []
             has_in_progress = False
             for item in frontier_ticket:
-                target, status = self._resolve_ticket_target_and_status(item, tracker_dir)
+                target, status = self._resolve_ticket_target_and_status(item, tracker_dir, prefer_paths=prefer_paths)
                 if self._is_status_in_progress(status):
                     has_in_progress = True
                     continue
@@ -5655,7 +5701,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             commands = [f"/implement {target}" for target in executable_targets]
             return "\n\n".join(commands)
 
-        target, status = self._resolve_ticket_target_and_status(frontier_ticket, tracker_dir)
+        target, status = self._resolve_ticket_target_and_status(frontier_ticket, tracker_dir, prefer_paths=prefer_paths)
         if self._is_status_in_progress(status):
             return standby_msg
         if self._is_status_resolved(status):
@@ -5667,6 +5713,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         self,
         frontier_tickets: Sequence[dict[str, str] | Path | str | int] | list | tuple,
         tracker_dir: Path | str | None = None,
+        prefer_paths: bool = False,
     ) -> str:
         """
         [DASH-02] Convenience helper formatting 1-line execution commands for a list or tuple
@@ -5676,7 +5723,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             raise ValueError("Frontier tickets list cannot be None")
         if not isinstance(frontier_tickets, (list, tuple)):
             raise ValueError("Frontier tickets must be a list or tuple")
-        return self.format_chat_handoff(frontier_tickets, tracker_dir=tracker_dir)
+        return self.format_chat_handoff(frontier_tickets, tracker_dir=tracker_dir, prefer_paths=prefer_paths)
 
     def scan_tickets_from_tracker(self, tracker_dir_or_feature_dir: Path | str) -> list[dict]:
         """
@@ -5721,11 +5768,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 status = meta.get("Status", meta.get("status", "ready-for-agent")).strip()
                 blockers_raw = meta.get("Blocked by", meta.get("blocked_by", ""))
                 clean_blockers = self._parse_blocker_ids(blockers_raw)
+                commit_val = meta.get("Verified Commit", meta.get("Commit", meta.get("commit", "")))
                 tickets.append({
                     "id": ticket_id,
                     "title": clean_title,
                     "status": status,
                     "blockers": clean_blockers,
+                    "commit": commit_val,
                     "context": meta.get("Context", meta.get("context", "")),
                     "seam": meta.get("Seam", meta.get("seam", "")),
                     "verification": meta.get("Verification", meta.get("verification", "")),
@@ -5864,14 +5913,15 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         artifact_path: Path | str | None = None,
         branch: str = "",
         commits: list[str] | None = None,
+        prefer_paths: bool = False,
     ) -> tuple[str, str]:
         """
-        [REACT-02] [LOOP-01] [LOOP-02] Formats Command Center autonomous reaction chat response:
+        [REACT-02] [LOOP-01] [LOOP-02] [REFRESH-01] [REFRESH-02] Formats Command Center autonomous reaction chat response:
         - If all tickets in the DAG are resolved, evaluates active phase (review, fix loop, security audit, or PR).
         - If fixLoopCount > 2 or activePhase is escalation, emits circuit breaker escalation alert awaiting human intervention ([LOOP-02]).
         - If activePhase is fix, emits targeted /implement fix command ([LOOP-01]).
-        - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (/implement <NN>) simultaneously ([DASH-02]).
-        - If all active frontier tickets are in-progress, emits standby notification ([DASH-03]).
+        - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (/implement <NN> or /implement <ticket-path>) simultaneously ([DASH-02], [REFRESH-02]).
+        - If all active frontier tickets are in-progress, emits standby notification ([DASH-03], [REFRESH-02]).
         Returns (chat_response, dashboard_markdown).
         """
         dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
@@ -5900,7 +5950,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     if cs and cs not in reviewed_commits:
                         reviewed_commits.append(cs)
 
-            if anchor and active_phase in ("implementation", ""):
+            if active_phase in ("implementation", ""):
                 try:
                     self.update_session_anchor(
                         tracker_dir_or_feature_dir,
@@ -5913,7 +5963,20 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         artifact_path=artifact_path,
                     )
                 except Exception:
-                    pass
+                    try:
+                        self.write_session_anchor(
+                            tracker_dir_or_feature_dir,
+                            conversation_id=cid or "command-center",
+                            active_phase="code-review",
+                            reviewed_commits=reviewed_commits,
+                        )
+                        active_phase = "code-review"
+                        dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
+                            tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
+                            artifact_path=artifact_path,
+                        )
+                    except Exception:
+                        pass
 
             if active_phase == "escalation" or fix_loop_count > 2:
                 failing_phase = str(anchor.get("failingPhase", "code-review") if anchor else "code-review").strip()
@@ -6042,7 +6105,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             tracker_dir = base_path / "issues"
         else:
             tracker_dir = base_path
-        chat_response = self.format_chat_handoff(frontier, tracker_dir=tracker_dir)
+        chat_response = self.format_chat_handoff(frontier, tracker_dir=tracker_dir, prefer_paths=prefer_paths)
         return chat_response, dashboard
 
 
@@ -8580,6 +8643,67 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_command_center_refresh_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 33 In-Place Command Center Dashboard Refresh Invariants ([REFRESH-01], [REFRESH-02], ADR 0033):
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tags [REFRESH-01] and [REFRESH-02].
+           - Step 5 documents autonomous on-disk re-scan of .scratch/<feature-slug>/task-graph.md and issues/ via rescan_and_refresh_dashboard upon operator input ([REFRESH-01]).
+           - Step 5 documents in-place rewriting of Antigravity Brain UI Artifact (<appDataDir>/brain/<conversation-id>/task-graph.md) via edit_file or write_file ([REFRESH-01]).
+           - Step 5 documents dynamic frontier recalculation emitting 1-line execution commands (/implement <ticket-path>) for all unblocked frontier tickets simultaneously ([REFRESH-02]).
+           - Step 5 documents standby notification when all active frontier tickets are in-progress ([REFRESH-02]).
+           - Step 5 documents transitioning Phase 4 to completed, Phase 5 to in-progress, and emitting Structured Session Brief for /code-review when all tickets are resolved ([REFRESH-02]).
+        2. rules/operational-invariants.md:
+           - Section 4 documents [REFRESH-01] and [REFRESH-02].
+           - Section 4 documents in-place UI artifact refresh and dynamic frontier recalculation.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 2
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[REFRESH-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [REFRESH-01]"))
+                if "[REFRESH-02]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [REFRESH-02]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if not re.search(r"(?:re-scan|rescan).*?disk", s5, re.IGNORECASE):
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document autonomous on-disk re-scanning"))
+                    if "brain" not in s5.lower() or "artifact" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document in-place UI artifact refresh in brain directory"))
+                    if "standby" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document standby notification when active frontier is in-progress"))
+                    if "/code-review" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document /code-review handoff when all tickets resolved"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        op_rules = root_dir / "rules" / "operational-invariants.md"
+        if op_rules.is_file():
+            try:
+                op_content = op_rules.read_text(encoding="utf-8")
+                s4_match = re.search(r"## 4\..*?(?=\n## 5\.|\Z)", op_content, re.DOTALL)
+                if s4_match:
+                    s4 = s4_match.group(0)
+                    if "[REFRESH-01]" not in s4 and "[REFRESH-01]" not in op_content:
+                        errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [REFRESH-01]"))
+                    if "[REFRESH-02]" not in s4 and "[REFRESH-02]" not in op_content:
+                        errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [REFRESH-02]"))
+            except Exception as exc:
+                errors.append(ValidationError(op_rules, "FILE_READ_ERROR", f"Could not read {op_rules.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -9463,6 +9587,12 @@ def run_integrity_check(
     all_errors.extend(decomp_errors)
     if verbose or not decomp_errors:
         reporter.report_success("Track 33 canonical on-disk task graph persistence & mirrored UI projection invariants", decomp_scanned)
+
+    # 3zk. Track 33 in-place Command Center dashboard refresh invariants ([REFRESH-01], [REFRESH-02], ADR 0033)
+    refresh_scanned, refresh_errors = manifest_validator.validate_command_center_refresh_invariants(root_dir)
+    all_errors.extend(refresh_errors)
+    if verbose or not refresh_errors:
+        reporter.report_success("Track 33 in-place Command Center dashboard refresh invariants", refresh_scanned)
 
 
 

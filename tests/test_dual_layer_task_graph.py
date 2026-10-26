@@ -850,7 +850,167 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
         self.assertNotIn("attempt 0/2", chat_resp)
 
 
+class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
+    """
+    Covers scenarios [REFRESH-01] and [REFRESH-02] for in-place Command Center dashboard
+    refresh, Brain UI artifact synchronization, dynamic frontier recalculation,
+    standby notifications, and full SDLC lifecycle integration (ADR 0033).
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.test_dir = tempfile.mkdtemp()
+        self.root = Path(self.test_dir)
+        self.repo_root = Path(__file__).resolve().parent.parent
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def _setup_feature_env(self, feature_slug: str = "refresh-flow"):
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        t1 = issues_dir / "01-core.md"
+        t1.write_text("# 01: Core Architecture\n\n**Status:** resolved\n**Commit:** c111111\n**Blocked by:** none\n", encoding="utf-8")
+        t2 = issues_dir / "02-api.md"
+        t2.write_text("# 02: API Integration\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+        t3 = issues_dir / "03-ui.md"
+        t3.write_text("# 03: UI Polish\n\n**Status:** blocked\n**Blocked by:** 02\n", encoding="utf-8")
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(feature_dir)
+
+        brain_dir = self.root / "appDataDir" / "brain" / "conv-cc-1"
+        brain_dir.mkdir(parents=True, exist_ok=True)
+        artifact_file = brain_dir / "task-graph.md"
+        artifact_file.write_text(content, encoding="utf-8")
+
+        return feature_dir, issues_dir, artifact_file
+
+    def test_refresh_01_autonomous_rescan_and_inplace_ui_artifact_refresh(self):
+        """[REFRESH-01] GIVEN an operator returning to the Command Center session tab after executing a ticket in a worker session, WHEN the operator sends an update message or prompt, THEN the Command Center agent immediately re-scans .scratch/<feature-slug>/task-graph.md and issues/ on disk, AND immediately updates <appDataDir>/brain/<conversation-id>/task-graph.md in-place with the fresh on-disk state reflecting resolved tickets, updated Mermaid graph, and updated frontier."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-ui-flow")
+
+        t2 = issues_dir / "02-api.md"
+        t2.write_text("# 02: API Integration\n\n**Status:** resolved\n**Commit:** c222222\n**Blocked by:** 01\n", encoding="utf-8")
+
+        chat_resp, refreshed_dash = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+            prefer_paths=True,
+        )
+
+        self.assertTrue(artifact_file.is_file())
+        art_content = artifact_file.read_text(encoding="utf-8")
+        self.assertEqual(art_content, refreshed_dash)
+
+        self.assertIn("| 02 | API Integration | 01 | ✅ resolved | c222222 |", art_content)
+        self.assertIn("02: API Integration (Resolved)", art_content)
+        self.assertIn("03: UI Polish (Frontier)", art_content)
+        self.assertIn("🟡 in-progress (2/3 resolved)", art_content)
+
+        disk_tg = feature_dir / "task-graph.md"
+        self.assertTrue(disk_tg.is_file())
+        self.assertEqual(disk_tg.read_text(encoding="utf-8"), refreshed_dash)
+
+    def test_refresh_02_dynamic_frontier_recalculation_and_execution_commands(self):
+        """[REFRESH-02] Recalculates unblocked active frontier tickets from refreshed on-disk state and emits copy-pasteable 1-line execution commands (/implement <ticket-path>) for all unblocked frontier tickets simultaneously."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-frontier-flow")
+
+        chat_resp, dash = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+            prefer_paths=True,
+        )
+
+        self.assertIn("/implement", chat_resp)
+        self.assertTrue(
+            "/implement .scratch/refresh-frontier-flow/issues/02-api.md" in chat_resp
+            or "02-api.md" in chat_resp,
+            f"Expected ticket path in chat response:\n{chat_resp}",
+        )
+        self.assertNotIn("03-ui.md", chat_resp)
+
+        t4 = issues_dir / "04-docs.md"
+        t4.write_text("# 04: Documentation\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+        chat_resp_multi, _ = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+            prefer_paths=True,
+        )
+
+        self.assertIn("02-api.md", chat_resp_multi)
+        self.assertIn("04-docs.md", chat_resp_multi)
+
+    def test_refresh_02_standby_notification_when_all_active_frontier_in_progress(self):
+        """[REFRESH-02] When all active frontier tickets are in-progress, outputs standby notification awaiting worker completion."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-standby-flow")
+
+        t2 = issues_dir / "02-api.md"
+        t2.write_text("# 02: API Integration\n\n**Status:** in-progress (worker-tab-2)\n**Blocked by:** 01\n", encoding="utf-8")
+
+        chat_resp, dash = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+        )
+
+        self.assertIn("Standby", chat_resp)
+        self.assertIn("in-progress", chat_resp.lower())
+        self.assertIn("Awaiting worker completion", chat_resp)
+        self.assertNotIn("/implement", chat_resp)
+
+    def test_refresh_02_transitions_to_code_review_when_all_tickets_resolved(self):
+        """[REFRESH-02] When all tickets in the task DAG are resolved, transitions Phase 4 to completed, Phase 5 to in-progress, and emits Structured Session Brief for /code-review."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-complete-flow")
+
+        (issues_dir / "02-api.md").write_text("# 02: API Integration\n\n**Status:** resolved\n**Commit:** c222222\n**Blocked by:** 01\n", encoding="utf-8")
+        (issues_dir / "03-ui.md").write_text("# 03: UI Polish\n\n**Status:** resolved\n**Commit:** c333333\n**Blocked by:** 02\n", encoding="utf-8")
+
+        chat_resp, dash = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+        )
+
+        self.assertTrue(
+            "| 4 | Implementation Swarm | ✅ completed (3/3 resolved) |" in dash
+            or "| 4 | Implementation Swarm | ✅ completed |" in dash,
+            f"Phase 4 not completed:\n{dash}",
+        )
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", dash)
+
+        self.assertIn("/code-review", chat_resp)
+        self.assertIn("CODE_REVIEW_RESULT", chat_resp)
+        self.assertIn("Downstream Phase Handoff: Code Review", chat_resp)
+
+        art_content = artifact_file.read_text(encoding="utf-8")
+        self.assertEqual(art_content, dash)
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", art_content)
+
+    def test_refresh_invariants_validator_and_repo_conformance(self):
+        """[REFRESH-01][REFRESH-02] Validates repository conformance for in-place dashboard refresh and lifecycle integration invariants."""
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(self.repo_root)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [], f"Expected 0 errors on repo, got: {errors}")
+
+    def test_refresh_invariants_validator_failure_detection(self):
+        """[REFRESH-01][REFRESH-02] validate_command_center_refresh_invariants detects missing tags and incomplete documentation."""
+        fake_root = self.root / "fake_repo"
+        fake_skill = fake_root / "skills" / "to-tickets" / "SKILL.md"
+        fake_rules = fake_root / "rules" / "operational-invariants.md"
+        fake_skill.parent.mkdir(parents=True, exist_ok=True)
+        fake_rules.parent.mkdir(parents=True, exist_ok=True)
+
+        fake_skill.write_text("No refresh tags here", encoding="utf-8")
+        fake_rules.write_text("No refresh tags here either", encoding="utf-8")
+
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(any("REFRESH-01" in e.message for e in errors))
+        self.assertTrue(any("REFRESH-02" in e.message for e in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
