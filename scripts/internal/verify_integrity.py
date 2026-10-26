@@ -2414,6 +2414,10 @@ class ManifestValidator:
             "status": "Status",
             "blocked by": "Blocked by",
             "blocked_by": "Blocked by",
+            "verified commit": "Verified Commit",
+            "verified commit sha": "Verified Commit",
+            "commit sha": "Verified Commit",
+            "commit": "Verified Commit",
         }
 
         lines = content.splitlines()
@@ -4948,12 +4952,18 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 </completion_protocol>"""
         return brief
 
-    def render_task_dashboard(self, tickets: list[dict | Path | str], active_frontier: list[str | int]) -> str:
+    def render_task_dashboard(
+        self,
+        tickets: list[dict | Path | str],
+        active_frontier: list[str | int],
+        feature_slug: str | None = None,
+        phase_overrides: dict[int | str, str] | None = None,
+    ) -> str:
         """
-        [DASH-01] [DASH-03] Renders the clean Antigravity task graph markdown artifact:
-        - Interactive Mermaid dependency DAG (`graph TD`) mapping tickets, dependencies, and highlighting the active frontier.
-        - Markdown progress table mapping Ticket, Title, Blockers, and Status.
-        - Dynamic frontier reflection: displays active tickets currently undergoing execution with '🟡 in-progress'.
+        [DASH-01] [DASH-03] [COCKPIT-01] [COCKPIT-02] Renders the Dual-Layer Task Graph Cockpit:
+        - Layer 1: Macro Main Flow Lifecycle Tracker table covering the 8 official SDLC phases with real-time ticket counts.
+        - Layer 2: Micro Ticket Dependency DAG (`graph TD`) mapping tickets, dependencies, and highlighting frontier / resolved nodes.
+        - Granular Markdown status progress table mapping Ticket ID, Title, Blockers, Status, and Verified Commit SHA.
         - Strictly omits raw starter prompt code blocks.
         """
         frontier_set: set[str] = set()
@@ -4967,13 +4977,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         mermaid_lines = ["```mermaid", "graph TD"]
         table_rows = [
-            "| Ticket | Title | Blockers | Status |",
-            "| :--- | :--- | :--- | :--- |",
+            "| Ticket | Title | Blockers | Status | Verified Commit |",
+            "| :--- | :--- | :--- | :--- | :--- |",
         ]
 
         if not tickets:
             mermaid_lines.append("  %% Empty task graph - no tickets scheduled")
-            table_rows.append("| None | No tasks scheduled | None | complete |")
+            table_rows.append("| None | No tasks scheduled | None | complete | - |")
 
         normalized_tickets: list[dict] = []
         for t in tickets:
@@ -4993,11 +5003,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                             clean_title = raw_title.split(":", 1)[1].strip()
                         else:
                             clean_title = raw_title
+                        commit_val = meta.get("Verified Commit", meta.get("Commit", meta.get("commit", "")))
                         normalized_tickets.append({
                             "id": ticket_id,
                             "title": clean_title,
                             "status": meta.get("Status", meta.get("status", "ready-for-agent")),
                             "blockers": blockers,
+                            "commit": commit_val,
                             "path": t_path.as_posix(),
                         })
                         continue
@@ -5020,12 +5032,88 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                                     clean_title = raw_title
                                 t_dict["title"] = clean_title
                             if "blockers" not in t_dict and "Blocked by" in meta:
-                            	t_dict["blockers"] = [b.strip() for b in meta["Blocked by"].split(",") if b.strip()]
+                                t_dict["blockers"] = [b.strip() for b in meta["Blocked by"].split(",") if b.strip()]
+                            if "commit" not in t_dict and "Verified Commit" in meta:
+                                t_dict["commit"] = meta["Verified Commit"]
                         except Exception:
                             pass
                 normalized_tickets.append(t_dict)
             else:
-                normalized_tickets.append({"id": str(t), "title": str(t), "status": "ready-for-agent", "blockers": []})
+                normalized_tickets.append({"id": str(t), "title": str(t), "status": "ready-for-agent", "blockers": [], "commit": ""})
+
+        total_tickets = len(normalized_tickets)
+        resolved_count = sum(
+            1 for t in normalized_tickets if self._is_status_resolved(str(t.get("status", "")))
+        )
+        all_resolved = total_tickets > 0 and resolved_count == total_tickets
+
+        # Feature slug resolution enables canonical relative deliverables for ADR 0033
+        detected_slug = feature_slug
+        if not detected_slug:
+            for t in normalized_tickets:
+                t_p = t.get("path")
+                if t_p:
+                    p = Path(t_p)
+                    parts = p.parts
+                    if ".scratch" in parts:
+                        idx = parts.index(".scratch")
+                        if idx + 1 < len(parts):
+                            detected_slug = parts[idx + 1]
+                            break
+                    elif len(parts) >= 2:
+                        detected_slug = parts[-2]
+                        if detected_slug == "issues" and len(parts) >= 3:
+                            detected_slug = parts[-3]
+                        break
+        slug_str = detected_slug if detected_slug else "<slug>"
+
+        # Macro SDLC lifecycle phase progress calculation [COCKPIT-01]
+        if total_tickets == 0:
+            phase_4_status = "🟡 in-progress (0/0 resolved)"
+        elif all_resolved:
+            phase_4_status = f"✅ completed ({resolved_count}/{total_tickets} resolved)"
+        else:
+            phase_4_status = f"🟡 in-progress ({resolved_count}/{total_tickets} resolved)"
+
+        phase_5_status = "🟡 in-progress" if all_resolved else "⬜ pending"
+
+        phase_status_map: dict[int, str] = {
+            1: "✅ completed",
+            2: "✅ completed",
+            3: "✅ completed",
+            4: phase_4_status,
+            5: phase_5_status,
+            6: "⬜ pending",
+            7: "⬜ pending",
+            8: "⬜ pending",
+        }
+
+        if phase_overrides:
+            for p_key, p_stat in phase_overrides.items():
+                p_num = None
+                if isinstance(p_key, int):
+                    p_num = p_key
+                elif isinstance(p_key, str):
+                    m_num = re.search(r"\d+", p_key)
+                    if m_num:
+                        p_num = int(m_num.group(0))
+                if p_num is not None and p_num in phase_status_map:
+                    phase_status_map[p_num] = str(p_stat).strip()
+
+        lifecycle_rows = [
+            "## 🧭 Main Flow Lifecycle",
+            "| # | Phase | Status | Command | Deliverable |",
+            "| :-: | :--- | :---: | :--- | :--- |",
+            f"| 1 | Inception & Grilling | {phase_status_map[1]} | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |",
+            f"| 2 | Living / Delta Spec | {phase_status_map[2]} | `/to-spec` | `.scratch/{slug_str}/spec.md` |",
+            f"| 3 | Ticket Decomposition | {phase_status_map[3]} | `/to-tickets` | `.scratch/{slug_str}/issues/*.md` |",
+            f"| 4 | Implementation Swarm | {phase_status_map[4]} | `/implement <NN>` | Verified Commits on HEAD |",
+            f"| 5 | Two-Axis Code Review | {phase_status_map[5]} | `/code-review` | `.scratch/{slug_str}/code-review.md` |",
+            f"| 6 | Semantic Security Audit | {phase_status_map[6]} | `/security-audit` | `.scratch/{slug_str}/security-audit.md` |",
+            f"| 7 | Pull Request & Sync | {phase_status_map[7]} | `/pr` | Draft PR & Spec Reconciliation |",
+            f"| 8 | Retrospective | {phase_status_map[8]} | `/retro` | Automated Checks & Hooks |",
+        ]
+        lifecycle_block = "\n".join(lifecycle_rows)
 
         for t in normalized_tickets:
             raw_id = (
@@ -5057,8 +5145,21 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
             escaped_title = title.replace('"', "#quot;")
             label = f"{clean_id}: {escaped_title}"
-            if is_frontier:
-                label += " (Frontier)"
+
+            clean_status = status.lower().strip("`* \t")
+            if clean_status.startswith("🟡"):
+                clean_status = clean_status[1:].strip("`* \t")
+            if clean_status.startswith("✅"):
+                clean_status = clean_status[1:].strip("`* \t")
+
+            is_resolved = self._is_status_resolved(clean_status)
+
+            if is_resolved:
+                if not label.endswith("(Resolved)"):
+                    label += " (Resolved)"
+            elif is_frontier:
+                if not label.endswith("(Frontier)"):
+                    label += " (Frontier)"
 
             mermaid_lines.append(f'  {node_var}["{label}"]')
 
@@ -5075,31 +5176,28 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 blockers_display = ", ".join(formatted_blockers)
             escaped_table_title = title.replace("|", "\\|")
             display_status = status
-            clean_status = status.lower().strip("`* \t")
-            if clean_status.startswith("🟡"):
-                clean_status = clean_status[1:].strip("`* \t")
-            if clean_status.startswith("✅"):
-                clean_status = clean_status[1:].strip("`* \t")
 
-            if self._is_status_resolved(clean_status):
+            if is_resolved:
                 if not display_status.startswith("✅"):
                     display_status = f"✅ {clean_status}"
             elif ("in-progress" in clean_status or "in_progress" in clean_status) and not display_status.startswith("🟡"):
                 display_status = f"🟡 {status}"
-            table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {display_status} |")
+
+            commit_val = str(t.get("commit") or t.get("commit_sha") or t.get("verified_commit") or t.get("Verified Commit") or t.get("sha") or "").strip()
+            commit_display = commit_val if commit_val else "-"
+
+            table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {display_status} | {commit_display} |")
 
         mermaid_lines.append("```")
 
         mermaid_block = "\n".join(mermaid_lines)
         table_block = "\n".join(table_rows)
 
-        all_resolved = len(normalized_tickets) > 0 and all(
-            self._is_status_resolved(t.get("status", "")) for t in normalized_tickets
-        )
         completion_suffix = " (100% complete)" if all_resolved else ""
 
         artifact = (
             f"# Task Graph: Feature Dashboard{completion_suffix}\n\n"
+            f"{lifecycle_block}\n\n"
             f"## Dependency DAG\n"
             f"{mermaid_block}\n\n"
             f"## Status Progress Table\n"
@@ -5484,7 +5582,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         all_resolved = len(tickets) > 0 and all(
             self._is_status_resolved(t.get("status", "")) for t in tickets
         )
-        dashboard = self.render_task_dashboard(tickets, frontier)
+        base_p = Path(tracker_dir_or_feature_dir)
+        feature_slug = base_p.parent.name if base_p.name == "issues" else base_p.name
+        dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug)
 
         if artifact_path:
             art = Path(artifact_path)
