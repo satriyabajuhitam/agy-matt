@@ -289,14 +289,14 @@ flowchart TD
      </prior_attempt>
 
      <instructions>
-     A prior worker attempted this task. Its code changes are already present on disk, and its report is provided in the <prior_attempt> tag. Follow your Step 1–4 workflow:
+     A prior worker attempted this task. Its code changes are already present on disk, and its report is provided in the <prior_attempt> tag. Follow your Step 1–4 workflow ([IMPR-01]):
      1. Understand independently: Comprehend the required public seam behavior from <original_task> without assuming the Stage 1 implementation is correct.
-     2. Break the prior attempt: Actively test hypotheses to find edge-case failures, unhandled error conditions, type flaws (`any`, loose casts), or Fowler code smells (especially Smell #13 Obvious Comments).
-     3. Fix in-place: Directly modify code, tests, and types in-place on the active workspace (Workspace: "inherit").
-     4. Re-verify: Re-execute the test suite and compiler checks (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) to confirm green exit status before reporting back.
+     2. Break the prior attempt: Actively test hypotheses and write new edge-case tests to break the prior attempt, exposing unhandled boundary conditions, race conditions, type flaws (`any`, loose casts), or Fowler code smells (especially Smell #13 Obvious Comments).
+     3. Fix in-place: Directly modify code, tests, and types in-place on the active workspace (Workspace: "inherit") to remediate discovered defects.
+     4. Re-verify: Re-execute the test suite and compiler checks (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) to confirm all tests pass cleanly with exit code 0 before reporting completion.
 
      Passing constraints:
-     - Pass only structured markdown summaries and file pointers.
+     - Pass only structured markdown summaries and file pointers ([TAG-02]).
      - Strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs.
      </instructions>
 
@@ -313,12 +313,20 @@ flowchart TD
      </strict_guardrails>
 
      <completion_protocol>
-     Report via send_message: clean review verdict, list of in-place fixes or enhancements made, and final verification status.
+     Report via send_message adhering to structured failure lineage ([IMPR-02]):
+     - "What the prior attempt got wrong" section enumerating for each resolved issue:
+       - Input: Exact inputs or state preconditions triggering the defect
+       - Expected: Expected specification behavior or invariant
+       - Actual: What actually occurred in the prior attempt
+       - Root Cause: Underlying defect, race condition, or type flaw
+     - Explicit Skepticism Disclaimer (> [!WARNING] **Skepticism Disclaimer**)
+     - 3-Tier Verification Record (Deep Verification, Shallow Verification, Unverified)
+     - Clean review verdict, list of in-place fixes made, and exit code 0 verification status.
      </completion_protocol>
      ````
 
-5. **Receive Improvement Report**:
-   The improvement worker patches any minor defects, smell violations, or unverified edge cases in-place, verifies the build, and reports back via `send_message`. The primary session wakes up reactively.
+5. **Receive Improvement Report & Structured Failure Lineage ([IMPR-01], [IMPR-02])**:
+   The improvement worker patches any discovered defects, race conditions, smell violations, or unverified edge cases in-place on the workspace, confirms all tests pass with exit code 0 ([IMPR-01]), and reports back via `send_message` with structured failure lineage ("What the prior attempt got wrong" enumerating Input, Expected, Actual, and Root Cause for each resolved issue, accompanied by an explicit Skepticism Disclaimer and 3-Tier Verification Record) ([IMPR-02]). The primary session wakes up reactively.
 
 6. **Fail-Safe Escalation Degradation Protocol ([ESC-01], [ADR 0025](../../docs/adr/0025-dual-mode-improvement-worker-and-graceful-degradation.md))**:
    When Stage 2 Active Review subagent dispatch encounters an IPC timeout, rate limit error, or model quota exhaustion:

@@ -130,11 +130,26 @@ The primary agent must evaluate user requests against these triggers and autonom
      - **Standardized Three-Tag Worker Handoff Contract ([TAG-01], [TAG-02], [ADR 0031](../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
        - **Structured Three-Tag Prompt Enclosure ([TAG-01])**: State transitions between sequential subagents are encapsulated in a standardized Three-Tag Markdown enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`). The coordinator encapsulates the original ticket requirements verbatim within `<original_task>`, encapsulates the Stage 1 completion summary, modified files, and Skepticism Disclaimer within `<prior_attempt>`, and encapsulates active break-and-fix directives within `<instructions>`.
        - **Minimal Semantic Boundary Passing Without Raw Execution Log Dumps ([TAG-02])**: State handoff between pipeline workers passes strictly structured markdown summaries and file pointers. The coordinator is strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs into the subagent prompt.
-     - **The Active Improvement Worker Mandate**: The improvement worker is strictly instructed to **"understand independently, break the prior attempt, fix it, and re-verify"**:
-       - *Understand independently*: Comprehend the required public behavior without assuming the Stage 1 implementation is correct.
-       - *Break the prior attempt*: Actively test hypotheses to find edge-case failures, unhandled error conditions, type flaws (`any`, loose casts), or Fowler code smells.
-       - *Fix in-place*: Directly modify code, tests, and types in-place on the active workspace (`Workspace: "inherit"`).
-       - *Re-verify*: Re-execute the test suite and compiler checks (`tsc --noEmit && npm test`) to confirm green exit status before reporting back.
+     - **The Active Improvement Worker Mandate & Break-and-Fix Protocol ([IMPR-01], [IMPR-02])**:
+       The improvement worker is strictly instructed to **"understand independently, break the prior attempt, fix it, and re-verify"**:
+       - *Adversarial Edge-Case Formulation & Break-and-Fix Protocol ([IMPR-01])*:
+         - *Understand independently*: Comprehend the required public seam behavior from `<original_task>` without assuming the Stage 1 implementation is correct.
+         - *Break the prior attempt*: Actively tests hypotheses and writes new edge-case tests to break the prior attempt, uncovering unhandled boundary conditions, race conditions, type flaws (`any`, loose casts), or Fowler code smells (especially Smell #13 Obvious Comments).
+         - *Fix in-place*: Directly fixes discovered defects, race conditions, and code smells in-place on the active workspace (`Workspace: "inherit"`).
+         - *Expand tests & re-verify*: Expands the test suite with robust edge cases and confirms all tests pass cleanly with exit code 0 and compiler checks (`tsc --noEmit` or `./scripts/verify-build.sh`) report zero errors before reporting completion.
+       - *Structured Failure Lineage & Skeptical Report Contract ([IMPR-02])*:
+         When composing its completion report back to the coordinator, the Stage 2 worker MUST format its report via `send_message` containing:
+         - A structured **"What the prior attempt got wrong"** section enumerating:
+           - `Input`: Exact inputs or preconditions that exposed the defect or edge case.
+           - `Expected`: Expected behavior or invariant according to the specification.
+           - `Actual`: What actually occurred in the prior implementation (e.g. failure, uncaught exception, invalid state).
+           - `Root Cause`: Underlying flaw, missing check, race condition, or type gap.
+         - An explicit **Skepticism Disclaimer**:
+           ```markdown
+           > [!WARNING] **Skepticism Disclaimer**
+           > Self-reported green status may harbor subtle edge-case gaps, anchoring biases, or mock-leakage. All claims must be independently stress-tested.
+           ```
+         - A **3-Tier Verification Record** detailing Deep Verification, Shallow Verification, and Unverified boundaries.
      - Emits Milestone 2 Notification:
        `> 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...`
      - For clean leaf tickets clearing the Fast Path ([ADAPT-01]), Stage 2 is skipped entirely and the coordinator advances directly to Stage 3 Double-Verification Gate.
