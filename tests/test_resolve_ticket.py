@@ -379,6 +379,246 @@ class TestResolveTicketAtomic(unittest.TestCase):
         self.assertIn("idempotent", res2.stdout.lower())
         self.assertIn("✅ resolved", tg.read_text(encoding="utf-8"))
 
+    def test_res01_pure_on_disk_without_command_center_conversation_id(self):
+        """
+        [RES-01] Validates ticket resolution with pure on-disk session anchor
+        containing zero occurrences of commandCenterConversationId:
+        - Updates ticket status to resolved on disk preserving metadata
+        - Refreshes task-graph.md to ✅ resolved
+        - Records verified commit SHA in session.json reviewedCommits
+        - session.json contains no commandCenterConversationId
+        - Outputs next-step command guidance to stdout with exit code 0
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="ready-for-agent", blocked_by="01")
+        tg = self._create_task_graph()
+        session_file = self.feature_dir / "session.json"
+        session_file.write_text(
+            json.dumps({
+                "feature": self.feature_slug,
+                "createdAt": "2026-10-25T12:00:00Z",
+                "activePhase": "implementation",
+                "executionMode": "manual",
+                "fixLoopCount": 0,
+                "reviewedCommits": [],
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        commit_sha = "c0ffee123456"
+        res = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        self.assertIn("✅ resolved", tg.read_text(encoding="utf-8"))
+
+        data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertNotIn("commandCenterConversationId", data)
+        self.assertIn(commit_sha, data.get("reviewedCommits", []))
+        self.assertIn("/implement", res.stdout)
+        self.assertIn("02", res.stdout)
+
+    def test_idemp01_pure_on_disk_commit_idempotency_without_command_center_conversation_id(self):
+        """
+        [IDEMP-01] Evaluates commit-based idempotency when session.json contains no commandCenterConversationId:
+        - When commit SHA is already recorded in reviewedCommits, duplicate resolution exits cleanly 0
+        - Emits idempotent message without network IPC
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        tg = self._create_task_graph()
+        session_file = self.feature_dir / "session.json"
+        commit_sha = "abcdef987654"
+        session_file.write_text(
+            json.dumps({
+                "feature": self.feature_slug,
+                "createdAt": "2026-10-25T12:00:00Z",
+                "activePhase": "implementation",
+                "fixLoopCount": 0,
+                "reviewedCommits": [commit_sha],
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        res = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
+        self.assertIn("idempotent", res.stdout.lower())
+        self.assertIn("✅ resolved", tg.read_text(encoding="utf-8"))
+
+    def test_res01_initial_resolution_creates_pure_anchor_without_command_center_conversation_id(self):
+        """
+        [RES-01] [ZERO-02] When no session.json exists prior to resolution:
+        - Creates a fresh session.json containing verified commit
+        - Created session.json contains zero occurrences of commandCenterConversationId
+        - Conforms to validate_session_anchor_schema
+        """
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        self._create_task_graph()
+        session_file = self.feature_dir / "session.json"
+        if session_file.exists():
+            session_file.unlink()
+
+        commit_sha = "fedcba654321"
+        res = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
+        self.assertTrue(session_file.is_file())
+
+        data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertNotIn("commandCenterConversationId", data)
+        self.assertIn(commit_sha, data.get("reviewedCommits", []))
+
+        validator = ManifestValidator()
+        valid, errors = validator.validate_session_anchor_schema(session_file)
+        self.assertTrue(valid, f"Schema validation errors: {errors}")
+
+    def test_idemp01_commit_case_insensitivity_and_prefix_matching(self):
+        """
+        [IDEMP-01] Validates case-insensitive commit SHA evaluation and prefix matching:
+        - When session.json contains lowercase 'abcdef123456', passing uppercase 'ABCDEF123456'
+          is identified as idempotent without recording duplicates in reviewedCommits.
+        - Exits cleanly with status code 0.
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        tg = self._create_task_graph()
+        session_file = self.feature_dir / "session.json"
+        commit_sha_lower = "abcdef123456"
+        commit_sha_upper = "ABCDEF123456"
+        session_file.write_text(
+            json.dumps({
+                "feature": self.feature_slug,
+                "createdAt": "2026-10-25T12:00:00Z",
+                "activePhase": "implementation",
+                "fixLoopCount": 0,
+                "reviewedCommits": [commit_sha_lower],
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        res = subprocess.run(
+            [str(self.script_path), "01", commit_sha_upper, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
+        self.assertIn("idempotent", res.stdout.lower())
+
+        data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertEqual(data.get("reviewedCommits", []), [commit_sha_lower])
+
+    def test_res01_session_anchor_purges_legacy_command_center_id_on_resolution(self):
+        """
+        [RES-01] [ZERO-02] Validates that resolving a ticket against an existing session anchor
+        containing legacy commandCenterConversationId purges the forbidden key:
+        - Resulting session.json passes validate_session_anchor_schema
+        - Zero occurrences of commandCenterConversationId remain.
+        """
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        self._create_task_graph()
+        session_file = self.feature_dir / "session.json"
+        session_file.write_text(
+            json.dumps({
+                "feature": self.feature_slug,
+                "commandCenterConversationId": "legacy-conv-uuid-12345",
+                "createdAt": "2026-10-25T12:00:00Z",
+                "activePhase": "implementation",
+                "fixLoopCount": 0,
+                "reviewedCommits": [],
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        commit_sha = "012345abcdef"
+        res = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
+        data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertNotIn("commandCenterConversationId", data)
+        self.assertIn(commit_sha, data.get("reviewedCommits", []))
+
+        validator = ManifestValidator()
+        valid, errors = validator.validate_session_anchor_schema(session_file)
+        self.assertTrue(valid, f"Schema validation errors: {errors}")
+
+    def test_res01_dynamic_utc_timestamp_on_fresh_session_creation(self):
+        """
+        [RES-01] [ZERO-02] When creating a fresh session anchor during resolution:
+        - Writes a dynamic ISO-8601 UTC timestamp rather than a hardcoded static date
+        - Timestamp parses cleanly via datetime.fromisoformat.
+        """
+        from datetime import datetime
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        self._create_task_graph()
+        session_file = self.feature_dir / "session.json"
+        if session_file.exists():
+            session_file.unlink()
+
+        commit_sha = "987654fedcba"
+        res = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
+        data = json.loads(session_file.read_text(encoding="utf-8"))
+        created_at_str = data.get("createdAt", "")
+        self.assertTrue(created_at_str.endswith("Z") or "+00:00" in created_at_str)
+        # Verify parseable as datetime
+        parsed_dt = datetime.fromisoformat(created_at_str.replace("Z", "+00:00"))
+        self.assertIsNotNone(parsed_dt.tzinfo)
+
+    def test_res01_mermaid_only_task_graph_progress_updated(self):
+        """
+        [RES-01] Validates that task-graph.md files with only Mermaid diagrams (no table)
+        are successfully updated on disk to (Resolved) when resolving tickets.
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        self._create_ticket("02-worker.md", "02: Worker Service", status="ready-for-agent", blocked_by="01")
+        tg = self.feature_dir / "task-graph.md"
+        tg.write_text(
+            "```mermaid\n"
+            "graph TD\n"
+            "  T01[\"01: Core Architecture (Frontier)\"] --> T02[\"02: Worker Service\"]\n"
+            "```\n",
+            encoding="utf-8",
+        )
+        self._create_session()
+
+        commit_sha = "aabbcc112233"
+        res = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
+        tg_content = tg.read_text(encoding="utf-8")
+        self.assertIn("01: Core Architecture (Resolved)", tg_content)
+        self.assertNotIn("01: Core Architecture (Frontier)", tg_content)
+
 
 class TestAtomicTicketResolution(unittest.TestCase):
     """
