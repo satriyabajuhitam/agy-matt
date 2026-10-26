@@ -48,8 +48,14 @@ Autonomously resolve the active spec file from `.scratch/<feature-slug>/spec.md`
 2. Load the [Fowler Smell Baseline](./resources/fowler-smells.md) (12 canonical code smells).
    *Rule*: Documented repository standards always override the baseline. Tool-enforced rules (linters/compilers) are skipped.
 
-### Step 4: Dispatch Parallel Subagents via `invoke_subagent`
+### Step 4: Dispatch Parallel Subagents via `invoke_subagent` ([EVLP-01])
 Spawn both reviews in parallel using Antigravity's native `invoke_subagent` with the bundled reviewer agent (`agents/code-reviewer.md`).
+
+**Ephemeral Reviewer Prompting Invariant ([EVLP-01])**:
+Prompts dispatched to `code-reviewer` MUST enforce the standardized Three-Tag Contract (`<original_task>`, `<context_pointers>`, `<instructions>`):
+- `<original_task>`: Encloses target diff boundaries (e.g. `git diff <fixed-point>...HEAD`).
+- `<context_pointers>`: Encloses rules, repository standards (`rules/AGENTS.md`, `CODING_STANDARDS.md`), the Fowler smell baseline (`resources/fowler-smells.md`), or originating spec pointers (`<spec_path_or_content>`).
+- `<instructions>`: Encloses review and reporting directives (e.g. hard standard violations, Tripartite Spec Audit, concise limits).
 
 **Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
 - **Turn 1 (Silent Dispatch)**: Execute `invoke_subagent` silently without pre-call chat announcements or speculative commentary.
@@ -66,13 +72,13 @@ Spawn both reviews in parallel using Antigravity's native `invoke_subagent` with
       "TypeName": "code-reviewer",
       "Role": "Standards Reviewer",
       "Model": "flash",
-      "Prompt": "Review git diff <fixed-point>...HEAD against repo standards and the Fowler smell baseline. Report hard standard violations and smell judgement calls with file paths and hunks. Limit to 400 words."
+      "Prompt": "<original_task>\nReview git diff <fixed-point>...HEAD\n</original_task>\n<context_pointers>\nRepository standards: rules/AGENTS.md, CODING_STANDARDS.md\nFowler baseline: skills/code-review/resources/fowler-smells.md\n</context_pointers>\n<instructions>\nReport hard standard violations and smell judgement calls with file paths and hunks. Limit to 400 words.\n</instructions>"
     },
     {
       "TypeName": "code-reviewer",
       "Role": "Spec Conformance Reviewer",
       "Model": "flash",
-      "Prompt": "Review git diff <fixed-point>...HEAD against the spec (<spec_path_or_content>). Execute the Tripartite Spec Audit: 1. Were all ADDED scenarios covered by passing behavior tests at public seams? 2. Were all MODIFIED behaviors verified without breaking preserved baseline scenarios? 3. Were all REMOVED requirements completely excised with zero lingering call sites? Quote spec lines and scenario tags. Limit to 400 words."
+      "Prompt": "<original_task>\nReview git diff <fixed-point>...HEAD\n</original_task>\n<context_pointers>\nOriginating specification: <spec_path_or_content>\n</context_pointers>\n<instructions>\nExecute the Tripartite Spec Audit: 1. Were all ADDED scenarios covered by passing behavior tests at public seams? 2. Were all MODIFIED behaviors verified without breaking preserved baseline scenarios? 3. Were all REMOVED requirements completely excised with zero lingering call sites? Quote spec lines and scenario tags. Limit to 400 words.\n</instructions>"
     }
   ]
 }
@@ -80,7 +86,7 @@ Spawn both reviews in parallel using Antigravity's native `invoke_subagent` with
 
 *Note*: If no spec was located, dispatch only the Standards reviewer.
 
-### Step 5: Aggregate into Antigravity Review Artifact
+### Step 5: Aggregate into Antigravity Review Artifact & Bounded Output ([EVLP-02], [BND-01], [BND-02])
 Synthesize the subagent reports side-by-side using the [Review Artifact Template](./resources/review-artifact-template.md):
 - Present `## Standards Review` and `## Spec Review` under distinct headers.
 - For Axis B (Spec Review), report the tripartite audit findings explicitly:
@@ -89,7 +95,9 @@ Synthesize the subagent reports side-by-side using the [Review Artifact Template
   3. **REMOVED Requirements**: Confirmed that deprecated requirements are completely excised with zero lingering call sites or dead code.
 - Quote affected code hunks and specific requirements/scenario tags.
 - Conclude with the worst issue *within each axis*.
-- **Storage & Git Invariant**: Render the authoritative review artifact in the session artifact directory (`<conversation-artifacts>/code-review-<id>.md`). Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
+- **Authoritative Storage & Bounded Verification Output Invariant ([EVLP-02], [BND-01], [BND-02])**:
+  1. **Disk Persistence**: Render the authoritative detailed review report to disk in the session artifact directory (`<conversation-artifacts>/code-review-<id>.md` or `<artifact-dir>/code-review-<id>.md`). Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
+  2. **Bounded Chat Transcript**: In the conversational chat transcript, present only a bounded verdict summary table of 15 lines or fewer. Do NOT dump raw diff hunks, verbose traces, or extensive findings into the main chat window. The primary coordinator context window remains protected from raw hunk flooding.
 
 ### Step 6: Phase Reporting & Delivery Handoff ([REPT-01], [AIRGAP-01], [CASC-01], [CASC-02])
 Upon synthesizing the review artifact and rendering verdicts across both axes:

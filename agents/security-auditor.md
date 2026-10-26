@@ -157,6 +157,55 @@ You inspect code diffs and source files against the following 5 critical full-st
 
 ---
 
+# Domain B Threat Vectors: CLI, Tooling & Platform Infrastructure
+
+When evaluating Domain B attack surfaces (CLI scripts `*.sh`, `*.py`, subprocess invocations, SQLite query logic, and temporary file operations), inspect against the following platform vulnerability categories:
+
+## 6. Subprocess Injection & Unsafe Command Execution
+- **Invariant**: Calls to `subprocess.run`, `subprocess.Popen`, `os.system`, or shell execution helpers must never concatenate unescaped external input or invoke `shell=True` with formatted command strings. Safe argument vectors (`["cmd", arg]`) and `shlex.quote` are mandatory.
+- **Detection Heuristic**: Identify `shell=True` with string formatting, unquoted command variables in shell scripts (`$1`, `$INPUT` without quotes), or `os.system(...)` receiving untrusted parameters.
+- **Vulnerable Pattern (❌)**:
+  ```python
+  # ❌ Shell Injection: String interpolation passed to shell
+  subprocess.run(f"git checkout {branch_name}", shell=True)
+  ```
+- **Remediated Pattern (✅)**:
+  ```python
+  # ✅ Secure: Explicit argument vector with shell=False
+  subprocess.run(["git", "checkout", branch_name], check=True)
+  ```
+
+## 7. SQLite Parameter Binding & Query Injection
+- **Invariant**: All SQLite queries (`sqlite3.connect().execute`) must use parameterized placeholder bindings (`?` or `:name`) and never format or concatenate raw string variables into SQL statements.
+- **Detection Heuristic**: Flag string interpolation (`f"SELECT ... WHERE id = '{id}'"`) or `%` formatting in SQL execution calls.
+- **Vulnerable Pattern (❌)**:
+  ```python
+  # ❌ SQL Injection: Unsafe string formatting in SQL query
+  cursor.execute(f"SELECT * FROM tickets WHERE id = '{ticket_id}'")
+  ```
+- **Remediated Pattern (✅)**:
+  ```python
+  # ✅ Secure: Parameterized binding placeholder
+  cursor.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,))
+  ```
+
+## 8. Insecure Temporary File Operations & Path Traversal
+- **Invariant**: Temporary files and directories must use secure, race-free standard library primitives (`tempfile.NamedTemporaryFile`, `tempfile.TemporaryDirectory`) with explicit cleanup and permissions, avoiding deprecated `tempfile.mktemp()` or predictable paths in `/tmp`. Path manipulation must validate against directory traversal (`../`).
+- **Detection Heuristic**: Flag uses of `tempfile.mktemp()`, predictable hardcoded `/tmp/<name>` files without unique random suffixes, or missing path traversal validation on user-supplied file paths.
+- **Vulnerable Pattern (❌)**:
+  ```python
+  # ❌ Insecure Tempfile: Race-condition prone and predictable path
+  temp_path = tempfile.mktemp(prefix="scratch_")
+  ```
+- **Remediated Pattern (✅)**:
+  ```python
+  # ✅ Secure: Atomic creation with restricted permissions
+  with tempfile.NamedTemporaryFile(delete=True) as temp_file:
+      temp_file.write(data)
+  ```
+
+---
+
 # Severity Rubric
 
 Every finding must be assigned one of four strict severity levels:

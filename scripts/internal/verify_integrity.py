@@ -3364,8 +3364,7 @@ class ManifestValidator:
     )
 
     TRIGGER_H_DOMAIN_B_PATTERNS: tuple[str, ...] = (
-        r"(?:^|/)scripts/.*\.sh$",
-        r"(?:^|/)hooks/.*\.sh$",
+        r"\.sh$",
         r"(?:^|/)hooks\.json$",
         r"(?:^|/)agentapi_client\.py$",
     )
@@ -3482,18 +3481,18 @@ class ManifestValidator:
                     sections.append((current_files, "\n".join(current_lines)))
 
                 for sec_files, sec_diff in sections:
-                    has_domain_b_tokens = bool(re.search(r"\b(subprocess|sqlite3|shlex|os\.(?:system|popen|exec[a-z]*))\b", sec_diff))
+                    has_domain_b_tokens = bool(re.search(r"\b(subprocess|sqlite3|shlex|tempfile|mktemp|os\.(?:system|popen|exec[a-z]*))\b", sec_diff))
                     for f in sec_files:
                         norm = f.replace("\\", "/")
                         is_test = self.is_pure_test_file(norm)
 
-                        is_domain_b_pattern = any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_B_PATTERNS)
+                        is_domain_b_pattern = not is_test and any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_B_PATTERNS)
                         is_domain_a_pattern = not is_test and any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_A_PATTERNS)
 
                         is_server_candidate = not is_test and norm.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"))
                         has_use_server = is_server_candidate and bool(re.search(r"['\"]use server['\"]", sec_diff))
 
-                        is_script_py = not is_test and bool(re.search(r"(?:^|/)scripts/(?:internal/)?.*\.py$", norm, re.IGNORECASE))
+                        is_script_py = not is_test and norm.endswith(".py")
                         has_py_surface = False
                         if is_script_py:
                             if has_domain_b_tokens:
@@ -3504,7 +3503,7 @@ class ManifestValidator:
                                     if cand_path.is_file():
                                         try:
                                             content = cand_path.read_text(encoding="utf-8", errors="replace")
-                                            if re.search(r"\b(subprocess|sqlite3|shlex|os\.(?:system|popen|exec[a-z]*))\b", content):
+                                            if re.search(r"\b(subprocess|sqlite3|shlex|tempfile|mktemp|os\.(?:system|popen|exec[a-z]*))\b", content):
                                                 has_py_surface = True
                                                 break
                                         except Exception:
@@ -3540,11 +3539,11 @@ class ManifestValidator:
             norm = f_clean.replace("\\", "/")
             is_test = self.is_pure_test_file(norm)
 
-            is_domain_b_pattern = any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_B_PATTERNS)
+            is_domain_b_pattern = not is_test and any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_B_PATTERNS)
             is_domain_a_pattern = not is_test and any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_A_PATTERNS)
 
             is_server_candidate = not is_test and norm.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"))
-            is_script_py = not is_test and bool(re.search(r"(?:^|/)scripts/(?:internal/)?.*\.py$", norm, re.IGNORECASE))
+            is_script_py = not is_test and norm.endswith(".py")
 
             is_match = is_domain_a_pattern or is_domain_b_pattern
             if not is_match and repo_candidates:
@@ -3556,7 +3555,7 @@ class ManifestValidator:
                             if is_server_candidate and re.search(r"['\"]use server['\"]", content):
                                 is_match = True
                                 break
-                            if is_script_py and re.search(r"\b(subprocess|sqlite3|shlex|os\.(?:system|popen|exec[a-z]*))\b", content):
+                            if is_script_py and re.search(r"\b(subprocess|sqlite3|shlex|tempfile|mktemp|os\.(?:system|popen|exec[a-z]*))\b", content):
                                 is_match = True
                                 break
                         except Exception:
@@ -7329,6 +7328,27 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if baseline_tag not in spec_content:
                 errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", f"docs/specs/implement/spec.md missing preserved baseline scenario {baseline_tag}"))
 
+        # Invariant 6: [DUDO-01] Dual-Domain Threat Scoping in skills/security-audit/SKILL.md
+        sec_audit_skill = root / "skills" / "security-audit" / "SKILL.md"
+        if sec_audit_skill.is_file():
+            invariants_scanned += 1
+            try:
+                sa_content = sec_audit_skill.read_text(encoding="utf-8")
+                if "[DUDO-01]" not in sa_content:
+                    errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [DUDO-01]"))
+                if "Domain B" not in sa_content or "Domain A" not in sa_content:
+                    errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must document Domain A and Domain B attack surfaces"))
+                if "subprocess" not in sa_content.lower():
+                    errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must document subprocess invocations in Domain B"))
+                if "sqlite" not in sa_content.lower():
+                    errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must document SQLite query logic in Domain B"))
+                if "temp" not in sa_content.lower():
+                    errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must document temporary file operations in Domain B"))
+                if "not skipped" not in sa_content.lower() and "not silently bypassed" not in sa_content.lower() and "not be skipped" not in sa_content.lower():
+                    errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must mandate that repositories without web endpoints are not skipped when Domain B surfaces are modified"))
+            except Exception as exc:
+                errors.append(ValidationError(sec_audit_skill, "FILE_READ_ERROR", f"Could not read {sec_audit_skill.name}: {exc}"))
+
         return invariants_scanned, errors
 
     def validate_execution_state_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
@@ -7826,6 +7846,61 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(spec_file, "BOUNDED_VERIFICATION_VIOLATION", "docs/specs/implement/spec.md must define Bounded Verification Output Invariant"))
             except (OSError, UnicodeDecodeError) as exc:
                 errors.append(ValidationError(spec_file, "FILE_READ_ERROR", f"Could not read {spec_file.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_evaluation_phase_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 32 Ephemeral Reviewer Prompting and Bounded Output invariants ([EVLP-01], [EVLP-02], ADR 0032):
+        1. skills/code-review/SKILL.md Step 4 encloses reviewer prompts with Three-Tag Contract ([EVLP-01])
+        2. skills/code-review/SKILL.md Step 5 mandates bounded chat output (<= 15 lines) and artifact disk persistence ([EVLP-02])
+        3. skills/security-audit/SKILL.md Step 2 encloses security-auditor prompt with Three-Tag Contract ([EVLP-01])
+        4. skills/security-audit/SKILL.md Step 3 mandates bounded chat output (<= 15 lines) and .scratch/security disk persistence ([EVLP-02])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 4
+
+        root = Path(root_dir)
+        code_review_skill = root / "skills" / "code-review" / "SKILL.md"
+        security_audit_skill = root / "skills" / "security-audit" / "SKILL.md"
+
+        if not code_review_skill.is_file():
+            errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "Missing required skill 'skills/code-review/SKILL.md'"))
+        else:
+            try:
+                cr_content = code_review_skill.read_text(encoding="utf-8")
+                if "[EVLP-01]" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must reference scenario [EVLP-01]"))
+                for tag in ("<original_task>", "</original_task>", "<context_pointers>", "</context_pointers>", "<instructions>", "</instructions>"):
+                    if tag not in cr_content:
+                        errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", f"skills/code-review/SKILL.md must define tag '{tag}'"))
+                if "[EVLP-02]" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must reference scenario [EVLP-02]"))
+                if not re.search(r"(?i)code-review-<id>\.md", cr_content):
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must persist authoritative report to code-review-<id>.md"))
+                if not re.search(r"(?i)15\s+lines\s+or\s+fewer", cr_content):
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must bound chat transcript summary to 15 lines or fewer"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(code_review_skill, "FILE_READ_ERROR", f"Could not read {code_review_skill.name}: {exc}"))
+
+        if not security_audit_skill.is_file():
+            errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "Missing required skill 'skills/security-audit/SKILL.md'"))
+        else:
+            try:
+                sec_content = security_audit_skill.read_text(encoding="utf-8")
+                if "[EVLP-01]" not in sec_content:
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [EVLP-01]"))
+                for tag in ("<original_task>", "</original_task>", "<context_pointers>", "</context_pointers>", "<instructions>", "</instructions>"):
+                    if tag not in sec_content:
+                        errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", f"skills/security-audit/SKILL.md must define tag '{tag}'"))
+                if "[EVLP-02]" not in sec_content:
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [EVLP-02]"))
+                if ".scratch/security/audit-<sha>.md" not in sec_content:
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must persist authoritative report to .scratch/security/audit-<sha>.md"))
+                if not re.search(r"(?i)15\s+lines\s+or\s+fewer", sec_content):
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must bound chat transcript summary to 15 lines or fewer"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(security_audit_skill, "FILE_READ_ERROR", f"Could not read {security_audit_skill.name}: {exc}"))
 
         return invariants_scanned, errors
 
@@ -8694,6 +8769,12 @@ def run_integrity_check(
     all_errors.extend(bnd_errors)
     if verbose or not bnd_errors:
         reporter.report_success("bounded verification output invariants", bnd_scanned)
+
+    # 3zh. Evaluation phase ephemeral prompting & bounded output invariants (Track 32 [EVLP-01], [EVLP-02], ADR 0032)
+    eval_scanned, eval_errors = manifest_validator.validate_evaluation_phase_invariants(root_dir)
+    all_errors.extend(eval_errors)
+    if verbose or not eval_errors:
+        reporter.report_success("evaluation phase ephemeral prompting & bounded output invariants", eval_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)
