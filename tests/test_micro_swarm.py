@@ -7958,7 +7958,6 @@ class TestTrack32Integrity(unittest.TestCase):
             _, errs = self.validator.validate_track_32_invariants(tmp_root)
             self.assertTrue(any("TRACK32_CASCADE_VIOLATION" in e.category for e in errs))
 
-            # Restore cr_file
             cr_file.write_text(orig_cr, encoding="utf-8")
 
             # 2. Corrupt Three-Tag Contract in security-audit
@@ -7968,7 +7967,6 @@ class TestTrack32Integrity(unittest.TestCase):
             _, errs = self.validator.validate_track_32_invariants(tmp_root)
             self.assertTrue(any("TRACK32_THREE_TAG_VIOLATION" in e.category for e in errs))
 
-            # Restore sec_file
             sec_file.write_text(orig_sec, encoding="utf-8")
 
             # 3. Corrupt bounded output summary limit
@@ -7976,7 +7974,6 @@ class TestTrack32Integrity(unittest.TestCase):
             _, errs = self.validator.validate_track_32_invariants(tmp_root)
             self.assertTrue(any("TRACK32_BOUNDED_OUTPUT_VIOLATION" in e.category for e in errs))
 
-            # Restore sec_file
             sec_file.write_text(orig_sec, encoding="utf-8")
 
             # 4. Corrupt Domain B attack surface detection in security-audit
@@ -7984,7 +7981,6 @@ class TestTrack32Integrity(unittest.TestCase):
             _, errs = self.validator.validate_track_32_invariants(tmp_root)
             self.assertTrue(any("TRACK32_DUAL_DOMAIN_VIOLATION" in e.category for e in errs))
 
-            # Restore sec_file
             sec_file.write_text(orig_sec, encoding="utf-8")
 
             # 5. Corrupt --fix remediation worker mode
@@ -7992,7 +7988,6 @@ class TestTrack32Integrity(unittest.TestCase):
             _, errs = self.validator.validate_track_32_invariants(tmp_root)
             self.assertTrue(any("TRACK32_REMEDIATION_VIOLATION" in e.category for e in errs))
 
-            # Restore cr_file
             cr_file.write_text(orig_cr, encoding="utf-8")
 
             # 6. Corrupt [AIRGAP-02] in rules/gemini-behavior-guardrails.md
