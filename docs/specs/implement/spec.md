@@ -256,13 +256,16 @@ The Command Center session SHALL persist its active phase, commit tracking list,
 - AND the updated state is persisted on disk immediately
 
 ### Requirement: Atomic Ticket Resolution CLI Helper
-The system SHALL provide a dedicated zero-dependency executable CLI helper (`scripts/resolve-ticket.sh`) that updates ticket status on disk, records commit SHAs, refreshes the Task Dashboard progress table, and prints concise completion guidance directly to terminal stdout in a single atomic invocation, operating without any reliance on `commandCenterConversationId` or network IPC.
+The system SHALL provide a dedicated zero-dependency executable CLI helper (`scripts/resolve-ticket.sh`) that updates ticket status on disk, records commit SHAs, refreshes both the Macro Main Flow Lifecycle counter and the Micro ticket progress table in `.scratch/<feature-slug>/task-graph.md`, updates Mermaid DAG nodes, and prints concise completion guidance directly to terminal stdout in a single atomic invocation, operating without any reliance on `commandCenterConversationId` or network IPC.
 
-#### Scenario: [RES-01] Pure on-disk ticket resolution and local dashboard update
+#### Scenario: [RES-01] Dual-layer on-disk task graph resolution and macro phase counter advancement
 - GIVEN a valid ticket ID and commit SHA passed to `scripts/resolve-ticket.sh`
 - WHEN the script executes
 - THEN it marks the ticket `Status: resolved` in `.scratch/<feature-slug>/issues/` preserving metadata formatting
-- AND it updates the corresponding ticket entry in `.scratch/<feature-slug>/task-graph.md` to `✅ resolved`
+- AND it updates the corresponding ticket entry in `.scratch/<feature-slug>/task-graph.md` to `✅ resolved` with the commit SHA
+- AND it updates the corresponding Mermaid DAG node from `[Frontier]` to `[Resolved]`
+- AND it updates Layer 1 Phase 4 progress counter (e.g. `🟡 in-progress (K/N resolved)`)
+- AND if all tickets in the DAG are resolved, it marks Layer 1 Phase 4 as `✅ completed` and Phase 5 (`Two-Axis Code Review`) as `🟡 in-progress`
 - AND it outputs human-readable confirmation and next-step execution commands to stdout with exit code 0
 - AND it does NOT invoke `agentapi_client.py` or any network IPC protocol
 
@@ -274,7 +277,7 @@ The system SHALL provide a dedicated zero-dependency executable CLI helper (`scr
 - AND it exits cleanly with status code 0
 
 ### Requirement: Runbook Resolution Command Mandate in Implementation Flow
-The `/implement` execution runbook at Step 5 SHALL mandate executing ticket resolution via a resilient path fallback mechanism supporting both direct repository scripts and workspace-scoped plugin scripts (`[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`), terminating execution cleanly with Recommend-and-Stop without invoking ConnectRPC, background signaling daemons, or manual ticket file mutations.
+The `/implement` execution runbook at Step 5 SHALL mandate executing ticket resolution via a resilient path fallback mechanism supporting both direct repository scripts and workspace-scoped plugin scripts (`[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`), displaying a concise Dual-Layer status confirmation snippet in chat, and terminating execution cleanly with Recommend-and-Stop without invoking ConnectRPC, background signaling daemons, or manual ticket file mutations.
 
 #### Scenario: [RUN-01] Resilient plugin-aware resolution command in Step 5
 - GIVEN a worker session reaching Step 5 after passing the Double-Verification Gate and creating the verified slice git commit
@@ -291,10 +294,11 @@ The `/implement` execution runbook at Step 5 SHALL mandate executing ticket reso
 - AND it marks `5_commit_and_resolve: "COMPLETED"` in `execution-state.json`
 - AND it preserves the completed execution record on disk for auditability
 
-#### Scenario: [RUN-03] Terminal hand-off guidance and session conclusion
+#### Scenario: [RUN-03] Terminal hand-off guidance and dual-layer sync confirmation
 - GIVEN an implementation ticket successfully resolved on disk via `resolve-ticket.sh`
-- WHEN the agent renders the completion response
-- THEN the agent emits a concise completion summary indicating the next unblocked ticket command (`/implement <next-ticket>`) or review phase recommendation (`/code-review`)
+- WHEN the agent renders the completion response in the worker session
+- THEN the agent emits a concise completion summary confirming on-disk update of `.scratch/<feature-slug>/task-graph.md`
+- AND the agent outputs the next unblocked frontier ticket command (`/implement <next-ticket>`) or review phase recommendation (`/code-review`)
 - AND the agent does NOT output any claim of dispatching cross-conversation signals to Command Center
 - AND the agent terminates its turn immediately following Recommend-and-Stop discipline
 
@@ -564,3 +568,68 @@ The `/security-audit` skill SHALL autonomously evaluate changed files against bo
 - THEN it detects Domain B attack surface patterns
 - AND it dispatches the `security-auditor` subagent with targeted Domain B threat vectors
 - AND it does NOT skip the audit due to the absence of web routes
+
+### Requirement: Dual-Layer Task Graph Cockpit Architecture
+The Task Dashboard artifact and canonical on-disk file `.scratch/<feature-slug>/task-graph.md` SHALL be structured as a Dual-Layer Cockpit comprising Layer 1 (Macro Main Flow Lifecycle Tracker table covering the 8 official SDLC phases), Layer 2 (Micro Ticket Dependency DAG and Status Progress Table), and Layer 3 (Active Frontier and Next Action Handoff execution commands).
+
+#### Scenario: [COCKPIT-01] Macro Main Flow Lifecycle Table Structure
+- GIVEN a task graph initialized or refreshed in `.scratch/<feature-slug>/task-graph.md`
+- WHEN the task dashboard markdown is rendered
+- THEN it MUST contain a top-level `## 🧭 Main Flow Lifecycle` table listing all 8 phases: 1. Inception & Grilling, 2. Living / Delta Spec, 3. Ticket Decomposition, 4. Implementation Swarm, 5. Two-Axis Code Review, 6. Semantic Security Audit, 7. Pull Request & Sync, 8. Retrospective
+- AND each phase row MUST display Phase Number, Phase Name, Status (`✅ completed`, `🟡 in-progress`, `🔄 fix-loop (attempt N/2)`, `⏭️ bypassed`, `⚠️ escalated-to-human`, or `⬜ pending`), Executing Command, and Primary Deliverable
+- AND Phase 4 (Implementation Swarm) MUST display real-time resolved ticket counts (e.g. `🟡 in-progress (2/4 resolved)`)
+
+#### Scenario: [COCKPIT-02] Micro Ticket Dependency DAG and Status Table Integration
+- GIVEN a Dual-Layer Task Graph Cockpit in `.scratch/<feature-slug>/task-graph.md`
+- WHEN inspecting Layer 2
+- THEN it MUST render an interactive Mermaid Dependency Graph (`graph TD`) mapping ticket relationships, marking `(Resolved)` nodes and highlighting `(Frontier)` nodes
+- AND it MUST render an uncluttered Markdown status progress table mapping Ticket ID, Title, Blockers, Status (`ready-for-agent`, `🟡 in-progress`, `✅ resolved`), and Verified Commit SHA
+- AND it MUST eliminate raw starter prompt blocks or fenced `/implement` code blocks from the dashboard body
+
+### Requirement: Conditional Evaluation Feedback Loops and Dynamic Phase Status
+The Task Dashboard renderer and Command Center lifecycle coordinator SHALL dynamically represent evaluation feedback loops, remediation fix rows, attack surface bypasses, and circuit breaker escalations within the Main Flow Lifecycle Tracker table.
+
+#### Scenario: [LOOP-01] Representation of evaluation fix loops and remediation sub-rows
+- GIVEN an evaluation phase (`/code-review` or `/security-audit`) that reports findings requiring remediation without the `--fix` flag
+- WHEN the Command Center updates `.scratch/<feature-slug>/task-graph.md`
+- THEN it updates the active evaluation phase status to `🔄 fix-loop (attempt N/2)` where N is `fixLoopCount`
+- AND it renders an indented remediation sub-row (`↳ Remediation Fix`) beneath the active phase with status `🟡 in-progress`, executing command `/implement fix`, and target fix scope
+
+#### Scenario: [LOOP-02] Representation of attack surface bypass and circuit breaker escalation
+- GIVEN an evaluation phase transition in the Command Center
+- WHEN diff evaluation against the Dual-Domain Attack Surface Matrix detects 0 attack surface files
+- THEN Phase 6 (Semantic Security Audit) is marked as `⏭️ bypassed (0 attack surface files detected)` and Phase 7 is unblocked
+- AND if `fixLoopCount` exceeds 2 for any evaluation phase, the phase status is updated to `⚠️ escalated-to-human` and automated retries halt awaiting operator intervention
+
+### Requirement: Canonical On-Disk Task Graph Persistence
+The `/to-tickets` task deconstruction engine SHALL persist the Task Dashboard directly to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem during ticket deconstruction prior to mirroring it to the local Antigravity Brain UI Artifact directory, establishing the on-disk file as the single source of truth across all independent session tabs.
+
+#### Scenario: [DISK-01] Mandatory creation of on-disk canonical task-graph.md on ticket deconstruction
+- GIVEN an active Command Center session deconstructing a specification via `/to-tickets`
+- WHEN writing tickets to `.scratch/<feature-slug>/issues/`
+- THEN the engine MUST write the initial Dual-Layer Task Graph Cockpit directly to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem
+- AND the file MUST contain Phase 1, Phase 2, and Phase 3 marked as `✅ completed`, Phase 4 marked as `🟡 in-progress (0/N resolved)`, and downstream review phases marked as `⬜ pending`
+
+#### Scenario: [DISK-02] Brain UI Artifact mirrored projection from canonical on-disk state
+- GIVEN an on-disk canonical file created at `.scratch/<feature-slug>/task-graph.md`
+- WHEN the Command Center renders the user-facing task dashboard in Antigravity
+- THEN the agent mirrors the exact content of `.scratch/<feature-slug>/task-graph.md` into the conversation artifact directory (`<appDataDir>/brain/<conversation-id>/task-graph.md`) via `write_file` or `edit_file`
+- AND Worker Sessions in other tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target
+
+### Requirement: In-Place Command Center Dashboard Refresh
+The Command Center agent SHALL automatically re-scan `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard` and rewrite its local Brain UI Artifact in-place via `edit_file` or `write_file` whenever the operator provides input or reports ticket resolution, eliminating stale UI views upon returning from worker sessions.
+
+#### Scenario: [REFRESH-01] Autonomous on-disk re-scan and in-place UI artifact refresh upon operator input
+- GIVEN an operator returning to the Command Center session tab after executing a ticket in a worker session
+- WHEN the operator sends an update message or prompt to the Command Center
+- THEN the Command Center agent immediately re-scans `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk
+- AND the agent immediately calls `edit_file` or `write_file` to update `<appDataDir>/brain/<conversation-id>/task-graph.md` in-place with the fresh on-disk state
+- AND the Antigravity UI artifact panel immediately reflects the resolved tickets, updated Mermaid graph, and updated frontier without requiring manual reload
+
+#### Scenario: [REFRESH-02] Dynamic frontier recalculation and standby notification from refreshed state
+- GIVEN an in-place refreshed task dashboard in the Command Center
+- WHEN formatting the chat handoff response
+- THEN the agent recalculates unblocked active frontier tickets from the refreshed on-disk state
+- AND if unblocked tickets exist, it emits copy-pasteable 1-line execution commands (`/implement <ticket-path>`) for all unblocked frontier tickets simultaneously
+- AND if all active frontier tickets are `in-progress`, it outputs the standby notification awaiting worker completion
+- AND if all tickets are resolved, it transitions Phase 4 to `✅ completed`, Phase 5 to `🟡 in-progress`, and emits the Structured Session Brief for `/code-review`
