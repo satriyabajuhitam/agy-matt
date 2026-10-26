@@ -7683,6 +7683,186 @@ class TestEvaluationReviewerPrompting(unittest.TestCase):
             self.assertTrue(any("skills/security-audit/SKILL.md must bound chat transcript summary to 15 lines or fewer" in e.message for e in mut_sec_errs))
 
 
+class TestEvaluationRemediationMode(unittest.TestCase):
+    """
+    [REMD-01] [REMD-02] Behavioral verification for Opt-In Remediation Worker Mode.
+    Asserts support for --fix flag, Ephemeral Remediation Worker dispatch in Workspace: "inherit",
+    Double-Verification Gate, atomic git fix commits (fix(review): ... or fix(security): ...),
+    resilient phase reporting recording remediated: true and commit SHA in session.json,
+    and turn conclusion under Recommend-and-Stop without pull request authoring.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.code_review_path = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+        self.security_audit_path = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
+
+    def test_remd_01_code_review_documents_opt_in_remediation_mode(self):
+        """[REMD-01] skills/code-review/SKILL.md documents --fix flag and Ephemeral Remediation Worker dispatch."""
+        self.assertTrue(self.code_review_path.is_file(), "skills/code-review/SKILL.md must exist")
+        content = self.code_review_path.read_text(encoding="utf-8")
+
+        self.assertIn("[REMD-01]", content, "skills/code-review/SKILL.md must reference scenario [REMD-01]")
+        self.assertIn("--fix", content, "skills/code-review/SKILL.md must document --fix flag")
+        self.assertRegex(
+            content,
+            r"(?i)Ephemeral Remediation Worker",
+            "skills/code-review/SKILL.md must reference Ephemeral Remediation Worker",
+        )
+        self.assertIn(
+            'Workspace: "inherit"',
+            content,
+            "skills/code-review/SKILL.md must dispatch remediation worker in Workspace: 'inherit'",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)regression tests?",
+            "skills/code-review/SKILL.md must mandate adding regression tests covering remediated defects",
+        )
+
+    def test_remd_01_security_audit_documents_opt_in_remediation_mode(self):
+        """[REMD-01] skills/security-audit/SKILL.md documents --fix flag and Ephemeral Remediation Worker dispatch."""
+        self.assertTrue(self.security_audit_path.is_file(), "skills/security-audit/SKILL.md must exist")
+        content = self.security_audit_path.read_text(encoding="utf-8")
+
+        self.assertIn("[REMD-01]", content, "skills/security-audit/SKILL.md must reference scenario [REMD-01]")
+        self.assertIn("--fix", content, "skills/security-audit/SKILL.md must document --fix flag")
+        self.assertRegex(
+            content,
+            r"(?i)Ephemeral Remediation Worker",
+            "skills/security-audit/SKILL.md must reference Ephemeral Remediation Worker",
+        )
+        self.assertIn(
+            'Workspace: "inherit"',
+            content,
+            "skills/security-audit/SKILL.md must dispatch remediation worker in Workspace: 'inherit'",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)regression tests?",
+            "skills/security-audit/SKILL.md must mandate adding regression tests covering remediated vulnerabilities",
+        )
+
+    def test_remd_02_code_review_documents_atomic_commit_and_session_sync(self):
+        """[REMD-02] skills/code-review/SKILL.md mandates atomic fix commit, session.json sync, and Recommend-and-Stop."""
+        content = self.code_review_path.read_text(encoding="utf-8")
+
+        self.assertIn("[REMD-02]", content, "skills/code-review/SKILL.md must reference scenario [REMD-02]")
+        self.assertRegex(
+            content,
+            r"fix\(review\):",
+            "skills/code-review/SKILL.md must specify atomic commit prefix 'fix(review):'",
+        )
+        self.assertIn(
+            "remediated: true",
+            content,
+            "skills/code-review/SKILL.md must document recording 'remediated: true' in session.json",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Recommend-and-Stop",
+            "skills/code-review/SKILL.md must conclude turn under Recommend-and-Stop",
+        )
+
+    def test_remd_02_security_audit_documents_atomic_commit_and_session_sync(self):
+        """[REMD-02] skills/security-audit/SKILL.md mandates atomic fix commit, session.json sync, and Recommend-and-Stop."""
+        content = self.security_audit_path.read_text(encoding="utf-8")
+
+        self.assertIn("[REMD-02]", content, "skills/security-audit/SKILL.md must reference scenario [REMD-02]")
+        self.assertRegex(
+            content,
+            r"fix\(security\):",
+            "skills/security-audit/SKILL.md must specify atomic commit prefix 'fix(security):'",
+        )
+        self.assertIn(
+            "remediated: true",
+            content,
+            "skills/security-audit/SKILL.md must document recording 'remediated: true' in session.json",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Recommend-and-Stop",
+            "skills/security-audit/SKILL.md must conclude turn under Recommend-and-Stop",
+        )
+
+    def test_remd_02_report_phase_atomic_records_remediation_metadata(self):
+        """[REMD-02] report_phase_atomic writes remediated: true and commit SHA to session.json."""
+        from scripts.internal.report_phase import report_phase_atomic
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            scratch_feat = tmp_root / ".scratch" / "feature-test"
+            scratch_feat.mkdir(parents=True, exist_ok=True)
+            session_file = scratch_feat / "session.json"
+            session_file.write_text(
+                json.dumps({
+                    "feature": "feature-test",
+                    "createdAt": "2026-10-26T12:00:00Z",
+                    "activePhase": "implementation",
+                    "fixLoopCount": 0,
+                    "reviewedCommits": ["initial123"],
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            res = report_phase_atomic(
+                phase="code-review",
+                verdict="PASS",
+                feature_dir=scratch_feat,
+                summary="Remediated code defects",
+                remediated=True,
+                commit_sha="c0ffee1",
+            )
+            self.assertEqual(res.exit_code, 0, f"Expected 0, got message: {res.message}")
+
+            saved_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertTrue(saved_data.get("remediated"), "session.json must record remediated: true")
+            self.assertEqual(saved_data.get("commitSha"), "c0ffee1", "session.json must record commitSha")
+            self.assertIn("c0ffee1", saved_data.get("reviewedCommits", []), "commit SHA must be appended to reviewedCommits")
+            self.assertEqual(saved_data.get("activePhase"), "code-review")
+
+    def test_remd_02_report_phase_cli_flags_record_remediation_metadata(self):
+        """[REMD-02] report_phase.py CLI accepts --remediated and --commit-sha flags."""
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            scratch_feat = tmp_root / ".scratch" / "sec-feat"
+            scratch_feat.mkdir(parents=True, exist_ok=True)
+            session_file = scratch_feat / "session.json"
+            session_file.write_text(
+                json.dumps({
+                    "feature": "sec-feat",
+                    "createdAt": "2026-10-26T12:00:00Z",
+                    "activePhase": "security-audit",
+                    "fixLoopCount": 0,
+                    "reviewedCommits": ["prev999"],
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            cmd = [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "internal" / "report_phase.py"),
+                "security-audit",
+                "PASS",
+                "--feature-dir",
+                str(scratch_feat),
+                "--summary",
+                "Remediated security vulnerabilities",
+                "--remediated",
+                "--commit-sha",
+                "deadbeef",
+            ]
+            run_res = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(run_res.returncode, 0, f"CLI error: {run_res.stderr}")
+
+            saved_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertTrue(saved_data.get("remediated"))
+            self.assertEqual(saved_data.get("commitSha"), "deadbeef")
+            self.assertIn("deadbeef", saved_data.get("reviewedCommits", []))
+
+
 if __name__ == "__main__":
     unittest.main()
 

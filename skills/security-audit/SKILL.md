@@ -107,9 +107,13 @@ When invoking `/security-audit`, developers and agents can invoke without argume
 
 # 5. Comprehensive sweep across all attack surface files in the repository
 /security-audit --all
+
+# 6. Opt-in active remediation mode for blocking (Critical/High) vulnerabilities
+/security-audit --fix
 ```
 
 - **Zero-Argument Autonomous Scoping ([AUTO-02])**: When invoked without arguments on a feature branch, `/security-audit` autonomously computes the diff against the base branch (`git merge-base main HEAD`) and evaluates the changes against the 5 full-stack threat vectors without prompting for scoping flags. If invoked on `main`/default branch without staged changes, it audits the working tree diff against `HEAD`.
+- `--fix`: Authorizes the coordinator to dispatch an Ephemeral Remediation Worker in `Workspace: "inherit"` to apply verified in-place patches and regression tests for blocking Critical or High vulnerabilities ([REMD-01], [REMD-02]).
 - `--staged`: Limits audit scope to changes staged in the git index (`git diff --staged`).
 - `--branch <base>`: Audits all commits and working diff on the active branch compared to the merge-base of `<base>`.
 - `--all`: Sweeps all attack surface paths matching:
@@ -208,10 +212,33 @@ Synthesize the subagent's evaluation into the [Audit Report Template](./resource
   - The gate status is **PASSED (Advisory)**.
   - Advisory findings are logged in the audit report and propagated into the PR's `## Merge Danger (Blast Radius)` section.
 
-### Step 5: Phase Reporting & Strict PR Airgap ([REPT-01], [AIRGAP-01], [CASC-01])
+### Step 5: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [CASC-01])
 After presenting the audit report and remediation diffs:
-1. **Execute Resilient Phase Reporting Cascade ([REPT-01], [CASC-01])**:
-   Execute the two-stage resilient CLI cascade to dispatch the standardized Key-Value signal (`SECURITY_AUDIT_RESULT`) to the Command Center and update `activePhase` in `.scratch/<feature-slug>/session.json`, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
+
+1. **Opt-In Active Remediation Mode (`--fix`) ([REMD-01], [REMD-02])**:
+   - By default, `/security-audit` operates in **pure read-only mode** with Recommend-and-Stop.
+   - When invoked with the explicit `--fix` flag (e.g. `/security-audit --fix`) and blocking violations (Critical or High vulnerabilities) are detected:
+     1. **Ephemeral Remediation Worker Dispatch ([REMD-01])**:
+        The primary coordinator dispatches a freshly spawned Ephemeral Remediation Worker with clean context in `Workspace: "inherit"`.
+        The worker applies remediation patches in-place and writes regression tests covering the vulnerability.
+        The worker verifies that all test suites and compiler checks pass cleanly with exit code 0 (`BUILDER_GREEN`).
+     2. **Coordinator Double-Verification Gate & Atomic Commit ([REMD-02])**:
+        The coordinator verifies exit code 0 at the Double-Verification Gate (`tsc --noEmit` and test suites exit 0).
+        The coordinator creates an atomic git commit on HEAD:
+        ```bash
+        git commit -m "fix(security): remediate critical and high security vulnerabilities"
+        ```
+     3. **Resilient Phase Reporting & Session Anchor Sync ([REMD-02])**:
+        The coordinator executes the resilient phase reporting cascade with `--remediated` and `--commit-sha`:
+        ```bash
+        [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)"
+        ```
+        This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
+     4. **Recommend-and-Stop Protocol ([AIRGAP-01])**:
+        The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions or calling `gh pr create`.
+
+2. **Default Resilient Phase Reporting Cascade ([REPT-01], [CASC-01])**:
+   When `--fix` is not passed, execute the two-stage resilient CLI cascade to dispatch the standardized Key-Value signal (`SECURITY_AUDIT_RESULT`) to the Command Center and update `activePhase` in `.scratch/<feature-slug>/session.json`, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
    ```bash
    # If PASSED (clean or advisory only):
    [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings"
@@ -219,15 +246,18 @@ After presenting the audit report and remediation diffs:
    # If BLOCKED (one or more Critical or High findings):
    [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected"
    ```
-2. **Strict PR Airgap Invariant ([AIRGAP-01])**:
+
+3. **Strict PR Airgap Invariant ([AIRGAP-01])**:
    - The `/security-audit` session is an evaluation gate and is **strictly barred from drafting PR bodies** or outputting pull request descriptions.
    - The agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`**.
    - The agent is **strictly prohibited from executing `gh pr create`** or opening pull requests. Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session or autonomous Command Center delivery.
-3. **Recommend-and-Stop Protocol**:
+
+4. **Recommend-and-Stop Protocol**:
    - Clearly state the recommended action:
-     - If blocked: *"Critical/High vulnerabilities detected. Recommended action: apply the remediation patch diffs below, then re-run `/security-audit` (or `/security-audit --staged`)."*
+     - If blocked: *"Critical/High vulnerabilities detected. Recommended action: apply the remediation patch diffs below, then re-run `/security-audit` (or `/security-audit --staged` or `/security-audit --fix`)."*
      - If clean/advisory: *"Security audit passed. Phase reported to Command Center via the resilient phase reporter."*
-4. **STOP YOUR TURN IMMEDIATELY**:
+
+5. **STOP YOUR TURN IMMEDIATELY**:
    - Conclude turn with **Recommend-and-Stop** upon observing the conspicuous STOP TURN banner emitted by the phase reporting command.
    - Do not unilaterally modify files, apply patches, draft PR bodies, or proceed to other workflow phases without developer authorization.
 

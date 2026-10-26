@@ -2730,10 +2730,12 @@ class ManifestValidator:
         fix_loop_count: int | None = None,
         reviewed_commits: list[str] | None = None,
         feature_slug: str | None = None,
+        remediated: bool | None = None,
+        commit_sha: str | None = None,
     ) -> Path:
         """
-        [STATE-01] Updates Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
-        Updates activePhase, fixLoopCount, and reviewedCommits, and persists to disk immediately.
+        [STATE-01] [REMD-02] Updates Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
+        Updates activePhase, fixLoopCount, reviewedCommits, and remediation metadata, persisting to disk immediately.
         """
         if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
             raise ValueError("A non-empty tracker_dir_or_feature_dir is required to update session anchor")
@@ -2769,6 +2771,18 @@ class ManifestValidator:
                 if cs and cs not in cleaned_commits:
                     cleaned_commits.append(cs)
             data["reviewedCommits"] = cleaned_commits
+
+        if remediated is not None:
+            data["remediated"] = bool(remediated)
+
+        if commit_sha is not None:
+            clean_sha = str(commit_sha).strip()
+            if clean_sha:
+                data["commitSha"] = clean_sha
+                data["remediationCommit"] = clean_sha
+                if "reviewedCommits" in data and isinstance(data["reviewedCommits"], list):
+                    if clean_sha not in data["reviewedCommits"]:
+                        data["reviewedCommits"].append(clean_sha)
 
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return target_file

@@ -99,11 +99,33 @@ Synthesize the subagent reports side-by-side using the [Review Artifact Template
   1. **Disk Persistence**: Render the authoritative detailed review report to disk in the session artifact directory (`<conversation-artifacts>/code-review-<id>.md` or `<artifact-dir>/code-review-<id>.md`). Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
   2. **Bounded Chat Transcript**: In the conversational chat transcript, present only a bounded verdict summary table of 15 lines or fewer. Do NOT dump raw diff hunks, verbose traces, or extensive findings into the main chat window. The primary coordinator context window remains protected from raw hunk flooding.
 
-### Step 6: Phase Reporting & Delivery Handoff ([REPT-01], [AIRGAP-01], [CASC-01], [CASC-02])
+### Step 6: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [CASC-01], [CASC-02])
 Upon synthesizing the review artifact and rendering verdicts across both axes:
 
-1. **Mandatory Resilient Phase Reporting Cascade ([CASC-01], [CASC-02])**:
-   Execute the two-stage resilient CLI cascade to update `.scratch/<feature-slug>/session.json` (`activePhase: "code-review"`) and output the conspicuous STOP TURN banner, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
+1. **Opt-In Active Remediation Mode (`--fix`) ([REMD-01], [REMD-02])**:
+   - By default, `/code-review` is a pure read-only evaluation gate concluding with Recommend-and-Stop.
+   - When invoked with the explicit `--fix` flag (e.g. `/code-review --fix`) and blocking violations are detected on either axis (Standards violations or Spec non-conformance):
+     1. **Ephemeral Remediation Worker Dispatch ([REMD-01])**:
+        The primary coordinator dispatches a freshly spawned Ephemeral Remediation Worker with clean context in `Workspace: "inherit"`.
+        The worker applies code patches in-place and adds regression tests covering the fixed behavior.
+        The worker verifies all test suites and compiler checks pass cleanly with exit code 0 (`BUILDER_GREEN`).
+     2. **Coordinator Double-Verification Gate & Atomic Commit ([REMD-02])**:
+        The coordinator verifies exit code 0 at the Double-Verification Gate (`tsc --noEmit` and test suites exit 0).
+        The coordinator creates an atomic git commit on HEAD:
+        ```bash
+        git commit -m "fix(review): remediate standards and spec review findings"
+        ```
+     3. **Resilient Phase Reporting & Session Anchor Sync ([REMD-02])**:
+        The coordinator executes the resilient phase reporting cascade with `--remediated` and `--commit-sha`:
+        ```bash
+        [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)"
+        ```
+        This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
+     4. **Recommend-and-Stop Protocol ([AIRGAP-01])**:
+        The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions or calling `gh pr create`.
+
+2. **Default Resilient Phase Reporting Cascade ([CASC-01], [CASC-02])**:
+   When `--fix` is not passed, execute the two-stage resilient CLI cascade to update `.scratch/<feature-slug>/session.json` (`activePhase: "code-review"`) and output the conspicuous STOP TURN banner, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
    ```bash
    # If both axes yield PASS / CONFORMANT:
    [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS --summary "Standards and Spec conformant" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS --summary "Standards and Spec conformant"
@@ -112,14 +134,14 @@ Upon synthesizing the review artifact and rendering verdicts across both axes:
    [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review FAIL --summary "Violations detected on <Standards/Spec> axis" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review FAIL --summary "Violations detected on <Standards/Spec> axis"
    ```
 
-2. **Strict PR Airgap Invariant ([AIRGAP-01])**:
+3. **Strict PR Airgap Invariant ([AIRGAP-01])**:
    - The `/code-review` session is an evaluation gate and is **strictly barred from drafting PR bodies** or outputting pull request descriptions.
    - The agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`**.
    - The agent is **strictly prohibited from executing `gh pr create`** or opening pull requests. Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session.
 
-3. **Lean Delivery Handoff & Recommend-and-Stop**:
+4. **Lean Delivery Handoff & Recommend-and-Stop**:
    - If either axis yields `FAIL`:
-     Instruct the user to address violations in an active ticket or revision session before re-reviewing. Conclude the turn immediately with **Recommend-and-Stop**.
+     Instruct the user to address violations in an active ticket or revision session before re-reviewing (or invoke `/code-review --fix`). Conclude the turn immediately with **Recommend-and-Stop**.
    - If both axes yield `PASS` / `CONFORMANT`:
      Automatically output minimal, 1-line execution handoff commands directly in chat (prohibiting multi-line starter prompt blocks):
      1. **Pre-PR Security Gate** (mandatory if attack surfaces `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/auth/**` were modified):
@@ -127,7 +149,7 @@ Upon synthesizing the review artifact and rendering verdicts across both axes:
      2. **Pull Request Synthesis**:
         `/pr`
 
-4. **STOP YOUR TURN IMMEDIATELY**:
+5. **STOP YOUR TURN IMMEDIATELY**:
    Conclude turn immediately with **Recommend-and-Stop** upon observing the conspicuous STOP TURN banner emitted by the phase reporter. Do NOT proceed with unprompted code modifications, patch application, or PR drafting.
 
 

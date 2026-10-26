@@ -487,3 +487,19 @@ _Avoid_: Manual multi-file patching, persistent reviewer session contamination, 
 **Dual-Domain Threat Scoping**:
 The automated detection process in `/security-audit` evaluating both Domain A (Web APIs, routes, server actions, client-server boundaries) and Domain B (CLI scripts, subprocess execution, shell interpolation, path traversal, file permissions) to determine whether an audit is required.
 _Avoid_: Web-only security bias, skipping CLI tooling attack surfaces, unobserved shell injection vectors
+
+**Dual-Layer Task Graph Cockpit**:
+A unified visual and operational dashboard structure in `task-graph.md` comprising two synchronized layers: a top-level Macro Main Flow Lifecycle Tracker monitoring the 8 sequential software delivery phases, and a bottom-level Micro Ticket DAG and Status Progress Table tracking technical slice dependencies, blockers, and frontier tickets.
+_Avoid_: Ticket-only graph, isolated DAG, flat task list
+
+**Canonical On-Disk Task Graph**:
+The persistent physical markdown file `.scratch/<feature-slug>/task-graph.md` stored directly on the workspace filesystem as the authoritative single source of truth across all independent session tabs (Command Center and Worker Sessions), from which ephemeral Antigravity Brain UI artifacts are rendered and projected.
+_Avoid_: Ephemeral brain-only artifact, session-bound task graph, transient in-memory state
+
+**Main Flow Lifecycle Tracker**:
+The structured tabular section within the Dual-Layer Task Graph Cockpit monitoring macro feature progression across all 8 SDLC phases (Inception, Spec, Tickets, Implementation Swarm, Code Review, Security Audit, PR, Retro), displaying phase numbers, status indicators, executing commands, and linked primary deliverables.
+_Avoid_: Micro-only tracker, hidden lifecycle phases, unobserved phase status
+
+**In-Place Dashboard Refresh**:
+The autonomous procedure wherein the Command Center agent, upon receiving user input or ticket completion notices, re-scans `.scratch/<feature-slug>/` on disk, recalculates the active frontier, and immediately rewrites the local Antigravity UI Artifact in-place via `edit_file` or `write_file` before outputting execution handoffs, preventing stale visual state.
+_Avoid_: Stale dashboard view, passive command center, frozen UI artifact
