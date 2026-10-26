@@ -511,3 +511,27 @@ _Avoid_: Naive linear waterfall, infinite review loops, undocumented audit retri
 **Dynamic Phase Status**:
 The adaptive state indicators in the Main Flow Lifecycle Tracker reflecting real-world conditional execution (`✅ completed`, `🟡 in-progress`, `🔄 fix-loop (attempt N/2)`, `⏭️ bypassed (0 attack surface)`, `⚠️ escalated-to-human`), capturing non-linear feedback loops and skipped evaluation stages directly in the task dashboard.
 _Avoid_: Binary pass/fail column, static checklist, inflexible phase progress
+
+**Two-Stage Spec Swarm**:
+The ephemeral swarm orchestration architecture in `/to-spec` where specification synthesis is decomposed into Stage 1 (Spec Drafter Worker synthesizing the initial draft to disk) and Stage 2 (Adversarial Spec Auditor operating with a pristine context window to physically inspect seams, inject failure scenarios, and patch the specification in-place), coordinated by the primary session without primary context window pollution.
+_Avoid_: Single-session spec drafting, monolithic specification authoring, unverified spec generation
+
+**Physical Seam Verification**:
+The pre-specification grounding process where the adversarial auditor actively inspects target codebase files, module exports, and test runners via `read_file` to confirm that declared testing boundaries physically exist in the repository, flagging or correcting hallucinated interfaces before tickets are generated.
+_Avoid_: Passive seam assumption, speculative interface drafting, ungrounded testing seam
+
+**Adversarial Scenario Quota**:
+The specification completeness constraint mandating that every behavioral requirement in a specification must include at least one negative or boundary scenario (`[ERR-xx]` or `[EDGE-xx]`) covering invalid boundary inputs, dependency/network failures, or state/concurrency conflicts, counteracting natural model happy-path bias.
+_Avoid_: Happy-path only specification, optional error scenarios, unconstrained positive bias
+
+**Mechanical Baseline Diff Check**:
+The verification protocol ensuring that a brownfield delta specification (`--delta`) preserves all existing baseline scenarios from the living system specification (`docs/specs/<domain>/spec.md`) without silent omission, enforcing Additive Scenario Discipline unless explicitly declared under `## REMOVED Requirements`.
+_Avoid_: Silent scenario loss, unverified baseline omission, accidental spec truncation
+
+**Spec Drafter Worker**:
+The Stage 1 ephemeral subagent (`TypeName: "self"`, `Role: "Spec Drafter"`, `Workspace: "inherit"`) responsible for synthesizing the initial greenfield or brownfield delta specification draft to disk based on settled architectural decisions and domain vocabulary.
+_Avoid_: Monolithic coordinator drafting, unisolated context spec generation
+
+**Adversarial Spec Auditor**:
+The Stage 2 ephemeral subagent (`TypeName: "self"`, `Role: "Adversarial Spec Auditor"`, `Workspace: "inherit"`) dispatched with pristine context to physically inspect codebase seams via `read_file`, verify against baseline living specs, and inject required negative (`[ERR-xx]`) and boundary (`[EDGE-xx]`) scenarios in-place.
+_Avoid_: Passive spec reviewer, rubber-stamp spec validation, ungrounded auditor

@@ -11,8 +11,13 @@ description: >-
 
 Condense the current conversation, architectural decisions, and codebase context into an unambiguous technical specification ready for multi-session execution.
 
+Instead of synthesizing and auditing complex specifications monolithically within a single, degrading chat session, `/to-spec` transitions the primary session into a **Pipeline Coordinator** (Two-Stage Ephemeral Spec Swarm): dispatching an isolated Stage 1 Spec Drafter Worker (`TypeName: "self"`, `Role: "Spec Drafter"`, `Workspace: "inherit"`) to write the draft directly to disk at `.scratch/<feature-slug>/spec.md`, dispatching a Stage 2 Adversarial Spec Auditor with a pristine context window (0 prior tokens) using the Three-Tag Contract (`<original_task>`, `<prior_attempt>`, `<instructions>`) to stress-test seams and inject adversarial scenarios in-place, and executing a physical Double-Verification Gate before handoff to `/to-tickets`.
+
 > **Operational Invariant: No Interview, Just Synthesis**
 > When `/to-spec` is invoked, the questioning phase is finished. Do not initiate new rounds of interviewing. Synthesize decisions already established in the conversation, `GLOSSARY.md`, `docs/adr/`, existing living specifications (`docs/specs/<domain>/spec.md`), and codebase structure.
+
+> **Operational Invariant: Pipeline Coordinator Exclusivity & Context Hygiene**
+> In standard multi-requirement specification mode, the primary orchestrator operates exclusively as the **Pipeline Coordinator**. Monolithic in-session drafting of full specifications is prohibited (**Anti-Monolithic Invariant**). All synthesis and auditing are encapsulated in ephemeral subagents, keeping the primary chat session context window lean (< 15,000 tokens) and preventing Antigravity auto-compaction.
 
 ---
 
@@ -24,6 +29,27 @@ Condense the current conversation, architectural decisions, and codebase context
 | Decided, but implementation fits a single session | Skip `/to-spec`, proceed directly to `/implement` |
 | **Decided, and implementation spans multiple sessions** | **Run `/to-spec`, then proceed to `/to-tickets`** |
 | A `/wayfinder` decision map has cleared | Run `/to-spec #<map_issue>` |
+
+---
+
+## The Two-Stage Ephemeral Spec Swarm Topology
+
+```mermaid
+flowchart TD
+    Coord["Pipeline Coordinator (Primary Session)<br/>- Zero Monolithic Authoring Invariant<br/>- Preserves Lean Context Window (< 15,000 tokens)"]
+
+    Coord -->|Stage 1: invoke_subagent| Drafter["Stage 1: Spec Drafter Worker (TypeName: 'self')<br/>- Workspace: 'inherit'<br/>- Synthesizes initial draft directly to disk (.scratch/<feature-slug>/spec.md)<br/>- Aligned with GLOSSARY.md & ADRs"]
+
+    Drafter -->|Draft Spec on Disk & Handoff Summary| Coord
+
+    Coord -->|Stage 2: invoke_subagent (NEW CONTEXT)| Auditor["Stage 2: Adversarial Spec Auditor (TypeName: 'self')<br/>- Pristine Context Window (Three-Tag Contract)<br/>- Mandatory Physical Seam Inspection via read_file<br/>- In-Place Injection of Adversarial Scenario Quota<br/>- Mechanical Baseline Diff Check (--delta)"]
+
+    Auditor -->|Enriched Spec on Disk & Audit Report| Coord
+
+    Coord --> Gate["Double-Verification Gate<br/>- verify-spec.sh --validate <spec> --strict<br/>- Seam File Existence Check<br/>- Bounded Output (<= 15 lines in chat)"]
+
+    Gate --> Sync["Task Graph Cockpit Sync<br/>- Mark Phase 2 as completed in task-graph.md<br/>- Recommend /to-tickets & Stop"]
+```
 
 ---
 
@@ -49,13 +75,17 @@ Before drafting the specification, `/to-spec` inspects the repository to automat
 
 ## Execution Runbook
 
-### Step 1: Pre-Flight Context Verification & Dual-Mode Detection
+### Step 1: Pre-Flight Context Verification, Dual-Mode Detection & Invocation Routing
 1. Verify that issue tracker conventions exist in [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md). If missing, advise running `/setup-matt-pocock-skills`.
 2. Inspect existing domain vocabulary (`GLOSSARY.md`) and relevant ADRs (`docs/adr/`). Strictly use canonical domain terms and respect architectural constraints.
 3. **Execute Dual-Mode Detection**:
    - Check if `docs/specs/<domain>/spec.md` exists for the target domain.
    - If missing $\to$ Proceed in **Greenfield Mode** using [Living System Spec Template](./resources/living-spec-template.md).
    - If present $\to$ Proceed in **Brownfield Delta Mode** using [Delta Spec Template](./resources/delta-spec-template.md).
+4. **Invocation Routing & Single-Turn Direct Escape Hatch (`--direct`) ([SWARM-02])**:
+   - For trivial single-requirement spec updates, minor docstring corrections, or single-scenario amendments, the operator may supply `--direct` (`/to-spec --direct` or `/to-spec --delta <domain> --direct`).
+   - Under `--direct`, the coordinator synthesizes the specification directly in the primary session without spawning background subagents, bypassing the two-stage swarm, and advances directly to the Double-Verification Gate (Step 4).
+   - Otherwise, without `--direct`, `/to-spec` proceeds as the Two-Stage Ephemeral Spec Swarm.
 
 ### Step 2: Establish the Testing Seams
 Before drafting the specification, identify the **seams** at which the feature will be verified:
@@ -64,9 +94,48 @@ Before drafting the specification, identify the **seams** at which the feature w
 - **Minimal Seams**: The fewer seams across the codebase, the cleaner the architecture—ideally **one primary seam** for the feature.
 - *Verify with the user that the proposed seam matches architectural expectations.*
 
-### Step 3: Draft the Specification
+### Step 3: Two-Stage Ephemeral Spec Swarm Execution
 
-#### Mode A: Greenfield Mode (New Domain Baseline)
+#### 1. Transition to Pipeline Coordinator Persona ([SWARM-01])
+When invoked without flags, the primary orchestrator transitions to the **Pipeline Coordinator** persona. Inline specification authoring in the primary chat session is strictly prohibited. The primary context window remains lean (< 15,000 tokens), preventing Antigravity auto-compaction and memory loss during subsequent ticket decomposition.
+
+#### 2. Stage 1: Spec Drafter Worker Dispatch ([SWARM-01])
+1. Dispatch Stage 1 Spec Drafter Worker via `invoke_subagent`:
+   - **TypeName**: `"self"`
+   - **Role**: `"Spec Drafter"`
+   - **Workspace**: `"inherit"`
+   - **Prompt**: Enclose the design decisions, target domain, active glossary, ADR constraints, and canonical template (Greenfield vs Brownfield Delta).
+2. The worker synthesizes the initial specification draft directly to disk at `.scratch/<feature-slug>/spec.md`.
+3. The worker reports stage completion via `send_message` with a concise summary (feature slug, mode, requirement count, proposed seams, scenario count).
+4. Emits milestone notification:
+   `> 📝 **Stage 1 (Spec Drafter)**: Synthesizing initial specification draft in background...`
+
+#### 3. Stage 2: Adversarial Spec Auditor Dispatch ([SWARM-01])
+1. Upon receiving Stage 1 completion, the coordinator dispatches Stage 2 Adversarial Spec Auditor as a distinct subagent via `invoke_subagent`:
+   - **TypeName**: `"self"`
+   - **Role**: `"Adversarial Spec Auditor"`
+   - **Workspace**: `"inherit"`
+   - **Pristine Context Window**: Spawns as a brand-new subagent with a pristine context window (0 prior tokens), completely insulated from conversational history and Stage 1 tool traces.
+   - **Three-Tag Worker Handoff Contract**: State is encapsulated strictly using three tags:
+     - `<original_task>`: Feature title, target domain, and core requirements from `/grill-with-docs`.
+     - `<prior_attempt>`: Spec file pointer (`.scratch/<feature-slug>/spec.md`) and Stage 1 summary.
+     - `<instructions>`: Adversarial red-teaming directives—verify physical seams via `read_file`, inject adversarial scenario quota in-place, and execute mechanical baseline diff check for delta specs.
+2. The auditor refines and enriches `.scratch/<feature-slug>/spec.md` directly on disk and reports audit completion via `send_message`.
+3. Emits milestone notification:
+   `> 🔍 **Stage 2 (Adversarial Auditor)**: Stress-testing physical seams and injecting negative scenarios...`
+
+#### 4. Failure Circuit Breaker & Lineage Alert ([SWARM-02])
+If any subagent stage encounters unrecoverable syntax errors, timeout, or empty file generation:
+- The coordinator trips the **circuit breaker** immediately, halting retries and avoiding runaway loops.
+- Emits a high-priority diagnostic alert in chat with structured **failure lineage**:
+  - `Input`: Specification parameters and draft path.
+  - `Expected`: Valid specification draft conforming to grammar on disk.
+  - `Actual`: Error condition (e.g., timeout, syntax error, or empty file).
+  - `Root Cause`: Identified failure reason.
+
+#### Specification Content Requirements (Worker Reference)
+
+##### Mode A: Greenfield Mode (New Domain Baseline)
 Follow [Living System Spec Template](./resources/living-spec-template.md) or legacy [Spec Template](./resources/spec-template.md):
 - `# Spec: {Domain or System Name}`
 - Metadata headers: `Domain: {domain-slug}`, `Status: ready-for-agent`.
@@ -77,7 +146,7 @@ Follow [Living System Spec Template](./resources/living-spec-template.md) or leg
   - Step-by-step BDD steps: `- GIVEN ...`, `- WHEN ...`, `- THEN ...`.
 - User stories and testing decisions establishing public seams and prior test art.
 
-#### Mode B: Brownfield Delta Mode (Existing Domain Modification)
+##### Mode B: Brownfield Delta Mode (Existing Domain Modification)
 Follow [Delta Spec Template](./resources/delta-spec-template.md):
 - `# Spec Delta: {Feature Title}`
 - Metadata headers: `Target Domain: {domain-slug}`, `Target Spec: docs/specs/{domain-slug}/spec.md`, `Status: ready-for-agent`.
