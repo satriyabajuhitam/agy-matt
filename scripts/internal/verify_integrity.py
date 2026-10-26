@@ -2736,9 +2736,13 @@ class ManifestValidator:
         feature_slug: str | None = None,
         remediated: bool | None = None,
         commit_sha: str | None = None,
+        failing_phase: str | None = None,
+        remediation_scope: str | None = None,
+        audit_bypassed: bool | None = None,
+        phase_overrides: dict[str, str] | None = None,
     ) -> Path:
         """
-        [STATE-01] [REMD-02] Updates Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
+        [STATE-01] [REMD-02] [LOOP-01] [LOOP-02] Updates Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
         Updates activePhase, fixLoopCount, reviewedCommits, and remediation metadata, persisting to disk immediately.
         """
         if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
@@ -2787,6 +2791,18 @@ class ManifestValidator:
                 if "reviewedCommits" in data and isinstance(data["reviewedCommits"], list):
                     if clean_sha not in data["reviewedCommits"]:
                         data["reviewedCommits"].append(clean_sha)
+
+        if failing_phase is not None:
+            data["failingPhase"] = str(failing_phase).strip()
+
+        if remediation_scope is not None:
+            data["remediationScope"] = str(remediation_scope).strip()
+
+        if audit_bypassed is not None:
+            data["auditBypassed"] = bool(audit_bypassed)
+
+        if phase_overrides is not None:
+            data["phaseOverrides"] = dict(phase_overrides)
 
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return target_file
@@ -5566,6 +5582,35 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return frontier
 
+    def write_canonical_task_dashboard(
+        self,
+        tracker_dir_or_feature_dir: Path | str,
+        artifact_path: Path | str | None = None,
+    ) -> tuple[Path, str]:
+        """
+        [DISK-01] [DISK-02] Persists the canonical Dual-Layer Task Graph Cockpit directly to
+        .scratch/<feature-slug>/task-graph.md on the workspace filesystem, and optionally
+        mirrors it into the conversation artifact directory (<appDataDir>/brain/<conversation-id>/task-graph.md).
+        Returns (canonical_path, dashboard_content).
+        """
+        base_p = Path(tracker_dir_or_feature_dir)
+        feature_dir = base_p.parent if base_p.name == "issues" else base_p
+        feature_slug = feature_dir.name
+        tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+        frontier = self.calculate_unblocked_frontier(tickets)
+        dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug)
+
+        feature_dir.mkdir(parents=True, exist_ok=True)
+        canonical_path = feature_dir / "task-graph.md"
+        canonical_path.write_text(dashboard, encoding="utf-8")
+
+        if artifact_path:
+            art = Path(artifact_path)
+            art.parent.mkdir(parents=True, exist_ok=True)
+            art.write_text(dashboard, encoding="utf-8")
+
+        return canonical_path, dashboard
+
     def rescan_and_refresh_dashboard(
         self,
         tracker_dir_or_feature_dir: Path | str,
@@ -5583,8 +5628,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             self._is_status_resolved(t.get("status", "")) for t in tickets
         )
         base_p = Path(tracker_dir_or_feature_dir)
-        feature_slug = base_p.parent.name if base_p.name == "issues" else base_p.name
+        feature_dir = base_p.parent if base_p.name == "issues" else base_p
+        feature_slug = feature_dir.name
         dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug)
+
+        if feature_dir.is_dir():
+            (feature_dir / "task-graph.md").write_text(dashboard, encoding="utf-8")
 
         if artifact_path:
             art = Path(artifact_path)
@@ -8192,6 +8241,62 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_ticket_deconstruction_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 33 Ticket Deconstruction & Canonical On-Disk Persistence Invariants (ADR 0033):
+        1. Mandatory creation of on-disk canonical task-graph.md on ticket deconstruction ([DISK-01]).
+        2. Mirrored Brain UI Artifact projection from canonical on-disk state ([DISK-02]).
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 2
+
+        root = Path(root_dir)
+        to_tickets_skill = root / "skills" / "to-tickets" / "SKILL.md"
+        issue_tracker_doc = root / "docs" / "agents" / "issue-tracker.md"
+
+        tt_content: str | None = None
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            try:
+                tt_content = to_tickets_skill.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        it_content: str | None = None
+        if not issue_tracker_doc.is_file():
+            errors.append(ValidationError(issue_tracker_doc, "TICKET_DECONSTRUCTION_VIOLATION", "Missing required doc 'docs/agents/issue-tracker.md'"))
+        else:
+            try:
+                it_content = issue_tracker_doc.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(issue_tracker_doc, "FILE_READ_ERROR", f"Could not read {issue_tracker_doc.name}: {exc}"))
+
+        if tt_content is not None:
+            # Invariant 1: [DISK-01] On-disk canonical task-graph.md creation
+            if "[DISK-01]" not in tt_content:
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DISK-01]"))
+            if ".scratch/<feature-slug>/task-graph.md" not in tt_content:
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document '.scratch/<feature-slug>/task-graph.md' canonical on-disk persistence"))
+            if not re.search(r"(?is)Phase 1.*?Phase 2.*?Phase 3.*?✅ completed", tt_content):
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document Phase 1, 2, 3 marked as completed in initial cockpit"))
+            if "0/N resolved" not in tt_content and "0/" not in tt_content:
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document Phase 4 marked as in-progress (0/N resolved) in initial cockpit"))
+
+            # Invariant 2: [DISK-02] Mirrored Brain UI Artifact projection
+            if "[DISK-02]" not in tt_content:
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DISK-02]"))
+            if "brain" not in tt_content.lower() or "artifact" not in tt_content.lower():
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document mirroring to Brain UI Artifact directory"))
+            if not re.search(r"(?is)authoritative.*?persistence target", tt_content):
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must designate .scratch/<feature-slug>/task-graph.md as authoritative persistence target for worker sessions"))
+
+        if it_content is not None:
+            if "task-graph.md" not in it_content:
+                errors.append(ValidationError(issue_tracker_doc, "TICKET_DECONSTRUCTION_VIOLATION", "docs/agents/issue-tracker.md must document task-graph.md in directory conventions"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -9069,6 +9174,13 @@ def run_integrity_check(
     all_errors.extend(track32_errors)
     if verbose or not track32_errors:
         reporter.report_success("Track 32 evaluation phase resilience & remediation airgap invariants", track32_scanned)
+
+    # 3zj. Track 33 ticket deconstruction & canonical on-disk persistence invariants ([DISK-01], [DISK-02], ADR 0033)
+    decomp_scanned, decomp_errors = manifest_validator.validate_ticket_deconstruction_invariants(root_dir)
+    all_errors.extend(decomp_errors)
+    if verbose or not decomp_errors:
+        reporter.report_success("Track 33 canonical on-disk task graph persistence & mirrored UI projection invariants", decomp_scanned)
+
 
 
     if check_collisions:

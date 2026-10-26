@@ -74,7 +74,18 @@ Every ticket produced by `/to-tickets` must declare unambiguous, binding executi
 4. Identify **The Frontier**: Tickets with no blockers (or whose blockers are already resolved). These are immediately executable.
 
 ### Step 3: Interactive Validation via Antigravity Artifacts
-1. **Render Clean Visual Task Dashboard Artifact [DASH-01]**:
+1. **Canonical On-Disk Persistence & Mirrored Brain UI Artifact Projection ([DISK-01], [DISK-02])**:
+   - **Mandatory Creation of On-Disk Canonical `task-graph.md` ([DISK-01])**:
+     When task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`, the engine MUST write the initial Dual-Layer Task Graph Cockpit directly to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem before mirroring it to the Antigravity Brain UI Artifact directory.
+     The on-disk canonical file MUST contain:
+     - **Layer 1: Macro Main Flow Lifecycle Tracker**: Phase 1, Phase 2, and Phase 3 marked as `✅ completed`, Phase 4 marked as `🟡 in-progress (0/N resolved)`, and downstream review phases (Phases 5-8) marked as `⬜ pending`.
+     - **Layer 2: Micro Ticket Dependency DAG (`graph TD`) & Status Progress Table**: Mapping all tickets, blocking edges, resolved states, and highlighting all active frontier tickets.
+     - **Layer 3: Active Frontier & Next Action Handoff**: 1-line execution commands for all unblocked frontier tickets.
+   - **Mirrored Brain UI Artifact Projection ([DISK-02])**:
+     When the Command Center renders the user-facing task dashboard in Antigravity, the agent mirrors the exact content of `.scratch/<feature-slug>/task-graph.md` into the conversation artifact directory (`<appDataDir>/brain/<conversation-id>/task-graph.md`) via `write_file` or `edit_file`.
+     Worker sessions running in separate conversation tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target on the workspace filesystem.
+
+2. **Render Clean Visual Task Dashboard Artifact [DASH-01]**:
    Create a markdown artifact containing exclusively the interactive visual roadmap:
    - **Interactive Mermaid Dependency DAG (`graph TD`)**: Maps all tickets, dependencies, and highlights all active frontier tickets (Multi-Frontier):
      ```mermaid
@@ -94,7 +105,7 @@ Every ticket produced by `/to-tickets` must declare unambiguous, binding executi
    - **Strict Prohibition on Prompt Code Blocks in Artifacts**:
      - Do NOT duplicate or output raw starter prompt code blocks in the task graph artifact.
      - Eliminate all fenced `/implement` prompt blocks or `## Ready-to-Run Starter Prompt` sections from artifacts. Artifacts serve purely as high-level visual progress dashboards.
-2. **Review Granularity**:
+3. **Review Granularity**:
    Confirm with the user using `ask_question` or prompt review:
    - Is the granularity right? (Neither too coarse nor too micro).
    - Are the blocking edges minimal and accurate?
@@ -114,6 +125,8 @@ Write each ticket as a separate file under `.scratch/<feature-slug>/issues/<NN>-
   - `fixLoopCount`: Initialized to `0`, tracking fix loops per phase ([STATE-01]).
   - `reviewedCommits`: Initialized to `[]`, tracking reviewed commit SHAs ([STATE-01]).
   *Individual ticket markdown files must remain clean domain specifications without hardcoded conversation identifiers.*
+- **Canonical On-Disk Task Graph Persistence ([DISK-01], [DISK-02])**:
+  When task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`, the engine MUST persist the initial Dual-Layer Task Graph Cockpit directly to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem before mirroring it to the Antigravity Brain UI Artifact directory. This establishes the on-disk file as the single source of truth across all independent session tabs. The initial cockpit marks Phase 1, Phase 2, and Phase 3 as `✅ completed`, Phase 4 as `🟡 in-progress (0/N resolved)`, and downstream review phases as `⬜ pending`. Worker sessions running in separate tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target.
 - **Enforce Execution Contract Metadata ([UP-01])**:
   - `Context`: Anchored spec reference (`spec.md#Lxx-Lyy`).
   - `Seam`: Concrete file path and exported symbol/handler (`path/to/file.ts#symbol_or_handler`). Broad directories strictly prohibited.
