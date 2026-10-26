@@ -25,7 +25,7 @@ Instead of running implementation and code review sequentially within a degradin
 
 | Work State | Action |
 | :--- | :--- |
-| **A ticket on the issue tracker** | **Run `/implement <NN>` (e.g. `/implement 01`) or `/implement <ticket_ref>`** |
+| **A ticket on the issue tracker** | **Run `/implement .scratch/<feature-slug>/issues/<NN>-<title>.md` (Authoritative explicit path) or shorthand `/implement 01` (Single-feature fallback)** |
 | A spec whose build spans multiple sessions | Run `/to-tickets` first, then `/implement` per ticket (or `/implement-spec`) |
 | A spec or plan that fits in a single session | Run `/implement` directly against the spec |
 | Unsettled idea or fuzzy requirements | Run `/grill-with-docs` first |
@@ -77,10 +77,10 @@ flowchart TD
 
 ### Step 1: Intelligent Ticket Ingestion, Shorthand Resolution & Pre-Flight
 
-1. **Intelligent Ticket Ingestion & Shorthand Resolution ([ING-01])**:
+1. **Intelligent Ticket Ingestion & Explicit Path Priority ([ING-01])**:
    - `/implement` supports minimal one-line invocations:
-     - **Shorthand Syntax**: `/implement <NN>` (e.g. `/implement 01` or `/implement 2`). When invoked with a 1- or 2-digit number, `/implement` autonomously locates and reads `.scratch/<feature-slug>/issues/<NN>-*.md` (or the matching ticket file in the active feature directory) without prompting the user for the full file path.
-     - **Explicit Path Syntax**: `/implement <ticket-path>` (e.g. `/implement .scratch/<feature-slug>/issues/01-prune.md` or `docs/tickets/`).
+     - **Authoritative Explicit Path Syntax (Strictly Recommended)**: `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md` (e.g. `/implement .scratch/ephemeral-swarm-and-context-hygiene/issues/01-ephemeral-worker-context-and-session-isolation.md`). Emitting and invoking explicit ticket paths is strictly recommended across all multi-track environments to eliminate ambiguity and prevent ticket collisions when multiple Command Center sessions are concurrently open.
+     - **Shorthand Syntax (Single-Feature Fallback)**: `/implement <NN>` (e.g. `/implement 01` or `/implement 2`). When invoked with a 1- or 2-digit number in single-feature environments, `/implement` locates and reads `.scratch/<feature-slug>/issues/<NN>-*.md` without prompting the user for the full file path.
    - The engine proceeds autonomously without asking or prompting the operator for file paths or confirmation.
 2. **Autonomous Execution Metadata Extraction ([ING-02])**:
    - Read the assigned ticket directly from the issue tracker (`.scratch/<feature-slug>/issues/<NN>-*.md` or configured tracker in [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md)).

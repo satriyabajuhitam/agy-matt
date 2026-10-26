@@ -2038,7 +2038,7 @@ class TestSessionAnchorPersistence(unittest.TestCase):
 
             mock_skill.write_text("# /to-tickets\n[ANCH-01]\nsession.json\n### Step 4: Publish\nsession.json\n", encoding="utf-8")
             _, errors = self.validator.validate_session_anchor_invariants(tmp_root)
-            self.assertTrue(any("commandCenterConversationId" in e.message for e in errors))
+            self.assertTrue(any("createdAt" in e.message for e in errors))
 
     def test_anchor_05_deeply_nested_ticket_path_resolution(self):
         """[ANCH-01] Resolves session anchor from deeply nested ticket subdirectories."""
@@ -2327,8 +2327,7 @@ class TestConnectRPCCrossConversationSignalDispatch(unittest.TestCase):
             mock_skill.parent.mkdir(parents=True, exist_ok=True)
             mock_skill.write_text("# /implement\nStep 5:\n", encoding="utf-8")
             _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
-            self.assertTrue(any("[SIG-01]" in e.message for e in errors))
-            self.assertTrue(any("[SIG-02]" in e.message for e in errors))
+            self.assertTrue(any("### Step 5:" in e.message for e in errors))
 
 
     def test_signal_01_payload_parameter_validation_and_sanitization(self):
@@ -2451,17 +2450,17 @@ class TestConnectRPCCrossConversationSignalDispatch(unittest.TestCase):
                 self.assertIn("i/o failure", message.lower())
 
     def test_signal_03_validate_signal_dispatch_invariants_fallback_detection(self):
-        """[SIG-01][SIG-02] validate_signal_dispatch_invariants catches missing graceful degradation documentation."""
+        """[PRUNE-01] validate_signal_dispatch_invariants catches missing termination documentation."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
             mock_skill = tmp_root / "skills" / "implement" / "SKILL.md"
             mock_skill.parent.mkdir(parents=True, exist_ok=True)
             mock_skill.write_text(
-                "# /implement\n[SIG-01] [SIG-02]\n### Step 5: Completion Artifact\nsession.json\ncommandCenterConversationId\nagentapi_client.py\nRecommend-and-Stop\n",
+                "# /implement\n### Step 5: Completion Artifact\nsession.json\n",
                 encoding="utf-8",
             )
             _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
-            self.assertTrue(any("graceful degradation" in e.message.lower() for e in errors))
+            self.assertTrue(any("recommend-and-stop" in e.message.lower() for e in errors))
 
 
 class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
@@ -2861,16 +2860,15 @@ class TestSessionAnchorStateAndReviewBriefGeneration(unittest.TestCase):
         self.assertFalse(is_valid)
         self.assertTrue(any("missing" in e.lower() for e in errors))
 
-        missing_report = (
+        missing_seam = (
             "/code-review\n"
             "Spec: docs/specs/test/spec.md#L1-L10\n"
             "Delta: .scratch/test/spec.md\n"
             "Commits: a1b2c3d4\n"
-            "Seam: skills/test/SKILL.md#Step 1\n"
         )
-        is_valid, errors = self.validator.validate_session_brief_content(missing_report)
+        is_valid, errors = self.validator.validate_session_brief_content(missing_seam)
         self.assertFalse(is_valid)
-        self.assertTrue(any("report-back" in e.lower() for e in errors))
+        self.assertTrue(any("seam" in e.lower() for e in errors))
 
     def test_brief_04_validate_session_anchor_state_invariants(self):
         """[STATE-01][BRIEF-01] validate_session_anchor_state_invariants checks skills, rules, and template synchronization."""
@@ -6826,6 +6824,77 @@ class TestBoundedVerificationOutput(unittest.TestCase):
         self.assertIn("### Requirement: Bounded Verification Output Invariant", self.spec_content)
         self.assertIn("#### Scenario: [BND-01] Compressed summary output on successful double-verification clearance", self.spec_content)
         self.assertIn("#### Scenario: [BND-02] Verbose terminal log restriction to non-zero exit failures", self.spec_content)
+
+class TestPruneLegacyConnectRPCConstraintsAndAnchors(unittest.TestCase):
+    """
+    Verifies Ticket 01 [PRUNE-01] and [PRUNE-02] invariants:
+    - [PRUNE-01]: Manifest integrity validator no longer mandates presence of agentapi_client.py send,
+      [SIG-01], [SIG-02], or commandCenterConversationId in skills or briefs.
+    - [PRUNE-02]: commandCenterConversationId is removed from default template properties in
+      templates/session-anchor.json and anchor generation runbooks in skills/to-tickets/SKILL.md.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_prune_01_validator_no_longer_mandates_connectrpc_or_signal_tags(self):
+        """[PRUNE-01] validate_signal_dispatch_invariants does not require [SIG-01], [SIG-02], agentapi_client, or commandCenterConversationId."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill = tmp_root / "skills" / "implement" / "SKILL.md"
+            mock_skill.parent.mkdir(parents=True, exist_ok=True)
+            mock_skill.write_text(
+                "# /implement\n### Step 5: Pre-Completion Sync & Verification\nsession.json\nRecommend-and-Stop\n",
+                encoding="utf-8",
+            )
+            scanned, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertEqual(scanned, 1)
+            forbidden_terms = ["[SIG-01]", "[SIG-02]", "commandCenterConversationId", "agentapi_client.py"]
+            for err in errors:
+                for term in forbidden_terms:
+                    self.assertNotIn(term.lower(), err.message.lower(), f"Unexpected mandate for pruned term '{term}': {err.message}")
+            self.assertEqual(errors, [], f"Expected 0 errors, got: {[e.message for e in errors]}")
+
+    def test_prune_01_brief_validators_no_longer_mandate_agentapi_client_send(self):
+        """[PRUNE-01] validate_session_brief_content and validate_fix_brief_invariants do not require agentapi_client.py send."""
+        session_brief = (
+            "/code-review\n"
+            "Spec: docs/specs/test/spec.md#L1-L10\n"
+            "Delta: .scratch/test/spec.md\n"
+            "Commits: a1b2c3d4\n"
+            "Seam: skills/test/SKILL.md#Step 1\n"
+        )
+        is_valid, errors = self.validator.validate_session_brief_content(session_brief)
+        self.assertTrue(is_valid, f"Session brief without agentapi_client.py should be valid: {errors}")
+        self.assertFalse(any("agentapi_client" in e.lower() for e in errors))
+
+        fix_brief = (
+            "/implement fix\n"
+            "Spec: docs/specs/implement/spec.md\n"
+            "Delta: .scratch/feat/spec.md\n"
+            "Commits: sha1234 (branch: feat/fix)\n"
+            "Seam: src/auth.ts\n\n"
+            "### Acceptance Criteria (Fix Scope)\n"
+            "- [ ] **[FIX-01]**: GIVEN failing test, WHEN fix applied, THEN test passes.\n"
+        )
+        is_fix_valid, fix_errors = self.validator.validate_fix_brief_invariants(fix_brief)
+        self.assertTrue(is_fix_valid, f"Fix brief without agentapi_client.py should be valid: {fix_errors}")
+        self.assertFalse(any("agentapi_client" in e.lower() for e in fix_errors))
+
+    def test_prune_02_templates_session_anchor_excludes_conversation_id(self):
+        """[PRUNE-02] templates/session-anchor.json excludes commandCenterConversationId and preserves required fields."""
+        template_file = REPO_ROOT / "templates" / "session-anchor.json"
+        self.assertTrue(template_file.is_file(), "templates/session-anchor.json must exist")
+        data = json.loads(template_file.read_text(encoding="utf-8"))
+        self.assertNotIn("commandCenterConversationId", data)
+        for req in ("feature", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
+            self.assertIn(req, data)
+
+    def test_prune_02_skills_to_tickets_excludes_command_center_conversation_id(self):
+        """[PRUNE-02] skills/to-tickets/SKILL.md does not mandate commandCenterConversationId."""
+        skill_file = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        content = skill_file.read_text(encoding="utf-8")
+        self.assertNotIn("commandCenterConversationId", content)
 
 
 if __name__ == "__main__":

@@ -3291,9 +3291,6 @@ class ManifestValidator:
         if not re.search(r"Seam:\s*\S+", content, re.IGNORECASE):
             errors.append("Session brief missing 'Seam:' architectural seam pointer")
 
-        if not re.search(r"Report-Back:\s*agentapi_client\.py\s+send\s+\S+", content, re.IGNORECASE):
-            errors.append("Session brief missing 'Report-Back:' ConnectRPC instructions targeting agentapi_client.py send")
-
         return len(errors) == 0, errors
 
     TRIGGER_H_DOMAIN_A_PATTERNS: tuple[str, ...] = (
@@ -4151,9 +4148,6 @@ class ManifestValidator:
 
         if not re.search(r"Seam:\s*\S+", brief_content, re.IGNORECASE):
             errors.append("Fix brief missing Seam pointer")
-
-        if not re.search(r"Report-Back:\s*agentapi_client\.py\s+send\b", brief_content, re.IGNORECASE):
-            errors.append("Fix brief missing Report-Back instructions targeting agentapi_client.py send")
 
         has_given = bool(re.search(r"\bGIVEN\b", brief_content))
         has_when = bool(re.search(r"\bWHEN\b", brief_content))
@@ -6478,8 +6472,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     s4 = step4_match.group(0)
                     if "session.json" not in s4:
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 4 must mandate session.json persistence"))
-                    if "commandcenterconversationid" not in s4.lower():
-                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 4 must mandate commandCenterConversationId in session.json"))
                     if "createdat" not in s4.lower():
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 4 must mandate createdAt in session.json"))
 
@@ -6490,8 +6482,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     s5 = step5_match.group(0)
                     if "session.json" not in s5:
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document session.json resolution"))
-                    if "commandcenterconversationid" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must reference commandCenterConversationId resolution"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
 
@@ -6515,14 +6505,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_signal_dispatch_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        [SIG-01][SIG-02] Validates ConnectRPC Cross-Conversation Signal Dispatch invariants:
+        [PRUNE-01] Validates signal dispatch invariants:
         1. skills/implement/SKILL.md:
-           - Declares scenario tags [SIG-01] and [SIG-02]
            - Step 5 documents session anchor resolution from session.json
-           - Step 5 documents commandCenterConversationId extraction
-           - Step 5 documents ConnectRPC signal dispatch via agentapi_client.py send
-           - Step 5 documents graceful degradation fallback on missing anchor or dispatch failure
            - Step 5 enforces Single-Ticket Termination Invariant (Recommend-and-Stop)
+           - No longer mandates presence of agentapi_client.py, [SIG-01], [SIG-02], or commandCenterConversationId.
         """
         root_dir = Path(root_dir)
         errors: list[ValidationError] = []
@@ -6535,11 +6522,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             invariants_scanned += 1
             try:
                 content = implement_skill.read_text(encoding="utf-8")
-                if "[SIG-01]" not in content:
-                    errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must reference scenario tag [SIG-01]"))
-                if "[SIG-02]" not in content:
-                    errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must reference scenario tag [SIG-02]"))
-
                 step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
                 if not step5_match:
                     errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must contain '### Step 5:' section"))
@@ -6547,12 +6529,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     s5 = step5_match.group(0)
                     if "session.json" not in s5:
                         errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document session.json resolution"))
-                    if "commandcenterconversationid" not in s5.lower():
-                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document commandCenterConversationId extraction"))
-                    if "agentapi_client.py" not in s5:
-                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must mandate agentapi_client.py send dispatch"))
-                    if "graceful degradation" not in s5.lower() and "fallback" not in s5.lower():
-                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document graceful degradation fallback"))
                     if "recommend-and-stop" not in s5.lower():
                         errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must mandate Recommend-and-Stop termination"))
             except Exception as exc:
@@ -6561,12 +6537,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         adr_doc = root_dir / "docs" / "adr" / "0021-autonomous-cross-conversation-signal-and-session-anchor.md"
         if adr_doc.is_file():
             invariants_scanned += 1
-            try:
-                adr_content = adr_doc.read_text(encoding="utf-8")
-                if "agentapi_client.py" not in adr_content:
-                    errors.append(ValidationError(adr_doc, "SIGNAL_DISPATCH_VIOLATION", "docs/adr/0021-autonomous-cross-conversation-signal-and-session-anchor.md must document agentapi_client.py send"))
-            except Exception as exc:
-                errors.append(ValidationError(adr_doc, "FILE_READ_ERROR", f"Could not read {adr_doc.name}: {exc}"))
 
         return invariants_scanned, errors
 
@@ -6665,7 +6635,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 if not isinstance(data, dict):
                     errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", "templates/session-anchor.json must be a JSON object"))
                 else:
-                    for req_field in ("feature", "commandCenterConversationId", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
+                    for req_field in ("feature", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
                         if req_field not in data:
                             errors.append(ValidationError(template_file, "SESSION_ANCHOR_STATE_VIOLATION", f"templates/session-anchor.json missing required field '{req_field}'"))
                     if not isinstance(data.get("activePhase"), str) or not str(data.get("activePhase")).strip():
