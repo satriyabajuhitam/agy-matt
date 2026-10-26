@@ -6897,6 +6897,166 @@ class TestPruneLegacyConnectRPCConstraintsAndAnchors(unittest.TestCase):
         self.assertNotIn("commandCenterConversationId", content)
 
 
+class TestZeroIPCIntegrityValidation(unittest.TestCase):
+    """
+    Verifies Ticket 02 [ZERO-01] and [ZERO-02] invariants:
+    - [ZERO-01]: validate_signal_dispatch_invariants verifies absence of agentapi_client.py
+      dispatch directives in skills/implement/SKILL.md, and validate_session_brief_content asserts
+      that session briefs use local terminal Recommend-and-Stop directives instead of ConnectRPC
+      report-back instructions, triggering validation failures on cross-conversation IPC.
+    - [ZERO-02]: creation or validation of .scratch/<feature-slug>/session.json produces a schema
+      containing feature, createdAt, activePhase, fixLoopCount, reviewedCommits, and zero occurrences
+      of commandCenterConversationId.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_zero_01_signal_dispatch_invariants_rejects_agentapi_client_and_cross_conversation_ipc(self):
+        """[ZERO-01] validate_signal_dispatch_invariants actively rejects agentapi_client.py dispatch, [SIG-01]/[SIG-02], and conversationId in SKILL.md."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            mock_skill = tmp_root / "skills" / "implement" / "SKILL.md"
+            mock_skill.parent.mkdir(parents=True, exist_ok=True)
+
+            # Test 1: Rejects agentapi_client.py send
+            mock_skill.write_text(
+                "# /implement\n### Step 5: Conclude & Resolve Ticket\nsession.json\nRecommend-and-Stop\nagentapi_client.py send conv-123\n",
+                encoding="utf-8",
+            )
+            scanned, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertEqual(scanned, 1)
+            self.assertTrue(any("agentapi_client" in e.message.lower() for e in errors), f"Expected agentapi_client rejection, got: {[e.message for e in errors]}")
+
+            # Test 2: Rejects legacy [SIG-01] tag
+            mock_skill.write_text(
+                "# /implement\n### Step 5: Conclude & Resolve Ticket\nsession.json\nRecommend-and-Stop\n[SIG-01] signal dispatch\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertTrue(any("[sig-01]" in e.message.lower() for e in errors), f"Expected [SIG-01] rejection, got: {[e.message for e in errors]}")
+
+            # Test 3: Rejects legacy [SIG-02] tag
+            mock_skill.write_text(
+                "# /implement\n### Step 5: Conclude & Resolve Ticket\nsession.json\nRecommend-and-Stop\n[SIG-02] fallback\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertTrue(any("[sig-02]" in e.message.lower() for e in errors), f"Expected [SIG-02] rejection, got: {[e.message for e in errors]}")
+
+            # Test 4: Rejects commandCenterConversationId
+            mock_skill.write_text(
+                "# /implement\n### Step 5: Conclude & Resolve Ticket\nsession.json\nRecommend-and-Stop\ncommandCenterConversationId\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertTrue(any("commandcenterconversationid" in e.message.lower() for e in errors), f"Expected commandCenterConversationId rejection, got: {[e.message for e in errors]}")
+
+            # Test 5: Clean zero-IPC skill passes with 0 errors
+            mock_skill.write_text(
+                "# /implement\n### Step 5: Conclude & Resolve Ticket\nsession.json\nRecommend-and-Stop\n",
+                encoding="utf-8",
+            )
+            scanned, errors = self.validator.validate_signal_dispatch_invariants(tmp_root)
+            self.assertEqual(scanned, 1)
+            self.assertEqual(errors, [])
+
+    def test_zero_01_session_brief_content_asserts_terminal_recommend_and_stop_and_rejects_ipc(self):
+        """[ZERO-01] validate_session_brief_content asserts Recommend-and-Stop and rejects ConnectRPC / agentapi_client.py."""
+        # Brief with agentapi_client.py send must fail when enforce_zero_ipc=True
+        legacy_brief = (
+            "/code-review\n"
+            "Spec: docs/specs/test/spec.md#L1-L10\n"
+            "Delta: .scratch/test/spec.md\n"
+            "Commits: a1b2c3d4\n"
+            "Seam: skills/test/SKILL.md#Step 1\n"
+            "Report-Back: agentapi_client.py send conv-999\n"
+            "Recommend-and-Stop\n"
+        )
+        is_valid, errors = self.validator.validate_session_brief_content(legacy_brief, enforce_zero_ipc=True)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("cross-conversation" in e.lower() or "agentapi_client" in e.lower() or "connectrpc" in e.lower() for e in errors))
+
+        # Brief without Recommend-and-Stop must fail when enforce_zero_ipc=True
+        no_stop_brief = (
+            "/code-review\n"
+            "Spec: docs/specs/test/spec.md#L1-L10\n"
+            "Delta: .scratch/test/spec.md\n"
+            "Commits: a1b2c3d4\n"
+            "Seam: skills/test/SKILL.md#Step 1\n"
+        )
+        is_valid, errors = self.validator.validate_session_brief_content(no_stop_brief, enforce_zero_ipc=True)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("recommend-and-stop" in e.lower() for e in errors))
+
+        # Clean zero-IPC brief with Recommend-and-Stop passes
+        clean_brief = (
+            "/code-review\n"
+            "Spec: docs/specs/test/spec.md#L1-L10\n"
+            "Delta: .scratch/test/spec.md\n"
+            "Commits: a1b2c3d4\n"
+            "Seam: skills/test/SKILL.md#Step 1\n"
+            "Conclude turn immediately following Recommend-and-Stop discipline.\n"
+        )
+        is_valid, errors = self.validator.validate_session_brief_content(clean_brief, enforce_zero_ipc=True)
+        self.assertTrue(is_valid, f"Clean zero-IPC brief must be valid: {errors}")
+
+    def test_zero_02_session_anchor_schema_purity_and_zero_conversation_ids(self):
+        """[ZERO-02] validate_session_anchor_schema enforces required keys and zero occurrences of commandCenterConversationId."""
+        self.assertTrue(hasattr(self.validator, "validate_session_anchor_schema"))
+
+        # Valid schema with all required keys and zero conversation IDs
+        valid_schema = {
+            "feature": "test-feature",
+            "createdAt": "2026-10-26T00:00:00+00:00",
+            "activePhase": "implementation",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["a1b2c3d4"],
+        }
+        is_valid, errors = self.validator.validate_session_anchor_schema(valid_schema)
+        self.assertTrue(is_valid, f"Valid schema should pass: {errors}")
+        self.assertEqual(errors, [])
+
+        # Schema containing commandCenterConversationId must be rejected
+        polluted_schema = dict(valid_schema)
+        polluted_schema["commandCenterConversationId"] = "conv-forbidden-123"
+        is_valid, errors = self.validator.validate_session_anchor_schema(polluted_schema)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("commandCenterConversationId" in e for e in errors))
+
+        # Schema missing required keys must be rejected
+        for key in ("feature", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
+            incomplete = dict(valid_schema)
+            del incomplete[key]
+            is_valid, errors = self.validator.validate_session_anchor_schema(incomplete)
+            self.assertFalse(is_valid, f"Schema missing '{key}' must be rejected")
+            self.assertTrue(any(key in e for e in errors))
+
+    def test_zero_02_persist_session_anchor_creates_pure_schema_without_conversation_id(self):
+        """[ZERO-02] persist_session_anchor creates session.json containing required keys and zero conversation IDs."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feature_dir = Path(tmp_dir) / "pure-feature"
+            feature_dir.mkdir(parents=True, exist_ok=True)
+
+            anchor_path = self.validator.persist_session_anchor(
+                tracker_dir_or_feature_dir=feature_dir,
+                feature_slug="pure-feature",
+            )
+            self.assertTrue(anchor_path.is_file())
+            content = json.loads(anchor_path.read_text(encoding="utf-8"))
+
+            # Must contain the 5 required fields
+            for key in ("feature", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits"):
+                self.assertIn(key, content)
+
+            # Must have zero occurrences of commandCenterConversationId
+            self.assertNotIn("commandCenterConversationId", content)
+
+            # Validates against validate_session_anchor_schema
+            is_valid, errors = self.validator.validate_session_anchor_schema(anchor_path)
+            self.assertTrue(is_valid, f"Generated session.json must pass schema validation: {errors}")
+
+
 if __name__ == "__main__":
     unittest.main()
 

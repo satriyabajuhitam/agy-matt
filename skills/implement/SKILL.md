@@ -382,7 +382,7 @@ Once worker execution has cleared either the **Fast Path** (clean leaf ticket wi
    git commit -m "feat(<scope>): <concise description of verified slice>"
    ```
    *Note*: `.scratch/` is intentionally git-ignored for local issue tracking and scratch work; do not attempt to stage `.scratch/` files. Only stage tracked repository code, tests, and configurations.
-2. **Runbook Resolution Command Mandate in Implementation Flow (`./scripts/resolve-ticket.sh`) ([RUN-01], [RUN-02], [LIFE-02], [WAKE-01], [SIG-01], [GATE-01], [IDEMP-01], [SYNC-01])**:
+2. **Runbook Resolution Command Mandate in Implementation Flow (`./scripts/resolve-ticket.sh`) ([RUN-01], [RUN-02], [LIFE-02], [WAKE-01], [GATE-01], [IDEMP-01], [SYNC-01])**:
    Immediately after the Stage 3 Double-Verification Gate exits with code 0 and the slice git commit is created, `/implement` MUST resolve the ticket on disk by executing `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single command before rendering the completion artifact:
    ```bash
    ./scripts/resolve-ticket.sh <ticket-id> <commit-sha>
@@ -390,22 +390,12 @@ Once worker execution has cleared either the **Fast Path** (clean leaf ticket wi
    - **Mandatory Single-Step Resolution Command ([RUN-01])**: GIVEN a worker session reaching Step 5 after passing Double-Verification Gate and creating the slice git commit, WHEN the agent executes the ticket resolution procedure, THEN the agent executes `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single command, AND the agent does NOT perform separate manual edits to ticket files in `.scratch/`, AND the agent does NOT invoke ConnectRPC or background signaling daemons (`agentapi_client.py`).
    - **Stage-Gated Ticket Resolution Clearance and State Teardown ([RUN-02])**: GIVEN a worker session executing `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>`, WHEN the script resolves the ticket, THEN it verifies that `execution-state.json` exists and records `activeStage: "STAGE_5_COMMIT_AND_RESOLVE"`, AND it marks `5_commit_and_resolve: "COMPLETED"` in `execution-state.json`, AND it preserves the completed execution record on disk for auditability.
    - **Stage-Gated Single-Dispatch Invariant ([GATE-01])**: Primary worker sessions and subagents are **strictly prohibited** from updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh` during Stage 1 or Stage 2 before the Double-Verification Gate (Step 4) exits with code 0. Subagents report stage completion (`stage_status: "BUILDER_GREEN"`) without ticket-level resolution status. The Pipeline Coordinator holds exclusive authority over Stage 3 Double-Verification, commit creation, and Step 5 `resolve-ticket.sh` execution. Ticket-level resolution and state clearance are strictly stage-gated to Step 5.
-   - **Commit-Based Idempotency & Duplicate Dispatch Prevention ([IDEMP-01])**: When `./scripts/resolve-ticket.sh` evaluates a resolution request, it inspects `session.json` to determine whether the exact `commit-sha` is already recorded in `reviewedCommits`. If already recorded, it skips ConnectRPC signal dispatch and outputs an idempotent confirmation message with exit code 0. If not yet recorded, it updates on-disk ticket status to `Status: resolved`, records the commit SHA in `session.json`, updates `execution-state.json`, and records completed state even if the ticket file on disk was already marked resolved.
+   - **Commit-Based Idempotency & Duplicate Dispatch Prevention ([IDEMP-01])**: When `./scripts/resolve-ticket.sh` evaluates a resolution request, it inspects `session.json` to determine whether the exact `commit-sha` is already recorded in `reviewedCommits`. If already recorded, it outputs an idempotent confirmation message with exit code 0. If not yet recorded, it updates on-disk ticket status to `Status: resolved`, records the commit SHA in `session.json`, updates `execution-state.json`, and records completed state even if the ticket file on disk was already marked resolved.
    - **Autonomous On-Disk Resolution ([LIFE-02])**: The helper validates inputs, updates the ticket metadata to `Status: resolved` (e.g. `**Status:** resolved`), and atomically updates its on-disk status to `Status: resolved` on the ticket file (`.scratch/<feature-slug>/issues/<NN>-*.md`) before rendering the completion artifact.
-   - **Last-Ticket Full Wakeup Invariant ([WAKE-01])**: The helper evaluates DAG completion. If all tickets in the DAG reach `Status: resolved`, it updates `session.json` (`activePhase: "code-review"`, records the commit) and dispatches `TICKET_RESOLVED_SIGNAL` with `dag_complete: true`, waking the Command Center autonomously to celebrate the 100% complete milestone and synthesize the Structured Session Brief for `/code-review` ([WAKE-01]).
+   - **Last-Ticket Full Wakeup Invariant ([WAKE-01])**: The helper evaluates DAG completion. If all tickets in the DAG reach `Status: resolved`, it updates `session.json` (`activePhase: "code-review"`, records the commit), celebrating the 100% complete milestone and directing the operator to the Structured Session Brief for `/code-review` ([WAKE-01]).
    - **Macro Phase Synchronization ([SYNC-01])**: Micro-level ticket files in `.scratch/<feature-slug>/issues/*.md` remain locked at `Status: resolved` without mass status mutations during post-implementation review phases (`code-review`, `security-audit`, `pr`, `fix`). Macro feature progression is coordinated exclusively via `activePhase` in `.scratch/<feature-slug>/session.json` ([SYNC-01]).
-   - **ConnectRPC Cross-Conversation Signal Dispatch ([SIG-01])**: The helper reads `commandCenterConversationId` from `.scratch/<feature-slug>/session.json`, records the slice commit SHA, and dispatches the asynchronous completion notification via `agentapi_client.py send` (located dynamically via Dynamic Client Discovery) to wake the Command Center autonomously using the standardized `TICKET_RESOLVED_SIGNAL` format:
-     ```text
-     TICKET_RESOLVED_SIGNAL
-     ticket_id: <NN>
-     commit_sha: <commit-sha>
-     branch: <branch-name>
-     dag_complete: false | true
-     summary: Ticket <NN> has been resolved and committed (commit: <commit-sha>). Status: resolved.
-     ```
-   - **Graceful Degradation Fallback ([SIG-02])**: If the session anchor is missing, or the ConnectRPC call encounters an unreachable language server, or execution occurs in a zero-dependency standalone environment without signaling daemons, the helper catches the condition, leaves on-disk resolution and execution-state record intact, and exits cleanly with instructions to report completion manually without crashing.
 3. **Render Completion Artifact**:
-   Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user, detailing the verified criteria, 3-tier verification record, double-verification status, and signal dispatch status.
+   Render the [Completion Artifact](./resources/completion-artifact-template.md) for the user, detailing the verified criteria, 3-tier verification record, double-verification status, and on-disk ticket resolution status.
 4. **Phase Boundary Transition (Report-Back Hygiene) & Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**:
    - **Single-Ticket Termination Invariant & Anti-Frontier-Draining ([TERM-01], [TERM-02])**:
      - Execution under `/implement <ticket-ref>` is strictly bounded to the assigned ticket.
@@ -413,12 +403,10 @@ Once worker execution has cleared either the **Fast Path** (clean leaf ticket wi
      - The orchestrator is **strictly barred from recalculating the DAG frontier or claiming downstream tickets in the same session**.
      - Autonomous DAG frontier recalculation and multi-ticket worker dispatch is exclusively permitted under `/implement-spec` ([TERM-02]); single-ticket execution under `/implement` categorically rejects draining the frontier.
    - **Report-Back Instruction**:
-     - **When all tickets in DAG are resolved ([WAKE-01])**: Direct the developer to downstream review phases or return to the Command Center:
-       > *"🎉 All tickets in the feature DAG are resolved (100% complete)! Cross-conversation signal dispatched to Command Center. Return to your Command Center session (`/to-tickets`) to inspect the 100% celebration and receive the Structured Session Brief for `/code-review`, or proceed directly to `/code-review` / `/pr`."*
-     - **When signal dispatch succeeded ([SIG-01])**: Inform the developer that the completion signal was automatically dispatched to the Command Center:
-       > *"✅ Ticket `<NN>` completed and verified. Cross-conversation completion signal dispatched to Command Center. Return to your Command Center session (`/to-tickets`) to inspect the updated Task Dashboard and receive the next frontier handoff."*
-     - **When signal dispatch was skipped or degraded ([SIG-02])**: Instruct the developer to return to the **Command Center session** (the original `/to-tickets` conversation) and report completion manually:
-       > *"⚠️ Ticket `<NN>` completed and verified on disk, but signal dispatch was skipped or unreachable. Return to your Command Center session (`/to-tickets`) and report: `Ticket <NN> completed` manually to proceed."*
+     - **When all tickets in DAG are resolved ([WAKE-01])**: Direct the developer to downstream review phases:
+       > *"🎉 All tickets in the feature DAG are resolved (100% complete)! Conclude turn immediately following Recommend-and-Stop discipline, or proceed directly to `/code-review` / `/pr`."*
+     - **When unblocked frontier tickets remain**: Inform the developer of the completed ticket and provide the next frontier handoff command:
+       > *"✅ Ticket `<NN>` completed and verified on disk. Conclude turn immediately following Recommend-and-Stop discipline. Proceed to the next frontier ticket: `/implement .scratch/<feature-slug>/issues/<next-ticket>.md`."*
    - **No Downstream Prompt Generation**: Do NOT attempt to generate downstream ticket prompts or `/code-review` prompts from within this session. This preserves context window hygiene and ensures all subsequent prompts are synthesized by the Command Center agent holding complete architectural inception context.
 
 ---

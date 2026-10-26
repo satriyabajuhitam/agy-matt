@@ -2613,11 +2613,13 @@ class ManifestValidator:
         if target_file.is_dir():
             raise IsADirectoryError(f"Target session anchor path '{target_file}' is an existing directory")
 
-        resolved_cid = (conversation_id or "").strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
-        if not resolved_cid:
-            raise ValueError(
-                "A non-empty conversation_id or ANTIGRAVITY_CONVERSATION_ID environment variable is required to persist session anchor"
-            )
+        resolved_cid: str | None = None
+        if conversation_id is not None:
+            resolved_cid = conversation_id.strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+            if not resolved_cid:
+                raise ValueError(
+                    "A non-empty conversation_id or ANTIGRAVITY_CONVERSATION_ID environment variable is required to persist session anchor"
+                )
 
         resolved_slug = explicit_slug or (feature_dir.name if feature_dir else "")
         if not resolved_slug or resolved_slug in (".scratch", ".", "/"):
@@ -2658,14 +2660,15 @@ class ManifestValidator:
             raw_rc = existing_data.get("reviewedCommits", [])
             resolved_commits = [str(c).strip() for c in raw_rc if str(c).strip()] if isinstance(raw_rc, list) else []
 
-        data = {
+        data: dict[str, Any] = {
             "feature": resolved_slug,
-            "commandCenterConversationId": resolved_cid,
             "createdAt": created_at,
             "activePhase": resolved_phase,
             "fixLoopCount": resolved_fix_count,
             "reviewedCommits": resolved_commits,
         }
+        if resolved_cid is not None:
+            data["commandCenterConversationId"] = resolved_cid
 
         target_file.parent.mkdir(parents=True, exist_ok=True)
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -2839,6 +2842,43 @@ class ManifestValidator:
                 )
 
         return data
+
+    def validate_session_anchor_schema(
+        self,
+        session_data_or_path: dict[str, Any] | Path | str,
+    ) -> tuple[bool, list[str]]:
+        """
+        [ZERO-02] Validates the schema of .scratch/<feature-slug>/session.json:
+        - Must contain required fields: feature, createdAt, activePhase, fixLoopCount, reviewedCommits.
+        - Must contain ZERO occurrences of commandCenterConversationId.
+        - Returns (is_valid, errors).
+        """
+        errors: list[str] = []
+        if isinstance(session_data_or_path, (str, Path)):
+            p = Path(session_data_or_path)
+            if not p.is_file():
+                return False, [f"Session anchor file '{p}' not found"]
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except Exception as exc:
+                return False, [f"Could not parse session anchor JSON in '{p}': {exc}"]
+        elif isinstance(session_data_or_path, dict):
+            data = session_data_or_path
+        else:
+            return False, ["Session anchor data must be a dictionary or path"]
+
+        if not isinstance(data, dict):
+            return False, ["Session anchor data must be a dictionary"]
+
+        required_keys = ("feature", "createdAt", "activePhase", "fixLoopCount", "reviewedCommits")
+        for req in required_keys:
+            if req not in data:
+                errors.append(f"Session anchor schema missing required key '{req}'")
+
+        if "commandCenterConversationId" in data:
+            errors.append("Session anchor schema must not contain forbidden legacy key 'commandCenterConversationId'")
+
+        return len(errors) == 0, errors
 
     def build_completion_signal(
         self,
@@ -3263,16 +3303,21 @@ class ManifestValidator:
             return f"````markdown\n{body}\n````"
         return body
 
-    def validate_session_brief_content(self, content: str) -> tuple[bool, list[str]]:
+    def validate_session_brief_content(
+        self,
+        content: str,
+        enforce_zero_ipc: bool = False,
+    ) -> tuple[bool, list[str]]:
         """
-        [BRIEF-01] Validates Structured Session Brief content for downstream phase handoffs:
+        [BRIEF-01][ZERO-01] Validates Structured Session Brief content for downstream phase handoffs:
         - Must contain downstream command (e.g., /code-review, /security-audit, /pr).
         - Must contain Spec context pointer (e.g., 'Spec:').
         - Must contain Delta spec pointer (e.g., 'Delta:').
         - Must contain reviewed Commits pointer (e.g., 'Commits:').
         - Must contain Seam pointer (e.g., 'Seam:').
-        - Must contain Report-Back instructions targeting ConnectRPC agentapi_client.py send.
         - Strictly rejects bare commands without context pointers.
+        - When enforce_zero_ipc=True, asserts terminal Recommend-and-Stop directives instead of
+          ConnectRPC report-back instructions, and fails on any presence of cross-conversation IPC.
         """
         errors: list[str] = []
 
@@ -3290,6 +3335,17 @@ class ManifestValidator:
 
         if not re.search(r"Seam:\s*\S+", content, re.IGNORECASE):
             errors.append("Session brief missing 'Seam:' architectural seam pointer")
+
+        if enforce_zero_ipc:
+            if (
+                re.search(r"agentapi_client(?:\.py)?(?:\s+send\b|\b)", content, re.IGNORECASE)
+                or re.search(r"\bconnectrpc\b", content, re.IGNORECASE)
+                or re.search(r"\bcommandCenterConversationId\b", content, re.IGNORECASE)
+            ):
+                errors.append("Session brief must not contain cross-conversation IPC or ConnectRPC instructions")
+
+            if "recommend-and-stop" not in content.lower():
+                errors.append("Session brief must mandate local terminal Recommend-and-Stop directives instead of ConnectRPC report-back instructions")
 
         return len(errors) == 0, errors
 
@@ -6531,6 +6587,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must document session.json resolution"))
                     if "recommend-and-stop" not in s5.lower():
                         errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must mandate Recommend-and-Stop termination"))
+
+                    # [ZERO-01] Zero-IPC: Active verification of absence of ConnectRPC signal dispatch directives
+                    if re.search(r"agentapi_client(?:\.py)?\s+send\b", s5, re.IGNORECASE) or re.search(r"agentapi_client(?:\.py)?\s+send\b", content, re.IGNORECASE):
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must not contain 'agentapi_client.py send' dispatch directives"))
+                    if "[sig-01]" in s5.lower() or "[sig-02]" in s5.lower():
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must not reference legacy signal dispatch tags ([SIG-01] / [SIG-02])"))
+                    if "commandcenterconversationid" in s5.lower():
+                        errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md Step 5 must not reference commandCenterConversationId"))
             except Exception as exc:
                 errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
 
