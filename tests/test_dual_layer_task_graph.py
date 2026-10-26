@@ -178,7 +178,6 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         self.assertTrue(canonical_path.exists())
         self.assertEqual(canonical_path, feature_dir / "task-graph.md")
 
-        # Verify Layer 1 Lifecycle table
         self.assertIn("## 🧭 Main Flow Lifecycle", content)
         self.assertIn("| 1 | Inception & Grilling | ✅ completed |", content)
         self.assertIn("| 2 | Living / Delta Spec | ✅ completed |", content)
@@ -189,16 +188,42 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         self.assertIn("| 7 | Pull Request & Sync | ⬜ pending |", content)
         self.assertIn("| 8 | Retrospective | ⬜ pending |", content)
 
-        # Verify Layer 2 DAG
         self.assertIn("```mermaid", content)
         self.assertIn('T01["01: Crypto Primitives (Frontier)"]', content)
         self.assertIn('T02["02: Token Service"]', content)
 
-        # Verify repo integrity validation enforces [DISK-01]
         repo_root = Path(__file__).resolve().parent.parent
         count, errors = self.validator.validate_ticket_deconstruction_invariants(repo_root)
         self.assertEqual(errors, [], f"Integrity errors found: {errors}")
         self.assertGreaterEqual(count, 1)
+
+    def test_disk_01_write_canonical_task_dashboard_accepts_ticket_path(self):
+        """[DISK-01] Resolves canonical feature directory when given a path to an individual ticket file."""
+        feature_slug = "auth-pipeline"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        t1 = issues_dir / "01-crypto.md"
+        t1.write_text("# 01: Crypto\n\n**Status:** ready-for-agent\n", encoding="utf-8")
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(t1)
+
+        self.assertTrue(canonical_path.is_file())
+        self.assertEqual(canonical_path, feature_dir / "task-graph.md")
+        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/1 resolved) |", content)
+
+    def test_disk_01_empty_tracker_writes_valid_initial_cockpit(self):
+        """[DISK-01] Writes valid initial cockpit with 0/0 resolved when issues tracker directory contains no tickets."""
+        feature_slug = "empty-feature"
+        feature_dir = self.root / ".scratch" / feature_slug
+        (feature_dir / "issues").mkdir(parents=True, exist_ok=True)
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(feature_dir)
+
+        self.assertTrue(canonical_path.is_file())
+        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/0 resolved) |", content)
+        self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", content)
 
     def test_disk_02_brain_ui_artifact_mirrored_projection(self):
         """[DISK-02] Mirrors exact content of .scratch/<feature-slug>/task-graph.md into conversation artifact directory, treating on-disk file as authoritative."""
@@ -225,10 +250,92 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         mirrored_content = artifact_file.read_text(encoding="utf-8")
         self.assertEqual(disk_content, mirrored_content)
 
-        # Verify repo integrity validator enforces [DISK-02] requirements
         repo_root = Path(__file__).resolve().parent.parent
         count, errors = self.validator.validate_ticket_deconstruction_invariants(repo_root)
         self.assertEqual(errors, [], f"Integrity errors found: {errors}")
+
+    def test_disk_02_write_canonical_task_dashboard_accepts_directory_artifact_path(self):
+        """[DISK-02] Automatically resolves target artifact filename when artifact_path is a directory without filename."""
+        feature_slug = "auth-pipeline"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        (issues_dir / "01-crypto.md").write_text(
+            "# 01: Crypto\n\n**Status:** ready-for-agent\n",
+            encoding="utf-8",
+        )
+
+        brain_artifact_dir = self.root / "appDataDir" / "brain" / "conv-456"
+        brain_artifact_dir.mkdir(parents=True, exist_ok=True)
+
+        canonical_path, disk_content = self.validator.write_canonical_task_dashboard(
+            feature_dir,
+            artifact_path=brain_artifact_dir,
+        )
+
+        mirrored_file = brain_artifact_dir / "task-graph.md"
+        self.assertTrue(mirrored_file.is_file())
+        self.assertEqual(disk_content, mirrored_file.read_text(encoding="utf-8"))
+
+    def test_disk_02_simulated_worker_session_reads_canonical_on_disk_task_graph(self):
+        """[DISK-02] Worker sessions in separate conversation tabs treat .scratch/<feature-slug>/task-graph.md as the authoritative persistence target."""
+        feature_slug = "auth-pipeline"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        (issues_dir / "01-crypto.md").write_text(
+            "# 01: Crypto\n\n**Status:** ready-for-agent\n",
+            encoding="utf-8",
+        )
+
+        canonical_path, _ = self.validator.write_canonical_task_dashboard(feature_dir)
+
+        # Worker session reads workspace filesystem directly
+        self.assertTrue(canonical_path.is_file())
+        worker_read_content = canonical_path.read_text(encoding="utf-8")
+        self.assertIn("## 🧭 Main Flow Lifecycle", worker_read_content)
+        self.assertIn("## Dependency DAG", worker_read_content)
+        self.assertIn("## Status Progress Table", worker_read_content)
+
+    def test_disk_01_rescan_and_refresh_with_ticket_file_persists_canonical_task_graph(self):
+        """[DISK-01] [REACT-01] When rescan_and_refresh_dashboard is given a ticket file, on-disk task-graph.md is successfully updated."""
+        feature_slug = "auth-pipeline"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        t1 = issues_dir / "01-crypto.md"
+        t1.write_text("# 01: Crypto\n\n**Status:** resolved\n**Commit:** c111111\n", encoding="utf-8")
+
+        dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(t1)
+
+        canonical_file = feature_dir / "task-graph.md"
+        self.assertTrue(canonical_file.is_file())
+        disk_content = canonical_file.read_text(encoding="utf-8")
+        self.assertIn("✅ resolved", disk_content)
+        self.assertEqual(disk_content, dashboard)
+
+    def test_disk_01_validator_rejects_missing_invariants(self):
+        """[DISK-01] [DISK-02] validate_ticket_deconstruction_invariants reports errors when required scenarios or pending review phases are absent."""
+        fake_root = self.root / "fake_repo"
+        fake_skill = fake_root / "skills" / "to-tickets" / "SKILL.md"
+        fake_doc = fake_root / "docs" / "agents" / "issue-tracker.md"
+        fake_skill.parent.mkdir(parents=True, exist_ok=True)
+        fake_doc.parent.mkdir(parents=True, exist_ok=True)
+
+        fake_skill.write_text("[DISK-01] [DISK-02] Phase 1 Phase 2 Phase 3 ✅ completed 0/N resolved review phases ⬜ pending brain artifact authoritative persistence target", encoding="utf-8")
+        fake_doc.write_text("No task-graph mentioned here.", encoding="utf-8")
+
+        count, errors = self.validator.validate_ticket_deconstruction_invariants(fake_root)
+        self.assertTrue(any("docs/agents/issue-tracker.md" in e.message for e in errors))
+
+        fake_skill.write_text("[DISK-01] [DISK-02] Phase 1 Phase 2 Phase 3 ✅ completed 0/N resolved brain artifact authoritative persistence target", encoding="utf-8")
+        fake_doc.write_text("task-graph.md persistent physical single source of truth", encoding="utf-8")
+
+        count, errors = self.validator.validate_ticket_deconstruction_invariants(fake_root)
+        self.assertTrue(any("⬜ pending" in e.message for e in errors))
 
 
 class TestRESDualLayerTaskGraph(unittest.TestCase):
@@ -461,8 +568,9 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
 
         session_file = feature_dir / "session.json"
         session_data = {
+            "commandCenterConversationId": "conv-cr-1",
             "feature": "cr-fix-flow",
-            "createdAt": "2026-10-26T12:00:00Z",
+            "createdAt": "2026-10-26T12:00:00+00:00",
             "activePhase": "fix",
             "failingPhase": "code-review",
             "fixLoopCount": 1,
@@ -501,8 +609,9 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
         feature_dir, issues_dir, tickets = self._setup_feature_env("sec-fix-flow")
 
         session_data = {
+            "commandCenterConversationId": "conv-sec-1",
             "feature": "sec-fix-flow",
-            "createdAt": "2026-10-26T12:00:00Z",
+            "createdAt": "2026-10-26T12:00:00+00:00",
             "activePhase": "fix",
             "failingPhase": "security-audit",
             "fixLoopCount": 2,
@@ -540,8 +649,9 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
 
         session_file = feature_dir / "session.json"
         session_data = {
+            "commandCenterConversationId": "conv-bypass-1",
             "feature": "bypass-flow",
-            "createdAt": "2026-10-26T12:00:00Z",
+            "createdAt": "2026-10-26T12:00:00+00:00",
             "activePhase": "code-review",
             "fixLoopCount": 0,
             "reviewedCommits": ["c111111", "c222222"],
@@ -582,8 +692,9 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
 
         session_file = feature_dir / "session.json"
         session_data = {
+            "commandCenterConversationId": "conv-breaker-1",
             "feature": "breaker-flow",
-            "createdAt": "2026-10-26T12:00:00Z",
+            "createdAt": "2026-10-26T12:00:00+00:00",
             "activePhase": "fix",
             "failingPhase": "code-review",
             "fixLoopCount": 3,

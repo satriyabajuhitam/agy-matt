@@ -2727,6 +2727,26 @@ class ManifestValidator:
 
         return (curr.parent / "session.json") if curr.name == "issues" else (curr / "session.json")
 
+    @staticmethod
+    def _resolve_feature_dir(target: Path | str) -> Path:
+        raw = Path(target)
+        curr = raw.parent if (raw.is_file() or raw.suffix in (".json", ".md")) else raw
+        if curr.name == "issues":
+            return curr.parent
+        for ancestor in curr.parents:
+            if ancestor.name == "issues":
+                return ancestor.parent
+        return curr
+
+    @staticmethod
+    def _resolve_artifact_file(artifact_path: Path | str | None) -> Path | None:
+        if not artifact_path or not str(artifact_path).strip():
+            return None
+        art = Path(artifact_path)
+        if art.is_dir() or not art.suffix:
+            return art / "task-graph.md"
+        return art
+
     def update_session_anchor(
         self,
         tracker_dir_or_feature_dir: Path | str,
@@ -4698,7 +4718,9 @@ class ManifestValidator:
                     tracker_dir_or_feature_dir,
                     active_phase=active_phase,
                     reviewed_commits=effective_commits,
+                    audit_bypassed=not trigger_matched,
                 )
+                self.rescan_and_refresh_dashboard(tracker_dir_or_feature_dir)
             except Exception:
                 pass
 
@@ -4974,10 +4996,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         active_frontier: list[str | int],
         feature_slug: str | None = None,
         phase_overrides: dict[int | str, str] | None = None,
+        session_anchor: dict[str, Any] | Path | str | None = None,
+        remediation_subrow: dict[str, Any] | None = None,
     ) -> str:
         """
-        [DASH-01] [DASH-03] [COCKPIT-01] [COCKPIT-02] Renders the Dual-Layer Task Graph Cockpit:
-        - Layer 1: Macro Main Flow Lifecycle Tracker table covering the 8 official SDLC phases with real-time ticket counts.
+        [DASH-01] [DASH-03] [COCKPIT-01] [COCKPIT-02] [LOOP-01] [LOOP-02] Renders the Dual-Layer Task Graph Cockpit:
+        - Layer 1: Macro Main Flow Lifecycle Tracker table covering the 8 official SDLC phases with real-time ticket counts,
+          dynamic evaluation feedback loops ('🔄 fix-loop (attempt N/2)'), indented remediation sub-rows ('↳ Remediation Fix'),
+          attack surface evaluation bypasses ('⏭️ bypassed (0 attack surface files detected)'), and circuit breaker escalations ('⚠️ escalated-to-human').
         - Layer 2: Micro Ticket Dependency DAG (`graph TD`) mapping tickets, dependencies, and highlighting frontier / resolved nodes.
         - Granular Markdown status progress table mapping Ticket ID, Title, Blockers, Status, and Verified Commit SHA.
         - Strictly omits raw starter prompt code blocks.
@@ -5083,7 +5109,43 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         break
         slug_str = detected_slug if detected_slug else "<slug>"
 
-        # Macro SDLC lifecycle phase progress calculation [COCKPIT-01]
+        # Resolve session anchor metadata [LOOP-01] [LOOP-02]
+        anchor_data: dict[str, Any] = {}
+        if isinstance(session_anchor, dict):
+            anchor_data = dict(session_anchor)
+        elif isinstance(session_anchor, (str, Path)):
+            try:
+                loaded = self.read_session_anchor(session_anchor)
+                if isinstance(loaded, dict):
+                    anchor_data = loaded
+            except Exception:
+                pass
+        elif detected_slug:
+            try:
+                candidate = Path(".scratch") / detected_slug / "session.json"
+                if candidate.is_file():
+                    loaded = self.read_session_anchor(candidate.parent)
+                    if isinstance(loaded, dict):
+                        anchor_data = loaded
+            except Exception:
+                pass
+
+        anchor_active_phase = str(anchor_data.get("activePhase", "")).strip().lower()
+        anchor_failing_phase = str(anchor_data.get("failingPhase", "")).strip().lower()
+        try:
+            anchor_fix_loops = max(0, int(anchor_data.get("fixLoopCount", 0)))
+        except (ValueError, TypeError):
+            anchor_fix_loops = 0
+        anchor_scope = str(
+            anchor_data.get("remediationScope")
+            or anchor_data.get("targetFixScope")
+            or anchor_data.get("findings")
+            or ""
+        ).strip()
+        anchor_audit_bypassed = bool(anchor_data.get("auditBypassed", False))
+        anchor_overrides = anchor_data.get("phaseOverrides")
+
+        # Macro SDLC lifecycle phase progress calculation [COCKPIT-01] [LOOP-01] [LOOP-02]
         if total_tickets == 0:
             phase_4_status = "🟡 in-progress (0/0 resolved)"
         elif all_resolved:
@@ -5104,6 +5166,63 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             8: "⬜ pending",
         }
 
+        failing_num = 5
+        if "security" in anchor_failing_phase or "audit" in anchor_failing_phase or anchor_failing_phase in ("6", 6):
+            failing_num = 6
+        elif "code" in anchor_failing_phase or "review" in anchor_failing_phase or anchor_failing_phase in ("5", 5):
+            failing_num = 5
+        elif anchor_active_phase in ("fix", "escalation"):
+            failing_num = 5
+
+        if anchor_active_phase == "fix":
+            if failing_num == 6:
+                phase_status_map[5] = "✅ completed"
+                if anchor_fix_loops > 2:
+                    phase_status_map[6] = "⚠️ escalated-to-human"
+                else:
+                    n_att = max(1, anchor_fix_loops)
+                    phase_status_map[6] = f"🔄 fix-loop (attempt {n_att}/2)"
+                phase_status_map[7] = "⬜ pending"
+            else:
+                if anchor_fix_loops > 2:
+                    phase_status_map[5] = "⚠️ escalated-to-human"
+                else:
+                    n_att = max(1, anchor_fix_loops)
+                    phase_status_map[5] = f"🔄 fix-loop (attempt {n_att}/2)"
+                phase_status_map[6] = "⬜ pending"
+                phase_status_map[7] = "⬜ pending"
+        elif anchor_active_phase == "escalation":
+            if failing_num == 6:
+                phase_status_map[5] = "✅ completed"
+                phase_status_map[6] = "⚠️ escalated-to-human"
+            else:
+                phase_status_map[5] = "⚠️ escalated-to-human"
+                phase_status_map[6] = "⬜ pending"
+            phase_status_map[7] = "⬜ pending"
+        elif anchor_active_phase == "security-audit":
+            phase_status_map[5] = "✅ completed"
+            phase_status_map[6] = "🟡 in-progress"
+            phase_status_map[7] = "⬜ pending"
+        elif anchor_active_phase == "pr":
+            phase_status_map[5] = "✅ completed"
+            if anchor_audit_bypassed:
+                phase_status_map[6] = "⏭️ bypassed (0 attack surface files detected)"
+            else:
+                phase_status_map[6] = "✅ completed"
+            phase_status_map[7] = "🟡 in-progress"
+
+        if anchor_overrides and isinstance(anchor_overrides, dict):
+            for p_k, p_v in anchor_overrides.items():
+                p_n = None
+                if isinstance(p_k, int):
+                    p_n = p_k
+                elif isinstance(p_k, str):
+                    m_n = re.search(r"\d+", p_k)
+                    if m_n:
+                        p_n = int(m_n.group(0))
+                if p_n is not None and p_n in phase_status_map:
+                    phase_status_map[p_n] = str(p_v).strip()
+
         if phase_overrides:
             for p_key, p_stat in phase_overrides.items():
                 p_num = None
@@ -5116,6 +5235,61 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 if p_num is not None and p_num in phase_status_map:
                     phase_status_map[p_num] = str(p_stat).strip()
 
+        # [LOOP-02] When Phase 6 is bypassed, Phase 7 is unblocked
+        if "bypassed" in phase_status_map[6].lower():
+            if phase_status_map[7] == "⬜ pending":
+                phase_status_map[7] = "🟡 in-progress"
+            if phase_status_map[5] == "🟡 in-progress":
+                phase_status_map[5] = "✅ completed"
+
+        # [LOOP-02] If fixLoopCount exceeds 2, update phase status to escalated-to-human
+        for p_idx in (5, 6):
+            if "fix-loop" in phase_status_map[p_idx] and anchor_fix_loops > 2:
+                phase_status_map[p_idx] = "⚠️ escalated-to-human"
+
+        # Determine indented remediation sub-row rendering [LOOP-01]
+        render_subrow = False
+        subrow_phase = failing_num
+        subrow_status = "🟡 in-progress"
+        subrow_command = "`/implement fix`"
+        subrow_scope = anchor_scope
+
+        if remediation_subrow and isinstance(remediation_subrow, dict):
+            render_subrow = True
+            r_ph = remediation_subrow.get("phase") or remediation_subrow.get("failing_phase")
+            if r_ph is not None:
+                if str(r_ph) in ("6", "security-audit", "security", "audit"):
+                    subrow_phase = 6
+                else:
+                    subrow_phase = 5
+            subrow_status = str(remediation_subrow.get("status", "🟡 in-progress")).strip()
+            subrow_command = str(remediation_subrow.get("command", "`/implement fix`")).strip()
+            if not subrow_command.startswith("`"):
+                subrow_command = f"`{subrow_command}`"
+            subrow_scope = str(remediation_subrow.get("scope") or remediation_subrow.get("target_fix_scope") or subrow_scope).strip()
+        elif anchor_active_phase == "fix" and anchor_fix_loops <= 2:
+            render_subrow = True
+        elif "fix-loop" in phase_status_map[5] or "fix-loop" in phase_status_map[6]:
+            if "fix-loop" in phase_status_map[6] and phase_status_map[6] != "⚠️ escalated-to-human":
+                render_subrow = True
+                subrow_phase = 6
+            elif "fix-loop" in phase_status_map[5] and phase_status_map[5] != "⚠️ escalated-to-human":
+                render_subrow = True
+                subrow_phase = 5
+
+        if phase_status_map.get(subrow_phase) == "⚠️ escalated-to-human":
+            render_subrow = False
+
+        if subrow_scope:
+            if "target fix scope" in subrow_scope.lower():
+                deliverable_text = subrow_scope
+            else:
+                deliverable_text = f"Target fix scope: {subrow_scope}"
+        else:
+            deliverable_text = "Target fix scope"
+
+        remediation_row = f"| | ↳ Remediation Fix | {subrow_status} | {subrow_command} | {deliverable_text} |"
+
         lifecycle_rows = [
             "## 🧭 Main Flow Lifecycle",
             "| # | Phase | Status | Command | Deliverable |",
@@ -5125,10 +5299,20 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             f"| 3 | Ticket Decomposition | {phase_status_map[3]} | `/to-tickets` | `.scratch/{slug_str}/issues/*.md` |",
             f"| 4 | Implementation Swarm | {phase_status_map[4]} | `/implement <NN>` | Verified Commits on HEAD |",
             f"| 5 | Two-Axis Code Review | {phase_status_map[5]} | `/code-review` | `.scratch/{slug_str}/code-review.md` |",
-            f"| 6 | Semantic Security Audit | {phase_status_map[6]} | `/security-audit` | `.scratch/{slug_str}/security-audit.md` |",
+        ]
+        if render_subrow and subrow_phase == 5:
+            lifecycle_rows.append(remediation_row)
+
+        lifecycle_rows.append(
+            f"| 6 | Semantic Security Audit | {phase_status_map[6]} | `/security-audit` | `.scratch/{slug_str}/security-audit.md` |"
+        )
+        if render_subrow and subrow_phase == 6:
+            lifecycle_rows.append(remediation_row)
+
+        lifecycle_rows.extend([
             f"| 7 | Pull Request & Sync | {phase_status_map[7]} | `/pr` | Draft PR & Spec Reconciliation |",
             f"| 8 | Retrospective | {phase_status_map[8]} | `/retro` | Automated Checks & Hooks |",
-        ]
+        ])
         lifecycle_block = "\n".join(lifecycle_rows)
 
         for t in normalized_tickets:
@@ -5593,21 +5777,25 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         mirrors it into the conversation artifact directory (<appDataDir>/brain/<conversation-id>/task-graph.md).
         Returns (canonical_path, dashboard_content).
         """
-        base_p = Path(tracker_dir_or_feature_dir)
-        feature_dir = base_p.parent if base_p.name == "issues" else base_p
+        feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir)
         feature_slug = feature_dir.name
+        anchor = None
+        try:
+            anchor = self.read_session_anchor(feature_dir)
+        except Exception:
+            pass
         tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
         frontier = self.calculate_unblocked_frontier(tickets)
-        dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug)
+        dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
 
         feature_dir.mkdir(parents=True, exist_ok=True)
         canonical_path = feature_dir / "task-graph.md"
         canonical_path.write_text(dashboard, encoding="utf-8")
 
-        if artifact_path:
-            art = Path(artifact_path)
-            art.parent.mkdir(parents=True, exist_ok=True)
-            art.write_text(dashboard, encoding="utf-8")
+        art_target = self._resolve_artifact_file(artifact_path)
+        if art_target is not None:
+            art_target.parent.mkdir(parents=True, exist_ok=True)
+            art_target.write_text(dashboard, encoding="utf-8")
 
         return canonical_path, dashboard
 
@@ -5627,18 +5815,22 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         all_resolved = len(tickets) > 0 and all(
             self._is_status_resolved(t.get("status", "")) for t in tickets
         )
-        base_p = Path(tracker_dir_or_feature_dir)
-        feature_dir = base_p.parent if base_p.name == "issues" else base_p
+        feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir)
         feature_slug = feature_dir.name
-        dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug)
+        anchor = None
+        try:
+            anchor = self.read_session_anchor(feature_dir)
+        except Exception:
+            pass
+        dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
 
         if feature_dir.is_dir():
             (feature_dir / "task-graph.md").write_text(dashboard, encoding="utf-8")
 
-        if artifact_path:
-            art = Path(artifact_path)
-            art.parent.mkdir(parents=True, exist_ok=True)
-            art.write_text(dashboard, encoding="utf-8")
+        art_target = self._resolve_artifact_file(artifact_path)
+        if art_target is not None:
+            art_target.parent.mkdir(parents=True, exist_ok=True)
+            art_target.write_text(dashboard, encoding="utf-8")
 
         return dashboard, frontier, all_resolved
 
@@ -5650,8 +5842,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         commits: list[str] | None = None,
     ) -> tuple[str, str]:
         """
-        [REACT-02] Formats Command Center autonomous reaction chat response:
-        - If all tickets in the DAG are resolved, emits completion celebration directing operator to /code-review or /pr.
+        [REACT-02] [LOOP-01] [LOOP-02] Formats Command Center autonomous reaction chat response:
+        - If all tickets in the DAG are resolved, evaluates active phase (review, fix loop, security audit, or PR).
+        - If fixLoopCount > 2 or activePhase is escalation, emits circuit breaker escalation alert awaiting human intervention ([LOOP-02]).
+        - If activePhase is fix, emits targeted /implement fix command ([LOOP-01]).
         - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (/implement <NN>) simultaneously ([DASH-02]).
         - If all active frontier tickets are in-progress, emits standby notification ([DASH-03]).
         Returns (chat_response, dashboard_markdown).
@@ -5665,9 +5859,16 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
             cid = ""
             reviewed_commits: list[str] = []
+            active_phase = "code-review"
+            fix_loop_count = 0
             if anchor:
                 cid = str(anchor.get("commandCenterConversationId", "")).strip()
                 reviewed_commits = list(anchor.get("reviewedCommits", []))
+                active_phase = str(anchor.get("activePhase", "")).strip() or "code-review"
+                try:
+                    fix_loop_count = max(0, int(anchor.get("fixLoopCount", 0)))
+                except (ValueError, TypeError):
+                    fix_loop_count = 0
 
             if commits:
                 for c in commits:
@@ -5675,15 +5876,43 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     if cs and cs not in reviewed_commits:
                         reviewed_commits.append(cs)
 
-            if anchor:
+            if anchor and active_phase in ("implementation", ""):
                 try:
                     self.update_session_anchor(
                         tracker_dir_or_feature_dir,
                         active_phase="code-review",
                         reviewed_commits=reviewed_commits,
                     )
+                    active_phase = "code-review"
                 except Exception:
                     pass
+
+            # [LOOP-02] Circuit breaker escalation halts automated retries
+            if active_phase == "escalation" or fix_loop_count > 2:
+                failing_phase = str(anchor.get("failingPhase", "code-review") if anchor else "code-review").strip()
+                chat_response = (
+                    f"> ⚠️ Escalation: Circuit breaker tripped after {fix_loop_count} failed remediation cycles on {failing_phase}. "
+                    "Automated retries halted awaiting operator intervention."
+                )
+                return chat_response, dashboard
+
+            # [LOOP-01] Active fix loop representation
+            if active_phase == "fix":
+                failing_phase = str(anchor.get("failingPhase", "code-review") if anchor else "code-review").strip()
+                chat_response = (
+                    f"> 🔄 Fix loop in-progress (attempt {fix_loop_count}/2) following {failing_phase} findings.\n\n"
+                    "/implement fix"
+                )
+                return chat_response, dashboard
+
+            # [LOOP-02] Pull request phase transition
+            if active_phase == "pr":
+                chat_response = (
+                    "🎉 All tickets in the task graph are resolved and security evaluation complete!\n\n"
+                    "### Downstream Phase Handoff: Pull Request & Sync\n\n"
+                    "/pr"
+                )
+                return chat_response, dashboard
 
             base_path = Path(tracker_dir_or_feature_dir)
             feature_dir = base_path.parent if base_path.name == "issues" else (base_path if base_path.is_dir() else base_path.parent)
@@ -8273,7 +8502,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 errors.append(ValidationError(issue_tracker_doc, "FILE_READ_ERROR", f"Could not read {issue_tracker_doc.name}: {exc}"))
 
         if tt_content is not None:
-            # Invariant 1: [DISK-01] On-disk canonical task-graph.md creation
             if "[DISK-01]" not in tt_content:
                 errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DISK-01]"))
             if ".scratch/<feature-slug>/task-graph.md" not in tt_content:
@@ -8282,8 +8510,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document Phase 1, 2, 3 marked as completed in initial cockpit"))
             if "0/N resolved" not in tt_content and "0/" not in tt_content:
                 errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document Phase 4 marked as in-progress (0/N resolved) in initial cockpit"))
+            if not re.search(r"(?is)(?:downstream.*?phases|review phases).*?⬜\s*pending", tt_content):
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document downstream review phases marked as '⬜ pending' in initial cockpit"))
 
-            # Invariant 2: [DISK-02] Mirrored Brain UI Artifact projection
             if "[DISK-02]" not in tt_content:
                 errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DISK-02]"))
             if "brain" not in tt_content.lower() or "artifact" not in tt_content.lower():
@@ -8292,8 +8521,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must designate .scratch/<feature-slug>/task-graph.md as authoritative persistence target for worker sessions"))
 
         if it_content is not None:
-            if "task-graph.md" not in it_content:
-                errors.append(ValidationError(issue_tracker_doc, "TICKET_DECONSTRUCTION_VIOLATION", "docs/agents/issue-tracker.md must document task-graph.md in directory conventions"))
+            if "task-graph.md" not in it_content or "single source of truth" not in it_content.lower():
+                errors.append(ValidationError(issue_tracker_doc, "TICKET_DECONSTRUCTION_VIOLATION", "docs/agents/issue-tracker.md must document task-graph.md as persistent physical single source of truth in directory conventions"))
 
         return invariants_scanned, errors
 
