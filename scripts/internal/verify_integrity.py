@@ -7388,6 +7388,367 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_ephemeral_worker_context_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 31 Ephemeral Worker Context & Session Isolation invariants ([EPHM-01], [EPHM-02], ADR 0031):
+        1. rules/subagent-orchestration.md mandates distinct subagent spawn via invoke_subagent with clean context ([EPHM-01])
+        2. rules/subagent-orchestration.md strictly prohibits cross-stage session reuse via send_message ([EPHM-02])
+        3. skills/implement/SKILL.md Step 3 mandates ephemeral worker context & prohibits session reuse ([EPHM-01], [EPHM-02])
+        4. rules/operational-invariants.md summarizes ephemeral worker context & clean conversation isolation ([EPHM-01], [EPHM-02])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 4
+
+        root = Path(root_dir)
+        orch_rule = root / "rules" / "subagent-orchestration.md"
+        implement_skill = root / "skills" / "implement" / "SKILL.md"
+        op_rule = root / "rules" / "operational-invariants.md"
+
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "EPHEMERAL_WORKER_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                orch_content = orch_rule.read_text(encoding="utf-8")
+                if "[EPHM-01]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "EPHEMERAL_WORKER_VIOLATION", "rules/subagent-orchestration.md must reference scenario [EPHM-01]"))
+                if "[EPHM-02]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "EPHEMERAL_WORKER_VIOLATION", "rules/subagent-orchestration.md must reference scenario [EPHM-02]"))
+                if not re.search(r"(?i)brand-new\s+subagent\s+instance\s+via\s+`invoke_subagent`", orch_content):
+                    errors.append(ValidationError(orch_rule, "EPHEMERAL_WORKER_VIOLATION", "rules/subagent-orchestration.md must mandate spawning a brand-new subagent instance via invoke_subagent"))
+                if not re.search(r"(?i)strictly\s+prohibited\s+from\s+sending\s+review\s+instructions\s+via\s+`send_message`", orch_content):
+                    errors.append(ValidationError(orch_rule, "EPHEMERAL_WORKER_VIOLATION", "rules/subagent-orchestration.md must prohibit sending review instructions via send_message to Stage 1 subagent ID"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "EPHEMERAL_WORKER_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "[EPHM-01]" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "EPHEMERAL_WORKER_VIOLATION", "skills/implement/SKILL.md must reference scenario [EPHM-01]"))
+                if "[EPHM-02]" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "EPHEMERAL_WORKER_VIOLATION", "skills/implement/SKILL.md must reference scenario [EPHM-02]"))
+                if not re.search(r"(?i)brand-new\s+subagent\s+instance\s+via\s+`invoke_subagent`", imp_content):
+                    errors.append(ValidationError(implement_skill, "EPHEMERAL_WORKER_VIOLATION", "skills/implement/SKILL.md must mandate spawning a brand-new subagent instance via invoke_subagent"))
+                if not re.search(r"(?i)strictly\s+prohibited\s+from\s+(?:sending\s+review\s+instructions\s+via\s+`send_message`|reusing\s+(?:the\s+Stage\s+1\s+subagent|subagent\s+conversation\s+IDs))", imp_content):
+                    errors.append(ValidationError(implement_skill, "EPHEMERAL_WORKER_VIOLATION", "skills/implement/SKILL.md must prohibit cross-stage session reuse via send_message"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        if not op_rule.is_file():
+            errors.append(ValidationError(op_rule, "EPHEMERAL_WORKER_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            try:
+                op_content = op_rule.read_text(encoding="utf-8")
+                if "[EPHM-01]" not in op_content or "[EPHM-02]" not in op_content:
+                    errors.append(ValidationError(op_rule, "EPHEMERAL_WORKER_VIOLATION", "rules/operational-invariants.md must reference scenarios [EPHM-01] and [EPHM-02]"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_three_tag_worker_handoff_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 31 Three-Tag Worker Handoff Contract invariants ([TAG-01], [TAG-02], ADR 0031):
+        1. templates/worker-handoff.md defines standardized three-tag enclosure (<original_task>, <prior_attempt>, <instructions>) ([TAG-01])
+        2. templates/worker-handoff.md prohibits dumping raw terminal test runner outputs or verbose compiler logs ([TAG-02])
+        3. skills/implement/SKILL.md Step 3 references [TAG-01] and [TAG-02] and prohibits raw log dumping
+        4. rules/subagent-orchestration.md and rules/operational-invariants.md reference [TAG-01] and [TAG-02]
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 4
+
+        root = Path(root_dir)
+        template_file = root / "templates" / "worker-handoff.md"
+        implement_skill = root / "skills" / "implement" / "SKILL.md"
+        orch_rule = root / "rules" / "subagent-orchestration.md"
+        op_rule = root / "rules" / "operational-invariants.md"
+
+        if not template_file.is_file():
+            errors.append(ValidationError(template_file, "WORKER_HANDOFF_VIOLATION", "Missing required template 'templates/worker-handoff.md'"))
+        else:
+            try:
+                t_content = template_file.read_text(encoding="utf-8")
+                for tag in ("<original_task>", "</original_task>", "<prior_attempt>", "</prior_attempt>", "<instructions>", "</instructions>"):
+                    if tag not in t_content:
+                        errors.append(ValidationError(template_file, "WORKER_HANDOFF_VIOLATION", f"templates/worker-handoff.md must define tag '{tag}'"))
+                if not re.search(r"(?i)strictly\s+prohibited\s+from\s+dumping\s+raw\s+terminal\s+test\s+runner\s+outputs\s+or\s+verbose\s+compiler\s+logs", t_content):
+                    errors.append(ValidationError(template_file, "WORKER_HANDOFF_VIOLATION", "templates/worker-handoff.md must prohibit dumping raw terminal test runner outputs or verbose compiler logs"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(template_file, "FILE_READ_ERROR", f"Could not read {template_file.name}: {exc}"))
+
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "WORKER_HANDOFF_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "[TAG-01]" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "WORKER_HANDOFF_VIOLATION", "skills/implement/SKILL.md must reference scenario [TAG-01]"))
+                if "[TAG-02]" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "WORKER_HANDOFF_VIOLATION", "skills/implement/SKILL.md must reference scenario [TAG-02]"))
+                if not re.search(r"(?i)passes\s+only\s+structured\s+markdown\s+summaries\s+and\s+file\s+pointers", imp_content):
+                    errors.append(ValidationError(implement_skill, "WORKER_HANDOFF_VIOLATION", "skills/implement/SKILL.md must require passing only structured markdown summaries and file pointers"))
+                if not re.search(r"(?i)strictly\s+prohibited\s+from\s+dumping\s+raw\s+terminal\s+test\s+runner\s+outputs\s+or\s+verbose\s+compiler\s+logs", imp_content):
+                    errors.append(ValidationError(implement_skill, "WORKER_HANDOFF_VIOLATION", "skills/implement/SKILL.md must prohibit dumping raw terminal test runner outputs or verbose compiler logs"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "WORKER_HANDOFF_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                orch_content = orch_rule.read_text(encoding="utf-8")
+                if "[TAG-01]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "WORKER_HANDOFF_VIOLATION", "rules/subagent-orchestration.md must reference scenario [TAG-01]"))
+                if "[TAG-02]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "WORKER_HANDOFF_VIOLATION", "rules/subagent-orchestration.md must reference scenario [TAG-02]"))
+                if not re.search(r"(?i)strictly\s+prohibited\s+from\s+dumping\s+raw\s+terminal\s+test\s+runner\s+outputs\s+or\s+verbose\s+compiler\s+logs", orch_content):
+                    errors.append(ValidationError(orch_rule, "WORKER_HANDOFF_VIOLATION", "rules/subagent-orchestration.md must prohibit dumping raw terminal test runner outputs or verbose compiler logs"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        if not op_rule.is_file():
+            errors.append(ValidationError(op_rule, "WORKER_HANDOFF_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            try:
+                op_content = op_rule.read_text(encoding="utf-8")
+                if "[TAG-01]" not in op_content or "[TAG-02]" not in op_content:
+                    errors.append(ValidationError(op_rule, "WORKER_HANDOFF_VIOLATION", "rules/operational-invariants.md must reference scenarios [TAG-01] and [TAG-02]"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_active_improvement_worker_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 31 Active Break-and-Fix Protocol & Failure Lineage invariants ([IMPR-01], [IMPR-02], ADR 0025, ADR 0031):
+        1. agents/code-reviewer.md defines '## Active Improvement Worker Mode' and references [IMPR-01], [IMPR-02]
+        2. skills/implement/SKILL.md Step 3 specifies break-and-fix protocol and failure lineage ([IMPR-01], [IMPR-02])
+        3. rules/subagent-orchestration.md Sub-Trigger A2 specifies break-and-fix and failure lineage ([IMPR-01], [IMPR-02])
+        4. rules/operational-invariants.md summarizes Active Improvement Worker break-and-fix and failure lineage ([IMPR-01], [IMPR-02])
+        5. rules/AGENTS.md summarizes Active Improvement Worker mandate ([IMPR-01], [IMPR-02])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 5
+
+        root = Path(root_dir)
+        reviewer_agent = root / "agents" / "code-reviewer.md"
+        implement_skill = root / "skills" / "implement" / "SKILL.md"
+        orch_rule = root / "rules" / "subagent-orchestration.md"
+        op_rule = root / "rules" / "operational-invariants.md"
+        agents_rule = root / "rules" / "AGENTS.md"
+
+        if not reviewer_agent.is_file():
+            errors.append(ValidationError(reviewer_agent, "ACTIVE_IMPROVER_VIOLATION", "Missing required agent 'agents/code-reviewer.md'"))
+        else:
+            try:
+                rev_content = reviewer_agent.read_text(encoding="utf-8")
+                if not re.search(r"(?m)^#{2,3}\s+Active\s+Improvement\s+Worker\s+Mode", rev_content):
+                    errors.append(ValidationError(reviewer_agent, "ACTIVE_IMPROVER_VIOLATION", "agents/code-reviewer.md must define '## Active Improvement Worker Mode'"))
+                if "[IMPR-01]" not in rev_content:
+                    errors.append(ValidationError(reviewer_agent, "ACTIVE_IMPROVER_VIOLATION", "agents/code-reviewer.md must reference scenario [IMPR-01]"))
+                if "[IMPR-02]" not in rev_content:
+                    errors.append(ValidationError(reviewer_agent, "ACTIVE_IMPROVER_VIOLATION", "agents/code-reviewer.md must reference scenario [IMPR-02]"))
+                if "break the prior attempt" not in rev_content.lower():
+                    errors.append(ValidationError(reviewer_agent, "ACTIVE_IMPROVER_VIOLATION", "agents/code-reviewer.md must mandate break the prior attempt"))
+                if "in-place" not in rev_content.lower() and "in place" not in rev_content.lower():
+                    errors.append(ValidationError(reviewer_agent, "ACTIVE_IMPROVER_VIOLATION", "agents/code-reviewer.md must mandate in-place defect remediation"))
+                if not re.search(r"(?i)exit\s+code\s+0", rev_content):
+                    errors.append(ValidationError(reviewer_agent, "ACTIVE_IMPROVER_VIOLATION", "agents/code-reviewer.md must require confirming exit code 0"))
+                if "What the prior attempt got wrong" not in rev_content:
+                    errors.append(ValidationError(reviewer_agent, "ACTIVE_IMPROVER_VIOLATION", "agents/code-reviewer.md must define 'What the prior attempt got wrong' section"))
+                for field in ("Input", "Expected", "Actual", "Root Cause"):
+                    if field not in rev_content:
+                        errors.append(ValidationError(reviewer_agent, "ACTIVE_IMPROVER_VIOLATION", f"agents/code-reviewer.md must require failure lineage field '{field}'"))
+                if "> [!WARNING] **Skepticism Disclaimer**" not in rev_content:
+                    errors.append(ValidationError(reviewer_agent, "ACTIVE_IMPROVER_VIOLATION", "agents/code-reviewer.md must include Skepticism Disclaimer"))
+                if "3-Tier Verification Record" not in rev_content:
+                    errors.append(ValidationError(reviewer_agent, "ACTIVE_IMPROVER_VIOLATION", "agents/code-reviewer.md must include 3-Tier Verification Record"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(reviewer_agent, "FILE_READ_ERROR", f"Could not read {reviewer_agent.name}: {exc}"))
+
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "ACTIVE_IMPROVER_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "[IMPR-01]" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "ACTIVE_IMPROVER_VIOLATION", "skills/implement/SKILL.md must reference scenario [IMPR-01]"))
+                if "[IMPR-02]" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "ACTIVE_IMPROVER_VIOLATION", "skills/implement/SKILL.md must reference scenario [IMPR-02]"))
+                if "break the prior attempt" not in imp_content.lower():
+                    errors.append(ValidationError(implement_skill, "ACTIVE_IMPROVER_VIOLATION", "skills/implement/SKILL.md must instruct worker to break the prior attempt"))
+                if "in-place" not in imp_content.lower() and "in place" not in imp_content.lower():
+                    errors.append(ValidationError(implement_skill, "ACTIVE_IMPROVER_VIOLATION", "skills/implement/SKILL.md must instruct in-place defect remediation"))
+                if not re.search(r"(?i)exit\s+code\s+0", imp_content):
+                    errors.append(ValidationError(implement_skill, "ACTIVE_IMPROVER_VIOLATION", "skills/implement/SKILL.md must specify exit code 0"))
+                if "What the prior attempt got wrong" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "ACTIVE_IMPROVER_VIOLATION", "skills/implement/SKILL.md must define 'What the prior attempt got wrong' section"))
+                for field in ("Input", "Expected", "Actual", "Root Cause"):
+                    if field not in imp_content:
+                        errors.append(ValidationError(implement_skill, "ACTIVE_IMPROVER_VIOLATION", f"skills/implement/SKILL.md must specify failure lineage field '{field}'"))
+                if "> [!WARNING] **Skepticism Disclaimer**" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "ACTIVE_IMPROVER_VIOLATION", "skills/implement/SKILL.md must require Skepticism Disclaimer"))
+                if "3-Tier Verification Record" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "ACTIVE_IMPROVER_VIOLATION", "skills/implement/SKILL.md must require 3-Tier Verification Record"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "ACTIVE_IMPROVER_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                orch_content = orch_rule.read_text(encoding="utf-8")
+                if "[IMPR-01]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/subagent-orchestration.md must reference scenario [IMPR-01]"))
+                if "[IMPR-02]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/subagent-orchestration.md must reference scenario [IMPR-02]"))
+                if "break the prior attempt" not in orch_content.lower():
+                    errors.append(ValidationError(orch_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/subagent-orchestration.md must mandate break the prior attempt"))
+                if "in-place" not in orch_content.lower() and "in place" not in orch_content.lower():
+                    errors.append(ValidationError(orch_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/subagent-orchestration.md must mandate in-place defect remediation"))
+                if not re.search(r"(?i)exit\s+code\s+0", orch_content):
+                    errors.append(ValidationError(orch_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/subagent-orchestration.md must mandate confirming exit code 0"))
+                if "What the prior attempt got wrong" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/subagent-orchestration.md must define 'What the prior attempt got wrong' section"))
+                for field in ("Input", "Expected", "Actual", "Root Cause"):
+                    if field not in orch_content:
+                        errors.append(ValidationError(orch_rule, "ACTIVE_IMPROVER_VIOLATION", f"rules/subagent-orchestration.md must require failure lineage field '{field}'"))
+                if "> [!WARNING] **Skepticism Disclaimer**" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/subagent-orchestration.md must require Skepticism Disclaimer"))
+                if "3-Tier Verification Record" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/subagent-orchestration.md must require 3-Tier Verification Record"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        if not op_rule.is_file():
+            errors.append(ValidationError(op_rule, "ACTIVE_IMPROVER_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            try:
+                op_content = op_rule.read_text(encoding="utf-8")
+                if "[IMPR-01]" not in op_content or "[IMPR-02]" not in op_content:
+                    errors.append(ValidationError(op_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/operational-invariants.md must reference scenarios [IMPR-01] and [IMPR-02]"))
+                if "in-place" not in op_content.lower() and "in place" not in op_content.lower():
+                    errors.append(ValidationError(op_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/operational-invariants.md must reference in-place patching"))
+                if "What the prior attempt got wrong" not in op_content:
+                    errors.append(ValidationError(op_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/operational-invariants.md must reference 'What the prior attempt got wrong' section"))
+                if "Skepticism Disclaimer" not in op_content:
+                    errors.append(ValidationError(op_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/operational-invariants.md must reference Skepticism Disclaimer"))
+                if not re.search(r"(?i)3-tier\s+verification\s+record", op_content):
+                    errors.append(ValidationError(op_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/operational-invariants.md must reference 3-tier Verification Record"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
+
+        if not agents_rule.is_file():
+            errors.append(ValidationError(agents_rule, "ACTIVE_IMPROVER_VIOLATION", "Missing required rule 'rules/AGENTS.md'"))
+        else:
+            try:
+                agents_content = agents_rule.read_text(encoding="utf-8")
+                if "[IMPR-01]" not in agents_content:
+                    errors.append(ValidationError(agents_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/AGENTS.md must reference scenario [IMPR-01]"))
+                if "[IMPR-02]" not in agents_content:
+                    errors.append(ValidationError(agents_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/AGENTS.md must reference scenario [IMPR-02]"))
+                if "Active Improvement Worker" not in agents_content:
+                    errors.append(ValidationError(agents_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/AGENTS.md must summarize Active Improvement Worker mandate"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_bounded_verification_output_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 31 Bounded Verification Output Invariants ([BND-01], [BND-02], ADR 0031):
+        1. rules/subagent-orchestration.md specifies bounded verification output ([BND-01], [BND-02])
+        2. skills/implement/SKILL.md Step 4 specifies bounded verification output ([BND-01], [BND-02])
+        3. rules/operational-invariants.md summarizes Bounded Verification Output Invariant ([BND-01], [BND-02])
+        4. rules/AGENTS.md summarizes Bounded Verification Output Invariant ([BND-01], [BND-02])
+        5. docs/specs/implement/spec.md defines Bounded Verification Output Invariant ([BND-01], [BND-02])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 5
+
+        root = Path(root_dir)
+        orch_rule = root / "rules" / "subagent-orchestration.md"
+        implement_skill = root / "skills" / "implement" / "SKILL.md"
+        op_rule = root / "rules" / "operational-invariants.md"
+        agents_rule = root / "rules" / "AGENTS.md"
+        spec_file = root / "docs" / "specs" / "implement" / "spec.md"
+
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                orch_content = orch_rule.read_text(encoding="utf-8")
+                if "[BND-01]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/subagent-orchestration.md must reference scenario [BND-01]"))
+                if "[BND-02]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/subagent-orchestration.md must reference scenario [BND-02]"))
+                if not re.search(r"(?i)concise\s+summary\s+notification", orch_content):
+                    errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/subagent-orchestration.md must require concise summary notification"))
+                if not re.search(r"(?i)not\s+dump\s+hundreds\s+of\s+lines\s+of\s+passing\s+test\s+traces", orch_content):
+                    errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/subagent-orchestration.md must prohibit dumping passing test traces"))
+                if not re.search(r"(?i)error\s+diagnostics\s+and\s+failing\s+assertions", orch_content):
+                    errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/subagent-orchestration.md must mandate error diagnostics and failing assertions on failure"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            try:
+                skill_content = implement_skill.read_text(encoding="utf-8")
+                if "[BND-01]" not in skill_content:
+                    errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "skills/implement/SKILL.md must reference scenario [BND-01]"))
+                if "[BND-02]" not in skill_content:
+                    errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "skills/implement/SKILL.md must reference scenario [BND-02]"))
+                if not re.search(r"(?i)concise\s+summary\s+notification", skill_content):
+                    errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "skills/implement/SKILL.md must require concise summary notification"))
+                if not re.search(r"(?i)dump(?:ing)?\s+hundreds\s+of\s+lines\s+of\s+passing\s+test\s+traces", skill_content):
+                    errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "skills/implement/SKILL.md must prohibit dumping passing test traces"))
+                if not re.search(r"(?i)error\s+diagnostics(?:,\s+stack\s+traces,)?\s+and\s+failing\s+assertions", skill_content):
+                    errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "skills/implement/SKILL.md must mandate error diagnostics on failure"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        if not op_rule.is_file():
+            errors.append(ValidationError(op_rule, "BOUNDED_VERIFICATION_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            try:
+                op_content = op_rule.read_text(encoding="utf-8")
+                if "[BND-01]" not in op_content or "[BND-02]" not in op_content:
+                    errors.append(ValidationError(op_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/operational-invariants.md must reference scenarios [BND-01] and [BND-02]"))
+                if "Bounded Verification Output" not in op_content:
+                    errors.append(ValidationError(op_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/operational-invariants.md must summarize Bounded Verification Output Invariant"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
+
+        if not agents_rule.is_file():
+            errors.append(ValidationError(agents_rule, "BOUNDED_VERIFICATION_VIOLATION", "Missing required rule 'rules/AGENTS.md'"))
+        else:
+            try:
+                agents_content = agents_rule.read_text(encoding="utf-8")
+                if "[BND-01]" not in agents_content or "[BND-02]" not in agents_content:
+                    errors.append(ValidationError(agents_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/AGENTS.md must reference scenarios [BND-01] and [BND-02]"))
+                if "Bounded Verification Output" not in agents_content:
+                    errors.append(ValidationError(agents_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/AGENTS.md must summarize Bounded Verification Output Invariant"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
+
+        if not spec_file.is_file():
+            errors.append(ValidationError(spec_file, "BOUNDED_VERIFICATION_VIOLATION", "Missing required living spec 'docs/specs/implement/spec.md'"))
+        else:
+            try:
+                spec_content = spec_file.read_text(encoding="utf-8")
+                if "[BND-01]" not in spec_content or "[BND-02]" not in spec_content:
+                    errors.append(ValidationError(spec_file, "BOUNDED_VERIFICATION_VIOLATION", "docs/specs/implement/spec.md must reference scenario [BND-01] and [BND-02]"))
+                if "Bounded Verification Output" not in spec_content:
+                    errors.append(ValidationError(spec_file, "BOUNDED_VERIFICATION_VIOLATION", "docs/specs/implement/spec.md must define Bounded Verification Output Invariant"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(spec_file, "FILE_READ_ERROR", f"Could not read {spec_file.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -8229,6 +8590,30 @@ def run_integrity_check(
     all_errors.extend(exec_state_errors)
     if verbose or not exec_state_errors:
         reporter.report_success("execution state machine, stage gating & phase reporting airgap invariants", exec_state_scanned)
+
+    # 3zd. Ephemeral worker context & session isolation invariants (Track 31 [EPHM-01], [EPHM-02], ADR 0031)
+    ephm_scanned, ephm_errors = manifest_validator.validate_ephemeral_worker_context_invariants(root_dir)
+    all_errors.extend(ephm_errors)
+    if verbose or not ephm_errors:
+        reporter.report_success("ephemeral worker context & session isolation invariants", ephm_scanned)
+
+    # 3ze. Three-tag worker handoff contract invariants (Track 31 [TAG-01], [TAG-02], ADR 0031)
+    tag_scanned, tag_errors = manifest_validator.validate_three_tag_worker_handoff_invariants(root_dir)
+    all_errors.extend(tag_errors)
+    if verbose or not tag_errors:
+        reporter.report_success("three-tag worker handoff contract invariants", tag_scanned)
+
+    # 3zf. Active improvement worker adversarial review & failure lineage invariants (Track 31 [IMPR-01], [IMPR-02], ADR 0025, ADR 0031)
+    impr_scanned, impr_errors = manifest_validator.validate_active_improvement_worker_invariants(root_dir)
+    all_errors.extend(impr_errors)
+    if verbose or not impr_errors:
+        reporter.report_success("active improvement worker & failure lineage invariants", impr_scanned)
+
+    # 3zg. Bounded verification output invariants (Track 31 [BND-01], [BND-02], ADR 0031)
+    bnd_scanned, bnd_errors = manifest_validator.validate_bounded_verification_output_invariants(root_dir)
+    all_errors.extend(bnd_errors)
+    if verbose or not bnd_errors:
+        reporter.report_success("bounded verification output invariants", bnd_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

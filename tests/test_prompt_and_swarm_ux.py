@@ -2853,6 +2853,151 @@ class TestExecutionState(unittest.TestCase):
             self.assertEqual(on_disk["stages"]["5_commit_and_resolve"], "COMPLETED")
 
 
+class TestThreeTagWorkerHandoff(unittest.TestCase):
+    """Test suite for Ticket 02: Three-Tag Worker Handoff Contract ([TAG-01], [TAG-02], ADR 0031)."""
+
+    def setUp(self):
+        self.template_path = REPO_ROOT / "templates" / "worker-handoff.md"
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.op_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+
+    def test_tag_01_three_tag_prompt_enclosure_formatting(self):
+        """[TAG-01] Brief encapsulates original ticket verbatim in <original_task>, Stage 1 summary in <prior_attempt>, and break-and-fix directives in <instructions>."""
+        self.assertTrue(self.template_path.is_file(), "templates/worker-handoff.md must exist")
+        template_content = self.template_path.read_text(encoding="utf-8")
+
+        # Must define the three-tag enclosure
+        self.assertIn("<original_task>", template_content)
+        self.assertIn("</original_task>", template_content)
+        self.assertIn("<prior_attempt>", template_content)
+        self.assertIn("</prior_attempt>", template_content)
+        self.assertIn("<instructions>", template_content)
+        self.assertIn("</instructions>", template_content)
+
+        # Content requirements in template
+        self.assertIn("ticket requirements verbatim", template_content.lower())
+        self.assertIn("completion summary", template_content.lower())
+        self.assertIn("skepticism disclaimer", template_content.lower())
+        self.assertIn("break", template_content.lower())
+        self.assertIn("in-place", template_content.lower())
+        self.assertIn("re-verify", template_content.lower())
+
+        # Skill checks
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        skill_content = self.skill_path.read_text(encoding="utf-8")
+        self.assertIn("[TAG-01]", skill_content)
+        self.assertIn("templates/worker-handoff.md", skill_content)
+        self.assertIn("<original_task>", skill_content)
+        self.assertIn("<prior_attempt>", skill_content)
+        self.assertIn("<instructions>", skill_content)
+
+        # Rules checks
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        orch_content = self.orch_path.read_text(encoding="utf-8")
+        self.assertIn("[TAG-01]", orch_content)
+        self.assertIn("<original_task>", orch_content)
+        self.assertIn("<prior_attempt>", orch_content)
+        self.assertIn("<instructions>", orch_content)
+
+        self.assertTrue(self.op_path.is_file(), "rules/operational-invariants.md must exist")
+        op_content = self.op_path.read_text(encoding="utf-8")
+        self.assertIn("[TAG-01]", op_content)
+
+        self.assertTrue(self.agents_path.is_file(), "rules/AGENTS.md must exist")
+        agents_content = self.agents_path.read_text(encoding="utf-8")
+        self.assertIn("[TAG-01]", agents_content)
+
+    def test_tag_02_prohibition_of_raw_logs_and_dumping(self):
+        """[TAG-02] Coordinator passes only structured markdown summaries and file pointers, prohibiting raw test runner outputs or verbose compiler logs."""
+        self.assertTrue(self.template_path.is_file(), "templates/worker-handoff.md must exist")
+        template_content = self.template_path.read_text(encoding="utf-8")
+        self.assertRegex(
+            template_content,
+            r"(?i)strictly\s+prohibited\s+from\s+dumping\s+raw\s+terminal\s+test\s+runner\s+outputs\s+or\s+verbose\s+compiler\s+logs",
+        )
+
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        skill_content = self.skill_path.read_text(encoding="utf-8")
+        self.assertIn("[TAG-02]", skill_content)
+        self.assertRegex(
+            skill_content,
+            r"(?i)passes\s+only\s+structured\s+markdown\s+summaries\s+and\s+file\s+pointers",
+        )
+        self.assertRegex(
+            skill_content,
+            r"(?i)strictly\s+prohibited\s+from\s+dumping\s+raw\s+terminal\s+test\s+runner\s+outputs\s+or\s+verbose\s+compiler\s+logs",
+        )
+
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        orch_content = self.orch_path.read_text(encoding="utf-8")
+        self.assertIn("[TAG-02]", orch_content)
+        self.assertRegex(
+            orch_content,
+            r"(?i)strictly\s+prohibited\s+from\s+dumping\s+raw\s+terminal\s+test\s+runner\s+outputs\s+or\s+verbose\s+compiler\s+logs",
+        )
+
+        self.assertTrue(self.op_path.is_file(), "rules/operational-invariants.md must exist")
+        op_content = self.op_path.read_text(encoding="utf-8")
+        self.assertIn("[TAG-02]", op_content)
+
+        self.assertTrue(self.agents_path.is_file(), "rules/AGENTS.md must exist")
+        agents_content = self.agents_path.read_text(encoding="utf-8")
+        self.assertIn("[TAG-02]", agents_content)
+
+    def test_tag_03_integrity_validator_detects_clean_and_corrupted_handoff_contracts(self):
+        """[TAG-01/02] ManifestValidator validates Three-Tag Worker Handoff invariants across clean and corrupted workspaces."""
+        validator = ManifestValidator()
+        self.assertTrue(
+            hasattr(validator, "validate_three_tag_worker_handoff_invariants"),
+            "ManifestValidator must implement validate_three_tag_worker_handoff_invariants",
+        )
+        scanned, errors = validator.validate_three_tag_worker_handoff_invariants(REPO_ROOT)
+        self.assertEqual(scanned, 4, f"Expected 4 invariants scanned, got {scanned}")
+        self.assertEqual(errors, [], f"Expected 0 errors on clean repository, got {errors}")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tmp_templates = tmp_root / "templates"
+            tmp_templates.mkdir(parents=True, exist_ok=True)
+            tmp_skills = tmp_root / "skills" / "implement"
+            tmp_skills.mkdir(parents=True, exist_ok=True)
+            tmp_rules = tmp_root / "rules"
+            tmp_rules.mkdir(parents=True, exist_ok=True)
+
+            # Missing template file
+            _, missing_errs = validator.validate_three_tag_worker_handoff_invariants(tmp_root)
+            self.assertTrue(any("templates/worker-handoff.md" in e.message for e in missing_errs))
+
+            # Populate valid files
+            (tmp_templates / "worker-handoff.md").write_text(self.template_path.read_text(encoding="utf-8"), encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(self.skill_path.read_text(encoding="utf-8"), encoding="utf-8")
+            (tmp_rules / "subagent-orchestration.md").write_text(self.orch_path.read_text(encoding="utf-8"), encoding="utf-8")
+            (tmp_rules / "operational-invariants.md").write_text(self.op_path.read_text(encoding="utf-8"), encoding="utf-8")
+
+            _, clean_tmp_errs = validator.validate_three_tag_worker_handoff_invariants(tmp_root)
+            self.assertEqual(clean_tmp_errs, [])
+
+            # Corrupt template missing <instructions> tag
+            (tmp_templates / "worker-handoff.md").write_text(
+                self.template_path.read_text(encoding="utf-8").replace("<instructions>", "<corrupted>"),
+                encoding="utf-8",
+            )
+            _, tag_errs = validator.validate_three_tag_worker_handoff_invariants(tmp_root)
+            self.assertTrue(any("templates/worker-handoff.md must define tag '<instructions>'" in e.message for e in tag_errs))
+
+            # Restore template and corrupt skill missing [TAG-01]
+            (tmp_templates / "worker-handoff.md").write_text(self.template_path.read_text(encoding="utf-8"), encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(
+                self.skill_path.read_text(encoding="utf-8").replace("[TAG-01]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, skill_errs = validator.validate_three_tag_worker_handoff_invariants(tmp_root)
+            self.assertTrue(any("skills/implement/SKILL.md must reference scenario [TAG-01]" in e.message for e in skill_errs))
+
+
 if __name__ == "__main__":
     unittest.main()
+
 

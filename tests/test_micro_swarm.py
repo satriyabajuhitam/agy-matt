@@ -190,54 +190,326 @@ class TestSkepticalReportingProtocol(unittest.TestCase):
 
 
 class TestActiveImprovementWorkerAdversarialReview(unittest.TestCase):
-    """Verifies Requirement 3: Active Improvement Worker Adversarial Review ([IMPR-01])."""
+    """Verifies Requirement 3: Active Improvement Worker Adversarial Review ([IMPR-01], [IMPR-02])."""
+
+    def setUp(self):
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+
+        self.implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.implement_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.imp_content = self.implement_path.read_text(encoding="utf-8")
+
+        self.agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(self.agents_path.is_file(), "rules/AGENTS.md must exist")
+        self.agents_content = self.agents_path.read_text(encoding="utf-8")
+
+        self.op_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.assertTrue(self.op_path.is_file(), "rules/operational-invariants.md must exist")
+        self.op_content = self.op_path.read_text(encoding="utf-8")
+
+        self.reviewer_path = REPO_ROOT / "agents" / "code-reviewer.md"
+        self.assertTrue(self.reviewer_path.is_file(), "agents/code-reviewer.md must exist")
+        self.reviewer_content = self.reviewer_path.read_text(encoding="utf-8")
 
     def test_impr_01_adversarial_inspection_and_in_place_remediation(self):
-        """[IMPR-01] Stage 2 improvement worker breaks prior attempt and patches in-place."""
-        orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
-        orch_content = orch_path.read_text(encoding="utf-8")
-
+        """[IMPR-01] Stage 2 improvement worker breaks prior attempt, writes edge-case tests, and patches in-place."""
+        # rules/subagent-orchestration.md assertions
+        self.assertIn("[IMPR-01]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [IMPR-01]")
         self.assertIn(
             "Active Improvement Worker",
-            orch_content,
+            self.orch_content,
             "rules/subagent-orchestration.md must specify Active Improvement Worker",
         )
         self.assertIn(
             "break the prior attempt",
-            orch_content.lower(),
+            self.orch_content.lower(),
             "rules/subagent-orchestration.md must mandate breaking the prior attempt",
         )
         self.assertTrue(
-            "in-place" in orch_content.lower() or "in place" in orch_content.lower(),
+            "in-place" in self.orch_content.lower() or "in place" in self.orch_content.lower(),
             "rules/subagent-orchestration.md must mandate in-place defect remediation",
         )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)(?:actively\s+test(?:s)?\s+hypotheses|write(?:s)?\s+new\s+edge-case\s+tests)",
+            "rules/subagent-orchestration.md must mandate formulating hypotheses and writing edge-case tests",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)exit\s+code\s+0",
+            "rules/subagent-orchestration.md must mandate confirming tests pass with exit code 0",
+        )
 
-        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
-        imp_content = implement_path.read_text(encoding="utf-8")
-
+        # skills/implement/SKILL.md assertions
+        self.assertIn("[IMPR-01]", self.imp_content, "skills/implement/SKILL.md must reference scenario [IMPR-01]")
         self.assertIn(
             "Active Improvement Worker",
-            imp_content,
+            self.imp_content,
             "skills/implement/SKILL.md must specify Active Improvement Worker",
         )
-        self.assertIn("<prior_attempt>", imp_content)
+        self.assertIn("<prior_attempt>", self.imp_content)
         self.assertIn(
             "break the prior attempt",
-            imp_content.lower(),
+            self.imp_content.lower(),
             "skills/implement/SKILL.md prompt schema must instruct worker to break prior attempt",
         )
         self.assertTrue(
-            "in-place" in imp_content.lower() or "in place" in imp_content.lower(),
+            "in-place" in self.imp_content.lower() or "in place" in self.imp_content.lower(),
             "skills/implement/SKILL.md must instruct worker to patch issues in-place",
         )
-
-        agents_path = REPO_ROOT / "rules" / "AGENTS.md"
-        agents_content = agents_path.read_text(encoding="utf-8")
-        self.assertIn(
-            "Active Improvement Worker",
-            agents_content,
-            "rules/AGENTS.md must summarize Active Improvement Worker mandate",
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)exit\s+code\s+0",
+            "skills/implement/SKILL.md must specify verifying tests pass cleanly with exit code 0",
         )
+
+        # rules/operational-invariants.md assertions
+        self.assertIn("[IMPR-01]", self.op_content, "rules/operational-invariants.md must reference scenario [IMPR-01]")
+        self.assertTrue(
+            "in-place" in self.op_content.lower() or "in place" in self.op_content.lower(),
+            "rules/operational-invariants.md must mandate in-place patching",
+        )
+
+        # rules/AGENTS.md assertions
+        self.assertIn("[IMPR-01]", self.agents_content, "rules/AGENTS.md must reference scenario [IMPR-01]")
+
+    def test_impr_02_structured_failure_lineage_and_skeptical_report(self):
+        """[IMPR-02] Stage 2 completion report contains 'What the prior attempt got wrong' with Input, Expected, Actual, Root Cause, Skepticism Disclaimer, and 3-Tier Verification Record."""
+        # rules/subagent-orchestration.md assertions
+        self.assertIn("[IMPR-02]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [IMPR-02]")
+        self.assertIn(
+            "What the prior attempt got wrong",
+            self.orch_content,
+            "rules/subagent-orchestration.md must mandate 'What the prior attempt got wrong' section",
+        )
+        for field in ("Input", "Expected", "Actual", "Root Cause"):
+            self.assertIn(
+                field,
+                self.orch_content,
+                f"rules/subagent-orchestration.md must require failure lineage field '{field}'",
+            )
+        self.assertIn(
+            "> [!WARNING] **Skepticism Disclaimer**",
+            self.orch_content,
+            "rules/subagent-orchestration.md must require Skepticism Disclaimer",
+        )
+        self.assertIn(
+            "3-Tier Verification Record",
+            self.orch_content,
+            "rules/subagent-orchestration.md must require 3-Tier Verification Record",
+        )
+
+        # skills/implement/SKILL.md assertions
+        self.assertIn("[IMPR-02]", self.imp_content, "skills/implement/SKILL.md must reference scenario [IMPR-02]")
+        self.assertIn(
+            "What the prior attempt got wrong",
+            self.imp_content,
+            "skills/implement/SKILL.md must mandate 'What the prior attempt got wrong' section",
+        )
+        for field in ("Input", "Expected", "Actual", "Root Cause"):
+            self.assertIn(
+                field,
+                self.imp_content,
+                f"skills/implement/SKILL.md must specify failure lineage field '{field}'",
+            )
+
+        # rules/operational-invariants.md assertions
+        self.assertIn("[IMPR-02]", self.op_content, "rules/operational-invariants.md must reference scenario [IMPR-02]")
+        self.assertIn("What the prior attempt got wrong", self.op_content)
+
+        # rules/AGENTS.md assertions
+        self.assertIn("[IMPR-02]", self.agents_content, "rules/AGENTS.md must reference scenario [IMPR-02]")
+
+    def test_impr_03_code_reviewer_active_mode_specification(self):
+        """[IMPR-01/02] agents/code-reviewer.md defines Active Improvement Worker Mode with break-and-fix and failure lineage."""
+        self.assertRegex(
+            self.reviewer_content,
+            r"(?m)^#{2,3}\s+Active\s+Improvement\s+Worker\s+Mode",
+            "agents/code-reviewer.md must define '## Active Improvement Worker Mode' heading",
+        )
+        self.assertIn("[IMPR-01]", self.reviewer_content, "agents/code-reviewer.md must reference scenario [IMPR-01]")
+        self.assertIn("[IMPR-02]", self.reviewer_content, "agents/code-reviewer.md must reference scenario [IMPR-02]")
+
+        # IMPR-01 details in reviewer.md
+        self.assertIn("break the prior attempt", self.reviewer_content.lower())
+        self.assertTrue(
+            "in-place" in self.reviewer_content.lower() or "in place" in self.reviewer_content.lower(),
+            "agents/code-reviewer.md must specify in-place defect remediation",
+        )
+        self.assertRegex(
+            self.reviewer_content,
+            r"(?i)exit\s+code\s+0",
+            "agents/code-reviewer.md must require confirming all tests pass with exit code 0",
+        )
+
+        # IMPR-02 details in reviewer.md
+        self.assertIn("What the prior attempt got wrong", self.reviewer_content)
+        for field in ("Input", "Expected", "Actual", "Root Cause"):
+            self.assertIn(
+                field,
+                self.reviewer_content,
+                f"agents/code-reviewer.md must document failure lineage field '{field}'",
+            )
+        self.assertIn("> [!WARNING] **Skepticism Disclaimer**", self.reviewer_content)
+        self.assertIn("3-Tier Verification Record", self.reviewer_content)
+
+    def test_impr_04_integrity_validator_detects_clean_and_corrupted_impr_invariants(self):
+        """[IMPR-01/02] ManifestValidator validates Active Improvement Worker invariants across clean and corrupted trees."""
+        validator = ManifestValidator()
+        self.assertTrue(
+            hasattr(validator, "validate_active_improvement_worker_invariants"),
+            "ManifestValidator must implement validate_active_improvement_worker_invariants",
+        )
+        scanned, errors = validator.validate_active_improvement_worker_invariants(REPO_ROOT)
+        self.assertEqual(scanned, 5, f"Expected 5 invariants scanned, got {scanned}")
+        self.assertEqual(errors, [], f"Expected 0 errors on clean workspace, got {errors}")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tmp_agents = tmp_root / "agents"
+            tmp_agents.mkdir(parents=True, exist_ok=True)
+            tmp_skills = tmp_root / "skills" / "implement"
+            tmp_skills.mkdir(parents=True, exist_ok=True)
+            tmp_rules = tmp_root / "rules"
+            tmp_rules.mkdir(parents=True, exist_ok=True)
+
+            # Missing files
+            _, missing_errs = validator.validate_active_improvement_worker_invariants(tmp_root)
+            self.assertTrue(any("agents/code-reviewer.md" in e.message for e in missing_errs))
+            self.assertTrue(any("skills/implement/SKILL.md" in e.message for e in missing_errs))
+            self.assertTrue(any("rules/subagent-orchestration.md" in e.message for e in missing_errs))
+            self.assertTrue(any("rules/operational-invariants.md" in e.message for e in missing_errs))
+            self.assertTrue(any("rules/AGENTS.md" in e.message for e in missing_errs))
+
+            # Populate valid files
+            (tmp_agents / "code-reviewer.md").write_text(self.reviewer_content, encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(self.imp_content, encoding="utf-8")
+            (tmp_rules / "subagent-orchestration.md").write_text(self.orch_content, encoding="utf-8")
+            (tmp_rules / "operational-invariants.md").write_text(self.op_content, encoding="utf-8")
+            (tmp_rules / "AGENTS.md").write_text(self.agents_content, encoding="utf-8")
+
+            _, clean_tmp_errs = validator.validate_active_improvement_worker_invariants(tmp_root)
+            self.assertEqual(clean_tmp_errs, [])
+
+            # Corrupt reviewer missing Active Improvement Worker Mode
+            (tmp_agents / "code-reviewer.md").write_text(
+                self.reviewer_content.replace("Active Improvement Worker Mode", "Mutated Heading"),
+                encoding="utf-8",
+            )
+            _, rev_errs = validator.validate_active_improvement_worker_invariants(tmp_root)
+            self.assertTrue(any("agents/code-reviewer.md must define '## Active Improvement Worker Mode'" in e.message for e in rev_errs))
+
+            # Restore reviewer and corrupt skill missing [IMPR-01]
+            (tmp_agents / "code-reviewer.md").write_text(self.reviewer_content, encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(
+                self.imp_content.replace("[IMPR-01]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, skill_errs = validator.validate_active_improvement_worker_invariants(tmp_root)
+            self.assertTrue(any("skills/implement/SKILL.md must reference scenario [IMPR-01]" in e.message for e in skill_errs))
+
+
+    def test_impr_05_integrity_validator_detects_corrupted_rules_and_agents_and_lineage_fields(self):
+        """[IMPR-01/02] ManifestValidator validates rules/AGENTS.md and detects corrupted fields across all components."""
+        validator = ManifestValidator()
+        scanned, errors = validator.validate_active_improvement_worker_invariants(REPO_ROOT)
+        self.assertEqual(scanned, 5, f"Expected 5 invariants scanned (including rules/AGENTS.md), got {scanned}")
+        self.assertEqual(errors, [], f"Expected 0 errors on clean workspace, got {errors}")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tmp_agents = tmp_root / "agents"
+            tmp_agents.mkdir(parents=True, exist_ok=True)
+            tmp_skills = tmp_root / "skills" / "implement"
+            tmp_skills.mkdir(parents=True, exist_ok=True)
+            tmp_rules = tmp_root / "rules"
+            tmp_rules.mkdir(parents=True, exist_ok=True)
+
+            # Populate valid files
+            (tmp_agents / "code-reviewer.md").write_text(self.reviewer_content, encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(self.imp_content, encoding="utf-8")
+            (tmp_rules / "subagent-orchestration.md").write_text(self.orch_content, encoding="utf-8")
+            (tmp_rules / "operational-invariants.md").write_text(self.op_content, encoding="utf-8")
+            (tmp_rules / "AGENTS.md").write_text(self.agents_content, encoding="utf-8")
+
+            _, clean_tmp_errs = validator.validate_active_improvement_worker_invariants(tmp_root)
+            self.assertEqual(clean_tmp_errs, [])
+
+            # Corrupt rules/AGENTS.md missing [IMPR-01]
+            (tmp_rules / "AGENTS.md").write_text(self.agents_content.replace("[IMPR-01]", "[MUTATED]"), encoding="utf-8")
+            _, agents_errs = validator.validate_active_improvement_worker_invariants(tmp_root)
+            self.assertTrue(any("rules/AGENTS.md must reference scenario [IMPR-01]" in e.message for e in agents_errs))
+
+            # Corrupt rules/AGENTS.md missing [IMPR-02]
+            (tmp_rules / "AGENTS.md").write_text(self.agents_content.replace("[IMPR-02]", "[MUTATED]"), encoding="utf-8")
+            _, agents_errs2 = validator.validate_active_improvement_worker_invariants(tmp_root)
+            self.assertTrue(any("rules/AGENTS.md must reference scenario [IMPR-02]" in e.message for e in agents_errs2))
+
+            # Restore AGENTS.md and corrupt reviewer missing Root Cause
+            (tmp_rules / "AGENTS.md").write_text(self.agents_content, encoding="utf-8")
+            (tmp_agents / "code-reviewer.md").write_text(self.reviewer_content.replace("Root Cause", "Root Defect"), encoding="utf-8")
+            _, rev_field_errs = validator.validate_active_improvement_worker_invariants(tmp_root)
+            self.assertTrue(any("Root Cause" in e.message for e in rev_field_errs))
+
+            # Restore reviewer and corrupt orchestration missing What the prior attempt got wrong
+            (tmp_agents / "code-reviewer.md").write_text(self.reviewer_content, encoding="utf-8")
+            (tmp_rules / "subagent-orchestration.md").write_text(
+                self.orch_content.replace("What the prior attempt got wrong", "Mutated Lineage"),
+                encoding="utf-8",
+            )
+            _, orch_errs = validator.validate_active_improvement_worker_invariants(tmp_root)
+            self.assertTrue(any("What the prior attempt got wrong" in e.message for e in orch_errs))
+
+            # Restore orchestration and corrupt operational-invariants missing [IMPR-02]
+            (tmp_rules / "subagent-orchestration.md").write_text(self.orch_content, encoding="utf-8")
+            (tmp_rules / "operational-invariants.md").write_text(
+                self.op_content.replace("[IMPR-02]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, op_errs = validator.validate_active_improvement_worker_invariants(tmp_root)
+            self.assertTrue(any("operational-invariants.md must reference scenarios" in e.message for e in op_errs))
+
+            # Corrupt reviewer missing break the prior attempt
+            (tmp_rules / "operational-invariants.md").write_text(self.op_content, encoding="utf-8")
+            (tmp_agents / "code-reviewer.md").write_text(
+                self.reviewer_content.replace("break the prior attempt", "review passively"),
+                encoding="utf-8",
+            )
+            _, break_errs = validator.validate_active_improvement_worker_invariants(tmp_root)
+            self.assertTrue(any("break the prior attempt" in e.message for e in break_errs))
+
+    def test_impr_06_complete_skeptical_report_and_disclaimer_specifications(self):
+        """[IMPR-02] Verifies complete coverage of Skepticism Disclaimer and 3-Tier Verification Record across all seams."""
+        # skills/implement/SKILL.md must specify Skepticism Disclaimer and 3-Tier Verification Record
+        self.assertIn(
+            "> [!WARNING] **Skepticism Disclaimer**",
+            self.imp_content,
+            "skills/implement/SKILL.md must include literal Skepticism Disclaimer blockquote",
+        )
+        self.assertIn(
+            "3-Tier Verification Record",
+            self.imp_content,
+            "skills/implement/SKILL.md must specify 3-Tier Verification Record",
+        )
+
+        # rules/operational-invariants.md must summarize Skepticism Disclaimer and 3-tier Verification Record
+        self.assertIn(
+            "Skepticism Disclaimer",
+            self.op_content,
+            "rules/operational-invariants.md must summarize Skepticism Disclaimer",
+        )
+        self.assertRegex(
+            self.op_content,
+            r"(?i)3-tier\s+verification\s+record",
+            "rules/operational-invariants.md must summarize 3-tier Verification Record",
+        )
+
+        # rules/AGENTS.md must summarize Active Improvement Worker, [IMPR-01], and [IMPR-02]
+        self.assertIn("Active Improvement Worker", self.agents_content)
+        self.assertIn("[IMPR-01]", self.agents_content)
+        self.assertIn("[IMPR-02]", self.agents_content)
 
 
 class TestDoubleVerificationTerminalGate(unittest.TestCase):
@@ -6271,6 +6543,289 @@ class TestStandardsCommentsAndExceptions(unittest.TestCase):
                         verdict="PASS",
                         feature_dir=feat_dir,
                     )
+
+
+
+class TestEphemeralWorkerContext(unittest.TestCase):
+    """Verifies Ticket 01: Ephemeral Worker Context & Session Isolation ([EPHM-01], [EPHM-02])."""
+
+    def setUp(self):
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.skill_content = self.skill_path.read_text(encoding="utf-8")
+
+        self.op_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.assertTrue(self.op_path.is_file(), "rules/operational-invariants.md must exist")
+        self.op_content = self.op_path.read_text(encoding="utf-8")
+
+        self.agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(self.agents_path.is_file(), "rules/AGENTS.md must exist")
+        self.agents_content = self.agents_path.read_text(encoding="utf-8")
+
+    def test_ephm_01_mandatory_distinct_subagent_spawn_for_stage_2_worker(self):
+        """[EPHM-01] Stage 2 improvement worker is spawned as a brand-new subagent with clean context and zero token history."""
+        self.assertIn("[EPHM-01]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [EPHM-01]")
+        self.assertIn("[EPHM-01]", self.skill_content, "skills/implement/SKILL.md must reference scenario [EPHM-01]")
+        self.assertIn("[EPHM-01]", self.op_content, "rules/operational-invariants.md must reference scenario [EPHM-01]")
+        self.assertIn("[EPHM-01]", self.agents_content, "rules/AGENTS.md must reference scenario [EPHM-01]")
+
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)brand-new\s+subagent\s+instance\s+via\s+`invoke_subagent`",
+            "rules/subagent-orchestration.md must mandate spawning a brand-new subagent instance via invoke_subagent",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)clean\s+conversation\s+ID",
+            "rules/subagent-orchestration.md must require clean conversation ID",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)zero\s+token\s+history",
+            "rules/subagent-orchestration.md must mandate zero token history for the Stage 2 worker",
+        )
+
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)brand-new\s+subagent\s+instance\s+via\s+`invoke_subagent`",
+            "skills/implement/SKILL.md must mandate spawning a brand-new subagent instance via invoke_subagent",
+        )
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)zero\s+token\s+history",
+            "skills/implement/SKILL.md must specify zero token history from Stage 1",
+        )
+
+    def test_ephm_02_absolute_prohibition_of_cross_stage_session_reuse(self):
+        """[EPHM-02] Coordinator is strictly prohibited from sending review instructions via send_message to Stage 1 subagent."""
+        self.assertIn("[EPHM-02]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [EPHM-02]")
+        self.assertIn("[EPHM-02]", self.skill_content, "skills/implement/SKILL.md must reference scenario [EPHM-02]")
+        self.assertIn("[EPHM-02]", self.op_content, "rules/operational-invariants.md must reference scenario [EPHM-02]")
+        self.assertIn("[EPHM-02]", self.agents_content, "rules/AGENTS.md must reference scenario [EPHM-02]")
+
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)strictly\s+prohibited\s+from\s+sending\s+review\s+instructions\s+via\s+`send_message`",
+            "rules/subagent-orchestration.md must strictly prohibit sending review instructions via send_message to Stage 1 subagent ID",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)mediated\s+exclusively\s+by\s+spawning\s+fresh\s+subagents",
+            "rules/subagent-orchestration.md must specify cross-stage communication is mediated exclusively by spawning fresh subagents",
+        )
+
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)strictly\s+prohibited\s+from\s+(?:sending\s+review\s+instructions\s+via\s+`send_message`|reusing\s+(?:the\s+Stage\s+1\s+subagent|subagent\s+conversation\s+IDs))",
+            "skills/implement/SKILL.md must prohibit cross-stage session reuse via send_message",
+        )
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)mediated\s+exclusively\s+by\s+spawning\s+fresh\s+subagents",
+            "skills/implement/SKILL.md must specify transitions are mediated exclusively by spawning fresh subagents",
+        )
+
+        self.assertIn("Reusing subagent conversation IDs across pipeline stages", self.skill_content)
+
+    def test_ephm_03_validator_detects_clean_invariants_and_missing_tags(self):
+        """[EPHM-01/02] ManifestValidator verifies ephemeral worker context invariants across valid and corrupted trees."""
+        validator = ManifestValidator()
+        count, errors = validator.validate_ephemeral_worker_context_invariants(REPO_ROOT)
+        self.assertEqual(count, 4, f"Expected 4 invariants scanned, got {count}")
+        self.assertEqual(errors, [], f"Expected 0 errors on clean workspace, got: {errors}")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tmp_rules = tmp_root / "rules"
+            tmp_rules.mkdir(parents=True, exist_ok=True)
+            tmp_skills = tmp_root / "skills" / "implement"
+            tmp_skills.mkdir(parents=True, exist_ok=True)
+
+            _, missing_errs = validator.validate_ephemeral_worker_context_invariants(tmp_root)
+            self.assertTrue(any("rules/subagent-orchestration.md" in e.message for e in missing_errs))
+            self.assertTrue(any("skills/implement/SKILL.md" in e.message for e in missing_errs))
+            self.assertTrue(any("rules/operational-invariants.md" in e.message for e in missing_errs))
+
+            (tmp_rules / "subagent-orchestration.md").write_text(self.orch_content, encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(self.skill_content, encoding="utf-8")
+            (tmp_rules / "operational-invariants.md").write_text(self.op_content, encoding="utf-8")
+
+            _, clean_tmp_errs = validator.validate_ephemeral_worker_context_invariants(tmp_root)
+            self.assertEqual(clean_tmp_errs, [])
+
+            (tmp_rules / "subagent-orchestration.md").write_text(
+                self.orch_content.replace("[EPHM-01]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, mut_errs = validator.validate_ephemeral_worker_context_invariants(tmp_root)
+            self.assertTrue(any("rules/subagent-orchestration.md must reference scenario [EPHM-01]" in e.message for e in mut_errs))
+
+            (tmp_rules / "subagent-orchestration.md").write_text(self.orch_content, encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(
+                self.skill_content.replace("[EPHM-02]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, mut_errs2 = validator.validate_ephemeral_worker_context_invariants(tmp_root)
+            self.assertTrue(any("skills/implement/SKILL.md must reference scenario [EPHM-02]" in e.message for e in mut_errs2))
+
+            (tmp_skills / "SKILL.md").write_text(
+                self.skill_content.replace("invoke_subagent", "ignored_call"),
+                encoding="utf-8",
+            )
+            _, mut_errs3 = validator.validate_ephemeral_worker_context_invariants(tmp_root)
+            self.assertTrue(any("must mandate spawning a brand-new subagent" in e.message for e in mut_errs3))
+
+            (tmp_skills / "SKILL.md").write_text(self.skill_content, encoding="utf-8")
+            (tmp_rules / "operational-invariants.md").write_text(
+                self.op_content.replace("[EPHM-01]", "[MUTATED]").replace("[EPHM-02]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, mut_errs4 = validator.validate_ephemeral_worker_context_invariants(tmp_root)
+            self.assertTrue(any("rules/operational-invariants.md must reference scenarios [EPHM-01] and [EPHM-02]" in e.message for e in mut_errs4))
+
+
+class TestBoundedVerificationOutput(unittest.TestCase):
+    """Verifies Ticket 04: Bounded Verification Output Invariant & Spec Reconciliation ([BND-01], [BND-02])."""
+
+    def setUp(self):
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.skill_content = self.skill_path.read_text(encoding="utf-8")
+
+        self.op_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.assertTrue(self.op_path.is_file(), "rules/operational-invariants.md must exist")
+        self.op_content = self.op_path.read_text(encoding="utf-8")
+
+        self.agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(self.agents_path.is_file(), "rules/AGENTS.md must exist")
+        self.agents_content = self.agents_path.read_text(encoding="utf-8")
+
+        self.spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+        self.assertTrue(self.spec_path.is_file(), "docs/specs/implement/spec.md must exist")
+        self.spec_content = self.spec_path.read_text(encoding="utf-8")
+
+    def test_bnd_01_compressed_summary_output_on_clean_verification_clearance(self):
+        """[BND-01] Coordinator emits concise summary on clean exit code 0 and does not dump passing test traces."""
+        self.assertIn("[BND-01]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [BND-01]")
+        self.assertIn("[BND-01]", self.skill_content, "skills/implement/SKILL.md must reference scenario [BND-01]")
+        self.assertIn("[BND-01]", self.op_content, "rules/operational-invariants.md must reference scenario [BND-01]")
+        self.assertIn("[BND-01]", self.agents_content, "rules/AGENTS.md must reference scenario [BND-01]")
+        self.assertIn("[BND-01]", self.spec_content, "docs/specs/implement/spec.md must reference scenario [BND-01]")
+
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)concise\s+summary\s+notification",
+            "rules/subagent-orchestration.md must require concise summary notification on clean clearance",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)not\s+dump\s+hundreds\s+of\s+lines\s+of\s+passing\s+test\s+traces",
+            "rules/subagent-orchestration.md must prohibit dumping passing test traces into primary context",
+        )
+
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)concise\s+summary\s+notification",
+            "skills/implement/SKILL.md must require concise summary notification on clean clearance",
+        )
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)dump(?:ing)?\s+hundreds\s+of\s+lines\s+of\s+passing\s+test\s+traces",
+            "skills/implement/SKILL.md must prohibit dumping passing test traces into primary context",
+        )
+
+    def test_bnd_02_verbose_terminal_log_restriction_to_non_zero_exit_failures(self):
+        """[BND-02] Coordinator prints relevant error diagnostics and failing assertions only on non-zero exit failures."""
+        self.assertIn("[BND-02]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [BND-02]")
+        self.assertIn("[BND-02]", self.skill_content, "skills/implement/SKILL.md must reference scenario [BND-02]")
+        self.assertIn("[BND-02]", self.op_content, "rules/operational-invariants.md must reference scenario [BND-02]")
+        self.assertIn("[BND-02]", self.agents_content, "rules/AGENTS.md must reference scenario [BND-02]")
+        self.assertIn("[BND-02]", self.spec_content, "docs/specs/implement/spec.md must reference scenario [BND-02]")
+
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)error\s+diagnostics\s+and\s+failing\s+assertions",
+            "rules/subagent-orchestration.md must mandate error diagnostics and failing assertions on non-zero failure",
+        )
+
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)error\s+diagnostics(?:,\s+stack\s+traces,)?\s+and\s+failing\s+assertions",
+            "skills/implement/SKILL.md must mandate error diagnostics and failing assertions on non-zero failure",
+        )
+
+    def test_bnd_03_validator_detects_clean_invariants_and_missing_tags(self):
+        """[BND-01/02] ManifestValidator verifies bounded verification output invariants across valid and corrupted trees."""
+        validator = ManifestValidator()
+        self.assertTrue(
+            hasattr(validator, "validate_bounded_verification_output_invariants"),
+            "ManifestValidator must implement validate_bounded_verification_output_invariants",
+        )
+        count, errors = validator.validate_bounded_verification_output_invariants(REPO_ROOT)
+        self.assertEqual(count, 5, f"Expected 5 invariants scanned, got {count}")
+        self.assertEqual(errors, [], f"Expected 0 errors on clean workspace, got: {errors}")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tmp_rules = tmp_root / "rules"
+            tmp_rules.mkdir(parents=True, exist_ok=True)
+            tmp_skills = tmp_root / "skills" / "implement"
+            tmp_skills.mkdir(parents=True, exist_ok=True)
+            tmp_specs = tmp_root / "docs" / "specs" / "implement"
+            tmp_specs.mkdir(parents=True, exist_ok=True)
+
+            _, missing_errs = validator.validate_bounded_verification_output_invariants(tmp_root)
+            self.assertTrue(any("rules/subagent-orchestration.md" in e.message for e in missing_errs))
+            self.assertTrue(any("skills/implement/SKILL.md" in e.message for e in missing_errs))
+            self.assertTrue(any("rules/operational-invariants.md" in e.message for e in missing_errs))
+            self.assertTrue(any("rules/AGENTS.md" in e.message for e in missing_errs))
+            self.assertTrue(any("docs/specs/implement/spec.md" in e.message for e in missing_errs))
+
+            (tmp_rules / "subagent-orchestration.md").write_text(self.orch_content, encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(self.skill_content, encoding="utf-8")
+            (tmp_rules / "operational-invariants.md").write_text(self.op_content, encoding="utf-8")
+            (tmp_rules / "AGENTS.md").write_text(self.agents_content, encoding="utf-8")
+            (tmp_specs / "spec.md").write_text(self.spec_content, encoding="utf-8")
+
+            _, clean_tmp_errs = validator.validate_bounded_verification_output_invariants(tmp_root)
+            self.assertEqual(clean_tmp_errs, [])
+
+            (tmp_rules / "subagent-orchestration.md").write_text(
+                self.orch_content.replace("[BND-01]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, mut_errs = validator.validate_bounded_verification_output_invariants(tmp_root)
+            self.assertTrue(any("rules/subagent-orchestration.md must reference scenario [BND-01]" in e.message for e in mut_errs))
+
+            (tmp_rules / "subagent-orchestration.md").write_text(self.orch_content, encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(
+                self.skill_content.replace("[BND-02]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, mut_errs2 = validator.validate_bounded_verification_output_invariants(tmp_root)
+            self.assertTrue(any("skills/implement/SKILL.md must reference scenario [BND-02]" in e.message for e in mut_errs2))
+
+            (tmp_skills / "SKILL.md").write_text(self.skill_content, encoding="utf-8")
+            (tmp_specs / "spec.md").write_text(
+                self.spec_content.replace("[BND-01]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, mut_errs3 = validator.validate_bounded_verification_output_invariants(tmp_root)
+            self.assertTrue(any("docs/specs/implement/spec.md must reference scenario [BND-01]" in e.message for e in mut_errs3))
+
+    def test_bnd_04_spec_reconciliation_and_coverage(self):
+        """[BND-01/02] Living spec includes reconciled Bounded Verification Output Invariant and scenario coverage."""
+        self.assertIn("### Requirement: Bounded Verification Output Invariant", self.spec_content)
+        self.assertIn("#### Scenario: [BND-01] Compressed summary output on successful double-verification clearance", self.spec_content)
+        self.assertIn("#### Scenario: [BND-02] Verbose terminal log restriction to non-zero exit failures", self.spec_content)
 
 
 if __name__ == "__main__":

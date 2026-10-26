@@ -122,14 +122,34 @@ The primary agent must evaluate user requests against these triggers and autonom
      | **Builder Fragility** | Builder achieved green within **<= 2 test iterations** / retry cycles. | Builder required **>= 3 retry cycles** (3 or more retry cycles) or test iterations before green. |
      | **Pipeline Action** | **Fast Path**: Automatically skip Stage 2 review; advance directly to Stage 3 Double-Verification Gate (2–3 minute turnaround). | **Escalation Path**: Automatically dispatch Stage 2 `code-reviewer` (`Workspace: "inherit"`) to break, patch in-place, and re-verify. |
 
-  3. **Stage 2: Adversarial Improvement Phase & Dual-Mode Reviewer Invariant ([ADAPT-02], ADR 0025)**:
+  3. **Stage 2: Adversarial Improvement Phase & Dual-Mode Reviewer Invariant ([ADAPT-02], ADR 0025, [ADR 0031](../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
+     - **Mandatory Ephemeral Worker Context & Clean Conversation Isolation ([EPHM-01], [EPHM-02], [ADR 0031](../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
+       - **Distinct Subagent Spawn for Stage 2 Worker ([EPHM-01])**: GIVEN Stage 1 Builder execution has completed and produced staged changes, WHEN the coordinator advances to Stage 2, THEN the coordinator spawns a brand-new subagent instance via `invoke_subagent` with a clean conversation ID. The new worker starts with zero token history from Stage 1 tool calls, compiler traces, or file reads, completely insulated from prior session bloat.
+       - **Prohibition of Cross-Stage Session Reuse ([EPHM-02])**: GIVEN the primary Pipeline Coordinator in `/implement`, WHEN transitioning between Stage 1 Builder and Stage 2 Active Improvement Worker, THEN the coordinator is strictly prohibited from sending review instructions via `send_message` to the Stage 1 subagent ID. Reusing subagent conversation IDs across pipeline stages is categorically forbidden; all cross-stage communication is mediated exclusively by spawning fresh subagents with structured summaries.
      - **Dual-Mode Reviewer Invariant (ADR 0025)**: When Stage 2 Active Review escalation occurs, the Pipeline Coordinator dispatches the improvement worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`. This ensures the subagent inherits file mutation tools to patch defects in-place on the active workspace, while `agents/code-reviewer.md` remains strictly read-only for passive diff audits.
-     - Provided with the original ticket context and `<prior_attempt>` (the builder's diff and skeptical report).
-     - **The Active Improvement Worker Mandate**: The improvement worker is strictly instructed to **"understand independently, break the prior attempt, fix it, and re-verify"**:
-       - *Understand independently*: Comprehend the required public behavior without assuming the Stage 1 implementation is correct.
-       - *Break the prior attempt*: Actively test hypotheses to find edge-case failures, unhandled error conditions, type flaws (`any`, loose casts), or Fowler code smells.
-       - *Fix in-place*: Directly modify code, tests, and types in-place on the active workspace (`Workspace: "inherit"`).
-       - *Re-verify*: Re-execute the test suite and compiler checks (`tsc --noEmit && npm test`) to confirm green exit status before reporting back.
+     - **Standardized Three-Tag Worker Handoff Contract ([TAG-01], [TAG-02], [ADR 0031](../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
+       - **Structured Three-Tag Prompt Enclosure ([TAG-01])**: State transitions between sequential subagents are encapsulated in a standardized Three-Tag Markdown enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`). The coordinator encapsulates the original ticket requirements verbatim within `<original_task>`, encapsulates the Stage 1 completion summary, modified files, and Skepticism Disclaimer within `<prior_attempt>`, and encapsulates active break-and-fix directives within `<instructions>`.
+       - **Minimal Semantic Boundary Passing Without Raw Execution Log Dumps ([TAG-02])**: State handoff between pipeline workers passes strictly structured markdown summaries and file pointers. The coordinator is strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs into the subagent prompt.
+     - **The Active Improvement Worker Mandate & Break-and-Fix Protocol ([IMPR-01], [IMPR-02])**:
+       The improvement worker is strictly instructed to **"understand independently, break the prior attempt, fix it, and re-verify"**:
+       - *Adversarial Edge-Case Formulation & Break-and-Fix Protocol ([IMPR-01])*:
+         - *Understand independently*: Comprehend the required public seam behavior from `<original_task>` without assuming the Stage 1 implementation is correct.
+         - *Break the prior attempt*: Actively tests hypotheses and writes new edge-case tests to break the prior attempt, uncovering unhandled boundary conditions, race conditions, type flaws (`any`, loose casts), or Fowler code smells (especially Smell #13 Obvious Comments).
+         - *Fix in-place*: Directly fixes discovered defects, race conditions, and code smells in-place on the active workspace (`Workspace: "inherit"`).
+         - *Expand tests & re-verify*: Expands the test suite with robust edge cases and confirms all tests pass cleanly with exit code 0 and compiler checks (`tsc --noEmit` or `./scripts/verify-build.sh`) report zero errors before reporting completion.
+       - *Structured Failure Lineage & Skeptical Report Contract ([IMPR-02])*:
+         When composing its completion report back to the coordinator, the Stage 2 worker MUST format its report via `send_message` containing:
+         - A structured **"What the prior attempt got wrong"** section enumerating:
+           - `Input`: Exact inputs or preconditions that exposed the defect or edge case.
+           - `Expected`: Expected behavior or invariant according to the specification.
+           - `Actual`: What actually occurred in the prior implementation (e.g. failure, uncaught exception, invalid state).
+           - `Root Cause`: Underlying flaw, missing check, race condition, or type gap.
+         - An explicit **Skepticism Disclaimer**:
+           ```markdown
+           > [!WARNING] **Skepticism Disclaimer**
+           > Self-reported green status may harbor subtle edge-case gaps, anchoring biases, or mock-leakage. All claims must be independently stress-tested.
+           ```
+         - A **3-Tier Verification Record** detailing Deep Verification, Shallow Verification, and Unverified boundaries.
      - Emits Milestone 2 Notification:
        `> 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...`
      - For clean leaf tickets clearing the Fast Path ([ADAPT-01]), Stage 2 is skipped entirely and the coordinator advances directly to Stage 3 Double-Verification Gate.
@@ -139,6 +159,9 @@ The primary agent must evaluate user requests against these triggers and autonom
      - The primary orchestrator MUST independently execute the physical project verification command (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) via terminal command in the primary session after the worker pipeline finishes and before declaring the ticket resolved.
      - Emits Milestone 3 Notification:
        `> 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary terminal...`
+     - **Bounded Verification Output Invariant ([BND-01], [BND-02], [ADR 0031](../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
+       - **Compressed Summary on Clean Exit Code 0 ([BND-01])**: When double-verification commands exit with code 0, the coordinator emits only a concise summary notification indicating test counts and clean exit status to the chat transcript, and does NOT dump hundreds of lines of passing test traces into the primary context.
+       - **Verbose Diagnostic Restriction to Failures ([BND-02])**: When any double-verification command fails with non-zero exit status, the coordinator prints the relevant error diagnostics and failing assertions to the chat transcript to facilitate immediate root-cause diagnosis.
      - Only when this physical command exits with status code 0 and clean output may the orchestrator declare the ticket resolved, commit changes, and present the completion artifact to the developer.
   5. **Token-Preserving Milestone Notification Stream & Single-Notification Stream Invariant**:
      - Governed by the **Single-Notification Stream Invariant** ([ADR 0017](../docs/adr/0017-swarm-ux-and-single-notification-stream.md)).

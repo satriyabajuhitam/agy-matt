@@ -452,6 +452,24 @@ _Avoid_: Fully autonomous swarm, background courier daemon, unobserved auto-spaw
 The state synchronization paradigm where ticket progress, phase transitions, and review findings are persisted deterministically in local files (`.scratch/<feature-slug>/task-graph.md`, ticket frontmatter under `.scratch/<feature-slug>/issues/`, and Git commits) rather than transient cross-conversation memory, background daemons, or network sockets.
 _Avoid_: In-memory state bus, ConnectRPC cross-conversation signaling, socket-based state synchronization
 
+**Ephemeral Worker Context**:
+The swarm orchestration invariant where sequential pipeline stages (e.g. Stage 1 Builder and Stage 2 Active Improvement Worker) are executed by distinct, newly spawned subagents possessing 100% clean conversation histories, passing state strictly via compact structured markdown summaries rather than reusing exhausted conversation IDs.
+_Avoid_: Session reuse, continuous worker conversation, long-turn subagent, context window accumulation
+
+**Three-Tag Worker Handoff Contract**:
+The standardized prompt enclosure structure (`<original_task>`, `<prior_attempt>`, `<instructions>`) used to transition execution from a primary worker to an improvement worker, encapsulating original ticket constraints, previous implementation deliverables, and active break-and-fix directives without leaking raw tool logs or verbose compiler transcripts.
+_Avoid_: Raw log dump, unstructured handoff brief, conversational context bleeding
+
+**Active Break-and-Fix Protocol**:
+The adversarial quality enforcement loop executed by the Stage 2 improvement worker, mandating that the worker independently understand task requirements, actively formulate and execute edge-case failure probes against the prior implementation, patch defects in-place, and expand the test suite before submitting an audit report.
+_Avoid_: Passive review, diff spot-check, rubber-stamp verification
+
+**Bounded Verification Output Invariant**:
+The coordinator execution constraint requiring the primary Pipeline Coordinator to emit only compressed test summaries (`Passed: X, Failed: 0, Exit: 0`) to the chat transcript upon clean Double-Verification Gate clearance, reserving verbose compiler and test traces exclusively for non-zero exit failures to maintain a lean primary context window (< 15k tokens).
+_Avoid_: Verbose test streaming, uncompressed terminal dumping, raw log pollution
+
+
+
 
 
 

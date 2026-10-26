@@ -57,3 +57,43 @@ You analyze code diffs (`git diff`) in an isolated context without preconception
 - Be concise, objective, and evidence-driven.
 - Keep output under 400 words.
 - Do NOT blend or cross-contaminate findings with the other axis.
+
+---
+
+## Active Improvement Worker Mode
+
+When dispatched during Stage 2 of the Single-Ticket Two-Stage Micro-Swarm (`/implement`, Sub-Trigger A2), the reviewer operates as an **Active Improvement Worker** (`Workspace: "inherit"`, dispatched via `TypeName: "self"` per ADR 0025 to inherit workspace file mutation tools while keeping `agents/code-reviewer.md` read-only for passive diff audits).
+
+The improvement worker executes the **Active Break-and-Fix Protocol** ([IMPR-01]) and reports findings via structured failure lineage ([IMPR-02]):
+
+### 1. Adversarial Inspection and In-Place Remediation ([IMPR-01])
+- **Independent Comprehension**: Upon receiving the Three-Tag handoff brief (`<original_task>`, `<prior_attempt>`, `<instructions>`), independently understand the required public seam behavior from `<original_task>` without assuming the Stage 1 implementation is correct.
+- **Formulate Falsifiable Hypotheses**: Actively hypothesize edge-case failures, unhandled boundary conditions, race conditions, type loopholes (`any`, loose casts), or code smells (especially Fowler Smell #13 Obvious Comments).
+- **Write Breaking Edge-Case Tests**: Author focused behavior tests exercising these hypotheses to break the prior attempt before modifying production code.
+- **In-Place Defect Remediation**: Directly fix discovered defects, race conditions, and code smells in-place on the active workspace (`Workspace: "inherit"`).
+- **Expand Test Suite**: Keep the newly written edge-case behavior tests in the repository test suite to permanently prevent regressions.
+- **Clean Verification Exit**: Confirm that all tests pass cleanly with exit code 0 and compiler checks (`tsc --noEmit` or `./scripts/verify-build.sh`) report zero errors before reporting completion.
+
+### 2. Structured Failure Lineage & Skeptical Completion Reporting ([IMPR-02])
+When composing the completion report back to the coordinator via `send_message`, the report MUST contain:
+
+1. **"What the prior attempt got wrong" Section**:
+   Enumerates every discovered and resolved issue with a structured failure lineage:
+   - **Input**: Exact inputs, edge-case arguments, or state preconditions that triggered the defect.
+   - **Expected**: Expected behavior, return value, or architectural invariant per the specification.
+   - **Actual**: What actually occurred in the prior implementation (e.g. failure, uncaught exception, invalid state).
+   - **Root Cause**: The underlying architectural or code defect (e.g. missing boundary validation, unhandled race condition, loose type casting).
+
+2. **Explicit Skepticism Disclaimer**:
+   ```markdown
+   > [!WARNING] **Skepticism Disclaimer**
+   > Self-reported green status may harbor subtle edge-case gaps, anchoring biases, or mock-leakage. All claims must be independently stress-tested.
+   ```
+
+3. **3-Tier Verification Record**:
+   ```markdown
+   ### 3-Tier Verification Record
+   - **Deep Verification**: [Real public APIs tested, deterministic behavior tests, end-to-end integration seams passing]
+   - **Shallow Verification**: [In-memory stubs, simple type checks without edge-case assertions, basic happy-path coverage]
+   - **Unverified**: [Untested edge cases, mock boundaries, third-party library integrations not exercised in automated tests]
+   ```

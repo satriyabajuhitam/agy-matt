@@ -254,13 +254,21 @@ flowchart TD
      ```
    - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have dispatched Stage 2..."*, *"Here is the current status..."*) are strictly prohibited. The message must consist exclusively of the single blockquote line. Immediately conclude the turn in reactive standby.
 
-4. **Dispatch Active Improvement Worker (On Escalation) & Dual-Mode Reviewer Invariant (ADR 0025)**:
-   When review is escalated, rather than a passive, read-only review, the Pipeline Coordinator dispatches the improvement worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`:
+4. **Dispatch Active Improvement Worker (On Escalation) & Dual-Mode Reviewer Invariant (ADR 0025, [ADR 0031](../../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
+   - **Mandatory Ephemeral Worker Context & Session Isolation ([EPHM-01], [EPHM-02], [ADR 0031](../../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
+     - **Brand-New Subagent Instance via `invoke_subagent` ([EPHM-01])**: When advancing to Stage 2, the Pipeline Coordinator spawns a brand-new subagent instance via `invoke_subagent` with a clean conversation ID. The new worker starts with zero token history from Stage 1 tool calls, compiler traces, or file reads, ensuring a pristine context window completely insulated from prior execution bloat.
+     - **Prohibition of Cross-Stage Session Reuse ([EPHM-02])**: The Pipeline Coordinator is strictly prohibited from sending review instructions via `send_message` to the Stage 1 subagent ID. Reusing subagent conversation IDs across pipeline stages is categorically forbidden; all cross-stage communication and stage transitions are mediated exclusively by spawning fresh subagents with structured summaries.
+   - **Standardized Three-Tag Worker Handoff Contract ([TAG-01], [TAG-02], [ADR 0031](../../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
+     - **Structured Three-Tag Prompt Enclosure ([TAG-01])**: GIVEN the Pipeline Coordinator preparing the brief for the Stage 2 improvement worker, WHEN formatting the prompt, THEN the brief encapsulates state transitions adhering to [`templates/worker-handoff.md`](../../templates/worker-handoff.md):
+       1. The brief encapsulates the original ticket requirements verbatim within `<original_task>`.
+       2. The brief encapsulates the Stage 1 completion summary, modified files, and Skepticism Disclaimer within `<prior_attempt>`.
+       3. The brief encapsulates the active break-and-fix directives within `<instructions>`.
+     - **Minimal Semantic Boundary Passing Without Raw Execution Log Dumps ([TAG-02])**: GIVEN state handoff between pipeline workers, WHEN composing handoff messages, THEN the coordinator passes only structured markdown summaries and file pointers. The coordinator is **strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs into the subagent prompt**.
    - **Dual-Mode Reviewer Invariant (ADR 0025)**: While [`agents/code-reviewer.md`](../../agents/code-reviewer.md) remains strictly read-only for passive diff audits (with tools limited to `view_file`, `run_command`, `send_message`), Stage 2 in `/implement` requires active remediation. Dispatching via `TypeName: "self"` ensures the worker inherits file mutation tools (`write_to_file`, `replace_file_content`) to stress-test and patch defects in-place on the active workspace.
    - **`TypeName`**: `"self"`
    - **`Role`**: `"Active Improvement Worker (<ticket-id>)"`
    - **`Workspace`**: `"inherit"` (Executes directly in the active workspace to patch issues in-place)
-   - **`Prompt`**: Formatted with the Structured Subagent Brief containing `<original_task>` and `<prior_attempt>`:
+   - **`Prompt`**: Formatted with the standardized Three-Tag Markdown enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`):
 
      ````markdown
      <role_and_objective>
@@ -269,21 +277,28 @@ flowchart TD
 
      <original_task>
      - Ticket: <ticket-path>
-     - Acceptance Criteria: <criteria-summary>
-     - Public Seam: <architectural-seam>
+     - Context & Seam: <tested-architectural-boundary>
+     - Acceptance Criteria: <criteria-summary-and-bdd-scenarios>
+     - Guardrails: Strict TDD, zero any, host execution protocol
      </original_task>
 
      <prior_attempt>
-     - Builder Report & 3-Tier Verification Record: <builder-summary>
-     - Staged Changes: Inspect git diff in the workspace
+     - Builder Completion Summary: <builder-summary>
+     - Modified Files: Inspect git diff in the workspace
+     - Skepticism Disclaimer & 3-Tier Verification Record: Deep, Shallow, Unverified status from Stage 1
      </prior_attempt>
 
-     <adversarial_mandate>
-     1. Understand independently: Comprehend the required public seam behavior without assuming the Stage 1 implementation is correct.
-     2. Break the prior attempt: Actively test hypotheses to find edge-case failures, unhandled error conditions, type flaws (`any`, loose casts), or Fowler code smells (especially Smell #13 Obvious Comments).
-     3. Fix in-place: Directly modify code, tests, and types in-place on the active workspace (Workspace: "inherit").
-     4. Re-verify: Re-execute the test suite and compiler checks (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) to confirm green exit status before reporting back.
-     </adversarial_mandate>
+     <instructions>
+     A prior worker attempted this task. Its code changes are already present on disk, and its report is provided in the <prior_attempt> tag. Follow your Step 1–4 workflow ([IMPR-01]):
+     1. Understand independently: Comprehend the required public seam behavior from <original_task> without assuming the Stage 1 implementation is correct.
+     2. Break the prior attempt: Actively test hypotheses and write new edge-case tests to break the prior attempt, exposing unhandled boundary conditions, race conditions, type flaws (`any`, loose casts), or Fowler code smells (especially Smell #13 Obvious Comments).
+     3. Fix in-place: Directly modify code, tests, and types in-place on the active workspace (Workspace: "inherit") to remediate discovered defects.
+     4. Re-verify: Re-execute the test suite and compiler checks (`./scripts/verify-build.sh` or `tsc --noEmit && npm test`) to confirm all tests pass cleanly with exit code 0 before reporting completion.
+
+     Passing constraints:
+     - Pass only structured markdown summaries and file pointers ([TAG-02]).
+     - Strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs.
+     </instructions>
 
      <strict_guardrails>
      - Zero tolerance on `any` and blind type assertions (`as TargetType`).
@@ -298,12 +313,20 @@ flowchart TD
      </strict_guardrails>
 
      <completion_protocol>
-     Report via send_message: clean review verdict, list of in-place fixes or enhancements made, and final verification status.
+     Report via send_message adhering to structured failure lineage ([IMPR-02]):
+     - "What the prior attempt got wrong" section enumerating for each resolved issue:
+       - Input: Exact inputs or state preconditions triggering the defect
+       - Expected: Expected specification behavior or invariant
+       - Actual: What actually occurred in the prior attempt
+       - Root Cause: Underlying defect, race condition, or type flaw
+     - Explicit Skepticism Disclaimer (> [!WARNING] **Skepticism Disclaimer**)
+     - 3-Tier Verification Record (Deep Verification, Shallow Verification, Unverified)
+     - Clean review verdict, list of in-place fixes made, and exit code 0 verification status.
      </completion_protocol>
      ````
 
-5. **Receive Improvement Report**:
-   The improvement worker patches any minor defects, smell violations, or unverified edge cases in-place, verifies the build, and reports back via `send_message`. The primary session wakes up reactively.
+5. **Receive Improvement Report & Structured Failure Lineage ([IMPR-01], [IMPR-02])**:
+   The improvement worker patches any discovered defects, race conditions, smell violations, or unverified edge cases in-place on the workspace, confirms all tests pass with exit code 0 ([IMPR-01]), and reports back via `send_message` with structured failure lineage ("What the prior attempt got wrong" enumerating Input, Expected, Actual, and Root Cause for each resolved issue, accompanied by an explicit Skepticism Disclaimer and 3-Tier Verification Record) ([IMPR-02]). The primary session wakes up reactively.
 
 6. **Fail-Safe Escalation Degradation Protocol ([ESC-01], [ADR 0025](../../docs/adr/0025-dual-mode-improvement-worker-and-graceful-degradation.md))**:
    When Stage 2 Active Review subagent dispatch encounters an IPC timeout, rate limit error, or model quota exhaustion:
@@ -333,13 +356,17 @@ Once worker execution has cleared either the **Fast Path** (clean leaf ticket wi
    *(or `./scripts/verify-build.sh` or targeted test runner command like `pytest <test-file> -k "<scenario-tag>"` / `python3 -m unittest <test-file> -k "<scenario-tag>"` based on project repository conventions).*
    - **Targeted Seam Isolation**: Keep verification scoped strictly to the ticket seam to protect context tokens. Full repository-wide regression suites are deferred to pull request creation.
 
-3. **Verify Terminal Output as Ground Truth**:
+3. **Bounded Verification Output Invariant ([BND-01], [BND-02], [ADR 0031](../../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
+   - **Compressed Summary on Clean Exit Code 0 ([BND-01])**: When double-verification commands exit with code 0, the coordinator emits only a concise summary notification indicating test counts and clean exit status to the chat transcript, and does NOT dump hundreds of lines of passing test traces into the primary context.
+   - **Verbose Diagnostic Restriction to Failures ([BND-02])**: When any double-verification command fails with non-zero exit status, the coordinator prints the relevant error diagnostics, stack traces, and failing assertions to the chat transcript to facilitate immediate root-cause diagnosis.
+
+4. **Verify Terminal Output as Ground Truth**:
    - The orchestrator must verify exit code 0 before updating ticket status to resolved or proceeding to commit creation.
    - The command must exit with status code 0 and zero diagnostic warnings.
    - **Prohibition of Premature Victory**: Verbal declarations of success without recent, verifiable tool execution output in the primary session are treated as hallucinations.
    - If the verification fails, do NOT declare completion or update ticket status to resolved. Diagnose the failure, dispatch a targeted fix, or escalate to the operator if an architectural contradiction is detected.
 
-4. **Coordinator Commit Authority on Verified Slices ([ORCH-03])**:
+5. **Coordinator Commit Authority on Verified Slices ([ORCH-03])**:
    - Intermediate subagents (`spec-implementer` and active improvement workers) executing in `Workspace: "inherit"` are intermediate workers strictly barred from creating intermediate git commits on HEAD ([PRUNE-01]). All code and test edits remain staged or in the working tree without committing.
    - Upon successful Double-Verification exit code 0 in the primary session, the **Pipeline Coordinator** holds exclusive authority to create the single verified slice git commit on HEAD before advancing to Step 5:
      ```bash
@@ -447,4 +474,6 @@ Halt implementation immediately if any of these red flags are detected:
 - Reading more than two files (the ticket Markdown file and the anchored specification section) in the primary session before subagent dispatch, or delaying subagent dispatch beyond Turn 2 (violates Bounded Pre-Flight File Reading and Fast Turn Dispatch [PRE-02]).
 - Recalculating the DAG frontier or autonomously claiming and executing downstream tickets after completing an assigned ticket in `/implement` (violates the Single-Ticket Termination Invariant and Anti-Frontier-Draining Invariant [TERM-01], [TERM-02]).
 - Updating ticket status to `resolved` on disk or invoking `./scripts/resolve-ticket.sh` during Stage 1 or Stage 2 before the Double-Verification Gate exits code 0 (violates the Stage-Gated Single-Dispatch Invariant [GATE-01]).
+- Reusing subagent conversation IDs across pipeline stages or sending review instructions via `send_message` to the Stage 1 subagent ID instead of spawning a brand-new subagent instance via `invoke_subagent` with a clean conversation ID and zero token history (violates Mandatory Ephemeral Worker Context & Session Isolation [EPHM-01], [EPHM-02]).
 - Subagents declaring ticket completion (`status: "COMPLETED"`) or attempting to resolve tickets on disk instead of reporting stage completion (`stage_status: "BUILDER_GREEN"`).
+- Dumping raw terminal test runner outputs, verbose compiler logs, or unconstrained conversational transcripts into Stage 2 handoff briefs instead of structured summaries within the Three-Tag Markdown enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`) (violates Three-Tag Worker Handoff Contract [TAG-01], [TAG-02]).
