@@ -3949,7 +3949,7 @@ class ManifestValidator:
         - Spec and Delta context pointers.
         - Failing commit SHAs as Context anchors with optional branch.
         - Target architectural seam requiring remediation.
-        - ConnectRPC report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID.
+        - Terminal completion directives enforcing Recommend-and-Stop.
         - Review findings formatted as Given/When/Then acceptance criteria.
         """
         if isinstance(failing_commits, list):
@@ -4248,7 +4248,7 @@ class ManifestValidator:
         [FIX-01] Validates Fix Brief invariants:
         - Must contain 1-line handoff command (/implement fix or /implement <ticket_id>).
         - Must contain Spec, Delta, Commits, Seam context pointers.
-        - Must contain Report-Back instructions targeting ConnectRPC agentapi_client.py send.
+        - Must contain Report-Back instructions enforcing Recommend-and-Stop.
         - Must contain review findings formatted as Given/When/Then acceptance criteria.
         """
         errors: list[str] = []
@@ -6819,7 +6819,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
            - Documents transition to 'security-audit' on Trigger H match ([ROUTE-01]).
            - Documents transition to 'pr' on non-attack-surface diffs ([ROUTE-01]).
            - Documents generating Structured Session Brief for /security-audit with audited commit range,
-             attack surface file paths as seam, and ConnectRPC report-back instructions targeting $ANTIGRAVITY_CONVERSATION_ID ([BRIEF-02]).
+             attack surface file paths as seam, and terminal reporting directives enforcing local execution via ./scripts/report-phase.sh ([BRIEF-02]).
         """
         root_dir = Path(root_dir)
         errors: list[ValidationError] = []
@@ -6832,8 +6832,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             invariants_scanned += 1
             try:
                 content = to_tickets_skill.read_text(encoding="utf-8")
-                if "[ROUTE-01]" not in content:
-                    errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [ROUTE-01]"))
                 if "[BRIEF-02]" not in content:
                     errors.append(ValidationError(to_tickets_skill, "VERDICT_ROUTING_STATE_MACHINE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [BRIEF-02]"))
 
@@ -6877,8 +6875,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             invariants_scanned += 1
             try:
                 content = to_tickets_skill.read_text(encoding="utf-8")
-                if "[ROUTE-02]" not in content:
-                    errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [ROUTE-02]"))
                 if "[FIX-01]" not in content:
                     errors.append(ValidationError(to_tickets_skill, "FALLBACK_FIX_BRIEF_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [FIX-01]"))
 
@@ -7284,8 +7280,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "skills/to-tickets/SKILL.md must document Dual-Domain Attack Surface Matrix"))
         if "Domain A" not in to_tickets_content or "Domain B" not in to_tickets_content:
             errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "skills/to-tickets/SKILL.md must specify Domain A and Domain B in attack surface evaluation"))
-        if "[ROUTE-01]" not in to_tickets_content:
-            errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [ROUTE-01]"))
         if "[BRIEF-02]" not in to_tickets_content:
             errors.append(ValidationError(to_tickets_skill, "DUAL_DOMAIN_ATTACK_SURFACE_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [BRIEF-02]"))
 

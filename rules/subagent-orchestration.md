@@ -290,7 +290,7 @@ The primary agent must evaluate user requests against these triggers and autonom
 ### Trigger H: Pre-PR Attack Surface Security Gate $\to$ Auto-Dispatch `security-auditor`
 - **Detection**: A pull request is being prepared (`/pr`), staged changes are evaluated, and the git diff modifies files matching the **Dual-Domain Attack Surface Matrix** ([ROUTE-01], [BRIEF-02]) or an explicit manual override is active ([ROUTE-04]):
   - **Domain A (Web & Application Endpoints)**: `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or files declaring `'use server'`.
-  - **Domain B (CLI, Tooling & Platform Infrastructure)**: Shell scripts (`scripts/**/*.sh`), internal helpers (`scripts/internal/**/*.py`), process execution (`subprocess`, `os.system`), SQLite database queries (`sqlite3`), lifecycle hooks (`hooks.json`, `hooks/**/*.sh`), and IPC clients (`agentapi_client.py`).
+  - **Domain B (CLI, Tooling & Platform Infrastructure)**: Shell scripts (`scripts/**/*.sh`), internal helpers (`scripts/internal/**/*.py`), process execution (`subprocess`, `os.system`), SQLite database queries (`sqlite3`), and lifecycle hooks (`hooks.json`, `hooks/**/*.sh`).
   - **Explicit Manual Override ([ROUTE-04])**: Inbound review payload specifies `audit_required: true` or Command Center is invoked with `--audit` / `--force-audit`, unconditionally setting `trigger_matched = True`.
 - **Mandatory Actions**:
   1. Do NOT generate the PR body or bypass the security check when attack surfaces are modified or manual override is active.

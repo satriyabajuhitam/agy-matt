@@ -182,7 +182,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
     - **Dual-Domain Attack Surface Matrix Evaluation ([ROUTE-01])**:
       On `verdict: PASS`, the Command Center evaluates the committed diff against the Dual-Domain Attack Surface Matrix:
       - **Domain A (Web & Application Endpoints)**: `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or files declaring `'use server'`.
-      - **Domain B (CLI, Tooling & Platform Infrastructure)**: Shell scripts (`scripts/**/*.sh`), internal execution scripts (`scripts/internal/**/*.py`), process execution helpers (`subprocess`, `os.system`), SQLite database queries (`sqlite3`), lifecycle hooks (`hooks.json`, `hooks/**/*.sh`), and IPC clients (`agentapi_client.py`).
+      - **Domain B (CLI, Tooling & Platform Infrastructure)**: Shell scripts (`scripts/**/*.sh`), internal execution scripts (`scripts/internal/**/*.py`), process execution helpers (`subprocess`, `os.system`), SQLite database queries (`sqlite3`), and lifecycle hooks (`hooks.json`, `hooks/**/*.sh`).
     - **Security Decision Audit Trail ([ROUTE-03])**:
       The Command Center outputs an explicit single-line log blockquote to chat during post-code-review phase routing, declaring whether the security audit phase was activated or bypassed along with exact file matches or clean evaluation reason, eliminating silent phase jumps:
       - Bypassed: `> 🛡️ Security Gate: Bypassed (0 attack surface files detected in diff). Advancing directly to /pr.`
