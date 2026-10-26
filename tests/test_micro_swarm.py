@@ -7863,6 +7863,146 @@ class TestEvaluationRemediationMode(unittest.TestCase):
             self.assertIn("deadbeef", saved_data.get("reviewedCommits", []))
 
 
+class TestTrack32Integrity(unittest.TestCase):
+    """
+    [AIRGAP-02] and Track 32 Mechanical Verification.
+    Asserts Strict PR Airgap preservation during active remediation across rules and skills,
+    verifies living specification reconciliation, and validates Track 32 invariants
+    via ManifestValidator.validate_track_32_invariants.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.guardrails_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.agents_rule_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.code_review_path = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+        self.security_audit_path = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
+        self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+
+    def test_airgap_02_rules_codify_strict_pr_airgap_during_active_remediation(self):
+        """[AIRGAP-02] rules/gemini-behavior-guardrails.md and rules/AGENTS.md codify airgap during active remediation."""
+        self.assertTrue(self.guardrails_path.is_file())
+        content = self.guardrails_path.read_text(encoding="utf-8")
+        self.assertIn("[AIRGAP-02]", content)
+        self.assertRegex(
+            content,
+            r"(?i)remediation.*?Recommend-and-Stop",
+            "Guardrails must mandate Recommend-and-Stop after remediation",
+        )
+        self.assertIn(".scratch/pr-body.md", content)
+        self.assertIn("gh pr create", content)
+
+        agents_content = self.agents_rule_path.read_text(encoding="utf-8")
+        self.assertIn("[AIRGAP-02]", agents_content)
+
+    def test_airgap_02_skills_codify_strict_pr_airgap_during_active_remediation(self):
+        """[AIRGAP-02] Evaluation skills codify strict PR airgap during active remediation with --fix."""
+        cr_content = self.code_review_path.read_text(encoding="utf-8")
+        self.assertIn("[AIRGAP-02]", cr_content)
+        self.assertRegex(
+            cr_content,
+            r"(?is)--fix.*?\.scratch/pr-body\.md.*?gh pr create.*?Recommend-and-Stop",
+            "skills/code-review/SKILL.md must bar PR creation during --fix and mandate Recommend-and-Stop",
+        )
+
+        sec_content = self.security_audit_path.read_text(encoding="utf-8")
+        self.assertIn("[AIRGAP-02]", sec_content)
+        self.assertRegex(
+            sec_content,
+            r"(?is)--fix.*?\.scratch/pr-body\.md.*?gh pr create.*?Recommend-and-Stop",
+            "skills/security-audit/SKILL.md must bar PR creation during --fix and mandate Recommend-and-Stop",
+        )
+
+    def test_airgap_02_living_spec_reconciliation_contains_scenario(self):
+        """[AIRGAP-02] docs/specs/implement/spec.md contains scenario [AIRGAP-02] and passes SpecValidator."""
+        self.assertTrue(self.living_spec_path.is_file())
+        content = self.living_spec_path.read_text(encoding="utf-8")
+        self.assertIn("#### Scenario: [AIRGAP-02] Strict PR airgap preservation during active remediation", content)
+        self.assertIn("GIVEN an evaluation session executing with the `--fix` flag", content)
+        self.assertIn("THEN the agent terminates its turn immediately with Recommend-and-Stop", content)
+        self.assertIn("AND the agent does NOT draft a PR body or execute `gh pr create`", content)
+
+        from scripts.internal.verify_spec import SpecValidator
+        spec_validator = SpecValidator()
+        res = spec_validator.validate_file(self.living_spec_path, strict=True, workspace_root=REPO_ROOT)
+        self.assertTrue(res["valid"], f"Living spec validation failed: {res.get('errors')}")
+
+    def test_track32_mechanical_validator_clean_repo(self):
+        """ManifestValidator.validate_track_32_invariants reports 0 errors on clean workspace."""
+        self.assertTrue(hasattr(self.validator, "validate_track_32_invariants"))
+        scanned, errors = self.validator.validate_track_32_invariants(REPO_ROOT)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors on clean repo, got: {errors}")
+        self.assertEqual(scanned, 6, f"Expected 6 invariants scanned, got {scanned}")
+
+    def test_track32_mechanical_validator_catches_mutations(self):
+        """ManifestValidator.validate_track_32_invariants detects corrupted Track 32 invariants."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            (tmp_root / "skills" / "code-review").mkdir(parents=True)
+            (tmp_root / "skills" / "security-audit").mkdir(parents=True)
+            (tmp_root / "rules").mkdir(parents=True)
+
+            shutil.copy(self.code_review_path, tmp_root / "skills" / "code-review" / "SKILL.md")
+            shutil.copy(self.security_audit_path, tmp_root / "skills" / "security-audit" / "SKILL.md")
+            shutil.copy(self.guardrails_path, tmp_root / "rules" / "gemini-behavior-guardrails.md")
+
+            # Clean check on copied files
+            count, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertEqual(len(errs), 0, f"Expected 0 errors on clean temp root, got: {errs}")
+            self.assertEqual(count, 6)
+
+            # 1. Corrupt resilient reporting cascade in code-review
+            cr_file = tmp_root / "skills" / "code-review" / "SKILL.md"
+            orig_cr = cr_file.read_text(encoding="utf-8")
+            cr_file.write_text(orig_cr.replace("./scripts/report-phase.sh", "./scripts/other-script.sh"), encoding="utf-8")
+            _, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertTrue(any("TRACK32_CASCADE_VIOLATION" in e.category for e in errs))
+
+            # Restore cr_file
+            cr_file.write_text(orig_cr, encoding="utf-8")
+
+            # 2. Corrupt Three-Tag Contract in security-audit
+            sec_file = tmp_root / "skills" / "security-audit" / "SKILL.md"
+            orig_sec = sec_file.read_text(encoding="utf-8")
+            sec_file.write_text(orig_sec.replace("<original_task>", "<task>"), encoding="utf-8")
+            _, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertTrue(any("TRACK32_THREE_TAG_VIOLATION" in e.category for e in errs))
+
+            # Restore sec_file
+            sec_file.write_text(orig_sec, encoding="utf-8")
+
+            # 3. Corrupt bounded output summary limit
+            sec_file.write_text(orig_sec.replace("15 lines or fewer", "100 lines or fewer"), encoding="utf-8")
+            _, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertTrue(any("TRACK32_BOUNDED_OUTPUT_VIOLATION" in e.category for e in errs))
+
+            # Restore sec_file
+            sec_file.write_text(orig_sec, encoding="utf-8")
+
+            # 4. Corrupt Domain B attack surface detection in security-audit
+            sec_file.write_text(orig_sec.replace("[DUDO-01]", "[MUTATED-DUDO]"), encoding="utf-8")
+            _, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertTrue(any("TRACK32_DUAL_DOMAIN_VIOLATION" in e.category for e in errs))
+
+            # Restore sec_file
+            sec_file.write_text(orig_sec, encoding="utf-8")
+
+            # 5. Corrupt --fix remediation worker mode
+            cr_file.write_text(orig_cr.replace("[REMD-01]", "[MUTATED-REMD]"), encoding="utf-8")
+            _, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertTrue(any("TRACK32_REMEDIATION_VIOLATION" in e.category for e in errs))
+
+            # Restore cr_file
+            cr_file.write_text(orig_cr, encoding="utf-8")
+
+            # 6. Corrupt [AIRGAP-02] in rules/gemini-behavior-guardrails.md
+            guard_file = tmp_root / "rules" / "gemini-behavior-guardrails.md"
+            orig_guard = guard_file.read_text(encoding="utf-8")
+            guard_file.write_text(orig_guard.replace("[AIRGAP-02]", "[MUTATED-AIRGAP]"), encoding="utf-8")
+            _, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertTrue(any("TRACK32_AIRGAP_VIOLATION" in e.category for e in errs))
+
+
 if __name__ == "__main__":
     unittest.main()
 

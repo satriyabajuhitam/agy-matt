@@ -36,7 +36,8 @@ Operational guardrails countering negative behavioral tendencies.
 ## 9. Nested Code Block Fencing Invariant (4-Backtick Enclosing Invariant)
 - **Mandatory 4-Backtick Fencing**: Enclosing nested blocks or session briefs **MUST** use at least 4 backticks (` ````markdown ` opening and ` ```` ` closing).
 
-## 10. Strict PR Airgap Invariant in Evaluation Phases ([AIRGAP-01])
+## 10. Strict PR Airgap Invariant in Evaluation Phases ([AIRGAP-01], [AIRGAP-02])
 - **Evaluation Airgap**: Evaluation sessions (`/code-review`, `/security-audit`) are strictly analytical gates and are **strictly barred from drafting PR bodies** or outputting pull request descriptions.
 - **Prohibitions**: Agents are strictly prohibited from creating `.scratch/pr-body.md` and strictly prohibited from executing `gh pr create`.
-- **Phase Completion**: Conclude via `./scripts/report-phase.sh <phase> <verdict> --summary "<summary>"` ([REPT-01]) with **Recommend-and-Stop**.
+- **Active Remediation Airgap ([AIRGAP-02])**: When executing with the `--fix` flag (`/code-review --fix` or `/security-audit --fix`), upon coordinator commit creation, the turn terminates immediately with Recommend-and-Stop. The agent is strictly barred from drafting PR bodies, creating `.scratch/pr-body.md`, or executing `gh pr create`. PR authoring is exclusively reserved for dedicated `/pr` sessions.
+- **Phase Completion**: Conclude via the resilient phase reporting cascade (`[ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh <phase> <verdict> --summary "<summary>" || .agents/plugins/agy-matt/scripts/report-phase.sh <phase> <verdict> --summary "<summary>"`)([REPT-01], [CASC-01]) with **Recommend-and-Stop**.

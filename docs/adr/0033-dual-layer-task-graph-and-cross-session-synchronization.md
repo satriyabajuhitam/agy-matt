@@ -61,7 +61,13 @@ The canonical task graph file `.scratch/<feature-slug>/task-graph.md` must be st
   | 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |
   | 8 | Retrospective | ⬜ optional | `/retro` | Automated Checks & Hooks |
   ```
-  *Allowed Phase Status Vocabulary*: `✅ completed`, `🟡 in-progress`, `⬜ pending`, `⏭️ skipped`.
+  *Allowed Phase Status Vocabulary*:
+  - `✅ completed`: Phase successfully passed or verified.
+  - `🟡 in-progress`: Phase actively executing.
+  - `🔄 fix-loop (attempt N/2)`: Remediation loop in progress following review/audit findings.
+  - `⏭️ bypassed (0 attack surface)`: Phase legitimately skipped (e.g. Trigger H evaluates to 0 attack surfaces).
+  - `⚠️ escalated-to-human`: Circuit breaker tripped after 2 failed fix attempts (`fixLoopCount > 2`), requiring operator intervention.
+  - `⬜ pending`: Phase queued and not yet active.
 
 - **Layer 2: Micro Ticket Dependency DAG & Status Table**:
   - Interactive Mermaid Dependency Graph (`graph TD`) mapping ticket relationships, marking `(Resolved)` nodes and highlighting `(Frontier)` nodes.
@@ -88,6 +94,18 @@ The canonical task graph file `.scratch/<feature-slug>/task-graph.md` must be st
   1. Re-scan `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard`.
   2. Rewrite the local Antigravity Brain UI Artifact (`edit_file` / `write_file`) in-place so that the UI panel immediately displays the live on-disk state.
   3. Emit copy-pasteable 1-line commands for the newly unblocked active frontier.
+
+### 5. Conditional Evaluation Feedback Loops & Dynamic Phase Lifecycle
+The software delivery lifecycle is inherently iterative rather than purely linear. The Task Graph Cockpit accommodates evaluation feedback loops across review and audit stages:
+
+- **Dual Remediation Execution Paths (ADR 0032)**:
+  - *Fast In-Place Remediation (`--fix`)*: Running `/code-review --fix` or `/security-audit --fix` dispatches an Ephemeral Remediation Worker to patch defects in-place, execute the Double-Verification Gate, and commit `fix(review): ...` or `fix(security): ...` atomically within the active session. The task dashboard updates directly to `✅ completed` with zero tab switching.
+  - *Decoupled Fix Sessions (`activePhase: "fix"`)*: When executed without `--fix` and reporting `FAIL`, the Command Center logs `activePhase: "fix"`, increments `fixLoopCount` in `session.json`, appends a `↳ Remediation Fix` row under the active evaluation phase in Layer 1, and emits a targeted `/implement fix` handoff command.
+- **Dynamic Trigger H Security Scoping**:
+  - If committed diffs touch Domain A (API, auth, schema) or Domain B (CLI scripts, subprocesses), Phase 6 activates (`🟡 in-progress`).
+  - If committed diffs touch 0 attack surfaces, Phase 6 dynamically transitions to `⏭️ bypassed (0 attack surface files detected)`, proceeding directly to `/pr` without token waste.
+- **Circuit Breaker Ceiling (`fixLoopCount <= 2`)**:
+  - If an evaluation phase experiences 2 consecutive failed remediation cycles (`fixLoopCount > 2`), the Command Center trips the circuit breaker, sets phase status to `⚠️ escalated-to-human`, halts automated retries, and requests developer guidance.
 
 ---
 

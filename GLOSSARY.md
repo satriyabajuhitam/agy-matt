@@ -437,8 +437,8 @@ The zero-dependency CLI executable (`scripts/report-phase.sh`) standardizing pos
 _Avoid_: Unstructured prose review reporting, manual agentapi_client invocation, off-piste PR authoring in audit sessions
 
 **Strict PR Airgap Invariant**:
-The phase boundary rule strictly forbidding review and security audit sessions (`/code-review`, `/security-audit`) from drafting pull request bodies, modifying `.scratch/pr-body.md`, or executing `gh pr create`, isolating PR authoring exclusively to dedicated `/pr` sessions or Command Center delivery dispatchers.
-_Avoid_: PR drafting in security audit session, leaking downstream responsibilities into evaluation phases, context contamination
+The phase boundary rule strictly forbidding review and security audit sessions (`/code-review`, `/security-audit`) from drafting pull request bodies, modifying `.scratch/pr-body.md`, or executing `gh pr create`, isolating PR authoring exclusively to dedicated `/pr` sessions or Command Center delivery dispatchers, even when executing automated remediation via `--fix` ([AIRGAP-01], [AIRGAP-02]).
+_Avoid_: PR drafting in security audit session, leaking downstream responsibilities into evaluation phases, context contamination, drafting PRs after `--fix` commits
 
 **Coordinator Commit Authority**:
 The architectural invariant concentrating Git commit creation exclusively in the primary Pipeline Coordinator session during Stage 4 following successful Double-Verification Gate clearance, barring background subagents in `Workspace: "inherit"` from creating intermediate commits on HEAD.
@@ -503,3 +503,11 @@ _Avoid_: Micro-only tracker, hidden lifecycle phases, unobserved phase status
 **In-Place Dashboard Refresh**:
 The autonomous procedure wherein the Command Center agent, upon receiving user input or ticket completion notices, re-scans `.scratch/<feature-slug>/` on disk, recalculates the active frontier, and immediately rewrites the local Antigravity UI Artifact in-place via `edit_file` or `write_file` before outputting execution handoffs, preventing stale visual state.
 _Avoid_: Stale dashboard view, passive command center, frozen UI artifact
+
+**Evaluation Feedback Loop**:
+The iterative remediation cycle occurring when post-implementation evaluation gates (`/code-review` or `/security-audit`) detect defects or vulnerabilities, prompting either an in-place remediation via `--fix` or a Command Center-mediated `/implement fix` turn with re-auditing bounded by a 2-cycle circuit breaker (`fixLoopCount <= 2`).
+_Avoid_: Naive linear waterfall, infinite review loops, undocumented audit retries
+
+**Dynamic Phase Status**:
+The adaptive state indicators in the Main Flow Lifecycle Tracker reflecting real-world conditional execution (`✅ completed`, `🟡 in-progress`, `🔄 fix-loop (attempt N/2)`, `⏭️ bypassed (0 attack surface)`, `⚠️ escalated-to-human`), capturing non-linear feedback loops and skipped evaluation stages directly in the task dashboard.
+_Avoid_: Binary pass/fail column, static checklist, inflexible phase progress

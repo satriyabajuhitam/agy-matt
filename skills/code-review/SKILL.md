@@ -99,7 +99,7 @@ Synthesize the subagent reports side-by-side using the [Review Artifact Template
   1. **Disk Persistence**: Render the authoritative detailed review report to disk in the session artifact directory (`<conversation-artifacts>/code-review-<id>.md` or `<artifact-dir>/code-review-<id>.md`). Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
   2. **Bounded Chat Transcript**: In the conversational chat transcript, present only a bounded verdict summary table of 15 lines or fewer. Do NOT dump raw diff hunks, verbose traces, or extensive findings into the main chat window. The primary coordinator context window remains protected from raw hunk flooding.
 
-### Step 6: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [CASC-01], [CASC-02])
+### Step 6: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01], [CASC-02])
 Upon synthesizing the review artifact and rendering verdicts across both axes:
 
 1. **Opt-In Active Remediation Mode (`--fix`) ([REMD-01], [REMD-02])**:
@@ -121,8 +121,8 @@ Upon synthesizing the review artifact and rendering verdicts across both axes:
         [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)"
         ```
         This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
-     4. **Recommend-and-Stop Protocol ([AIRGAP-01])**:
-        The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions or calling `gh pr create`.
+     4. **Recommend-and-Stop Protocol ([AIRGAP-01], [AIRGAP-02])**:
+        The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]).
 
 2. **Default Resilient Phase Reporting Cascade ([CASC-01], [CASC-02])**:
    When `--fix` is not passed, execute the two-stage resilient CLI cascade to update `.scratch/<feature-slug>/session.json` (`activePhase: "code-review"`) and output the conspicuous STOP TURN banner, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
@@ -134,10 +134,9 @@ Upon synthesizing the review artifact and rendering verdicts across both axes:
    [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review FAIL --summary "Violations detected on <Standards/Spec> axis" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review FAIL --summary "Violations detected on <Standards/Spec> axis"
    ```
 
-3. **Strict PR Airgap Invariant ([AIRGAP-01])**:
+3. **Strict PR Airgap Invariant ([AIRGAP-01], [AIRGAP-02])**:
    - The `/code-review` session is an evaluation gate and is **strictly barred from drafting PR bodies** or outputting pull request descriptions.
-   - The agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`**.
-   - The agent is **strictly prohibited from executing `gh pr create`** or opening pull requests. Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session.
+   - Even when executing with `--fix`, the agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`** and **strictly prohibited from executing `gh pr create`** ([AIRGAP-02]). Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session.
 
 4. **Lean Delivery Handoff & Recommend-and-Stop**:
    - If either axis yields `FAIL`:

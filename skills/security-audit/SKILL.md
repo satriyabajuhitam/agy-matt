@@ -212,7 +212,7 @@ Synthesize the subagent's evaluation into the [Audit Report Template](./resource
   - The gate status is **PASSED (Advisory)**.
   - Advisory findings are logged in the audit report and propagated into the PR's `## Merge Danger (Blast Radius)` section.
 
-### Step 5: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [CASC-01])
+### Step 5: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01])
 After presenting the audit report and remediation diffs:
 
 1. **Opt-In Active Remediation Mode (`--fix`) ([REMD-01], [REMD-02])**:
@@ -234,8 +234,8 @@ After presenting the audit report and remediation diffs:
         [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)"
         ```
         This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
-     4. **Recommend-and-Stop Protocol ([AIRGAP-01])**:
-        The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions or calling `gh pr create`.
+     4. **Recommend-and-Stop Protocol ([AIRGAP-01], [AIRGAP-02])**:
+        The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]).
 
 2. **Default Resilient Phase Reporting Cascade ([REPT-01], [CASC-01])**:
    When `--fix` is not passed, execute the two-stage resilient CLI cascade to dispatch the standardized Key-Value signal (`SECURITY_AUDIT_RESULT`) to the Command Center and update `activePhase` in `.scratch/<feature-slug>/session.json`, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
@@ -247,10 +247,9 @@ After presenting the audit report and remediation diffs:
    [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected"
    ```
 
-3. **Strict PR Airgap Invariant ([AIRGAP-01])**:
+3. **Strict PR Airgap Invariant ([AIRGAP-01], [AIRGAP-02])**:
    - The `/security-audit` session is an evaluation gate and is **strictly barred from drafting PR bodies** or outputting pull request descriptions.
-   - The agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`**.
-   - The agent is **strictly prohibited from executing `gh pr create`** or opening pull requests. Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session or autonomous Command Center delivery.
+   - Even when executing with `--fix`, the agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`** and **strictly prohibited from executing `gh pr create`** ([AIRGAP-02]). Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session or autonomous Command Center delivery.
 
 4. **Recommend-and-Stop Protocol**:
    - Clearly state the recommended action:
