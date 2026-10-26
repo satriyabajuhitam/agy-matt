@@ -5720,11 +5720,134 @@ class TestDualDomainSecurityGateScoping(unittest.TestCase):
         self.assertIn("Domain B", content)
         self.assertIn("subprocess", content.lower())
 
+    def test_dudo_01_evaluate_trigger_h_detects_sqlite_query_logic_in_unified_diff(self):
+        """[DUDO-01] GIVEN diffs modifying cursor.execute, conn.execute, or db.execute WHEN evaluate_trigger_h is called THEN it detects Domain B."""
+        diff_cursor = (
+            "diff --git a/scripts/query_tool.py b/scripts/query_tool.py\n"
+            "--- a/scripts/query_tool.py\n"
+            "+++ b/scripts/query_tool.py\n"
+            "@@ -10,3 +10,4 @@\n"
+            " def fetch_records(cursor, ticket_id):\n"
+            "-    return []\n"
+            "+    cursor.execute(f\"SELECT * FROM tickets WHERE id = '{ticket_id}'\")\n"
+            "+    return cursor.fetchall()\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(diff_cursor)
+        self.assertTrue(matched)
+        self.assertEqual(files, ["scripts/query_tool.py"])
+
+        diff_conn = (
+            "diff --git a/tools/audit.py b/tools/audit.py\n"
+            "--- a/tools/audit.py\n"
+            "+++ b/tools/audit.py\n"
+            "@@ -5,2 +5,3 @@\n"
+            " def log(conn, user, action):\n"
+            "+    conn.execute(\"INSERT INTO audit_log VALUES (?, ?)\", (user, action))\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(diff_conn)
+        self.assertTrue(matched)
+        self.assertEqual(files, ["tools/audit.py"])
+
+        diff_db = (
+            "diff --git a/src/session_manager.py b/src/session_manager.py\n"
+            "--- a/src/session_manager.py\n"
+            "+++ b/src/session_manager.py\n"
+            "@@ -15,2 +15,3 @@\n"
+            " def close(db, sid):\n"
+            "+    db.execute(\"UPDATE sessions SET active = 0 WHERE id = ?\", (sid,))\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(diff_db)
+        self.assertTrue(matched)
+        self.assertEqual(files, ["src/session_manager.py"])
+
+    def test_dudo_01_evaluate_trigger_h_detects_sqlite_query_logic_on_disk(self):
+        """[DUDO-01] GIVEN python files on disk using cursor.execute or conn.execute without sqlite3 import WHEN evaluate_trigger_h is called THEN it matches Domain B."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            db_py = tmp_root / "db_service.py"
+            db_py.write_text(
+                "def update_user(cursor, uid):\n"
+                "    cursor.execute(\"UPDATE users SET active = 1 WHERE id = ?\", (uid,))\n",
+                encoding="utf-8",
+            )
+            matched, files = self.validator.evaluate_trigger_h(["db_service.py"], repo_path=tmp_dir)
+            self.assertTrue(matched)
+            self.assertEqual(files, ["db_service.py"])
+
+    def test_dudo_01_evaluate_trigger_h_lean_bypass_for_clean_python_utilities(self):
+        """[DUDO-01] GIVEN python utilities without Domain B attack vectors WHEN evaluate_trigger_h is called THEN it preserves lean bypass."""
+        clean_diff = (
+            "diff --git a/src/math_helper.py b/src/math_helper.py\n"
+            "--- a/src/math_helper.py\n"
+            "+++ b/src/math_helper.py\n"
+            "@@ -1,2 +1,3 @@\n"
+            " def add(a, b):\n"
+            "-    pass\n"
+            "+    return a + b\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(clean_diff)
+        self.assertFalse(matched)
+        self.assertEqual(files, [])
+
+    def test_dudo_01_evaluate_trigger_h_detects_subprocess_and_tempfile_in_diff(self):
+        """[DUDO-01] GIVEN diffs modifying subprocess.check_call or os.system WHEN evaluate_trigger_h is called THEN it detects Domain B."""
+        diff_proc = (
+            "diff --git a/scripts/build.py b/scripts/build.py\n"
+            "--- a/scripts/build.py\n"
+            "+++ b/scripts/build.py\n"
+            "@@ -3,2 +3,3 @@\n"
+            " def run_build():\n"
+            "+    os.system(\"cargo build --release\")\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(diff_proc)
+        self.assertTrue(matched)
+        self.assertEqual(files, ["scripts/build.py"])
+
     def test_dudo_01_validator_enforces_domain_b_invariants_in_security_audit(self):
-        """[DUDO-01] validate_dual_domain_security_gate_invariants validates security-audit skill for [DUDO-01]."""
+        """[DUDO-01] validate_dual_domain_security_gate_invariants validates security-audit skill and auditor agent."""
         scanned, errors = self.validator.validate_dual_domain_security_gate_invariants(REPO_ROOT)
         self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {errors}")
         self.assertGreaterEqual(scanned, 6)
+
+    def test_dudo_01_validator_catches_corrupted_security_audit_skill_and_agent(self):
+        """[DUDO-01] validate_dual_domain_security_gate_invariants catches corrupted security-audit skill or agent."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            (tmp_root / "skills" / "to-tickets").mkdir(parents=True)
+            (tmp_root / "rules").mkdir(parents=True)
+            (tmp_root / "scripts" / "internal").mkdir(parents=True)
+            (tmp_root / "docs" / "specs" / "implement").mkdir(parents=True)
+            (tmp_root / "skills" / "security-audit").mkdir(parents=True)
+            (tmp_root / "agents").mkdir(parents=True)
+
+            living_spec = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+            (tmp_root / "skills" / "to-tickets" / "SKILL.md").write_text((REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8"), encoding="utf-8")
+            (tmp_root / "rules" / "subagent-orchestration.md").write_text((REPO_ROOT / "rules" / "subagent-orchestration.md").read_text(encoding="utf-8"), encoding="utf-8")
+            (tmp_root / "scripts" / "internal" / "verify_integrity.py").write_text("", encoding="utf-8")
+            (tmp_root / "docs" / "specs" / "implement" / "spec.md").write_text(living_spec.read_text(encoding="utf-8"), encoding="utf-8")
+
+            valid_sec_audit = (REPO_ROOT / "skills" / "security-audit" / "SKILL.md").read_text(encoding="utf-8")
+            valid_agent = (REPO_ROOT / "agents" / "security-auditor.md").read_text(encoding="utf-8")
+
+            sec_audit_file = tmp_root / "skills" / "security-audit" / "SKILL.md"
+            agent_file = tmp_root / "agents" / "security-auditor.md"
+
+            sec_audit_file.write_text(valid_sec_audit, encoding="utf-8")
+            agent_file.write_text(valid_agent, encoding="utf-8")
+
+            _, errs = self.validator.validate_dual_domain_security_gate_invariants(tmp_root)
+            self.assertEqual(errs, [])
+
+            # Corrupted [DUDO-01] tag
+            sec_audit_file.write_text(valid_sec_audit.replace("[DUDO-01]", "[CORRUPT-01]"), encoding="utf-8")
+            _, errs = self.validator.validate_dual_domain_security_gate_invariants(tmp_root)
+            self.assertTrue(any("skills/security-audit/SKILL.md must reference scenario [DUDO-01]" in e.message for e in errs))
+
+            # Corrupted Domain B in agent
+            sec_audit_file.write_text(valid_sec_audit, encoding="utf-8")
+            agent_file.write_text(valid_agent.replace("Domain B", "Corrupted Domain"), encoding="utf-8")
+            _, errs = self.validator.validate_dual_domain_security_gate_invariants(tmp_root)
+            self.assertTrue(any("agents/security-auditor.md must document Domain B" in e.message for e in errs))
 
 
 class TestSubagentIntermediateCommitPrune(unittest.TestCase):

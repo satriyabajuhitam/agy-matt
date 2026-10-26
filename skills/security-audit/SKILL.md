@@ -62,6 +62,17 @@ flowchart TD
 5. **Client Secret Exposure**:
    Private environment variables (`STRIPE_SECRET`, database connection URLs, private keys) must never be imported into browser client bundles (`'use client'`).
 
+### Domain B Threat Vectors: CLI, Tooling & Platform Infrastructure
+
+When evaluating Domain B attack surfaces (CLI scripts `*.sh`, `*.py`, subprocess invocations, SQLite query logic, and temporary file operations), code is evaluated against 3 platform vulnerability categories defined in [`agents/security-auditor.md`](../../agents/security-auditor.md):
+
+6. **Subprocess Injection & Unsafe Command Execution**:
+   Calls to `subprocess.run`, `subprocess.Popen`, `os.system`, or shell execution helpers must never concatenate unescaped external input or invoke `shell=True` with formatted command strings. Safe argument vectors (`["cmd", arg]`) and `shlex.quote` are mandatory.
+7. **SQLite Parameter Binding & Query Injection**:
+   All SQLite queries (`sqlite3.connect().execute`, `cursor.execute`) must use parameterized placeholder bindings (`?` or `:name`) and never format or concatenate raw string variables into SQL statements.
+8. **Insecure Temporary File Operations & Path Traversal**:
+   Temporary files and directories must use secure, race-free standard library primitives (`tempfile.NamedTemporaryFile`, `tempfile.TemporaryDirectory`) with explicit cleanup and permissions, avoiding deprecated `tempfile.mktemp()` or predictable paths in `/tmp`. Path manipulation must validate against directory traversal (`../`).
+
 ---
 
 ## Severity Rubric & Gating Policies
@@ -142,7 +153,7 @@ When invoking `/security-audit`, developers and agents can invoke without argume
    - **Domain B (CLI, Tooling & Platform Infrastructure)**:
      - CLI automation scripts (`*.sh`, `*.py`).
      - Subprocess boundary execution (`subprocess.run`, `os.system`, `os.popen`, `os.exec*`).
-     - Local database query parameterization (`sqlite3`).
+     - Local database query parameterization and SQLite query logic (`sqlite3`, `cursor.execute`, `conn.execute`).
      - Temporary file operations and filesystem helpers (`tempfile`, `mktemp`).
      - Lifecycle manifests and hooks (`hooks.json`, `hooks/**/*.sh`).
      - Cross-conversation IPC clients (`agentapi_client.py`).

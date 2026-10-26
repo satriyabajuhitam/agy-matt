@@ -3369,6 +3369,12 @@ class ManifestValidator:
         r"(?:^|/)agentapi_client\.py$",
     )
 
+    TRIGGER_H_DOMAIN_B_TOKEN_PATTERN: str = (
+        r"\b(subprocess|sqlite3|shlex|tempfile|mktemp|os\.(?:system|popen|exec[a-z]*|spawn[a-z]*)|"
+        r"(?:cursor|conn|connection|db)\.(?:execute|executemany))\b|"
+        r"(?:\.execute(?:many)?\s*\(\s*(?:f[\"']|[\"'].*?\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b))"
+    )
+
     TRIGGER_H_PATTERNS: tuple[str, ...] = TRIGGER_H_DOMAIN_A_PATTERNS + TRIGGER_H_DOMAIN_B_PATTERNS
 
     @staticmethod
@@ -3481,7 +3487,7 @@ class ManifestValidator:
                     sections.append((current_files, "\n".join(current_lines)))
 
                 for sec_files, sec_diff in sections:
-                    has_domain_b_tokens = bool(re.search(r"\b(subprocess|sqlite3|shlex|tempfile|mktemp|os\.(?:system|popen|exec[a-z]*))\b", sec_diff))
+                    has_domain_b_tokens = bool(re.search(self.TRIGGER_H_DOMAIN_B_TOKEN_PATTERN, sec_diff, re.IGNORECASE))
                     for f in sec_files:
                         norm = f.replace("\\", "/")
                         is_test = self.is_pure_test_file(norm)
@@ -3503,7 +3509,7 @@ class ManifestValidator:
                                     if cand_path.is_file():
                                         try:
                                             content = cand_path.read_text(encoding="utf-8", errors="replace")
-                                            if re.search(r"\b(subprocess|sqlite3|shlex|tempfile|mktemp|os\.(?:system|popen|exec[a-z]*))\b", content):
+                                            if re.search(self.TRIGGER_H_DOMAIN_B_TOKEN_PATTERN, content, re.IGNORECASE):
                                                 has_py_surface = True
                                                 break
                                         except Exception:
@@ -3555,7 +3561,7 @@ class ManifestValidator:
                             if is_server_candidate and re.search(r"['\"]use server['\"]", content):
                                 is_match = True
                                 break
-                            if is_script_py and re.search(r"\b(subprocess|sqlite3|shlex|tempfile|mktemp|os\.(?:system|popen|exec[a-z]*))\b", content):
+                            if is_script_py and re.search(self.TRIGGER_H_DOMAIN_B_TOKEN_PATTERN, content, re.IGNORECASE):
                                 is_match = True
                                 break
                         except Exception:
@@ -7348,6 +7354,27 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must mandate that repositories without web endpoints are not skipped when Domain B surfaces are modified"))
             except Exception as exc:
                 errors.append(ValidationError(sec_audit_skill, "FILE_READ_ERROR", f"Could not read {sec_audit_skill.name}: {exc}"))
+        elif (root / "skills" / "security-audit").is_dir():
+            errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "Missing required skill 'skills/security-audit/SKILL.md'"))
+
+        # Invariant 7: [DUDO-01] Domain B Threat Vectors in agents/security-auditor.md
+        sec_auditor_agent = root / "agents" / "security-auditor.md"
+        if sec_auditor_agent.is_file():
+            invariants_scanned += 1
+            try:
+                agent_content = sec_auditor_agent.read_text(encoding="utf-8")
+                if "Domain B" not in agent_content:
+                    errors.append(ValidationError(sec_auditor_agent, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "agents/security-auditor.md must document Domain B Threat Vectors"))
+                if "subprocess" not in agent_content.lower():
+                    errors.append(ValidationError(sec_auditor_agent, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "agents/security-auditor.md must document subprocess injection threat vector"))
+                if "sqlite" not in agent_content.lower():
+                    errors.append(ValidationError(sec_auditor_agent, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "agents/security-auditor.md must document SQLite query injection threat vector"))
+                if "temp" not in agent_content.lower():
+                    errors.append(ValidationError(sec_auditor_agent, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "agents/security-auditor.md must document insecure temporary file threat vector"))
+            except Exception as exc:
+                errors.append(ValidationError(sec_auditor_agent, "FILE_READ_ERROR", f"Could not read {sec_auditor_agent.name}: {exc}"))
+        elif (root / "agents").is_dir():
+            errors.append(ValidationError(sec_auditor_agent, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "Missing required agent 'agents/security-auditor.md'"))
 
         return invariants_scanned, errors
 
