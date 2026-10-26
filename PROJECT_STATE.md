@@ -571,6 +571,45 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 - [x] [**`04-runbook-resolution-state-mandate.md`**](./.scratch/manual-main-flow-engine/issues/04-runbook-resolution-state-mandate.md) *(Completed & Verified)*: Updated Runbook Step 5 in `skills/implement/SKILL.md` to mandate `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` as a single command without separate manual edits or ConnectRPC daemons ([RUN-01]), updated `complete_execution_state` in `scripts/internal/execution_state.py` to enforce `STAGE_5_COMMIT_AND_RESOLVE` and mark `5_commit_and_resolve: "COMPLETED"` while preserving on-disk auditability ([RUN-02]). 6 behavior tests passing in `tests/test_prompt_and_swarm_ux.py#TestExecutionState` (100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`). Verified slice commit `8e36ebe`.
 - [x] [**`05-manual-operator-handoff-engine.md`**](./.scratch/manual-main-flow-engine/issues/05-manual-operator-handoff-engine.md) *(Completed & Verified)*: Implemented manual operator hand-off and terminal recommendation engine in `scripts/internal/resolve_ticket.py#format_operator_handoff` ([HAND-01], [HAND-02]). Generates clean copy-pasteable `/implement <NN>` command for unblocked downstream tickets with discretion notice, and outputs a prominent 100% DAG feature milestone completion banner routing operator to `/code-review` and `/pr`. Verified with 5 dedicated tests in `TestOperatorHandoff` in `tests/test_resolve_ticket.py` (89 tests passing in `tests/test_resolve_ticket.py`, 842 total tests passing, 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`). Verified slice commit `6a68a39`.
 
+---
+
+### Track 30: Deprecation of Cross-Conversation IPC & Resilient Plugin Script Resolution (ADR 0030 Follow-Up) — DAG Deconstructed 🚀
+- **Status**: 📋 **Task Graph Deconstructed (6 Tickets)** ([`.scratch/deprecate-cross-conversation-ipc/task-graph.md`](./.scratch/deprecate-cross-conversation-ipc/task-graph.md) - `Status: ready-for-agent`). Remediates root causes identified in investigation report `95cc834b`: excises residual ConnectRPC instructions (`[SIG-01]`, `[SIG-02]`, `commandCenterConversationId`), introduces resilient CLI path fallback resolution (`[ -f "./scripts/<name>.sh" ] || .agents/plugins/agy-matt/scripts/<name>.sh`) preventing Exit 127 in consumer workspaces, and updates integrity validators in `scripts/internal/verify_integrity.py` to enforce the Zero-IPC Filesystem-as-Truth Lifecycle.
+  - Context & Architecture: Root cause analysis from conversation `95cc834b` and [`docs/adr/0030-return-to-manual-operator-controlled-main-flow.md`](./docs/adr/0030-return-to-manual-operator-controlled-main-flow.md).
+  - Target Living Specification: [`docs/specs/implement/spec.md`](./docs/specs/implement/spec.md).
+  - Delta Specification: [`.scratch/deprecate-cross-conversation-ipc/spec.md`](./.scratch/deprecate-cross-conversation-ipc/spec.md) (100% spec coverage verified via `./scripts/verify-spec.sh check-coverage`).
+  - Task Dashboard: [`.scratch/deprecate-cross-conversation-ipc/task-graph.md`](./.scratch/deprecate-cross-conversation-ipc/task-graph.md).
+  - Issue Tracker: [`.scratch/deprecate-cross-conversation-ipc/issues/`](./.scratch/deprecate-cross-conversation-ipc/issues/).
+  - Active Frontier: **Ticket 01 `[PRUNE]`** ready for execution via `/implement`.
+- [ ] [**`01-prune-legacy-connectrpc-constraints-and-anchors.md`**](./.scratch/deprecate-cross-conversation-ipc/issues/01-prune-legacy-connectrpc-constraints-and-anchors.md): Prune legacy ConnectRPC constraints from `scripts/internal/verify_integrity.py` and `templates/session-anchor.json` ([PRUNE-01], [PRUNE-02]).
+- [ ] [**`02-zero-ipc-integrity-validation.md`**](./.scratch/deprecate-cross-conversation-ipc/issues/02-zero-ipc-integrity-validation.md): Enforce Zero-IPC Filesystem-as-Truth validation across skills and anchor schema purity ([ZERO-01], [ZERO-02]).
+- [ ] [**`03-resilient-resolution-path-and-runbook-remediation.md`**](./.scratch/deprecate-cross-conversation-ipc/issues/03-resilient-resolution-path-and-runbook-remediation.md): Mandate resilient plugin script resolution cascade in Step 5 and clean runbook ([RUN-01], [RUN-03]).
+- [ ] [**`04-terminal-bounded-session-brief-synthesis.md`**](./.scratch/deprecate-cross-conversation-ipc/issues/04-terminal-bounded-session-brief-synthesis.md): Synthesize terminal-bounded structured briefs without ConnectRPC report-back ([BRIEF-01], [BRIEF-02]).
+- [ ] [**`05-pure-on-disk-resolution-and-commit-idempotency.md`**](./.scratch/deprecate-cross-conversation-ipc/issues/05-pure-on-disk-resolution-and-commit-idempotency.md): Harden on-disk ticket resolution and commit idempotency in helper scripts ([RES-01], [IDEMP-01]).
+- [ ] [**`06-stage-gated-guardrails-and-living-spec-reconciliation.md`**](./.scratch/deprecate-cross-conversation-ipc/issues/06-stage-gated-guardrails-and-living-spec-reconciliation.md): Enforce stage-gated resolution guardrails and reconcile living spec with Additive Scenario Discipline ([GATE-01]).
+
+---
+
+### Track 31: Three-Tier Swarm Architecture & Ephemeral Context Hygiene (ADR 0031 / Boost Adaptation) — DAG Deconstructed 🚀
+- **Status**: 📋 **Task Graph Deconstructed (4 Tickets)** ([`.scratch/ephemeral-swarm-and-context-hygiene/task-graph.md`](./.scratch/ephemeral-swarm-and-context-hygiene/task-graph.md) - `Status: ready-for-agent`). Adapts Antigravity's native `/boost` execution architecture into `skills/implement/` and `rules/subagent-orchestration.md`, permanently eliminating context window saturation (*"This conversation grew too large..."*):
+  - **Ephemeral Worker Context**: Sequential worker stages (Stage 1 Builder `spec-implementer` and Stage 2 Active Improvement Worker `code-reviewer`) are executed by distinct, newly spawned subagents possessing 100% clean conversation histories, passing state strictly via compact structured markdown summaries rather than reusing exhausted conversation IDs ([EPHM-01], [EPHM-02]).
+  - **Three-Tag Worker Handoff Contract**: Standardized prompt enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`) cleanly decoupling stage deliverables from tool traces ([TAG-01], [TAG-02]).
+  - **Active Break-and-Fix Protocol**: Adversarial quality loop for Stage 2 workers (active edge-case hypothesis testing, in-place patching, test expansion, and structured failure lineage reporting) ([IMPR-01], [IMPR-02]).
+  - **Bounded Verification Output Invariant**: Compressing Double-Verification Gate outputs in the primary session to keep the coordinator context lean (< 15,000 tokens) ([BND-01], [BND-02]).
+  - Context & Architecture: Root cause analysis from `/boost` reverse-engineering and [`docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md`](./docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md).
+  - Target Living Specification: [`docs/specs/implement/spec.md`](./docs/specs/implement/spec.md).
+  - Delta Specification: [`.scratch/ephemeral-swarm-and-context-hygiene/spec.md`](./.scratch/ephemeral-swarm-and-context-hygiene/spec.md) (100% spec coverage verified via `./scripts/verify-spec.sh check-coverage`).
+  - Task Dashboard: [`.scratch/ephemeral-swarm-and-context-hygiene/task-graph.md`](./.scratch/ephemeral-swarm-and-context-hygiene/task-graph.md).
+  - Issue Tracker: [`.scratch/ephemeral-swarm-and-context-hygiene/issues/`](./.scratch/ephemeral-swarm-and-context-hygiene/issues/).
+  - Active Frontier: **Ticket 01** ready for execution via `/implement`.
+- [x] [**`01-ephemeral-worker-context-and-session-isolation.md`**](./.scratch/ephemeral-swarm-and-context-hygiene/issues/01-ephemeral-worker-context-and-session-isolation.md) *(Completed & Verified)*: Mandated distinct subagent spawn for Stage 2 improvement worker with 100% clean context and banned cross-stage session reuse ([EPHM-01], [EPHM-02]). 3 behavior tests in `tests/test_micro_swarm.py#TestEphemeralWorkerContext` passing, and `./scripts/verify-plugin-integrity.sh` exits 0.
+- [ ] [**`02-three-tag-worker-handoff-contract.md`**](./.scratch/ephemeral-swarm-and-context-hygiene/issues/02-three-tag-worker-handoff-contract.md): Encapsulate subagent state transitions into standardized 3-tag brief enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`) ([TAG-01], [TAG-02]).
+- [ ] [**`03-active-break-and-fix-protocol.md`**](./.scratch/ephemeral-swarm-and-context-hygiene/issues/03-active-break-and-fix-protocol.md): Mandate active break-and-fix adversarial testing, in-place patching, and structured failure lineage reporting in Stage 2 ([IMPR-01], [IMPR-02]).
+- [ ] [**`04-bounded-verification-output-invariant.md`**](./.scratch/ephemeral-swarm-and-context-hygiene/issues/04-bounded-verification-output-invariant.md): Enforce compressed summary output on clean Double-Verification Gate clearance and reconcile living specification ([BND-01], [BND-02]).
+
+
+
+
 
 
 

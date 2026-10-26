@@ -6273,6 +6273,149 @@ class TestStandardsCommentsAndExceptions(unittest.TestCase):
                     )
 
 
+
+class TestEphemeralWorkerContext(unittest.TestCase):
+    """Verifies Ticket 01: Ephemeral Worker Context & Session Isolation ([EPHM-01], [EPHM-02])."""
+
+    def setUp(self):
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+
+        self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.skill_content = self.skill_path.read_text(encoding="utf-8")
+
+        self.op_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.assertTrue(self.op_path.is_file(), "rules/operational-invariants.md must exist")
+        self.op_content = self.op_path.read_text(encoding="utf-8")
+
+        self.agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(self.agents_path.is_file(), "rules/AGENTS.md must exist")
+        self.agents_content = self.agents_path.read_text(encoding="utf-8")
+
+    def test_ephm_01_mandatory_distinct_subagent_spawn_for_stage_2_worker(self):
+        """[EPHM-01] Stage 2 improvement worker is spawned as a brand-new subagent with clean context and zero token history."""
+        self.assertIn("[EPHM-01]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [EPHM-01]")
+        self.assertIn("[EPHM-01]", self.skill_content, "skills/implement/SKILL.md must reference scenario [EPHM-01]")
+        self.assertIn("[EPHM-01]", self.op_content, "rules/operational-invariants.md must reference scenario [EPHM-01]")
+        self.assertIn("[EPHM-01]", self.agents_content, "rules/AGENTS.md must reference scenario [EPHM-01]")
+
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)brand-new\s+subagent\s+instance\s+via\s+`invoke_subagent`",
+            "rules/subagent-orchestration.md must mandate spawning a brand-new subagent instance via invoke_subagent",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)clean\s+conversation\s+ID",
+            "rules/subagent-orchestration.md must require clean conversation ID",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)zero\s+token\s+history",
+            "rules/subagent-orchestration.md must mandate zero token history for the Stage 2 worker",
+        )
+
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)brand-new\s+subagent\s+instance\s+via\s+`invoke_subagent`",
+            "skills/implement/SKILL.md must mandate spawning a brand-new subagent instance via invoke_subagent",
+        )
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)zero\s+token\s+history",
+            "skills/implement/SKILL.md must specify zero token history from Stage 1",
+        )
+
+    def test_ephm_02_absolute_prohibition_of_cross_stage_session_reuse(self):
+        """[EPHM-02] Coordinator is strictly prohibited from sending review instructions via send_message to Stage 1 subagent."""
+        self.assertIn("[EPHM-02]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [EPHM-02]")
+        self.assertIn("[EPHM-02]", self.skill_content, "skills/implement/SKILL.md must reference scenario [EPHM-02]")
+        self.assertIn("[EPHM-02]", self.op_content, "rules/operational-invariants.md must reference scenario [EPHM-02]")
+        self.assertIn("[EPHM-02]", self.agents_content, "rules/AGENTS.md must reference scenario [EPHM-02]")
+
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)strictly\s+prohibited\s+from\s+sending\s+review\s+instructions\s+via\s+`send_message`",
+            "rules/subagent-orchestration.md must strictly prohibit sending review instructions via send_message to Stage 1 subagent ID",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)mediated\s+exclusively\s+by\s+spawning\s+fresh\s+subagents",
+            "rules/subagent-orchestration.md must specify cross-stage communication is mediated exclusively by spawning fresh subagents",
+        )
+
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)strictly\s+prohibited\s+from\s+(?:sending\s+review\s+instructions\s+via\s+`send_message`|reusing\s+(?:the\s+Stage\s+1\s+subagent|subagent\s+conversation\s+IDs))",
+            "skills/implement/SKILL.md must prohibit cross-stage session reuse via send_message",
+        )
+        self.assertRegex(
+            self.skill_content,
+            r"(?i)mediated\s+exclusively\s+by\s+spawning\s+fresh\s+subagents",
+            "skills/implement/SKILL.md must specify transitions are mediated exclusively by spawning fresh subagents",
+        )
+
+        self.assertIn("Reusing subagent conversation IDs across pipeline stages", self.skill_content)
+
+    def test_ephm_03_validator_detects_clean_invariants_and_missing_tags(self):
+        """[EPHM-01/02] ManifestValidator verifies ephemeral worker context invariants across valid and corrupted trees."""
+        validator = ManifestValidator()
+        count, errors = validator.validate_ephemeral_worker_context_invariants(REPO_ROOT)
+        self.assertEqual(count, 4, f"Expected 4 invariants scanned, got {count}")
+        self.assertEqual(errors, [], f"Expected 0 errors on clean workspace, got: {errors}")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tmp_rules = tmp_root / "rules"
+            tmp_rules.mkdir(parents=True, exist_ok=True)
+            tmp_skills = tmp_root / "skills" / "implement"
+            tmp_skills.mkdir(parents=True, exist_ok=True)
+
+            _, missing_errs = validator.validate_ephemeral_worker_context_invariants(tmp_root)
+            self.assertTrue(any("rules/subagent-orchestration.md" in e.message for e in missing_errs))
+            self.assertTrue(any("skills/implement/SKILL.md" in e.message for e in missing_errs))
+            self.assertTrue(any("rules/operational-invariants.md" in e.message for e in missing_errs))
+
+            (tmp_rules / "subagent-orchestration.md").write_text(self.orch_content, encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(self.skill_content, encoding="utf-8")
+            (tmp_rules / "operational-invariants.md").write_text(self.op_content, encoding="utf-8")
+
+            _, clean_tmp_errs = validator.validate_ephemeral_worker_context_invariants(tmp_root)
+            self.assertEqual(clean_tmp_errs, [])
+
+            (tmp_rules / "subagent-orchestration.md").write_text(
+                self.orch_content.replace("[EPHM-01]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, mut_errs = validator.validate_ephemeral_worker_context_invariants(tmp_root)
+            self.assertTrue(any("rules/subagent-orchestration.md must reference scenario [EPHM-01]" in e.message for e in mut_errs))
+
+            (tmp_rules / "subagent-orchestration.md").write_text(self.orch_content, encoding="utf-8")
+            (tmp_skills / "SKILL.md").write_text(
+                self.skill_content.replace("[EPHM-02]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, mut_errs2 = validator.validate_ephemeral_worker_context_invariants(tmp_root)
+            self.assertTrue(any("skills/implement/SKILL.md must reference scenario [EPHM-02]" in e.message for e in mut_errs2))
+
+            (tmp_skills / "SKILL.md").write_text(
+                self.skill_content.replace("invoke_subagent", "ignored_call"),
+                encoding="utf-8",
+            )
+            _, mut_errs3 = validator.validate_ephemeral_worker_context_invariants(tmp_root)
+            self.assertTrue(any("must mandate spawning a brand-new subagent" in e.message for e in mut_errs3))
+
+            (tmp_skills / "SKILL.md").write_text(self.skill_content, encoding="utf-8")
+            (tmp_rules / "operational-invariants.md").write_text(
+                self.op_content.replace("[EPHM-01]", "[MUTATED]").replace("[EPHM-02]", "[MUTATED]"),
+                encoding="utf-8",
+            )
+            _, mut_errs4 = validator.validate_ephemeral_worker_context_invariants(tmp_root)
+            self.assertTrue(any("rules/operational-invariants.md must reference scenarios [EPHM-01] and [EPHM-02]" in e.message for e in mut_errs4))
+
+
 if __name__ == "__main__":
     unittest.main()
 

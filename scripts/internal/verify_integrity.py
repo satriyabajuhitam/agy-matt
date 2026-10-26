@@ -7388,6 +7388,66 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_ephemeral_worker_context_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 31 Ephemeral Worker Context & Session Isolation invariants ([EPHM-01], [EPHM-02], ADR 0031):
+        1. rules/subagent-orchestration.md mandates distinct subagent spawn via invoke_subagent with clean context ([EPHM-01])
+        2. rules/subagent-orchestration.md strictly prohibits cross-stage session reuse via send_message ([EPHM-02])
+        3. skills/implement/SKILL.md Step 3 mandates ephemeral worker context & prohibits session reuse ([EPHM-01], [EPHM-02])
+        4. rules/operational-invariants.md summarizes ephemeral worker context & clean conversation isolation ([EPHM-01], [EPHM-02])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 4
+
+        root = Path(root_dir)
+        orch_rule = root / "rules" / "subagent-orchestration.md"
+        implement_skill = root / "skills" / "implement" / "SKILL.md"
+        op_rule = root / "rules" / "operational-invariants.md"
+
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "EPHEMERAL_WORKER_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                orch_content = orch_rule.read_text(encoding="utf-8")
+                if "[EPHM-01]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "EPHEMERAL_WORKER_VIOLATION", "rules/subagent-orchestration.md must reference scenario [EPHM-01]"))
+                if "[EPHM-02]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "EPHEMERAL_WORKER_VIOLATION", "rules/subagent-orchestration.md must reference scenario [EPHM-02]"))
+                if not re.search(r"(?i)brand-new\s+subagent\s+instance\s+via\s+`invoke_subagent`", orch_content):
+                    errors.append(ValidationError(orch_rule, "EPHEMERAL_WORKER_VIOLATION", "rules/subagent-orchestration.md must mandate spawning a brand-new subagent instance via invoke_subagent"))
+                if not re.search(r"(?i)strictly\s+prohibited\s+from\s+sending\s+review\s+instructions\s+via\s+`send_message`", orch_content):
+                    errors.append(ValidationError(orch_rule, "EPHEMERAL_WORKER_VIOLATION", "rules/subagent-orchestration.md must prohibit sending review instructions via send_message to Stage 1 subagent ID"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        if not implement_skill.is_file():
+            errors.append(ValidationError(implement_skill, "EPHEMERAL_WORKER_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
+        else:
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "[EPHM-01]" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "EPHEMERAL_WORKER_VIOLATION", "skills/implement/SKILL.md must reference scenario [EPHM-01]"))
+                if "[EPHM-02]" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "EPHEMERAL_WORKER_VIOLATION", "skills/implement/SKILL.md must reference scenario [EPHM-02]"))
+                if not re.search(r"(?i)brand-new\s+subagent\s+instance\s+via\s+`invoke_subagent`", imp_content):
+                    errors.append(ValidationError(implement_skill, "EPHEMERAL_WORKER_VIOLATION", "skills/implement/SKILL.md must mandate spawning a brand-new subagent instance via invoke_subagent"))
+                if not re.search(r"(?i)strictly\s+prohibited\s+from\s+(?:sending\s+review\s+instructions\s+via\s+`send_message`|reusing\s+(?:the\s+Stage\s+1\s+subagent|subagent\s+conversation\s+IDs))", imp_content):
+                    errors.append(ValidationError(implement_skill, "EPHEMERAL_WORKER_VIOLATION", "skills/implement/SKILL.md must prohibit cross-stage session reuse via send_message"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        if not op_rule.is_file():
+            errors.append(ValidationError(op_rule, "EPHEMERAL_WORKER_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            try:
+                op_content = op_rule.read_text(encoding="utf-8")
+                if "[EPHM-01]" not in op_content or "[EPHM-02]" not in op_content:
+                    errors.append(ValidationError(op_rule, "EPHEMERAL_WORKER_VIOLATION", "rules/operational-invariants.md must reference scenarios [EPHM-01] and [EPHM-02]"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -8229,6 +8289,12 @@ def run_integrity_check(
     all_errors.extend(exec_state_errors)
     if verbose or not exec_state_errors:
         reporter.report_success("execution state machine, stage gating & phase reporting airgap invariants", exec_state_scanned)
+
+    # 3zd. Ephemeral worker context & session isolation invariants (Track 31 [EPHM-01], [EPHM-02], ADR 0031)
+    ephm_scanned, ephm_errors = manifest_validator.validate_ephemeral_worker_context_invariants(root_dir)
+    all_errors.extend(ephm_errors)
+    if verbose or not ephm_errors:
+        reporter.report_success("ephemeral worker context & session isolation invariants", ephm_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)
