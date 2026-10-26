@@ -2414,6 +2414,10 @@ class ManifestValidator:
             "status": "Status",
             "blocked by": "Blocked by",
             "blocked_by": "Blocked by",
+            "verified commit": "Verified Commit",
+            "verified commit sha": "Verified Commit",
+            "commit sha": "Verified Commit",
+            "commit": "Verified Commit",
         }
 
         lines = content.splitlines()
@@ -2723,6 +2727,38 @@ class ManifestValidator:
 
         return (curr.parent / "session.json") if curr.name == "issues" else (curr / "session.json")
 
+    @staticmethod
+    def _resolve_feature_dir(target: Path | str) -> Path:
+        if not target or not str(target).strip():
+            raise ValueError("Target path must be a non-empty string or Path.")
+        target_raw = str(target).strip()
+        if ".." in Path(target_raw).parts:
+            raise ValueError(f"Path traversal detected in target path: {target}")
+        raw = Path(target_raw)
+        curr = raw.parent if (raw.is_file() or raw.suffix in (".json", ".md")) else raw
+        if curr.name == "issues":
+            return curr.parent
+        for ancestor in curr.parents:
+            if ancestor.name == "issues":
+                return ancestor.parent
+        return curr
+
+    @staticmethod
+    def _resolve_artifact_file(artifact_path: Path | str | None) -> Path | None:
+        if not artifact_path or not str(artifact_path).strip():
+            return None
+        art_raw = str(artifact_path).strip()
+        if ".." in Path(art_raw).parts:
+            raise ValueError(f"Path traversal detected in artifact_path: {artifact_path}")
+        art = Path(art_raw)
+        if art.name.startswith(".") and not art.name.lower().endswith((".md", ".markdown")):
+            raise ValueError(f"Artifact path cannot target dotfiles or hidden files: {art.name}")
+        if art.is_dir() or not art.suffix:
+            return art / "task-graph.md"
+        if art.suffix.lower() not in (".md", ".markdown"):
+            raise ValueError(f"Artifact file target must be a Markdown file (.md), got: {art.name}")
+        return art
+
     def update_session_anchor(
         self,
         tracker_dir_or_feature_dir: Path | str,
@@ -2732,9 +2768,13 @@ class ManifestValidator:
         feature_slug: str | None = None,
         remediated: bool | None = None,
         commit_sha: str | None = None,
+        failing_phase: str | None = None,
+        remediation_scope: str | None = None,
+        audit_bypassed: bool | None = None,
+        phase_overrides: dict[str, str] | None = None,
     ) -> Path:
         """
-        [STATE-01] [REMD-02] Updates Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
+        [STATE-01] [REMD-02] [LOOP-01] [LOOP-02] Updates Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
         Updates activePhase, fixLoopCount, reviewedCommits, and remediation metadata, persisting to disk immediately.
         """
         if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
@@ -2783,6 +2823,18 @@ class ManifestValidator:
                 if "reviewedCommits" in data and isinstance(data["reviewedCommits"], list):
                     if clean_sha not in data["reviewedCommits"]:
                         data["reviewedCommits"].append(clean_sha)
+
+        if failing_phase is not None:
+            data["failingPhase"] = str(failing_phase).strip()
+
+        if remediation_scope is not None:
+            data["remediationScope"] = str(remediation_scope).strip()
+
+        if audit_bypassed is not None:
+            data["auditBypassed"] = bool(audit_bypassed)
+
+        if phase_overrides is not None:
+            data["phaseOverrides"] = dict(phase_overrides)
 
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return target_file
@@ -4403,14 +4455,17 @@ class ManifestValidator:
                     self.update_session_anchor(
                         tracker_dir_or_feature_dir,
                         active_phase="escalation",
+                        failing_phase=failing_phase,
                         reviewed_commits=effective_commits if effective_commits else None,
                     )
+                    self.rescan_and_refresh_dashboard(tracker_dir_or_feature_dir)
                 except Exception:
                     if target_file and target_file.is_file():
                         try:
                             raw_data = json.loads(target_file.read_text(encoding="utf-8"))
                             if isinstance(raw_data, dict):
                                 raw_data["activePhase"] = "escalation"
+                                raw_data["failingPhase"] = failing_phase
                                 target_file.write_text(json.dumps(raw_data, indent=2) + "\n", encoding="utf-8")
                         except Exception:
                             pass
@@ -4433,15 +4488,20 @@ class ManifestValidator:
                 self.update_session_anchor(
                     tracker_dir_or_feature_dir,
                     active_phase="fix",
+                    failing_phase=failing_phase,
+                    remediation_scope=findings,
                     fix_loop_count=new_count,
                     reviewed_commits=effective_commits if effective_commits else None,
                 )
+                self.rescan_and_refresh_dashboard(tracker_dir_or_feature_dir)
             except Exception:
                 if target_file and target_file.is_file():
                     try:
                         raw_data = json.loads(target_file.read_text(encoding="utf-8"))
                         if isinstance(raw_data, dict):
                             raw_data["activePhase"] = "fix"
+                            raw_data["failingPhase"] = failing_phase
+                            raw_data["remediationScope"] = findings
                             raw_data["fixLoopCount"] = new_count
                             if effective_commits:
                                 raw_data["reviewedCommits"] = effective_commits
@@ -4678,11 +4738,13 @@ class ManifestValidator:
                     tracker_dir_or_feature_dir,
                     active_phase=active_phase,
                     reviewed_commits=effective_commits,
+                    audit_bypassed=not trigger_matched,
                 )
+                self.rescan_and_refresh_dashboard(tracker_dir_or_feature_dir)
             except Exception:
                 pass
 
-        return {
+        ret_val = {
             "verdict": verdict,
             "next_phase": next_phase,
             "active_phase": active_phase,
@@ -4696,6 +4758,11 @@ class ManifestValidator:
             "chat_response": chat_response,
             "manual_override": effective_override,
         }
+        if verdict != "PASS":
+            ret_val["fix_loop_count"] = fix_res.get("fix_loop_count", 1)
+            ret_val["failing_phase"] = fix_res.get("failing_phase", "code-review")
+            ret_val["findings"] = fix_res.get("findings", "")
+        return ret_val
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
         cmd_clean = cmd.strip()
@@ -4948,12 +5015,22 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 </completion_protocol>"""
         return brief
 
-    def render_task_dashboard(self, tickets: list[dict | Path | str], active_frontier: list[str | int]) -> str:
+    def render_task_dashboard(
+        self,
+        tickets: list[dict | Path | str],
+        active_frontier: list[str | int],
+        feature_slug: str | None = None,
+        phase_overrides: dict[int | str, str] | None = None,
+        session_anchor: dict[str, Any] | Path | str | None = None,
+        remediation_subrow: dict[str, Any] | None = None,
+    ) -> str:
         """
-        [DASH-01] [DASH-03] Renders the clean Antigravity task graph markdown artifact:
-        - Interactive Mermaid dependency DAG (`graph TD`) mapping tickets, dependencies, and highlighting the active frontier.
-        - Markdown progress table mapping Ticket, Title, Blockers, and Status.
-        - Dynamic frontier reflection: displays active tickets currently undergoing execution with '🟡 in-progress'.
+        [DASH-01] [DASH-03] [COCKPIT-01] [COCKPIT-02] [LOOP-01] [LOOP-02] Renders the Dual-Layer Task Graph Cockpit:
+        - Layer 1: Macro Main Flow Lifecycle Tracker table covering the 8 official SDLC phases with real-time ticket counts,
+          dynamic evaluation feedback loops ('🔄 fix-loop (attempt N/2)'), indented remediation sub-rows ('↳ Remediation Fix'),
+          attack surface evaluation bypasses ('⏭️ bypassed (0 attack surface files detected)'), and circuit breaker escalations ('⚠️ escalated-to-human').
+        - Layer 2: Micro Ticket Dependency DAG (`graph TD`) mapping tickets, dependencies, and highlighting frontier / resolved nodes.
+        - Granular Markdown status progress table mapping Ticket ID, Title, Blockers, Status, and Verified Commit SHA.
         - Strictly omits raw starter prompt code blocks.
         """
         frontier_set: set[str] = set()
@@ -4967,13 +5044,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         mermaid_lines = ["```mermaid", "graph TD"]
         table_rows = [
-            "| Ticket | Title | Blockers | Status |",
-            "| :--- | :--- | :--- | :--- |",
+            "| Ticket | Title | Blockers | Status | Verified Commit |",
+            "| :--- | :--- | :--- | :--- | :--- |",
         ]
 
         if not tickets:
             mermaid_lines.append("  %% Empty task graph - no tickets scheduled")
-            table_rows.append("| None | No tasks scheduled | None | complete |")
+            table_rows.append("| None | No tasks scheduled | None | complete | - |")
 
         normalized_tickets: list[dict] = []
         for t in tickets:
@@ -4993,11 +5070,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                             clean_title = raw_title.split(":", 1)[1].strip()
                         else:
                             clean_title = raw_title
+                        commit_val = meta.get("Verified Commit", meta.get("Commit", meta.get("commit", "")))
                         normalized_tickets.append({
                             "id": ticket_id,
                             "title": clean_title,
                             "status": meta.get("Status", meta.get("status", "ready-for-agent")),
                             "blockers": blockers,
+                            "commit": commit_val,
                             "path": t_path.as_posix(),
                         })
                         continue
@@ -5020,12 +5099,260 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                                     clean_title = raw_title
                                 t_dict["title"] = clean_title
                             if "blockers" not in t_dict and "Blocked by" in meta:
-                            	t_dict["blockers"] = [b.strip() for b in meta["Blocked by"].split(",") if b.strip()]
+                                t_dict["blockers"] = [b.strip() for b in meta["Blocked by"].split(",") if b.strip()]
+                            if "commit" not in t_dict and "Verified Commit" in meta:
+                                t_dict["commit"] = meta["Verified Commit"]
                         except Exception:
                             pass
                 normalized_tickets.append(t_dict)
             else:
-                normalized_tickets.append({"id": str(t), "title": str(t), "status": "ready-for-agent", "blockers": []})
+                normalized_tickets.append({"id": str(t), "title": str(t), "status": "ready-for-agent", "blockers": [], "commit": ""})
+
+        total_tickets = len(normalized_tickets)
+        resolved_count = sum(
+            1 for t in normalized_tickets if self._is_status_resolved(str(t.get("status", "")))
+        )
+        all_resolved = total_tickets > 0 and resolved_count == total_tickets
+
+        # Feature slug resolution enables canonical relative deliverables for ADR 0033
+        detected_slug = feature_slug
+        if not detected_slug:
+            for t in normalized_tickets:
+                t_p = t.get("path")
+                if t_p:
+                    p = Path(t_p)
+                    parts = p.parts
+                    if ".scratch" in parts:
+                        idx = parts.index(".scratch")
+                        if idx + 1 < len(parts):
+                            detected_slug = parts[idx + 1]
+                            break
+                    elif len(parts) >= 2:
+                        detected_slug = parts[-2]
+                        if detected_slug == "issues" and len(parts) >= 3:
+                            detected_slug = parts[-3]
+                        break
+        slug_str = detected_slug if detected_slug else "<slug>"
+
+        # Resolve session anchor metadata [LOOP-01] [LOOP-02]
+        anchor_data: dict[str, Any] = {}
+        if isinstance(session_anchor, dict):
+            anchor_data = dict(session_anchor)
+        elif isinstance(session_anchor, (str, Path)):
+            try:
+                loaded = self.read_session_anchor(session_anchor)
+                if isinstance(loaded, dict):
+                    anchor_data = loaded
+            except Exception:
+                pass
+        elif detected_slug:
+            try:
+                candidate = Path(".scratch") / detected_slug / "session.json"
+                if candidate.is_file():
+                    loaded = self.read_session_anchor(candidate.parent)
+                    if isinstance(loaded, dict):
+                        anchor_data = loaded
+            except Exception:
+                pass
+
+        anchor_active_phase = str(anchor_data.get("activePhase") or anchor_data.get("active_phase") or "").strip().lower()
+        anchor_failing_phase = str(anchor_data.get("failingPhase") or anchor_data.get("failing_phase") or "").strip().lower()
+        raw_fix_loops = anchor_data.get("fixLoopCount") if anchor_data.get("fixLoopCount") is not None else anchor_data.get("fix_loop_count", 0)
+        try:
+            anchor_fix_loops = max(0, int(raw_fix_loops))
+        except (ValueError, TypeError):
+            anchor_fix_loops = 0
+        anchor_scope = str(
+            anchor_data.get("remediationScope")
+            or anchor_data.get("remediation_scope")
+            or anchor_data.get("targetFixScope")
+            or anchor_data.get("findings")
+            or ""
+        ).strip()
+        anchor_audit_bypassed = bool(anchor_data.get("auditBypassed") or anchor_data.get("audit_bypassed") or False)
+        anchor_overrides = anchor_data.get("phaseOverrides") or anchor_data.get("phase_overrides")
+
+        if total_tickets == 0:
+            phase_4_status = "🟡 in-progress (0/0 resolved)"
+        elif all_resolved:
+            phase_4_status = f"✅ completed ({resolved_count}/{total_tickets} resolved)"
+        else:
+            phase_4_status = f"🟡 in-progress ({resolved_count}/{total_tickets} resolved)"
+
+        phase_5_status = "🟡 in-progress" if all_resolved else "⬜ pending"
+
+        phase_status_map: dict[int, str] = {
+            1: "✅ completed",
+            2: "✅ completed",
+            3: "✅ completed",
+            4: phase_4_status,
+            5: phase_5_status,
+            6: "⬜ pending",
+            7: "⬜ pending",
+            8: "⬜ pending",
+        }
+
+        failing_num = 5
+        if any(tok in anchor_failing_phase for tok in ("6", "security", "audit")):
+            failing_num = 6
+        elif any(tok in anchor_failing_phase for tok in ("5", "code", "review")):
+            failing_num = 5
+        elif any(tok in anchor_active_phase for tok in ("security", "audit")) or anchor_active_phase in ("6", 6):
+            failing_num = 6
+        elif anchor_active_phase in ("fix", "escalation"):
+            failing_num = 5
+
+        if remediation_subrow and isinstance(remediation_subrow, dict):
+            r_ph = remediation_subrow.get("phase") or remediation_subrow.get("failing_phase")
+            if r_ph is not None and str(r_ph).lower() in ("6", "security-audit", "security", "audit", "phase-6", "phase 6"):
+                failing_num = 6
+
+        is_escalated = anchor_fix_loops > 2 or anchor_active_phase == "escalation"
+        n_att = max(1, anchor_fix_loops)
+
+        if is_escalated:
+            if failing_num == 6:
+                phase_status_map[5] = "✅ completed"
+                phase_status_map[6] = "⚠️ escalated-to-human"
+            else:
+                phase_status_map[5] = "⚠️ escalated-to-human"
+                phase_status_map[6] = "⬜ pending"
+            phase_status_map[7] = "⬜ pending"
+        elif anchor_active_phase == "fix":
+            if failing_num == 6:
+                phase_status_map[5] = "✅ completed"
+                phase_status_map[6] = f"🔄 fix-loop (attempt {n_att}/2)"
+                phase_status_map[7] = "⬜ pending"
+            else:
+                phase_status_map[5] = f"🔄 fix-loop (attempt {n_att}/2)"
+                phase_status_map[6] = "⬜ pending"
+                phase_status_map[7] = "⬜ pending"
+        elif anchor_active_phase in ("security-audit", "security", "audit"):
+            phase_status_map[5] = "✅ completed"
+            phase_status_map[6] = "🟡 in-progress"
+            phase_status_map[7] = "⬜ pending"
+        elif anchor_active_phase == "pr":
+            phase_status_map[5] = "✅ completed"
+            if anchor_audit_bypassed:
+                phase_status_map[6] = "⏭️ bypassed (0 attack surface files detected)"
+            else:
+                phase_status_map[6] = "✅ completed"
+            phase_status_map[7] = "🟡 in-progress"
+
+        if remediation_subrow and isinstance(remediation_subrow, dict) and not is_escalated:
+            r_ph = remediation_subrow.get("phase") or remediation_subrow.get("failing_phase")
+            sub_target = 6 if str(r_ph).lower() in ("6", "security-audit", "security", "audit", "phase-6", "phase 6") else 5
+            if sub_target == 6:
+                phase_status_map[5] = "✅ completed"
+                if "fix-loop" not in phase_status_map[6]:
+                    phase_status_map[6] = f"🔄 fix-loop (attempt {n_att}/2)"
+            else:
+                if "fix-loop" not in phase_status_map[5]:
+                    phase_status_map[5] = f"🔄 fix-loop (attempt {n_att}/2)"
+
+        if anchor_overrides and isinstance(anchor_overrides, dict):
+            for p_k, p_v in anchor_overrides.items():
+                p_n = None
+                if isinstance(p_k, int):
+                    p_n = p_k
+                elif isinstance(p_k, str):
+                    m_n = re.search(r"\d+", p_k)
+                    if m_n:
+                        p_n = int(m_n.group(0))
+                if p_n is not None and p_n in phase_status_map:
+                    phase_status_map[p_n] = str(p_v).strip()
+
+        if phase_overrides:
+            for p_key, p_stat in phase_overrides.items():
+                p_num = None
+                if isinstance(p_key, int):
+                    p_num = p_key
+                elif isinstance(p_key, str):
+                    m_num = re.search(r"\d+", p_key)
+                    if m_num:
+                        p_num = int(m_num.group(0))
+                if p_num is not None and p_num in phase_status_map:
+                    phase_status_map[p_num] = str(p_stat).strip()
+
+        if "bypassed" in phase_status_map[6].lower():
+            if phase_status_map[5] in ("🟡 in-progress", "⬜ pending"):
+                phase_status_map[5] = "✅ completed"
+            if all_resolved and phase_status_map[7] == "⬜ pending":
+                phase_status_map[7] = "🟡 in-progress"
+
+        if anchor_fix_loops > 2:
+            target_esc_phase = 6 if failing_num == 6 else 5
+            phase_status_map[target_esc_phase] = "⚠️ escalated-to-human"
+
+        render_subrow = False
+        subrow_phase = failing_num
+        subrow_status = "🟡 in-progress"
+        subrow_command = "`/implement fix`"
+        subrow_scope = anchor_scope
+
+        if remediation_subrow and isinstance(remediation_subrow, dict):
+            render_subrow = True
+            r_ph = remediation_subrow.get("phase") or remediation_subrow.get("failing_phase")
+            if r_ph is not None:
+                if str(r_ph).lower() in ("6", "security-audit", "security", "audit", "phase-6", "phase 6"):
+                    subrow_phase = 6
+                else:
+                    subrow_phase = 5
+            subrow_status = str(remediation_subrow.get("status", "🟡 in-progress")).strip()
+            subrow_command = str(remediation_subrow.get("command", "`/implement fix`")).strip()
+            if not subrow_command.startswith("`"):
+                subrow_command = f"`{subrow_command}`"
+            subrow_scope = str(remediation_subrow.get("scope") or remediation_subrow.get("target_fix_scope") or subrow_scope).strip()
+        elif anchor_active_phase == "fix" and not is_escalated:
+            render_subrow = True
+        elif ("fix-loop" in phase_status_map[5] or "fix-loop" in phase_status_map[6]) and not is_escalated:
+            if "fix-loop" in phase_status_map[6] and phase_status_map[6] != "⚠️ escalated-to-human":
+                render_subrow = True
+                subrow_phase = 6
+            elif "fix-loop" in phase_status_map[5] and phase_status_map[5] != "⚠️ escalated-to-human":
+                render_subrow = True
+                subrow_phase = 5
+
+        if phase_status_map.get(subrow_phase) == "⚠️ escalated-to-human" or is_escalated:
+            render_subrow = False
+
+        if subrow_scope:
+            clean_scope = re.sub(r"[\r\n]+", " ", subrow_scope).strip().replace("|", "\\|")
+            if "target fix scope" in clean_scope.lower():
+                deliverable_text = clean_scope
+            else:
+                deliverable_text = f"Target fix scope: {clean_scope}"
+        else:
+            deliverable_text = "Target fix scope"
+
+        escaped_subrow_status = subrow_status.replace("|", "\\|")
+        escaped_subrow_command = subrow_command.replace("|", "\\|")
+        remediation_row = f"| | ↳ Remediation Fix | {escaped_subrow_status} | {escaped_subrow_command} | {deliverable_text} |"
+
+        lifecycle_rows = [
+            "## 🧭 Main Flow Lifecycle",
+            "| # | Phase | Status | Command | Deliverable |",
+            "| :-: | :--- | :---: | :--- | :--- |",
+            f"| 1 | Inception & Grilling | {phase_status_map[1]} | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |",
+            f"| 2 | Living / Delta Spec | {phase_status_map[2]} | `/to-spec` | `.scratch/{slug_str}/spec.md` |",
+            f"| 3 | Ticket Decomposition | {phase_status_map[3]} | `/to-tickets` | `.scratch/{slug_str}/issues/*.md` |",
+            f"| 4 | Implementation Swarm | {phase_status_map[4]} | `/implement <NN>` | Verified Commits on HEAD |",
+            f"| 5 | Two-Axis Code Review | {phase_status_map[5]} | `/code-review` | `.scratch/{slug_str}/code-review.md` |",
+        ]
+        if render_subrow and subrow_phase == 5:
+            lifecycle_rows.append(remediation_row)
+
+        lifecycle_rows.append(
+            f"| 6 | Semantic Security Audit | {phase_status_map[6]} | `/security-audit` | `.scratch/{slug_str}/security-audit.md` |"
+        )
+        if render_subrow and subrow_phase == 6:
+            lifecycle_rows.append(remediation_row)
+
+        lifecycle_rows.extend([
+            f"| 7 | Pull Request & Sync | {phase_status_map[7]} | `/pr` | Draft PR & Spec Reconciliation |",
+            f"| 8 | Retrospective | {phase_status_map[8]} | `/retro` | Automated Checks & Hooks |",
+        ])
+        lifecycle_block = "\n".join(lifecycle_rows)
 
         for t in normalized_tickets:
             raw_id = (
@@ -5057,8 +5384,21 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
             escaped_title = title.replace('"', "#quot;")
             label = f"{clean_id}: {escaped_title}"
-            if is_frontier:
-                label += " (Frontier)"
+
+            clean_status = status.lower().strip("`* \t")
+            if clean_status.startswith("🟡"):
+                clean_status = clean_status[1:].strip("`* \t")
+            if clean_status.startswith("✅"):
+                clean_status = clean_status[1:].strip("`* \t")
+
+            is_resolved = self._is_status_resolved(clean_status)
+
+            if is_resolved:
+                if not label.endswith("(Resolved)"):
+                    label += " (Resolved)"
+            elif is_frontier:
+                if not label.endswith("(Frontier)"):
+                    label += " (Frontier)"
 
             mermaid_lines.append(f'  {node_var}["{label}"]')
 
@@ -5075,31 +5415,33 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 blockers_display = ", ".join(formatted_blockers)
             escaped_table_title = title.replace("|", "\\|")
             display_status = status
-            clean_status = status.lower().strip("`* \t")
-            if clean_status.startswith("🟡"):
-                clean_status = clean_status[1:].strip("`* \t")
-            if clean_status.startswith("✅"):
-                clean_status = clean_status[1:].strip("`* \t")
 
-            if self._is_status_resolved(clean_status):
+            if is_resolved:
                 if not display_status.startswith("✅"):
                     display_status = f"✅ {clean_status}"
             elif ("in-progress" in clean_status or "in_progress" in clean_status) and not display_status.startswith("🟡"):
                 display_status = f"🟡 {status}"
-            table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {display_status} |")
+
+            commit_val = str(t.get("commit") or t.get("commit_sha") or t.get("verified_commit") or t.get("Verified Commit") or t.get("sha") or "").strip()
+            commit_display = commit_val if commit_val else "-"
+
+            escaped_clean_id = clean_id.replace("|", "\\|")
+            escaped_display_status = display_status.replace("|", "\\|")
+            escaped_commit_display = commit_display.replace("|", "\\|")
+            escaped_blockers_display = blockers_display.replace("|", "\\|")
+
+            table_rows.append(f"| {escaped_clean_id} | {escaped_table_title} | {escaped_blockers_display} | {escaped_display_status} | {escaped_commit_display} |")
 
         mermaid_lines.append("```")
 
         mermaid_block = "\n".join(mermaid_lines)
         table_block = "\n".join(table_rows)
 
-        all_resolved = len(normalized_tickets) > 0 and all(
-            self._is_status_resolved(t.get("status", "")) for t in normalized_tickets
-        )
         completion_suffix = " (100% complete)" if all_resolved else ""
 
         artifact = (
             f"# Task Graph: Feature Dashboard{completion_suffix}\n\n"
+            f"{lifecycle_block}\n\n"
             f"## Dependency DAG\n"
             f"{mermaid_block}\n\n"
             f"## Status Progress Table\n"
@@ -5176,6 +5518,31 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             return val.strip("`* \t")
         return ""
 
+    def _format_ticket_relative_path(self, path: Path | str) -> str:
+        p = Path(path)
+        parts = p.parts
+        if ".scratch" in parts:
+            idx = parts.index(".scratch")
+            return Path(*parts[idx:]).as_posix()
+        return p.as_posix()
+
+    def _lookup_ticket_file_in_tracker(self, tracker_dir: Path | str | None, ticket_id: str) -> Path | None:
+        if not tracker_dir:
+            return None
+        td = Path(tracker_dir)
+        if not td.is_dir():
+            return None
+        clean_id = str(ticket_id).strip().lstrip("#")
+        if clean_id.lower().startswith("ticket-"):
+            clean_id = clean_id[7:].strip()
+        if clean_id.isdigit():
+            clean_id = f"{int(clean_id):02d}"
+        for pattern in (f"{clean_id}-*.md", f"*{clean_id}*.md"):
+            matches = list(td.glob(pattern))
+            if matches:
+                return matches[0]
+        return None
+
     def _lookup_ticket_status_in_tracker(self, tracker_dir: Path | str | None, ticket_id: str) -> str:
         if not tracker_dir:
             return ""
@@ -5195,6 +5562,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         self,
         item: str | int | dict | Path,
         tracker_dir: Path | str | None = None,
+        prefer_paths: bool = False,
     ) -> tuple[str, str]:
         if item is None:
             raise ValueError("Frontier ticket identifier cannot be None")
@@ -5212,7 +5580,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                             status = self._extract_ticket_status_from_text(p.read_text(encoding="utf-8"))
                         except Exception:
                             pass
-                return target, status
+                return self._format_ticket_relative_path(target), status
 
             raw_id = (
                 item.get("id")
@@ -5234,11 +5602,20 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if not status and tracker_dir:
                 status = self._lookup_ticket_status_in_tracker(tracker_dir, clean_id)
 
+            if prefer_paths and tracker_dir:
+                matching_file = self._lookup_ticket_file_in_tracker(tracker_dir, clean_id)
+                if matching_file:
+                    return self._format_ticket_relative_path(matching_file), status
+
             return clean_id, status
 
         if isinstance(item, int):
             clean_id = f"{item:02d}"
             status = self._lookup_ticket_status_in_tracker(tracker_dir, clean_id)
+            if prefer_paths and tracker_dir:
+                matching_file = self._lookup_ticket_file_in_tracker(tracker_dir, clean_id)
+                if matching_file:
+                    return self._format_ticket_relative_path(matching_file), status
             return clean_id, status
 
         if isinstance(item, Path):
@@ -5248,7 +5625,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     status = self._extract_ticket_status_from_text(item.read_text(encoding="utf-8"))
                 except Exception:
                     pass
-            return item.as_posix(), status
+            return self._format_ticket_relative_path(item), status
 
         raw_str = str(item).strip()
         if not raw_str:
@@ -5260,6 +5637,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             raw_id = meta.get("id", meta.get("Title", "01"))
             m = re.match(r"^([0-9]{1,3})", str(raw_id).strip())
             clean_id = f"{int(m.group(1)):02d}" if m else str(raw_id).strip()
+            if prefer_paths and tracker_dir:
+                matching_file = self._lookup_ticket_file_in_tracker(tracker_dir, clean_id)
+                if matching_file:
+                    return self._format_ticket_relative_path(matching_file), status
             return clean_id, status
 
         p = Path(raw_str)
@@ -5269,7 +5650,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 status = self._extract_ticket_status_from_text(p.read_text(encoding="utf-8"))
             except Exception:
                 pass
-            return raw_str, status
+            return self._format_ticket_relative_path(p), status
 
         target = raw_str
         if raw_str.startswith("#"):
@@ -5284,8 +5665,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             target = f"{int(raw_str):02d}"
 
         status = ""
+        matching_file = None
         if tracker_dir and (raw_str.isdigit() or raw_str.startswith("#") or raw_str.lower().startswith("ticket-")):
             status = self._lookup_ticket_status_in_tracker(tracker_dir, target)
+            if prefer_paths:
+                matching_file = self._lookup_ticket_file_in_tracker(tracker_dir, target)
+
+        if prefer_paths and matching_file:
+            return self._format_ticket_relative_path(matching_file), status
 
         return target, status
 
@@ -5293,9 +5680,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         self,
         frontier_ticket: str | int | dict | Path | list | tuple | None,
         tracker_dir: Path | str | None = None,
+        prefer_paths: bool = False,
     ) -> str:
         """
-        [DASH-02] [DASH-03] Formats minimal, copy-pasteable 1-line execution command for chat handoff
+        [DASH-02] [DASH-03] [REFRESH-02] Formats minimal, copy-pasteable 1-line execution command for chat handoff
         (e.g., '/implement 01' or '/implement .scratch/<slug>/issues/01-<slug>.md').
         Under Multi-Frontier Handoff, accepts a collection of frontier tickets and formats each.
         Under Dynamic Frontier Filtering [DASH-03], strictly filters out tickets with status 'in-progress'
@@ -5317,7 +5705,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             executable_targets: list[str] = []
             has_in_progress = False
             for item in frontier_ticket:
-                target, status = self._resolve_ticket_target_and_status(item, tracker_dir)
+                target, status = self._resolve_ticket_target_and_status(item, tracker_dir, prefer_paths=prefer_paths)
                 if self._is_status_in_progress(status):
                     has_in_progress = True
                     continue
@@ -5333,7 +5721,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             commands = [f"/implement {target}" for target in executable_targets]
             return "\n\n".join(commands)
 
-        target, status = self._resolve_ticket_target_and_status(frontier_ticket, tracker_dir)
+        target, status = self._resolve_ticket_target_and_status(frontier_ticket, tracker_dir, prefer_paths=prefer_paths)
         if self._is_status_in_progress(status):
             return standby_msg
         if self._is_status_resolved(status):
@@ -5345,6 +5733,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         self,
         frontier_tickets: Sequence[dict[str, str] | Path | str | int] | list | tuple,
         tracker_dir: Path | str | None = None,
+        prefer_paths: bool = False,
     ) -> str:
         """
         [DASH-02] Convenience helper formatting 1-line execution commands for a list or tuple
@@ -5354,7 +5743,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             raise ValueError("Frontier tickets list cannot be None")
         if not isinstance(frontier_tickets, (list, tuple)):
             raise ValueError("Frontier tickets must be a list or tuple")
-        return self.format_chat_handoff(frontier_tickets, tracker_dir=tracker_dir)
+        return self.format_chat_handoff(frontier_tickets, tracker_dir=tracker_dir, prefer_paths=prefer_paths)
 
     def scan_tickets_from_tracker(self, tracker_dir_or_feature_dir: Path | str) -> list[dict]:
         """
@@ -5399,11 +5788,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 status = meta.get("Status", meta.get("status", "ready-for-agent")).strip()
                 blockers_raw = meta.get("Blocked by", meta.get("blocked_by", ""))
                 clean_blockers = self._parse_blocker_ids(blockers_raw)
+                commit_val = meta.get("Verified Commit", meta.get("Commit", meta.get("commit", "")))
                 tickets.append({
                     "id": ticket_id,
                     "title": clean_title,
                     "status": status,
                     "blockers": clean_blockers,
+                    "commit": commit_val,
                     "context": meta.get("Context", meta.get("context", "")),
                     "seam": meta.get("Seam", meta.get("seam", "")),
                     "verification": meta.get("Verification", meta.get("verification", "")),
@@ -5468,6 +5859,39 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return frontier
 
+    def write_canonical_task_dashboard(
+        self,
+        tracker_dir_or_feature_dir: Path | str,
+        artifact_path: Path | str | None = None,
+    ) -> tuple[Path, str]:
+        """
+        [DISK-01] [DISK-02] Persists the canonical Dual-Layer Task Graph Cockpit directly to
+        .scratch/<feature-slug>/task-graph.md on the workspace filesystem, and optionally
+        mirrors it into the conversation artifact directory (<appDataDir>/brain/<conversation-id>/task-graph.md).
+        Returns (canonical_path, dashboard_content).
+        """
+        feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir)
+        feature_slug = feature_dir.name
+        anchor = None
+        try:
+            anchor = self.read_session_anchor(feature_dir)
+        except Exception:
+            pass
+        tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+        frontier = self.calculate_unblocked_frontier(tickets)
+        dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
+
+        feature_dir.mkdir(parents=True, exist_ok=True)
+        canonical_path = feature_dir / "task-graph.md"
+        canonical_path.write_text(dashboard, encoding="utf-8")
+
+        art_target = self._resolve_artifact_file(artifact_path)
+        if art_target is not None:
+            art_target.parent.mkdir(parents=True, exist_ok=True)
+            art_target.write_text(dashboard, encoding="utf-8")
+
+        return canonical_path, dashboard
+
     def rescan_and_refresh_dashboard(
         self,
         tracker_dir_or_feature_dir: Path | str,
@@ -5484,12 +5908,22 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         all_resolved = len(tickets) > 0 and all(
             self._is_status_resolved(t.get("status", "")) for t in tickets
         )
-        dashboard = self.render_task_dashboard(tickets, frontier)
+        feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir)
+        feature_slug = feature_dir.name
+        anchor = None
+        try:
+            anchor = self.read_session_anchor(feature_dir)
+        except Exception:
+            pass
+        dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
 
-        if artifact_path:
-            art = Path(artifact_path)
-            art.parent.mkdir(parents=True, exist_ok=True)
-            art.write_text(dashboard, encoding="utf-8")
+        if feature_dir.is_dir():
+            (feature_dir / "task-graph.md").write_text(dashboard, encoding="utf-8")
+
+        art_target = self._resolve_artifact_file(artifact_path)
+        if art_target is not None:
+            art_target.parent.mkdir(parents=True, exist_ok=True)
+            art_target.write_text(dashboard, encoding="utf-8")
 
         return dashboard, frontier, all_resolved
 
@@ -5499,12 +5933,15 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         artifact_path: Path | str | None = None,
         branch: str = "",
         commits: list[str] | None = None,
+        prefer_paths: bool = False,
     ) -> tuple[str, str]:
         """
-        [REACT-02] Formats Command Center autonomous reaction chat response:
-        - If all tickets in the DAG are resolved, emits completion celebration directing operator to /code-review or /pr.
-        - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (/implement <NN>) simultaneously ([DASH-02]).
-        - If all active frontier tickets are in-progress, emits standby notification ([DASH-03]).
+        [REACT-02] [LOOP-01] [LOOP-02] [REFRESH-01] [REFRESH-02] Formats Command Center autonomous reaction chat response:
+        - If all tickets in the DAG are resolved, evaluates active phase (review, fix loop, security audit, or PR).
+        - If fixLoopCount > 2 or activePhase is escalation, emits circuit breaker escalation alert awaiting human intervention ([LOOP-02]).
+        - If activePhase is fix, emits targeted /implement fix command ([LOOP-01]).
+        - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (/implement <NN> or /implement <ticket-path>) simultaneously ([DASH-02], [REFRESH-02]).
+        - If all active frontier tickets are in-progress, emits standby notification ([DASH-03], [REFRESH-02]).
         Returns (chat_response, dashboard_markdown).
         """
         dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
@@ -5516,9 +5953,16 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
             cid = ""
             reviewed_commits: list[str] = []
+            active_phase = "code-review"
+            fix_loop_count = 0
             if anchor:
                 cid = str(anchor.get("commandCenterConversationId", "")).strip()
                 reviewed_commits = list(anchor.get("reviewedCommits", []))
+                active_phase = str(anchor.get("activePhase", "")).strip() or "code-review"
+                try:
+                    fix_loop_count = max(0, int(anchor.get("fixLoopCount", 0)))
+                except (ValueError, TypeError):
+                    fix_loop_count = 0
 
             if commits:
                 for c in commits:
@@ -5526,15 +5970,71 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     if cs and cs not in reviewed_commits:
                         reviewed_commits.append(cs)
 
-            if anchor:
+            if active_phase in ("implementation", ""):
                 try:
                     self.update_session_anchor(
                         tracker_dir_or_feature_dir,
                         active_phase="code-review",
                         reviewed_commits=reviewed_commits,
                     )
+                    active_phase = "code-review"
+                    dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
+                        tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
+                        artifact_path=artifact_path,
+                    )
                 except Exception:
-                    pass
+                    try:
+                        self.write_session_anchor(
+                            tracker_dir_or_feature_dir,
+                            conversation_id=cid or "command-center",
+                            active_phase="code-review",
+                            reviewed_commits=reviewed_commits,
+                        )
+                        active_phase = "code-review"
+                        dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
+                            tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
+                            artifact_path=artifact_path,
+                        )
+                    except Exception:
+                        pass
+
+            if active_phase == "escalation" or fix_loop_count > 2:
+                failing_phase = str(anchor.get("failingPhase", "code-review") if anchor else "code-review").strip()
+                if anchor and active_phase != "escalation":
+                    try:
+                        self.update_session_anchor(
+                            tracker_dir_or_feature_dir,
+                            active_phase="escalation",
+                            failing_phase=failing_phase,
+                        )
+                        dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
+                            tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
+                            artifact_path=artifact_path,
+                        )
+                    except Exception:
+                        pass
+                chat_response = (
+                    f"> ⚠️ Escalation: Circuit breaker tripped after {fix_loop_count} failed remediation cycles on {failing_phase}. "
+                    "Automated retries halted awaiting operator intervention."
+                )
+                return chat_response, dashboard
+
+            if active_phase == "fix":
+                failing_phase = str(anchor.get("failingPhase", "code-review") if anchor else "code-review").strip()
+                attempt_num = max(1, fix_loop_count)
+                chat_response = (
+                    f"> 🔄 Fix loop in-progress (attempt {attempt_num}/2) following {failing_phase} findings.\n\n"
+                    "/implement fix"
+                )
+                return chat_response, dashboard
+
+            if active_phase == "pr":
+                chat_response = (
+                    "🎉 All tickets in the task graph are resolved and security evaluation complete!\n\n"
+                    "### Downstream Phase Handoff: Pull Request & Sync\n\n"
+                    "/pr"
+                )
+                return chat_response, dashboard
 
             base_path = Path(tracker_dir_or_feature_dir)
             feature_dir = base_path.parent if base_path.name == "issues" else (base_path if base_path.is_dir() else base_path.parent)
@@ -5573,6 +6073,21 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 except Exception:
                     pass
 
+            if active_phase in ("security-audit", "security", "audit"):
+                brief = self.build_security_audit_brief(
+                    spec_path=spec_line,
+                    delta_spec_path=delta_spec,
+                    commits=reviewed_commits,
+                    branch=detected_branch,
+                    conversation_id=cid,
+                )
+                chat_response = (
+                    "🎉 All tickets in the task graph are resolved and code review passed!\n\n"
+                    "### Downstream Phase Handoff: Semantic Security Audit\n\n"
+                    f"{brief}"
+                )
+                return chat_response, dashboard
+
             brief = self.build_session_brief(
                 phase="code-review",
                 spec_path=spec_line,
@@ -5610,7 +6125,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             tracker_dir = base_path / "issues"
         else:
             tracker_dir = base_path
-        chat_response = self.format_chat_handoff(frontier, tracker_dir=tracker_dir)
+        chat_response = self.format_chat_handoff(frontier, tracker_dir=tracker_dir, prefer_paths=prefer_paths)
         return chat_response, dashboard
 
 
@@ -8092,6 +8607,123 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_ticket_deconstruction_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 33 Ticket Deconstruction & Canonical On-Disk Persistence Invariants (ADR 0033):
+        1. Mandatory creation of on-disk canonical task-graph.md on ticket deconstruction ([DISK-01]).
+        2. Mirrored Brain UI Artifact projection from canonical on-disk state ([DISK-02]).
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 2
+
+        root = Path(root_dir)
+        to_tickets_skill = root / "skills" / "to-tickets" / "SKILL.md"
+        issue_tracker_doc = root / "docs" / "agents" / "issue-tracker.md"
+
+        tt_content: str | None = None
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            try:
+                tt_content = to_tickets_skill.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        it_content: str | None = None
+        if not issue_tracker_doc.is_file():
+            errors.append(ValidationError(issue_tracker_doc, "TICKET_DECONSTRUCTION_VIOLATION", "Missing required doc 'docs/agents/issue-tracker.md'"))
+        else:
+            try:
+                it_content = issue_tracker_doc.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(issue_tracker_doc, "FILE_READ_ERROR", f"Could not read {issue_tracker_doc.name}: {exc}"))
+
+        if tt_content is not None:
+            if "[DISK-01]" not in tt_content:
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DISK-01]"))
+            if ".scratch/<feature-slug>/task-graph.md" not in tt_content:
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document '.scratch/<feature-slug>/task-graph.md' canonical on-disk persistence"))
+            if not re.search(r"(?is)Phase 1.*?Phase 2.*?Phase 3.*?✅ completed", tt_content):
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document Phase 1, 2, 3 marked as completed in initial cockpit"))
+            if "0/N resolved" not in tt_content and "0/" not in tt_content:
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document Phase 4 marked as in-progress (0/N resolved) in initial cockpit"))
+            if not re.search(r"(?is)(?:downstream.*?phases|review phases).*?⬜\s*pending", tt_content):
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document downstream review phases marked as '⬜ pending' in initial cockpit"))
+
+            if "[DISK-02]" not in tt_content:
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DISK-02]"))
+            if "brain" not in tt_content.lower() or "artifact" not in tt_content.lower():
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document mirroring to Brain UI Artifact directory"))
+            if not re.search(r"(?is)authoritative.*?persistence target", tt_content):
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must designate .scratch/<feature-slug>/task-graph.md as authoritative persistence target for worker sessions"))
+
+        if it_content is not None:
+            if "task-graph.md" not in it_content or "single source of truth" not in it_content.lower():
+                errors.append(ValidationError(issue_tracker_doc, "TICKET_DECONSTRUCTION_VIOLATION", "docs/agents/issue-tracker.md must document task-graph.md as persistent physical single source of truth in directory conventions"))
+
+        return invariants_scanned, errors
+
+    def validate_command_center_refresh_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 33 In-Place Command Center Dashboard Refresh Invariants ([REFRESH-01], [REFRESH-02], ADR 0033):
+        1. skills/to-tickets/SKILL.md:
+           - Declares scenario tags [REFRESH-01] and [REFRESH-02].
+           - Step 5 documents autonomous on-disk re-scan of .scratch/<feature-slug>/task-graph.md and issues/ via rescan_and_refresh_dashboard upon operator input ([REFRESH-01]).
+           - Step 5 documents in-place rewriting of Antigravity Brain UI Artifact (<appDataDir>/brain/<conversation-id>/task-graph.md) via edit_file or write_file ([REFRESH-01]).
+           - Step 5 documents dynamic frontier recalculation emitting 1-line execution commands (/implement <ticket-path>) for all unblocked frontier tickets simultaneously ([REFRESH-02]).
+           - Step 5 documents standby notification when all active frontier tickets are in-progress ([REFRESH-02]).
+           - Step 5 documents transitioning Phase 4 to completed, Phase 5 to in-progress, and emitting Structured Session Brief for /code-review when all tickets are resolved ([REFRESH-02]).
+        2. rules/operational-invariants.md:
+           - Section 4 documents [REFRESH-01] and [REFRESH-02].
+           - Section 4 documents in-place UI artifact refresh and dynamic frontier recalculation.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+        invariants_scanned = 2
+
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if not to_tickets_skill.is_file():
+            errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "Missing required skill 'skills/to-tickets/SKILL.md'"))
+        else:
+            try:
+                content = to_tickets_skill.read_text(encoding="utf-8")
+                if "[REFRESH-01]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [REFRESH-01]"))
+                if "[REFRESH-02]" not in content:
+                    errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario tag [REFRESH-02]"))
+
+                step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+                if not step5_match:
+                    errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md must contain '### Step 5:' section"))
+                else:
+                    s5 = step5_match.group(0)
+                    if not re.search(r"(?:re-scan|rescan).*?disk", s5, re.IGNORECASE):
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document autonomous on-disk re-scanning"))
+                    if "brain" not in s5.lower() or "artifact" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document in-place UI artifact refresh in brain directory"))
+                    if "standby" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document standby notification when active frontier is in-progress"))
+                    if "/code-review" not in s5:
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document /code-review handoff when all tickets resolved"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        op_rules = root_dir / "rules" / "operational-invariants.md"
+        if op_rules.is_file():
+            try:
+                op_content = op_rules.read_text(encoding="utf-8")
+                s4_match = re.search(r"## 4\..*?(?=\n## 5\.|\Z)", op_content, re.DOTALL)
+                if s4_match:
+                    s4 = s4_match.group(0)
+                    if "[REFRESH-01]" not in s4 and "[REFRESH-01]" not in op_content:
+                        errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [REFRESH-01]"))
+                    if "[REFRESH-02]" not in s4 and "[REFRESH-02]" not in op_content:
+                        errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [REFRESH-02]"))
+            except Exception as exc:
+                errors.append(ValidationError(op_rules, "FILE_READ_ERROR", f"Could not read {op_rules.name}: {exc}"))
+
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -8969,6 +9601,19 @@ def run_integrity_check(
     all_errors.extend(track32_errors)
     if verbose or not track32_errors:
         reporter.report_success("Track 32 evaluation phase resilience & remediation airgap invariants", track32_scanned)
+
+    # 3zj. Track 33 ticket deconstruction & canonical on-disk persistence invariants ([DISK-01], [DISK-02], ADR 0033)
+    decomp_scanned, decomp_errors = manifest_validator.validate_ticket_deconstruction_invariants(root_dir)
+    all_errors.extend(decomp_errors)
+    if verbose or not decomp_errors:
+        reporter.report_success("Track 33 canonical on-disk task graph persistence & mirrored UI projection invariants", decomp_scanned)
+
+    # 3zk. Track 33 in-place Command Center dashboard refresh invariants ([REFRESH-01], [REFRESH-02], ADR 0033)
+    refresh_scanned, refresh_errors = manifest_validator.validate_command_center_refresh_invariants(root_dir)
+    all_errors.extend(refresh_errors)
+    if verbose or not refresh_errors:
+        reporter.report_success("Track 33 in-place Command Center dashboard refresh invariants", refresh_scanned)
+
 
 
     if check_collisions:

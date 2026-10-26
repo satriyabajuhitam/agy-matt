@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Sequence
@@ -158,7 +157,10 @@ def _record_verified_commit_in_anchor(
             existing_commits.append(clean_sha_val)
             needs_update = True
 
-        if active_phase is not None and existing_anchor.get("activePhase") != active_phase:
+        existing_phase = existing_anchor.get("activePhase")
+        can_update_phase = existing_phase in ("implementation", "implement", "", None)
+
+        if can_update_phase and active_phase is not None and existing_phase != active_phase:
             needs_update = True
 
         # Purge legacy commandCenterConversationId to strictly satisfy [ZERO-02] pure schema
@@ -178,10 +180,11 @@ def _record_verified_commit_in_anchor(
                 data["feature"] = feature_dir.name
             if "createdAt" not in data:
                 data["createdAt"] = now_utc
-            if active_phase is not None:
-                data["activePhase"] = active_phase
-            elif "activePhase" not in data:
-                data["activePhase"] = "implementation"
+            if can_update_phase:
+                if active_phase is not None:
+                    data["activePhase"] = active_phase
+                elif "activePhase" not in data:
+                    data["activePhase"] = "implementation"
             if "executionMode" not in data:
                 data["executionMode"] = "manual"
             if "fixLoopCount" not in data:
@@ -413,11 +416,13 @@ def update_task_graph_progress(
     ticket_ref: str,
     new_status: str = "✅ resolved",
     dag_complete: bool = False,
+    commit_sha: str = "",
+    validator: ManifestValidator | None = None,
 ) -> bool:
     """
     [RES-01] Refreshes the corresponding ticket entry in .scratch/<feature-slug>/task-graph.md
-    progress table to '✅ resolved', preserving surrounding table markdown and backtick formatting.
-    Also updates Mermaid DAG node label if present (e.g. marking '(Resolved)').
+    with '✅ resolved' and the verified commit SHA, updates Mermaid DAG nodes from [Frontier]/(Frontier)
+    to [Resolved]/(Resolved), and advances Layer 1 Phase 4 and Phase 5 lifecycle statuses.
     """
     path = Path(task_graph_path)
     if not path.is_file():
@@ -429,6 +434,31 @@ def update_task_graph_progress(
     canonical_id = f"{int(m.group(1)):02d}" if m else id_without_ext
     num_val = int(m.group(1)) if m else None
 
+    v = validator or ManifestValidator()
+    issues_dir = path.parent / "issues"
+    scanned_tickets: list[dict[str, Any]] = []
+    if issues_dir.is_dir():
+        try:
+            scanned_tickets = v.scan_tickets_from_tracker(issues_dir)
+        except Exception:
+            scanned_tickets = []
+
+    if scanned_tickets:
+        total_tickets = len(scanned_tickets)
+        resolved_count = sum(1 for t in scanned_tickets if v._is_status_resolved(t.get("status", "")))
+    else:
+        tg_tickets = parse_task_graph_tickets(path)
+        total_tickets = len(tg_tickets)
+        resolved_count = 0
+        for t in tg_tickets:
+            t_id = t.get("id", "")
+            if t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}"):
+                resolved_count += 1
+            elif v._is_status_resolved(t.get("status", "")):
+                resolved_count += 1
+
+    all_resolved = dag_complete or (total_tickets > 0 and resolved_count >= total_tickets)
+
     try:
         content = path.read_text(encoding="utf-8")
     except OSError:
@@ -437,26 +467,30 @@ def update_task_graph_progress(
     newline = "\r\n" if "\r\n" in content else "\n"
     lines = content.splitlines()
     updated_lines: list[str] = []
-    table_header_found = False
+    in_lifecycle_table = False
+    in_ticket_table = False
+    ticket_table_header_found = False
     ticket_col_idx = 1
     status_col_idx = -2
+    commit_col_idx: int | None = None
     table_updated = False
     graph_updated = False
+    lifecycle_updated = False
 
     for line in lines:
         stripped = line.strip()
-        if stripped.startswith("|") and not table_header_found:
-            cols = [c.strip() for c in stripped.split("|")]
-            lower_cols = [c.lower() for c in cols]
-            if any("ticket" in c for c in lower_cols) and any("status" in c for c in lower_cols):
-                table_header_found = True
-                for i, col in enumerate(cols):
-                    if any(k in col.lower() for k in ("ticket", "number", "id")):
-                        ticket_col_idx = i
-                    elif "status" in col.lower():
-                        status_col_idx = i
-                updated_lines.append(line)
-                continue
+
+        if stripped.startswith("##"):
+            lower_heading = stripped.lower()
+            if "lifecycle" in lower_heading:
+                in_lifecycle_table = True
+                in_ticket_table = False
+            elif any(k in lower_heading for k in ("status", "progress", "table", "ticket")):
+                in_ticket_table = True
+                in_lifecycle_table = False
+            else:
+                in_lifecycle_table = False
+                in_ticket_table = False
 
         if stripped.startswith("|"):
             if re.match(r"^\|(?:\s*:?-+:?\s*\|)+$", stripped):
@@ -464,45 +498,108 @@ def update_task_graph_progress(
                 continue
 
             cols = line.split("|")
-            effective_status_idx = status_col_idx if status_col_idx >= 0 else len(cols) + status_col_idx
-            if len(cols) > ticket_col_idx and len(cols) > effective_status_idx:
-                raw_cell = cols[ticket_col_idx].strip()
-                clean_cell = raw_cell.strip("*`# \t")
-                cell_m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", clean_cell, re.IGNORECASE)
-                cell_num = int(cell_m.group(1)) if cell_m else None
+            lower_cols = [c.strip().lower() for c in cols]
 
-                matches = False
-                if clean_cell.lower() == canonical_id.lower():
-                    matches = True
-                elif num_val is not None and cell_num is not None and num_val == cell_num:
-                    matches = True
-                elif num_val is not None and re.match(rf"^(?:ticket-|issue-|#)?0*{num_val}\b", clean_cell, re.IGNORECASE):
-                    matches = True
+            if any("phase" in c for c in lower_cols) and any("status" in c for c in lower_cols):
+                in_lifecycle_table = True
+                in_ticket_table = False
+                updated_lines.append(line)
+                continue
 
-                if matches:
-                    curr_status = cols[effective_status_idx].strip()
-                    has_backticks = curr_status.startswith("`") and curr_status.endswith("`")
-                    clean_new = new_status.strip().strip("`")
-                    if has_backticks:
-                        cols[effective_status_idx] = f" `{clean_new}` "
+            if any("ticket" in c for c in lower_cols) and any("status" in c for c in lower_cols):
+                in_ticket_table = True
+                in_lifecycle_table = False
+                ticket_table_header_found = True
+                for i, col in enumerate(cols):
+                    c_low = col.strip().lower()
+                    if any(k in c_low for k in ("ticket", "number", "id")):
+                        ticket_col_idx = i
+                    elif "status" in c_low:
+                        status_col_idx = i
+                    elif any(k in c_low for k in ("commit", "sha")):
+                        commit_col_idx = i
+                updated_lines.append(line)
+                continue
+
+            if in_lifecycle_table and len(cols) >= 4:
+                phase_num_cell = cols[1].strip()
+                phase_name_cell = cols[2].strip().lower()
+                if phase_num_cell == "4" or "implementation" in phase_name_cell:
+                    if all_resolved:
+                        phase_4_status = f"✅ completed ({resolved_count}/{total_tickets} resolved)" if total_tickets > 0 else "✅ completed"
                     else:
-                        cols[effective_status_idx] = f" {clean_new} "
+                        phase_4_status = f"🟡 in-progress ({resolved_count}/{total_tickets} resolved)" if total_tickets > 0 else "🟡 in-progress"
+                    cols[3] = f" {phase_4_status} "
                     line = "|".join(cols)
-                    table_updated = True
+                    lifecycle_updated = True
+                elif phase_num_cell == "5" or "code review" in phase_name_cell:
+                    if all_resolved:
+                        curr_phase_5_status = cols[3].strip()
+                        if curr_phase_5_status == "⬜ pending" or "pending" in curr_phase_5_status.lower():
+                            cols[3] = " 🟡 in-progress "
+                            line = "|".join(cols)
+                            lifecycle_updated = True
+                updated_lines.append(line)
+                continue
+
+            if in_ticket_table and ticket_table_header_found:
+                effective_status_idx = status_col_idx if status_col_idx >= 0 else len(cols) + status_col_idx
+                if len(cols) > ticket_col_idx and len(cols) > effective_status_idx:
+                    raw_cell = cols[ticket_col_idx].strip()
+                    clean_cell = raw_cell.strip("*`# \t")
+                    link_m = re.match(r"^\[(.*?)\](?:\(.*\))?$", clean_cell)
+                    if link_m:
+                        clean_cell = link_m.group(1).strip("*`# \t")
+                    cell_m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", clean_cell, re.IGNORECASE)
+                    cell_num = int(cell_m.group(1)) if cell_m else None
+
+                    matches = False
+                    if clean_cell.lower() == canonical_id.lower():
+                        matches = True
+                    elif num_val is not None and cell_num is not None and num_val == cell_num:
+                        matches = True
+                    elif num_val is not None and re.match(rf"^(?:ticket-|issue-|#)?0*{num_val}\b", clean_cell, re.IGNORECASE):
+                        matches = True
+
+                    if matches:
+                        curr_status = cols[effective_status_idx].strip()
+                        has_backticks = curr_status.startswith("`") and curr_status.endswith("`")
+                        clean_new = re.sub(r"[\r\n|]", "", new_status).strip().strip("`")
+                        if not clean_new.startswith("✅") and "resolved" in clean_new.lower():
+                            clean_new = f"✅ {clean_new}"
+                        if has_backticks:
+                            cols[effective_status_idx] = f" `{clean_new}` "
+                        else:
+                            cols[effective_status_idx] = f" {clean_new} "
+
+                        if commit_sha and commit_col_idx is not None and len(cols) > commit_col_idx:
+                            clean_commit = re.sub(r"[\r\n|]", "", commit_sha).strip()
+                            cols[commit_col_idx] = f" {clean_commit} "
+
+                        line = "|".join(cols)
+                        table_updated = True
+                updated_lines.append(line)
+                continue
 
         if num_val is not None and not stripped.startswith("|"):
-            node_pattern = re.compile(rf'\b(T0*{num_val}\s*\[(["\']))([^"\'\r\n]*?)\2\]')
+            node_pattern = re.compile(rf'\b(T0*{num_val}\s*\[)(["\']?)(.*?)\2(\])')
 
             def _replace_node_label(match: re.Match[str]) -> str:
                 nonlocal graph_updated
-                prefix = match.group(1)
+                open_bracket = match.group(1)
                 quote = match.group(2)
                 label = match.group(3)
-                if "(Resolved)" not in label:
-                    clean_label = re.sub(r"\s*\(Frontier\)", "", label).strip()
-                    label = f"{clean_label} (Resolved)"
+                close_bracket = match.group(4)
+                if "[Frontier]" in label:
+                    label = label.replace("[Frontier]", "[Resolved]")
                     graph_updated = True
-                return f"{prefix}{label}{quote}]"
+                elif "(Frontier)" in label:
+                    label = label.replace("(Frontier)", "(Resolved)")
+                    graph_updated = True
+                elif "(Resolved)" not in label and "[Resolved]" not in label:
+                    label = f"{label.strip()} (Resolved)"
+                    graph_updated = True
+                return f"{open_bracket}{quote}{label}{quote}{close_bracket}"
 
             line, sub_count = node_pattern.subn(_replace_node_label, line)
             if sub_count > 0:
@@ -511,7 +608,7 @@ def update_task_graph_progress(
         updated_lines.append(line)
 
     joined_text = newline.join(updated_lines) + newline
-    if dag_complete and "100% complete" not in joined_text:
+    if all_resolved and "100% complete" not in joined_text:
         joined_text = re.sub(
             r"^(#\s+Task\s+(?:Dashboard|Graph)[^\r\n]*)",
             r"\1 (100% complete)",
@@ -520,7 +617,7 @@ def update_task_graph_progress(
             flags=re.MULTILINE,
         )
 
-    if table_updated or graph_updated or dag_complete:
+    if table_updated or graph_updated or lifecycle_updated or all_resolved:
         try:
             path.write_text(joined_text, encoding="utf-8")
             return True
@@ -528,6 +625,7 @@ def update_task_graph_progress(
             return False
 
     return False
+
 
 
 def format_ticket_resolved_signal(
@@ -611,7 +709,7 @@ def resolve_ticket_atomic(
     clean_ref = str(ticket_ref).strip()
     clean_sha = str(commit_sha).strip()
 
-    if not clean_sha or clean_sha.lower() in ("none", "null", "undefined") or re.search(r"\s", clean_sha):
+    if not clean_sha or clean_sha.lower() in ("none", "null", "undefined") or re.search(r"[\s|]", clean_sha):
         return ResolutionResult(1, f"Error: Invalid commit-sha '{commit_sha}'. A valid non-empty git commit SHA or reference is required.")
 
     validator = ManifestValidator()
@@ -715,7 +813,14 @@ def resolve_ticket_atomic(
                 resolved_tg = tg_candidate.resolve()
                 if resolved_tg not in seen_tg_paths:
                     seen_tg_paths.add(resolved_tg)
-                    update_task_graph_progress(tg_candidate, canonical_id, "✅ resolved", dag_complete=dag_complete)
+                    update_task_graph_progress(
+                        tg_candidate,
+                        canonical_id,
+                        "✅ resolved",
+                        dag_complete=dag_complete,
+                        commit_sha=clean_sha,
+                        validator=validator,
+                    )
         _record_verified_commit_in_anchor(
             validator,
             feature_dir,
@@ -741,7 +846,14 @@ def resolve_ticket_atomic(
             resolved_tg = tg_candidate.resolve()
             if resolved_tg not in seen_tg_paths:
                 seen_tg_paths.add(resolved_tg)
-                update_task_graph_progress(tg_candidate, canonical_id, "✅ resolved", dag_complete=dag_complete)
+                update_task_graph_progress(
+                    tg_candidate,
+                    canonical_id,
+                    "✅ resolved",
+                    dag_complete=dag_complete,
+                    commit_sha=clean_sha,
+                    validator=validator,
+                )
 
     _record_verified_commit_in_anchor(
         validator,

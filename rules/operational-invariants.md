@@ -6,7 +6,6 @@
 - **The `--direct` Escape Hatch**: Passing `--direct` permits single-turn hotfixes.
 
 ## 2. Two-Stage Micro-Swarm Loop (Sub-Trigger A2) & Sub-Trigger A3 Delegation
-Sub-Trigger A2 and Sub-Trigger A3:
 - **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**: Orchestrator is strictly barred from calling test runners or compilers before dispatch; reads at most two files; dispatches via `invoke_subagent` on Turn 1 or Turn 2.
 1. **Stage 1 Builder**: Dispatches `spec-implementer`.
 2. **Stage 2 Active Improvement Worker ([IMPR-01], [IMPR-02])**: Dispatches `code-reviewer` to break and patch in-place ([IMPR-01]); reports "What the prior attempt got wrong" failure lineage, Skepticism Disclaimer, and 3-tier Verification Record ([IMPR-02]).
@@ -24,7 +23,7 @@ Sub-Trigger A2 and Sub-Trigger A3:
 ## 4. Ticket Ingestion & Command Center Ergonomics
 - **Ticket Ingestion & Metadata Extraction Protocol**: Explicit path or `/implement <NN>` shorthand extracts `Context`, `Seam`, `Verification`, `Guardrails`.
 - **Command Center Session [DASH-01] [DASH-02] [DASH-03]**: Mermaid DAGs ban prompt blocks (`[DASH-01]`); multi-frontier handoff emits 1-line commands (`[DASH-02]`); in-progress filtering and standby notification (`[DASH-03]`).
-- **Autonomous Report-Back & Dashboard Refresh Loop ([REACT-01], [REACT-02])**: Rescans disk, updates `task-graph.md` (`✅ resolved`), routes to `/code-review or /pr`.
+- **Autonomous Report-Back & Dashboard Refresh Loop ([REACT-01], [REACT-02], [REFRESH-01], [REFRESH-02])**: Rescans disk, updates UI artifact in-place, updates `task-graph.md` (`✅ resolved`), routes to `/code-review or /pr`.
 
 ## 5. Phase Boundaries & Settled Decisions
 - **Recommend-and-Stop Invariant**: Concludes turns without code edits.

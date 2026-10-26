@@ -1,0 +1,1217 @@
+"""
+Behavioral and invariant test suite for the Dual-Layer Task Graph Cockpit.
+Validates [COCKPIT-01], [COCKPIT-02], [DISK-01], [DISK-02], [RES-01], and [RUN-03].
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.internal.verify_integrity import ManifestValidator
+
+
+class TestCOCKPITDualLayerTaskGraph(unittest.TestCase):
+    """
+    Covers scenarios [COCKPIT-01] and [COCKPIT-02].
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_cockpit_01_macro_main_flow_lifecycle_table_structure(self):
+        """[COCKPIT-01] Macro Main Flow Lifecycle Table Structure with 8 SDLC phases and real-time resolved counter."""
+        tickets = [
+            {"id": "01", "title": "Core Parser", "blockers": [], "status": "resolved", "commit": "a1b2c3d"},
+            {"id": "02", "title": "AST Transformer", "blockers": ["01"], "status": "resolved", "commit": "e4f5g6h"},
+            {"id": "03", "title": "CLI Integration", "blockers": ["02"], "status": "ready-for-agent"},
+            {"id": "04", "title": "Documentation", "blockers": ["03"], "status": "ready-for-agent"},
+        ]
+        frontier = ["03"]
+
+        dashboard = self.validator.render_task_dashboard(tickets, frontier, feature_slug="test-feature")
+
+        self.assertIn("## 🧭 Main Flow Lifecycle", dashboard)
+        self.assertIn("| # | Phase | Status | Command | Deliverable |", dashboard)
+
+        phases = [
+            "1 | Inception & Grilling",
+            "2 | Living / Delta Spec",
+            "3 | Ticket Decomposition",
+            "4 | Implementation Swarm",
+            "5 | Two-Axis Code Review",
+            "6 | Semantic Security Audit",
+            "7 | Pull Request & Sync",
+            "8 | Retrospective",
+        ]
+        for phase in phases:
+            self.assertIn(phase, dashboard)
+
+        commands = [
+            "`/grill-with-docs`",
+            "`/to-spec`",
+            "`/to-tickets`",
+            "`/implement <NN>`",
+            "`/code-review`",
+            "`/security-audit`",
+            "`/pr`",
+            "`/retro`",
+        ]
+        for cmd in commands:
+            self.assertIn(cmd, dashboard)
+
+        # Implementation Swarm must reflect real-time count: 2 of 4 resolved
+        self.assertIn("🟡 in-progress (2/4 resolved)", dashboard)
+
+        # Preceding phases marked completed
+        self.assertIn("| 1 | Inception & Grilling | ✅ completed |", dashboard)
+        self.assertIn("| 2 | Living / Delta Spec | ✅ completed |", dashboard)
+        self.assertIn("| 3 | Ticket Decomposition | ✅ completed |", dashboard)
+
+        # Downstream phases marked pending
+        self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", dashboard)
+        self.assertIn("| 6 | Semantic Security Audit | ⬜ pending |", dashboard)
+        self.assertIn("| 7 | Pull Request & Sync | ⬜ pending |", dashboard)
+        self.assertIn("| 8 | Retrospective | ⬜ pending |", dashboard)
+
+        # Deliverable paths check
+        self.assertIn(".scratch/test-feature/spec.md", dashboard)
+        self.assertIn(".scratch/test-feature/issues/*.md", dashboard)
+
+    def test_cockpit_01_macro_lifecycle_real_time_counts_and_overrides(self):
+        """[COCKPIT-01] Real-time counts for 0/N, all resolved, and explicit phase status overrides."""
+        tickets_none_resolved = [
+            {"id": "01", "title": "Ticket One", "blockers": [], "status": "ready-for-agent"},
+            {"id": "02", "title": "Ticket Two", "blockers": ["01"], "status": "blocked"},
+        ]
+        dash_zero = self.validator.render_task_dashboard(tickets_none_resolved, ["01"])
+        self.assertIn("🟡 in-progress (0/2 resolved)", dash_zero)
+
+        tickets_all_resolved = [
+            {"id": "01", "title": "Ticket One", "blockers": [], "status": "resolved", "commit": "1111111"},
+            {"id": "02", "title": "Ticket Two", "blockers": ["01"], "status": "resolved", "commit": "2222222"},
+        ]
+        dash_all = self.validator.render_task_dashboard(tickets_all_resolved, [])
+        self.assertTrue("✅ completed" in dash_all and ("(2/2 resolved)" in dash_all or "| 4 | Implementation Swarm | ✅ completed |" in dash_all))
+
+        # Test phase status overrides
+        overrides = {
+            6: "⏭️ bypassed (0 attack surface files detected)",
+            5: "🔄 fix-loop (attempt 1/2)",
+        }
+        dash_override = self.validator.render_task_dashboard(tickets_none_resolved, ["01"], phase_overrides=overrides)
+        self.assertIn("⏭️ bypassed (0 attack surface files detected)", dash_override)
+        self.assertIn("🔄 fix-loop (attempt 1/2)", dash_override)
+
+    def test_cockpit_02_micro_ticket_dependency_dag_and_status_table(self):
+        """[COCKPIT-02] Layer 2 renders Mermaid DAG with (Resolved)/(Frontier) nodes, uncluttered table with Verified Commit SHA, and zero prompt code blocks."""
+        tickets = [
+            {"id": "01", "title": "Build Base Architecture", "blockers": [], "status": "resolved", "commit": "abcdef1"},
+            {"id": "02", "title": "Integrate Security Layer", "blockers": ["01"], "status": "ready-for-agent"},
+            {"id": "03", "title": "Finalize CLI Polish", "blockers": ["02"], "status": "blocked"},
+        ]
+        frontier = ["02"]
+
+        dashboard = self.validator.render_task_dashboard(tickets, frontier)
+
+        # Mermaid DAG assertions
+        self.assertIn("```mermaid", dashboard)
+        self.assertIn("graph TD", dashboard)
+        self.assertIn('T01["01: Build Base Architecture (Resolved)"]', dashboard)
+        self.assertIn('T02["02: Integrate Security Layer (Frontier)"]', dashboard)
+        self.assertIn('T03["03: Finalize CLI Polish"]', dashboard)
+        self.assertIn("T01 --> T02", dashboard)
+        self.assertIn("T02 --> T03", dashboard)
+
+        # Markdown Status Table assertions
+        self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", dashboard)
+        self.assertIn("| 01 | Build Base Architecture | None | ✅ resolved | abcdef1 |", dashboard)
+        self.assertIn("| 02 | Integrate Security Layer | 01 | ready-for-agent | - |", dashboard)
+        self.assertIn("| 03 | Finalize CLI Polish | 02 | blocked | - |", dashboard)
+
+        # Anti-prompt-pollution assertions
+        self.assertNotIn("## Ready-to-Run Starter Prompt", dashboard)
+        self.assertNotIn("```markdown\n/implement", dashboard)
+        self.assertNotIn("```bash\n/implement", dashboard)
+
+        # Validator conformance
+        is_valid, errors = self.validator.validate_task_dashboard_content(dashboard)
+        self.assertTrue(is_valid, f"Expected dashboard content to be valid, got: {errors}")
+
+
+class TestDISKDualLayerTaskGraph(unittest.TestCase):
+    """
+    Covers scenarios [DISK-01] and [DISK-02] for canonical on-disk persistence
+    and mirrored Brain UI artifact projection.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.test_dir = tempfile.mkdtemp()
+        self.root = Path(self.test_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_disk_01_mandatory_creation_of_on_disk_canonical_task_graph(self):
+        """[DISK-01] Mandates initial Dual-Layer Task Graph Cockpit written directly to .scratch/<feature-slug>/task-graph.md with phases 1-3 completed, phase 4 in-progress (0/N), and downstream phases pending."""
+        feature_slug = "auth-pipeline"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        (issues_dir / "01-crypto-primitives.md").write_text(
+            "# 01: Crypto Primitives\n\n**Status:** ready-for-agent\n**Blocked by:** none\n",
+            encoding="utf-8",
+        )
+        (issues_dir / "02-token-service.md").write_text(
+            "# 02: Token Service\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n",
+            encoding="utf-8",
+        )
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(feature_dir)
+
+        self.assertTrue(canonical_path.exists())
+        self.assertEqual(canonical_path, feature_dir / "task-graph.md")
+
+        self.assertIn("## 🧭 Main Flow Lifecycle", content)
+        self.assertIn("| 1 | Inception & Grilling | ✅ completed |", content)
+        self.assertIn("| 2 | Living / Delta Spec | ✅ completed |", content)
+        self.assertIn("| 3 | Ticket Decomposition | ✅ completed |", content)
+        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/2 resolved) |", content)
+        self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", content)
+        self.assertIn("| 6 | Semantic Security Audit | ⬜ pending |", content)
+        self.assertIn("| 7 | Pull Request & Sync | ⬜ pending |", content)
+        self.assertIn("| 8 | Retrospective | ⬜ pending |", content)
+
+        self.assertIn("```mermaid", content)
+        self.assertIn('T01["01: Crypto Primitives (Frontier)"]', content)
+        self.assertIn('T02["02: Token Service"]', content)
+
+        repo_root = Path(__file__).resolve().parent.parent
+        count, errors = self.validator.validate_ticket_deconstruction_invariants(repo_root)
+        self.assertEqual(errors, [], f"Integrity errors found: {errors}")
+        self.assertGreaterEqual(count, 1)
+
+    def test_disk_01_write_canonical_task_dashboard_accepts_ticket_path(self):
+        """[DISK-01] Resolves canonical feature directory when given a path to an individual ticket file."""
+        feature_slug = "auth-pipeline"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        t1 = issues_dir / "01-crypto.md"
+        t1.write_text("# 01: Crypto\n\n**Status:** ready-for-agent\n", encoding="utf-8")
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(t1)
+
+        self.assertTrue(canonical_path.is_file())
+        self.assertEqual(canonical_path, feature_dir / "task-graph.md")
+        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/1 resolved) |", content)
+
+    def test_disk_01_empty_tracker_writes_valid_initial_cockpit(self):
+        """[DISK-01] Writes valid initial cockpit with 0/0 resolved when issues tracker directory contains no tickets."""
+        feature_slug = "empty-feature"
+        feature_dir = self.root / ".scratch" / feature_slug
+        (feature_dir / "issues").mkdir(parents=True, exist_ok=True)
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(feature_dir)
+
+        self.assertTrue(canonical_path.is_file())
+        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/0 resolved) |", content)
+        self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", content)
+
+    def test_disk_02_brain_ui_artifact_mirrored_projection(self):
+        """[DISK-02] Mirrors exact content of .scratch/<feature-slug>/task-graph.md into conversation artifact directory, treating on-disk file as authoritative."""
+        feature_slug = "auth-pipeline"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        (issues_dir / "01-crypto-primitives.md").write_text(
+            "# 01: Crypto Primitives\n\n**Status:** ready-for-agent\n**Blocked by:** none\n",
+            encoding="utf-8",
+        )
+
+        brain_artifact_dir = self.root / "appDataDir" / "brain" / "conv-123"
+        artifact_file = brain_artifact_dir / "task-graph.md"
+
+        canonical_path, disk_content = self.validator.write_canonical_task_dashboard(
+            feature_dir,
+            artifact_path=artifact_file,
+        )
+
+        self.assertTrue(canonical_path.exists())
+        self.assertTrue(artifact_file.exists())
+        mirrored_content = artifact_file.read_text(encoding="utf-8")
+        self.assertEqual(disk_content, mirrored_content)
+
+        repo_root = Path(__file__).resolve().parent.parent
+        count, errors = self.validator.validate_ticket_deconstruction_invariants(repo_root)
+        self.assertEqual(errors, [], f"Integrity errors found: {errors}")
+
+    def test_disk_02_write_canonical_task_dashboard_accepts_directory_artifact_path(self):
+        """[DISK-02] Automatically resolves target artifact filename when artifact_path is a directory without filename."""
+        feature_slug = "auth-pipeline"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        (issues_dir / "01-crypto.md").write_text(
+            "# 01: Crypto\n\n**Status:** ready-for-agent\n",
+            encoding="utf-8",
+        )
+
+        brain_artifact_dir = self.root / "appDataDir" / "brain" / "conv-456"
+        brain_artifact_dir.mkdir(parents=True, exist_ok=True)
+
+        canonical_path, disk_content = self.validator.write_canonical_task_dashboard(
+            feature_dir,
+            artifact_path=brain_artifact_dir,
+        )
+
+        mirrored_file = brain_artifact_dir / "task-graph.md"
+        self.assertTrue(mirrored_file.is_file())
+        self.assertEqual(disk_content, mirrored_file.read_text(encoding="utf-8"))
+
+    def test_disk_02_simulated_worker_session_reads_canonical_on_disk_task_graph(self):
+        """[DISK-02] Worker sessions in separate conversation tabs treat .scratch/<feature-slug>/task-graph.md as the authoritative persistence target."""
+        feature_slug = "auth-pipeline"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        (issues_dir / "01-crypto.md").write_text(
+            "# 01: Crypto\n\n**Status:** ready-for-agent\n",
+            encoding="utf-8",
+        )
+
+        canonical_path, _ = self.validator.write_canonical_task_dashboard(feature_dir)
+
+        # Worker session reads workspace filesystem directly
+        self.assertTrue(canonical_path.is_file())
+        worker_read_content = canonical_path.read_text(encoding="utf-8")
+        self.assertIn("## 🧭 Main Flow Lifecycle", worker_read_content)
+        self.assertIn("## Dependency DAG", worker_read_content)
+        self.assertIn("## Status Progress Table", worker_read_content)
+
+    def test_disk_01_rescan_and_refresh_with_ticket_file_persists_canonical_task_graph(self):
+        """[DISK-01] [REACT-01] When rescan_and_refresh_dashboard is given a ticket file, on-disk task-graph.md is successfully updated."""
+        feature_slug = "auth-pipeline"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        t1 = issues_dir / "01-crypto.md"
+        t1.write_text("# 01: Crypto\n\n**Status:** resolved\n**Commit:** c111111\n", encoding="utf-8")
+
+        dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(t1)
+
+        canonical_file = feature_dir / "task-graph.md"
+        self.assertTrue(canonical_file.is_file())
+        disk_content = canonical_file.read_text(encoding="utf-8")
+        self.assertIn("✅ resolved", disk_content)
+        self.assertEqual(disk_content, dashboard)
+
+    def test_disk_01_validator_rejects_missing_invariants(self):
+        """[DISK-01] [DISK-02] validate_ticket_deconstruction_invariants reports errors when required scenarios or pending review phases are absent."""
+        fake_root = self.root / "fake_repo"
+        fake_skill = fake_root / "skills" / "to-tickets" / "SKILL.md"
+        fake_doc = fake_root / "docs" / "agents" / "issue-tracker.md"
+        fake_skill.parent.mkdir(parents=True, exist_ok=True)
+        fake_doc.parent.mkdir(parents=True, exist_ok=True)
+
+        fake_skill.write_text("[DISK-01] [DISK-02] Phase 1 Phase 2 Phase 3 ✅ completed 0/N resolved review phases ⬜ pending brain artifact authoritative persistence target", encoding="utf-8")
+        fake_doc.write_text("No task-graph mentioned here.", encoding="utf-8")
+
+        count, errors = self.validator.validate_ticket_deconstruction_invariants(fake_root)
+        self.assertTrue(any("docs/agents/issue-tracker.md" in e.message for e in errors))
+
+        fake_skill.write_text("[DISK-01] [DISK-02] Phase 1 Phase 2 Phase 3 ✅ completed 0/N resolved brain artifact authoritative persistence target", encoding="utf-8")
+        fake_doc.write_text("task-graph.md persistent physical single source of truth", encoding="utf-8")
+
+        count, errors = self.validator.validate_ticket_deconstruction_invariants(fake_root)
+        self.assertTrue(any("⬜ pending" in e.message for e in errors))
+
+
+class TestRESDualLayerTaskGraph(unittest.TestCase):
+    """
+    Covers scenarios [RES-01] and [RUN-03] for atomic resolution of the Dual-Layer
+    Task Graph Cockpit and macro SDLC lifecycle phase synchronization.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.test_dir = tempfile.mkdtemp()
+        self.root = Path(self.test_dir)
+        self.repo_root = Path(__file__).resolve().parent.parent
+        self.script_path = self.repo_root / "scripts" / "resolve-ticket.sh"
+        self.skill_path = self.repo_root / "skills" / "implement" / "SKILL.md"
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def _init_execution_state(self, feature_dir: Path, ticket_id: str) -> None:
+        exec_file = feature_dir / "execution-state.json"
+        data = {
+            "ticketId": ticket_id,
+            "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+            "stages": {
+                "1_preflight": "COMPLETED",
+                "2_builder": "COMPLETED",
+                "3_adaptive_review": "COMPLETED",
+                "4_double_verification": "COMPLETED",
+                "5_commit_and_resolve": "IN_PROGRESS",
+            },
+            "updatedAt": "2026-10-26T12:00:00Z",
+        }
+        exec_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def _init_session(self, feature_dir: Path, feature_slug: str) -> None:
+        session_file = feature_dir / "session.json"
+        data = {
+            "feature": feature_slug,
+            "createdAt": "2026-10-26T12:00:00Z",
+            "activePhase": "implementation",
+            "executionMode": "manual",
+            "fixLoopCount": 0,
+            "reviewedCommits": [],
+        }
+        session_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def test_res_01_atomic_dual_layer_task_graph_resolution_and_macro_counter(self):
+        """[RES-01] Valid ticket ID and commit SHA updates ticket status, micro status table with commit SHA, Mermaid node, and Layer 1 Phase 4 counter; marks Phase 4 completed and Phase 5 in-progress when all resolved."""
+        feature_slug = "payment-gateway"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        t1 = issues_dir / "01-stripe-checkout.md"
+        t1.write_text(
+            "# 01: Stripe Checkout\n\n**Status:** ready-for-agent\n**Blocked by:** None\n**Context:** spec.md#L10-L20\n",
+            encoding="utf-8",
+        )
+        t2 = issues_dir / "02-webhook-handler.md"
+        t2.write_text(
+            "# 02: Webhook Handler\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n**Context:** spec.md#L21-L30\n",
+            encoding="utf-8",
+        )
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(feature_dir)
+        self.assertTrue(canonical_path.is_file())
+        self.assertIn("🟡 in-progress (0/2 resolved)", content)
+        self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", content)
+
+        self._init_session(feature_dir, feature_slug)
+        self._init_execution_state(feature_dir, "01")
+
+        commit_sha_1 = "a1b2c3d"
+        res1 = subprocess.run(
+            [str(self.script_path), "01", commit_sha_1, "--root", str(self.root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res1.returncode, 0, f"Expected 0, stderr: {res1.stderr}")
+
+        # AC [RES-01]: Marks ticket Status: resolved in issues/ preserving metadata formatting
+        t1_content = t1.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", t1_content)
+        self.assertIn("**Context:** spec.md#L10-L20", t1_content)
+
+        # AC [RES-01]: Updates corresponding ticket entry in task-graph.md to ✅ resolved with commit SHA
+        tg_after_1 = canonical_path.read_text(encoding="utf-8")
+        self.assertIn("✅ resolved", tg_after_1)
+        self.assertIn(commit_sha_1, tg_after_1)
+        self.assertTrue(
+            "| 01 | Stripe Checkout | None (Frontier) | ✅ resolved | a1b2c3d |" in tg_after_1
+            or "| 01 | Stripe Checkout | None | ✅ resolved | a1b2c3d |" in tg_after_1
+            or re.search(r"\|\s*01\s*\|.*?\|\s*✅ resolved\s*\|\s*a1b2c3d\s*\|", tg_after_1) is not None,
+            f"Expected row 01 with commit sha in task-graph.md:\n{tg_after_1}",
+        )
+
+        # AC [RES-01]: Updates corresponding Mermaid DAG node to (Resolved)
+        self.assertIn("01: Stripe Checkout (Resolved)", tg_after_1)
+        self.assertNotIn("01: Stripe Checkout (Frontier)", tg_after_1)
+
+        # AC [RES-01]: Updates Layer 1 Phase 4 progress counter (1/2 resolved)
+        self.assertIn("🟡 in-progress (1/2 resolved)", tg_after_1)
+        self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", tg_after_1)
+
+        # AC [RES-01]: Stdout outputs human-readable confirmation and next-step execution commands
+        self.assertIn("01", res1.stdout)
+        self.assertIn("resolved", res1.stdout.lower())
+        self.assertIn("/implement", res1.stdout)
+        self.assertNotIn("connectrpc", res1.stdout.lower())
+
+        # Now resolve the final ticket 02
+        self._init_execution_state(feature_dir, "02")
+        commit_sha_2 = "e4f5g6h"
+        res2 = subprocess.run(
+            [str(self.script_path), "02", commit_sha_2, "--root", str(self.root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res2.returncode, 0, f"Expected 0, stderr: {res2.stderr}")
+
+        t2_content = t2.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", t2_content)
+
+        tg_after_2 = canonical_path.read_text(encoding="utf-8")
+        self.assertIn(commit_sha_2, tg_after_2)
+
+        # AC [RES-01]: If all tickets in DAG are resolved, marks Layer 1 Phase 4 as completed and Phase 5 as in-progress
+        self.assertTrue(
+            "| 4 | Implementation Swarm | ✅ completed (2/2 resolved) |" in tg_after_2
+            or "| 4 | Implementation Swarm | ✅ completed |" in tg_after_2,
+            f"Phase 4 not marked completed:\n{tg_after_2}",
+        )
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", tg_after_2)
+
+        # AC [RES-01]: Stdout milestone completion notice directing to /code-review
+        self.assertIn("/code-review", res2.stdout)
+        self.assertNotIn("connectrpc", res2.stdout.lower())
+
+    def test_res_01_mermaid_bracket_frontier_node_update(self):
+        """[RES-01] Updates Mermaid DAG node with square bracket [Frontier] to [Resolved]."""
+        feature_slug = "crypto-flow"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        t1 = issues_dir / "01-hash.md"
+        t1.write_text("# 01: Hash\n\n**Status:** ready-for-agent\n", encoding="utf-8")
+
+        tg = feature_dir / "task-graph.md"
+        tg.write_text(
+            "# Task Dashboard\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  T01["01: Hash [Frontier]"]\n'
+            "```\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Hash | None | ready-for-agent | - |\n",
+            encoding="utf-8",
+        )
+        self._init_session(feature_dir, feature_slug)
+        self._init_execution_state(feature_dir, "01")
+
+        res = subprocess.run(
+            [str(self.script_path), "01", "cafebabe1", "--root", str(self.root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
+
+        content = tg.read_text(encoding="utf-8")
+        self.assertTrue(
+            "01: Hash [Resolved]" in content or "01: Hash (Resolved)" in content,
+            f"Mermaid node not updated to resolved: {content}",
+        )
+        self.assertNotIn("[Frontier]", content)
+
+    def test_run_03_terminal_hand_off_and_dual_layer_sync_confirmation(self):
+        """[RUN-03] skills/implement/SKILL.md Step 5 confirms on-disk update of task-graph.md, emits next action or review recommendation, rejects cross-conversation signal claims, and enforces Recommend-and-Stop."""
+        self.assertTrue(self.skill_path.is_file(), f"{self.skill_path} must exist")
+        skill_text = self.skill_path.read_text(encoding="utf-8")
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", skill_text, re.DOTALL)
+        self.assertIsNotNone(step5_match, "Step 5 section must be present")
+        s5 = step5_match.group(0)
+
+        self.assertIn("[RUN-03]", s5)
+        self.assertIn("task-graph.md", s5)
+        self.assertIn("/implement", s5)
+        self.assertIn("/code-review", s5)
+        self.assertIn("recommend-and-stop", s5.lower())
+        self.assertIn("does not output any claim of dispatching cross-conversation signals to command center", s5.lower())
+        self.assertNotIn("dispatched signal to command center", s5.lower())
+
+
+class TestLOOPDualLayerTaskGraph(unittest.TestCase):
+    """
+    Covers scenarios [LOOP-01] and [LOOP-02] for dynamic evaluation feedback loops,
+    remediation sub-rows, Trigger H attack surface bypasses, and circuit breaker escalations.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.test_dir = tempfile.mkdtemp()
+        self.root = Path(self.test_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def _setup_feature_env(self, feature_slug: str = "eval-flow"):
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        t1 = issues_dir / "01-core.md"
+        t1.write_text("# 01: Core\n\n**Status:** resolved\n**Commit:** c111111\n", encoding="utf-8")
+        t2 = issues_dir / "02-api.md"
+        t2.write_text("# 02: API\n\n**Status:** resolved\n**Blocked by:** 01\n**Commit:** c222222\n", encoding="utf-8")
+
+        tickets = [
+            {"id": "01", "title": "Core", "status": "resolved", "commit": "c111111", "blockers": []},
+            {"id": "02", "title": "API", "status": "resolved", "commit": "c222222", "blockers": ["01"]},
+        ]
+        return feature_dir, issues_dir, tickets
+
+    def test_loop_01_code_review_findings_render_fix_loop_and_remediation_subrow(self):
+        """[LOOP-01] GIVEN /code-review reports findings without --fix, task-graph.md renders '🔄 fix-loop (attempt N/2)' and indented remediation sub-row."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("cr-fix-flow")
+
+        session_file = feature_dir / "session.json"
+        session_data = {
+            "commandCenterConversationId": "conv-cr-1",
+            "feature": "cr-fix-flow",
+            "createdAt": "2026-10-26T12:00:00+00:00",
+            "activePhase": "fix",
+            "failingPhase": "code-review",
+            "fixLoopCount": 1,
+            "remediationScope": "Fix boundary schema validation and unhandled promise rejection",
+            "reviewedCommits": ["c111111", "c222222"],
+        }
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        dashboard = self.validator.render_task_dashboard(
+            tickets=tickets,
+            active_frontier=[],
+            feature_slug="cr-fix-flow",
+            session_anchor=session_data,
+        )
+
+        self.assertIn("## 🧭 Main Flow Lifecycle", dashboard)
+        self.assertIn("| 5 | Two-Axis Code Review | 🔄 fix-loop (attempt 1/2) |", dashboard)
+
+        self.assertIn("↳ Remediation Fix", dashboard)
+        self.assertIn("🟡 in-progress", dashboard)
+        self.assertIn("`/implement fix`", dashboard)
+        self.assertTrue(
+            "Fix boundary schema validation" in dashboard
+            or "Target fix scope: Fix boundary schema validation" in dashboard
+        )
+
+        lines = dashboard.splitlines()
+        p5_idx = next(i for i, line in enumerate(lines) if "| 5 | Two-Axis Code Review |" in line)
+        subrow_idx = next(i for i, line in enumerate(lines) if "↳ Remediation Fix" in line)
+        p6_idx = next(i for i, line in enumerate(lines) if "| 6 | Semantic Security Audit |" in line)
+        self.assertEqual(subrow_idx, p5_idx + 1)
+        self.assertGreater(p6_idx, subrow_idx)
+
+    def test_loop_01_security_audit_findings_render_fix_loop_and_remediation_subrow(self):
+        """[LOOP-01] GIVEN /security-audit reports findings without --fix, task-graph.md renders '🔄 fix-loop (attempt N/2)' beneath Phase 6."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("sec-fix-flow")
+
+        session_data = {
+            "commandCenterConversationId": "conv-sec-1",
+            "feature": "sec-fix-flow",
+            "createdAt": "2026-10-26T12:00:00+00:00",
+            "activePhase": "fix",
+            "failingPhase": "security-audit",
+            "fixLoopCount": 2,
+            "remediationScope": "Remediate IDOR vulnerability in tenant route",
+            "reviewedCommits": ["c111111", "c222222"],
+        }
+
+        dashboard = self.validator.render_task_dashboard(
+            tickets=tickets,
+            active_frontier=[],
+            feature_slug="sec-fix-flow",
+            session_anchor=session_data,
+        )
+
+        self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", dashboard)
+        self.assertIn("| 6 | Semantic Security Audit | 🔄 fix-loop (attempt 2/2) |", dashboard)
+
+        self.assertIn("↳ Remediation Fix", dashboard)
+        self.assertIn("`/implement fix`", dashboard)
+        self.assertTrue(
+            "Remediate IDOR vulnerability in tenant route" in dashboard
+            or "Target fix scope: Remediate IDOR vulnerability in tenant route" in dashboard
+        )
+
+        lines = dashboard.splitlines()
+        p6_idx = next(i for i, line in enumerate(lines) if "| 6 | Semantic Security Audit |" in line)
+        subrow_idx = next(i for i, line in enumerate(lines) if "↳ Remediation Fix" in line)
+        p7_idx = next(i for i, line in enumerate(lines) if "| 7 | Pull Request & Sync |" in line)
+        self.assertEqual(subrow_idx, p6_idx + 1)
+        self.assertGreater(p7_idx, subrow_idx)
+
+    def test_loop_02_attack_surface_bypass_marks_phase_6_bypassed_and_unblocks_phase_7(self):
+        """[LOOP-02] When Trigger H detects 0 attack surface files, Phase 6 is marked bypassed and Phase 7 is unblocked (🟡 in-progress)."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("bypass-flow")
+
+        session_file = feature_dir / "session.json"
+        session_data = {
+            "commandCenterConversationId": "conv-bypass-1",
+            "feature": "bypass-flow",
+            "createdAt": "2026-10-26T12:00:00+00:00",
+            "activePhase": "code-review",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["c111111", "c222222"],
+        }
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        review_payload = {
+            "verdict": "PASS",
+            "axis_standards": "PASS",
+            "axis_spec": "PASS",
+            "commits_reviewed": ["c111111", "c222222"],
+            "summary": "Clean documentation improvements with zero standard violations.",
+        }
+
+        non_attack_files = ["docs/specs/test/spec.md", "README.md"]
+        result = self.validator.route_code_review_verdict(
+            payload=review_payload,
+            tracker_dir_or_feature_dir=feature_dir,
+            modified_files=non_attack_files,
+        )
+
+        self.assertEqual(result["verdict"], "PASS")
+        self.assertEqual(result["next_phase"], "pr")
+        self.assertFalse(result["trigger_h_matched"])
+
+        dashboard, _, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
+
+        self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", dashboard)
+        self.assertIn("| 6 | Semantic Security Audit | ⏭️ bypassed (0 attack surface files detected) |", dashboard)
+        self.assertIn("| 7 | Pull Request & Sync | 🟡 in-progress |", dashboard)
+
+        chat_resp, _ = self.validator.format_command_center_reaction(feature_dir)
+        self.assertIn("/pr", chat_resp)
+
+    def test_loop_02_circuit_breaker_escalates_to_human_when_fix_loop_exceeds_2(self):
+        """[LOOP-02] When fixLoopCount exceeds 2, phase status is updated to '⚠️ escalated-to-human' and retries halt."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("breaker-flow")
+
+        session_file = feature_dir / "session.json"
+        session_data = {
+            "commandCenterConversationId": "conv-breaker-1",
+            "feature": "breaker-flow",
+            "createdAt": "2026-10-26T12:00:00+00:00",
+            "activePhase": "fix",
+            "failingPhase": "code-review",
+            "fixLoopCount": 3,
+            "reviewedCommits": ["c111111"],
+        }
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        dashboard = self.validator.render_task_dashboard(
+            tickets=tickets,
+            active_frontier=[],
+            feature_slug="breaker-flow",
+            session_anchor=session_data,
+        )
+
+        self.assertIn("| 5 | Two-Axis Code Review | ⚠️ escalated-to-human |", dashboard)
+        self.assertNotIn("↳ Remediation Fix", dashboard)
+
+        chat_resp, _ = self.validator.format_command_center_reaction(feature_dir)
+        self.assertIn("escalat", chat_resp.lower())
+        self.assertNotIn("/implement fix", chat_resp)
+
+    def test_loop_01_route_code_review_failure_updates_anchor_and_refreshes_dashboard(self):
+        """[LOOP-01] When /code-review fails, session.json records failingPhase/scope and task-graph.md refreshes immediately."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("cr-fail-refresh")
+
+        session_file = feature_dir / "session.json"
+        session_data = {
+            "commandCenterConversationId": "conv-fail-1",
+            "feature": "cr-fail-refresh",
+            "createdAt": "2026-10-26T12:00:00+00:00",
+            "activePhase": "code-review",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["c111111"],
+        }
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        review_failure_payload = {
+            "verdict": "FAIL",
+            "axis_standards": "FAIL",
+            "axis_spec": "PASS",
+            "findings": "Missing runtime schema validation at boundary",
+            "commits_reviewed": ["c111111"],
+        }
+
+        result = self.validator.route_code_review_verdict(
+            payload=review_failure_payload,
+            tracker_dir_or_feature_dir=feature_dir,
+            commits=["c111111"],
+        )
+
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertEqual(result["next_phase"], "fix")
+        self.assertEqual(result["fix_loop_count"], 1)
+
+        saved_session = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved_session.get("activePhase"), "fix")
+        self.assertEqual(saved_session.get("failingPhase"), "code-review")
+        self.assertEqual(saved_session.get("fixLoopCount"), 1)
+        self.assertIn("Missing runtime schema validation", str(saved_session.get("remediationScope")))
+
+        canonical_tg = feature_dir / "task-graph.md"
+        self.assertTrue(canonical_tg.is_file(), "task-graph.md must be refreshed on evaluation failure")
+        tg_content = canonical_tg.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | 🔄 fix-loop (attempt 1/2) |", tg_content)
+        self.assertIn("↳ Remediation Fix", tg_content)
+        self.assertIn("Missing runtime schema validation", tg_content)
+
+    def test_loop_02_format_reaction_handles_security_audit_active_phase(self):
+        """[LOOP-02] When activePhase is security-audit, format_command_center_reaction returns security audit handoff."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("sec-audit-active")
+
+        session_file = feature_dir / "session.json"
+        session_data = {
+            "commandCenterConversationId": "conv-sec-active-1",
+            "feature": "sec-audit-active",
+            "createdAt": "2026-10-26T12:00:00+00:00",
+            "activePhase": "security-audit",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["c111111", "c222222"],
+        }
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        chat_resp, dashboard = self.validator.format_command_center_reaction(feature_dir)
+        self.assertIn("Security Audit", chat_resp)
+        self.assertIn("/security-audit", chat_resp)
+        self.assertNotIn("Handoff: Code Review", chat_resp)
+
+    def test_loop_02_circuit_breaker_escalates_when_active_phase_is_security_audit(self):
+        """[LOOP-02] When fixLoopCount exceeds 2 on security-audit, Phase 6 is updated to '⚠️ escalated-to-human'."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("sec-breaker-flow")
+
+        session_file = feature_dir / "session.json"
+        session_data = {
+            "commandCenterConversationId": "conv-sec-breaker-1",
+            "feature": "sec-breaker-flow",
+            "createdAt": "2026-10-26T12:00:00+00:00",
+            "activePhase": "security-audit",
+            "failingPhase": "security-audit",
+            "fixLoopCount": 3,
+            "reviewedCommits": ["c111111"],
+        }
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        dashboard = self.validator.render_task_dashboard(
+            tickets=tickets,
+            active_frontier=[],
+            feature_slug="sec-breaker-flow",
+            session_anchor=session_data,
+        )
+
+        self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", dashboard)
+        self.assertIn("| 6 | Semantic Security Audit | ⚠️ escalated-to-human |", dashboard)
+        self.assertNotIn("↳ Remediation Fix", dashboard)
+
+        chat_resp, _ = self.validator.format_command_center_reaction(feature_dir)
+        self.assertIn("security-audit", chat_resp)
+        self.assertIn("escalat", chat_resp.lower())
+
+    def test_loop_01_remediation_subrow_parameter_syncs_lifecycle_phases(self):
+        """[LOOP-01] Explicit remediation_subrow parameter updates the targeted evaluation phase to fix-loop."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("subrow-param-flow")
+
+        dashboard = self.validator.render_task_dashboard(
+            tickets=tickets,
+            active_frontier=[],
+            feature_slug="subrow-param-flow",
+            remediation_subrow={"phase": 6, "scope": "Fix IDOR in tenant route", "command": "/implement fix"},
+        )
+
+        self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", dashboard)
+        self.assertIn("| 6 | Semantic Security Audit | 🔄 fix-loop (attempt 1/2) |", dashboard)
+        self.assertIn("↳ Remediation Fix", dashboard)
+        self.assertIn("Fix IDOR in tenant route", dashboard)
+
+    def test_loop_01_fix_attempt_formatting_never_zero(self):
+        """[LOOP-01] When activePhase is fix with fixLoopCount 0, chat handoff formats attempt as 1/2 rather than 0/2."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("fix-zero-count")
+
+        session_file = feature_dir / "session.json"
+        session_data = {
+            "commandCenterConversationId": "conv-zero-1",
+            "feature": "fix-zero-count",
+            "createdAt": "2026-10-26T12:00:00+00:00",
+            "activePhase": "fix",
+            "failingPhase": "code-review",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["c111111"],
+        }
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        chat_resp, _ = self.validator.format_command_center_reaction(feature_dir)
+        self.assertIn("attempt 1/2", chat_resp)
+        self.assertNotIn("attempt 0/2", chat_resp)
+
+
+class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
+    """
+    Covers scenarios [REFRESH-01] and [REFRESH-02] for in-place Command Center dashboard
+    refresh, Brain UI artifact synchronization, dynamic frontier recalculation,
+    standby notifications, and full SDLC lifecycle integration (ADR 0033).
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.test_dir = tempfile.mkdtemp()
+        self.root = Path(self.test_dir)
+        self.repo_root = Path(__file__).resolve().parent.parent
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def _setup_feature_env(self, feature_slug: str = "refresh-flow"):
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        t1 = issues_dir / "01-core.md"
+        t1.write_text("# 01: Core Architecture\n\n**Status:** resolved\n**Commit:** c111111\n**Blocked by:** none\n", encoding="utf-8")
+        t2 = issues_dir / "02-api.md"
+        t2.write_text("# 02: API Integration\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+        t3 = issues_dir / "03-ui.md"
+        t3.write_text("# 03: UI Polish\n\n**Status:** blocked\n**Blocked by:** 02\n", encoding="utf-8")
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(feature_dir)
+
+        brain_dir = self.root / "appDataDir" / "brain" / "conv-cc-1"
+        brain_dir.mkdir(parents=True, exist_ok=True)
+        artifact_file = brain_dir / "task-graph.md"
+        artifact_file.write_text(content, encoding="utf-8")
+
+        return feature_dir, issues_dir, artifact_file
+
+    def test_refresh_01_autonomous_rescan_and_inplace_ui_artifact_refresh(self):
+        """[REFRESH-01] GIVEN an operator returning to the Command Center session tab after executing a ticket in a worker session, WHEN the operator sends an update message or prompt, THEN the Command Center agent immediately re-scans .scratch/<feature-slug>/task-graph.md and issues/ on disk, AND immediately updates <appDataDir>/brain/<conversation-id>/task-graph.md in-place with the fresh on-disk state reflecting resolved tickets, updated Mermaid graph, and updated frontier."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-ui-flow")
+
+        t2 = issues_dir / "02-api.md"
+        t2.write_text("# 02: API Integration\n\n**Status:** resolved\n**Commit:** c222222\n**Blocked by:** 01\n", encoding="utf-8")
+
+        chat_resp, refreshed_dash = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+            prefer_paths=True,
+        )
+
+        self.assertTrue(artifact_file.is_file())
+        art_content = artifact_file.read_text(encoding="utf-8")
+        self.assertEqual(art_content, refreshed_dash)
+
+        self.assertIn("| 02 | API Integration | 01 | ✅ resolved | c222222 |", art_content)
+        self.assertIn("02: API Integration (Resolved)", art_content)
+        self.assertIn("03: UI Polish (Frontier)", art_content)
+        self.assertIn("🟡 in-progress (2/3 resolved)", art_content)
+
+        disk_tg = feature_dir / "task-graph.md"
+        self.assertTrue(disk_tg.is_file())
+        self.assertEqual(disk_tg.read_text(encoding="utf-8"), refreshed_dash)
+
+    def test_refresh_02_dynamic_frontier_recalculation_and_execution_commands(self):
+        """[REFRESH-02] Recalculates unblocked active frontier tickets from refreshed on-disk state and emits copy-pasteable 1-line execution commands (/implement <ticket-path>) for all unblocked frontier tickets simultaneously."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-frontier-flow")
+
+        chat_resp, dash = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+            prefer_paths=True,
+        )
+
+        self.assertIn("/implement", chat_resp)
+        self.assertTrue(
+            "/implement .scratch/refresh-frontier-flow/issues/02-api.md" in chat_resp
+            or "02-api.md" in chat_resp,
+            f"Expected ticket path in chat response:\n{chat_resp}",
+        )
+        self.assertNotIn("03-ui.md", chat_resp)
+
+        t4 = issues_dir / "04-docs.md"
+        t4.write_text("# 04: Documentation\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+        chat_resp_multi, _ = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+            prefer_paths=True,
+        )
+
+        self.assertIn("02-api.md", chat_resp_multi)
+        self.assertIn("04-docs.md", chat_resp_multi)
+
+    def test_refresh_02_standby_notification_when_all_active_frontier_in_progress(self):
+        """[REFRESH-02] When all active frontier tickets are in-progress, outputs standby notification awaiting worker completion."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-standby-flow")
+
+        t2 = issues_dir / "02-api.md"
+        t2.write_text("# 02: API Integration\n\n**Status:** in-progress (worker-tab-2)\n**Blocked by:** 01\n", encoding="utf-8")
+
+        chat_resp, dash = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+        )
+
+        self.assertIn("Standby", chat_resp)
+        self.assertIn("in-progress", chat_resp.lower())
+        self.assertIn("Awaiting worker completion", chat_resp)
+        self.assertNotIn("/implement", chat_resp)
+
+    def test_refresh_02_transitions_to_code_review_when_all_tickets_resolved(self):
+        """[REFRESH-02] When all tickets in the task DAG are resolved, transitions Phase 4 to completed, Phase 5 to in-progress, and emits Structured Session Brief for /code-review."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-complete-flow")
+
+        (issues_dir / "02-api.md").write_text("# 02: API Integration\n\n**Status:** resolved\n**Commit:** c222222\n**Blocked by:** 01\n", encoding="utf-8")
+        (issues_dir / "03-ui.md").write_text("# 03: UI Polish\n\n**Status:** resolved\n**Commit:** c333333\n**Blocked by:** 02\n", encoding="utf-8")
+
+        chat_resp, dash = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+        )
+
+        self.assertTrue(
+            "| 4 | Implementation Swarm | ✅ completed (3/3 resolved) |" in dash
+            or "| 4 | Implementation Swarm | ✅ completed |" in dash,
+            f"Phase 4 not completed:\n{dash}",
+        )
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", dash)
+
+        self.assertIn("/code-review", chat_resp)
+        self.assertIn("CODE_REVIEW_RESULT", chat_resp)
+        self.assertIn("Downstream Phase Handoff: Code Review", chat_resp)
+
+        art_content = artifact_file.read_text(encoding="utf-8")
+        self.assertEqual(art_content, dash)
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", art_content)
+
+    def test_refresh_invariants_validator_and_repo_conformance(self):
+        """[REFRESH-01][REFRESH-02] Validates repository conformance for in-place dashboard refresh and lifecycle integration invariants."""
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(self.repo_root)
+        self.assertGreaterEqual(scanned, 1)
+        self.assertEqual(errors, [], f"Expected 0 errors on repo, got: {errors}")
+
+    def test_refresh_invariants_validator_failure_detection(self):
+        """[REFRESH-01][REFRESH-02] validate_command_center_refresh_invariants detects missing tags and incomplete documentation."""
+        fake_root = self.root / "fake_repo"
+        fake_skill = fake_root / "skills" / "to-tickets" / "SKILL.md"
+        fake_rules = fake_root / "rules" / "operational-invariants.md"
+        fake_skill.parent.mkdir(parents=True, exist_ok=True)
+        fake_rules.parent.mkdir(parents=True, exist_ok=True)
+
+        fake_skill.write_text("No refresh tags here", encoding="utf-8")
+        fake_rules.write_text("No refresh tags here either", encoding="utf-8")
+
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(any("REFRESH-01" in e.message for e in errors))
+        self.assertTrue(any("REFRESH-02" in e.message for e in errors))
+
+
+class TestSecurityHardeningsDualLayerTaskGraph(unittest.TestCase):
+    """
+    Covers security vulnerabilities and defensive hardenings [SEC-01] through [SEC-07].
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.test_dir = tempfile.mkdtemp()
+        self.root = Path(self.test_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_sec_01_resolve_artifact_file_traversal_and_non_markdown(self):
+        """[SEC-01] ManifestValidator._resolve_artifact_file raises ValueError on path traversal and non-markdown targets."""
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_artifact_file("../evil/path.md")
+        self.assertIn("Path traversal detected", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_artifact_file("/tmp/foo/../../etc/passwd.md")
+        self.assertIn("Path traversal detected", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_artifact_file(".bashrc")
+        self.assertIn("dotfiles or hidden files", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_artifact_file("/path/to/target.json")
+        self.assertIn("must be a Markdown file", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_artifact_file("arbitrary_binary.exe")
+        self.assertIn("must be a Markdown file", str(ctx.exception))
+
+        valid_file = self.validator._resolve_artifact_file("dashboard.md")
+        self.assertEqual(valid_file, Path("dashboard.md"))
+
+        valid_dir = self.validator._resolve_artifact_file("/valid/dir")
+        self.assertEqual(valid_dir, Path("/valid/dir/task-graph.md"))
+
+        self.assertIsNone(self.validator._resolve_artifact_file(None))
+        self.assertIsNone(self.validator._resolve_artifact_file(""))
+
+    def test_sec_02_resolve_feature_dir_traversal(self):
+        """[SEC-02] ManifestValidator._resolve_feature_dir raises ValueError on path traversal and empty targets."""
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_feature_dir("../escaped_dir")
+        self.assertIn("Path traversal detected", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_feature_dir("/safe/path/../../etc")
+        self.assertIn("Path traversal detected", str(ctx.exception))
+
+        with self.assertRaises(ValueError):
+            self.validator._resolve_feature_dir("")
+
+        res = self.validator._resolve_feature_dir("/path/to/feature")
+        self.assertEqual(res, Path("/path/to/feature"))
+
+    def test_sec_03_update_task_graph_progress_sanitization_and_atomic_rejection(self):
+        """[SEC-03] update_task_graph_progress strips newlines and '|' delimiters; resolve_ticket_atomic rejects commit_sha containing '|'."""
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic, update_task_graph_progress
+
+        tg_file = self.root / "task-graph.md"
+        tg_content = (
+            "# Task Graph: Feature Dashboard\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 4 | Implementation Swarm | 🟡 in-progress | `/implement <NN>` | Verified Commits |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | Code Review |\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Engine | None | ready-for-agent | - |\n"
+        )
+        tg_file.write_text(tg_content, encoding="utf-8")
+
+        updated = update_task_graph_progress(
+            tg_file,
+            ticket_ref="01",
+            new_status="resolved | injected_status \n newline",
+            commit_sha="a1b2c3d | evil_injection \n newline",
+        )
+        self.assertTrue(updated)
+
+        result_content = tg_file.read_text(encoding="utf-8")
+        for line in result_content.splitlines():
+            if line.startswith("| 01 |"):
+                cols = [c.strip() for c in line.split("|")[1:-1]]
+                self.assertEqual(len(cols), 5, f"Markdown table row broken by injection: {line}")
+                status_col = cols[3]
+                commit_col = cols[4]
+                self.assertNotIn("|", status_col)
+                self.assertNotIn("\n", status_col)
+                self.assertNotIn("|", commit_col)
+                self.assertNotIn("\n", commit_col)
+                self.assertIn("a1b2c3d", commit_col)
+                self.assertIn("evil_injection", commit_col)
+
+        res = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="a1b2c3d|evil_pipe",
+            root_dir=self.root,
+        )
+        self.assertEqual(res.exit_code, 1)
+        self.assertIn("Invalid commit-sha", res.message)
+
+    def test_sec_04_render_task_dashboard_escapes_pipes(self):
+        """[SEC-04] render_task_dashboard escapes pipes in subrow_scope and table cells."""
+        tickets = [
+            {
+                "id": "01|evil",
+                "title": "Title with | pipe",
+                "blockers": ["00|bad"],
+                "status": "ready-for-agent | evil_status",
+                "commit": "c111|injected_sha",
+            }
+        ]
+        subrow = {
+            "phase": "5",
+            "status": "🟡 in-progress | bad_pipe",
+            "command": "/implement fix | inject",
+            "scope": "Line 1 with | pipe\nLine 2 with | pipe",
+        }
+        rendered = self.validator.render_task_dashboard(
+            tickets=tickets,
+            active_frontier=["01|evil"],
+            feature_slug="sec04-test",
+            remediation_subrow=subrow,
+        )
+
+        for line in rendered.splitlines():
+            if line.startswith("|") and not line.startswith("| :-"):
+                pipes = re.findall(r"(?<!\\)\|", line)
+                self.assertEqual(
+                    len(pipes),
+                    6,
+                    f"Table column structure compromised by unescaped pipe in line:\n{line}\n(found {len(pipes)} unescaped pipes)",
+                )
+
+    def test_sec_05_update_task_graph_progress_preserves_non_pending_phase_5(self):
+        """[SEC-05] update_task_graph_progress preserves Phase 5 when already in fix-loop or escalated."""
+        from scripts.internal.resolve_ticket import update_task_graph_progress
+
+        tg_file = self.root / "task-graph.md"
+        tg_content = (
+            "# Task Graph: Feature Dashboard\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 4 | Implementation Swarm | 🟡 in-progress (1/2 resolved) | `/implement <NN>` | Verified Commits |\n"
+            "| 5 | Two-Axis Code Review | 🔄 fix-loop (attempt 1/2) | `/code-review` | Code Review |\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Engine | None | ✅ resolved | c111 |\n"
+            "| 02 | API Route | None | ready-for-agent | - |\n"
+        )
+        tg_file.write_text(tg_content, encoding="utf-8")
+
+        updated = update_task_graph_progress(
+            tg_file,
+            ticket_ref="02",
+            commit_sha="c222",
+            dag_complete=True,
+        )
+        self.assertTrue(updated)
+        new_content = tg_file.read_text(encoding="utf-8")
+        self.assertIn("🔄 fix-loop (attempt 1/2)", new_content)
+        self.assertNotIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", new_content)
+
+    def test_sec_06_record_verified_commit_preserves_advanced_active_phase(self):
+        """[SEC-06] _record_verified_commit_in_anchor preserves activePhase when already advanced beyond implementation."""
+        from scripts.internal.resolve_ticket import _record_verified_commit_in_anchor
+
+        feat_dir = self.root / ".scratch" / "sec06-feat"
+        feat_dir.mkdir(parents=True, exist_ok=True)
+        session_file = feat_dir / "session.json"
+        session_file.write_text(
+            json.dumps({
+                "feature": "sec06-feat",
+                "activePhase": "security-audit",
+                "reviewedCommits": ["c111"],
+            }, indent=2),
+            encoding="utf-8",
+        )
+
+        _record_verified_commit_in_anchor(
+            self.validator,
+            feat_dir,
+            clean_sha="c222",
+            active_phase="implementation",
+        )
+
+        data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertEqual(data["activePhase"], "security-audit")
+        self.assertIn("c222", data["reviewedCommits"])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+

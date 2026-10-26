@@ -641,8 +641,8 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
 
 ---
 
-### Track 33: Dual-Layer Task Graph Cockpit & Cross-Session Filesystem Synchronization (ADR 0033) — Task Graph Deconstructed 🚀
-- **Status**: 📋 **Task Graph Deconstructed (5 Tickets)** ([`.scratch/dual-layer-task-graph/task-graph.md`](./.scratch/dual-layer-task-graph/task-graph.md) - `Status: ready-for-agent`). Solves cross-session task graph staleness and adds macro Main Flow lifecycle tracking with conditional evaluation loops:
+### Track 33: Dual-Layer Task Graph Cockpit & Cross-Session Filesystem Synchronization (ADR 0033) — Completed (5/5 Tickets) 🎉
+- **Status**: 🏁 **100% Dual-Layer Task Graph Cockpit & Cross-Session Filesystem Synchronization Completed & Verified** ([`.scratch/dual-layer-task-graph/task-graph.md`](./.scratch/dual-layer-task-graph/task-graph.md) - `Status: 100% complete`). Solves cross-session task graph staleness and adds macro Main Flow lifecycle tracking with conditional evaluation loops:
   - **Dual-Layer Task Graph Cockpit**: Structures `task-graph.md` into Layer 1 (Macro Main Flow Lifecycle Tracker table covering 8 SDLC phases), Layer 2 (Micro Ticket Dependency DAG and Status Progress Table), and Layer 3 (Active Frontier and Next Action Handoff commands) ([COCKPIT-01], [COCKPIT-02]).
   - **Dynamic Evaluation Feedback Loops**: Supports non-linear review and audit cycles (`🔄 fix-loop (attempt N/2)`, `↳ Remediation Fix` rows), Trigger H attack surface bypasses (`⏭️ bypassed`), and circuit breaker escalations (`⚠️ escalated-to-human`) ([LOOP-01], [LOOP-02]).
   - **Canonical On-Disk Persistence**: Establishes `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem as the single source of truth created during `/to-tickets`, with Antigravity Brain UI artifacts functioning as mirrored projections ([DISK-01], [DISK-02]).
@@ -653,12 +653,72 @@ The following active roadmap tracks upcoming optimizations, tooling hardenings, 
   - Delta Specification: [`.scratch/dual-layer-task-graph/spec.md`](./.scratch/dual-layer-task-graph/spec.md) (100% grammar validated via `./scripts/verify-spec.sh validate --strict`, 100% scenario coverage across 10 scenarios).
   - Task Dashboard: [`.scratch/dual-layer-task-graph/task-graph.md`](./.scratch/dual-layer-task-graph/task-graph.md).
   - Issue Tracker: [`.scratch/dual-layer-task-graph/issues/`](./.scratch/dual-layer-task-graph/issues/).
-  - Active Frontier: **Ticket 01 Unblocked & Ready for Execution**.
-- [ ] [**`01-dual-layer-cockpit-renderer.md`**](./.scratch/dual-layer-task-graph/issues/01-dual-layer-cockpit-renderer.md) *(Frontier — Unblocked)*: Implement Layer 1 Macro Main Flow Lifecycle Tracker table (8 phases) and Layer 2 Micro Ticket Dependency DAG / Status Table in `render_task_dashboard` with resolved ticket counter ([COCKPIT-01], [COCKPIT-02]).
-- [ ] [**`02-canonical-on-disk-persistence.md`**](./.scratch/dual-layer-task-graph/issues/02-canonical-on-disk-persistence.md) *(Blocked by 01)*: Mandate writing `.scratch/<feature-slug>/task-graph.md` on disk during `/to-tickets` and projecting into Brain UI artifact ([DISK-01], [DISK-02]).
-- [ ] [**`03-atomic-dual-layer-resolution.md`**](./.scratch/dual-layer-task-graph/issues/03-atomic-dual-layer-resolution.md) *(Blocked by 01)*: Enhance `scripts/internal/resolve_ticket.py` to atomically update on-disk task graph progress, Mermaid nodes, Layer 1 counters, and `/implement` Step 5 dual-layer status output ([RES-01], [RUN-03]).
-- [ ] [**`04-dynamic-evaluation-feedback-loops.md`**](./.scratch/dual-layer-task-graph/issues/04-dynamic-evaluation-feedback-loops.md) *(Blocked by 01)*: Implement dynamic representation of evaluation feedback loops (`🔄 fix-loop (attempt N/2)`), remediation sub-rows (`↳ Remediation Fix`), Trigger H bypasses, and circuit breaker escalations ([LOOP-01], [LOOP-02]).
-- [ ] [**`05-in-place-command-center-refresh.md`**](./.scratch/dual-layer-task-graph/issues/05-in-place-command-center-refresh.md) *(Blocked by 02, 03, 04)*: Codify in-place UI artifact refresh upon operator input in Command Center, dynamic frontier recalculation, and end-to-end integration validation ([REFRESH-01], [REFRESH-02]).
+  - Two-Axis Code Review: `PASS` across Standards and Spec (10/10 scenarios verified) recorded in `694dca85-1c0b-4ea2-a1b0-09ae3b13ba4b/code-review-track-33.md`.
+  - Semantic Security Audit: `PASS (Remediated)` (2 High findings SEC-01 and SEC-03 remediated via commit `3d4122e` / `3189fcd`, 6 regression tests verified) recorded in `.scratch/security/audit-head.md`.
+  - Pull Request Published: [**PR #35**](https://github.com/satriyabajuhitam/agy-matt/pull/35) (`feat(cockpit): dual-layer task graph cockpit, canonical on-disk persistence and live lifecycle sync`).
+  - Active Frontier: **Pull Request #35 Published & Awaiting Merge** $\to$ **Ready for `/retro`**.
+- [x] [**`01-dual-layer-cockpit-renderer.md`**](./.scratch/dual-layer-task-graph/issues/01-dual-layer-cockpit-renderer.md) *(Completed & Verified)*: Implemented Layer 1 Macro Main Flow Lifecycle Tracker table (8 SDLC phases) and Layer 2 Micro Ticket Dependency DAG / Status Table in `render_task_dashboard` with real-time resolved ticket counter calculation for Phase 4 ([COCKPIT-01], [COCKPIT-02]). Verified with 3 dedicated behavior tests in `tests/test_dual_layer_task_graph.py` (100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`). Verified slice commit `2955b73`.
+- [x] [**`02-canonical-on-disk-persistence.md`**](./.scratch/dual-layer-task-graph/issues/02-canonical-on-disk-persistence.md) *(Completed & Verified)*: Mandated writing `.scratch/<feature-slug>/task-graph.md` on disk during `/to-tickets` and projecting into Brain UI artifact ([DISK-01], [DISK-02]). Implemented `write_canonical_task_dashboard`, `_resolve_feature_dir`, and `_resolve_artifact_file` in `ManifestValidator`, updated `skills/to-tickets/SKILL.md` and `docs/agents/issue-tracker.md`, and verified with 8 dedicated behavior tests in `tests/test_dual_layer_task_graph.py` (100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`).
+- [x] [**`03-atomic-dual-layer-resolution.md`**](./.scratch/dual-layer-task-graph/issues/03-atomic-dual-layer-resolution.md) *(Completed & Verified)*: Enhanced `scripts/internal/resolve_ticket.py` to atomically update on-disk task graph progress, Mermaid nodes, Layer 1 counters, and `/implement` Step 5 dual-layer status output ([RES-01], [RUN-03]). Verified slice commits `393487e` and `c0d7226`.
+- [x] [**`04-dynamic-evaluation-feedback-loops.md`**](./.scratch/dual-layer-task-graph/issues/04-dynamic-evaluation-feedback-loops.md) *(Completed & Verified)*: Implemented dynamic evaluation feedback loops (`🔄 fix-loop (attempt N/2)`), indented remediation sub-rows (`↳ Remediation Fix`), Trigger H bypasses (`⏭️ bypassed`), and circuit breaker escalations (`⚠️ escalated-to-human`) in `render_task_dashboard`, `rescan_and_refresh_dashboard`, and `format_command_center_reaction` ([LOOP-01], [LOOP-02]). Verified with 9 dedicated behavior tests in `tests/test_dual_layer_task_graph.py` (100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`). Verified slice commit `781fd8c`.
+- [x] [**`05-in-place-command-center-refresh.md`**](./.scratch/dual-layer-task-graph/issues/05-in-place-command-center-refresh.md) *(Completed & Verified)*: Codified in-place UI artifact refresh upon operator input in Command Center, dynamic frontier recalculation, standby notifications, and full SDLC lifecycle integration ([REFRESH-01], [REFRESH-02]). Implemented `validate_command_center_refresh_invariants`, enhanced `format_command_center_reaction` and `format_chat_handoff`, updated `skills/to-tickets/SKILL.md` Step 5, rules, and verified with 6 dedicated behavior tests in `tests/test_dual_layer_task_graph.py` (100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`). Verified slice commit `7068ecd`.
+
+---
+
+### Upcoming Engineering Roadmap: Boost Swarm Expansion (Tracks 34 – 38) 🚀
+
+Following the successful adaptation of Antigravity's native `/boost` engine in `/implement` (Track 31 / ADR 0031) and evaluation phases `/code-review` & `/security-audit` (Track 32 / ADR 0032), the following architectural tracks expand the Three-Tier Ephemeral Swarm, Adversarial Improvement, and Bounded Verification Output paradigms across high-leverage skills:
+
+#### Track 34: Three-Stage Ephemeral Bug Isolator & Falsification Engine (Boost Adaptation for `/diagnosing-bugs`) 🔥
+- **Status**: 📋 Queued — Tier 1 Priority.
+- **Goal**: Permanently solve diagnostic context bloat and premise amnesia by decoupling bug reproduction, hypothesis testing, and regression patching into distinct ephemeral worker stages.
+- **Key Deliverables**:
+  - **Stage 1 (Ephemeral Isolator Worker - `bug-diagnoser`)**: Constructs a tight pass/fail feedback loop and minimizes to load-bearing elements in a pristine context window; outputs reproducible script `.scratch/diagnostics/<bug-id>/repro.sh`.
+  - **Stage 2 (Adversarial Hypothesis & Root-Cause Worker)**: Operates with the Three-Tag Contract (`<original_symptom>`, `<repro_command>`, `<instructions>`), formulates 3–5 falsifiable predictions, injects tagged probes `[DEBUG-xxxx]`, and executes the Attack the Premise Circuit Breaker (2-failure invariant) in isolation.
+  - **Stage 3 (Opt-in Fix & Regression Worker)**: Writes permanent regression tests at the verified seam, applies the minimal code fix in-place, and verifies clean exit code 0.
+  - **Double-Verification Gate & Bounded Output**: Primary coordinator executes the original feedback loop + regression test in the primary terminal (exit code 0); bounds chat summary to $\le 15$ lines while full probe logs remain on disk.
+
+#### Track 35: Multi-Perspective 'Design It Twice' Architecture Swarm (Boost Adaptation for `/improve-codebase-architecture`) 🔥
+- **Status**: 📋 Queued — Tier 1 Priority.
+- **Goal**: Implement John Ousterhout's "Design It Twice" pattern natively via parallel ephemeral subagents exploring competing deep module interfaces.
+- **Key Deliverables**:
+  - **Parallel Design Explorers (`design-explorer` A & B)**: Concurrently design competing abstractions (e.g. Facade/Deep Module vs Ports & Adapters) with Mermaid Before/After cross-sections and Deletion Test evaluations.
+  - **Adversarial Cross-Critique Worker**: Fresh subagent compares Proposal A vs Proposal B, probes caller migration complexity via `/codemod`, and synthesizes objective trade-offs.
+  - **Bounded Output & Preview Server Integration**: Keeps codebase AST scans inside worker contexts while rendering visual HTML candidate cards via `scripts/serve-report.sh`.
+
+#### Track 36: Adversarial Red-Team Spec Auditor & Seam Verification (Boost Adaptation for `/to-spec`) 🔥
+- **Status**: 📋 Queued — Tier 1 Priority.
+- **Goal**: Eliminate happy-path bias, hallucinated testing seams, and scenario loss during technical specification authoring.
+- **Key Deliverables**:
+  - **Stage 1 (Spec Drafter Worker)**: Synthesizes initial specification draft (Greenfield or Brownfield Delta) based on conversation decisions and `GLOSSARY.md`.
+  - **Stage 2 (Adversarial Spec Red-Teamer)**: Ephemeral active auditor inspecting physical code with `read_file` to confirm proposed seams exist, injecting failure scenarios (`[ERR-01]`, `[EDGE-01]`), and enforcing the Anti-Scenario-Loss Invariant against living specifications.
+  - **Double-Verification Gate**: Coordinator validates specification grammar mechanically via `./scripts/verify-spec.sh --validate <spec> --strict`.
+
+#### Track 37: Thesis-Antithesis Fact Verification & Bounded Citation Engine (Boost Adaptation for `/research`) 💡
+- **Status**: 📋 Queued — Tier 2 Priority.
+- **Goal**: Prevent webpage/doc context bloating and eliminate outdated documentation traps during technical investigations.
+- **Key Deliverables**:
+  - **Stage 1 (Primary Fact-Finder - `primary-researcher`)**: Traces Tier 1/2 primary sources (official docs, GitHub source code, RFCs).
+  - **Stage 2 (Adversarial Fact-Checker / Devil's Advocate)**: Attacks findings for deprecated APIs, version incompatibilities, performance caveats, and uncompiled snippets.
+  - **Bounded Citation Note**: Emits structured Markdown notes to `.scratch/research/<slug>.md` with an inline citation table and concise 3-bullet summary in chat.
+
+#### Track 38: Autonomous Greenfield Decision Navigator & Cognitive Boost Swarm (Maturity & Boost Adaptation for `/wayfinder`) 🧭
+- **Status**: 📋 Queued — Tier 2 Priority.
+- **Goal**: Elevate `/wayfinder` from a passive suggestion to an autonomous greenfield navigation engine powered by a multi-perspective cognitive swarm, standardized decision ticket contracts, on-disk map synchronization, and automatic hand-off to `/to-spec`.
+- **Key Deliverables**:
+  - **Multi-Perspective Cognitive Charting Swarm**: Replaces manual `/boost` text suggestions with an orchestrated Mode A swarm:
+    - *Navigator A (Domain & Business Explorer)*: Ephemeral subagent investigating actor models, business invariants, regulatory constraints, and user journeys.
+    - *Navigator B (Technical & Architecture Explorer)*: Ephemeral subagent investigating storage choices, network topology, third-party APIs, and legacy migration risks.
+    - *Fog Synthesizer & Topology Arbiter*: Consolidates Navigator A & B findings into a cycle-free Mermaid Fog DAG (`wayfinder:map`) with explicit Destination, Notes, Settled Decisions, Active Frontier, and Fog of War nodes.
+  - **Standardized Decision Ticket Contracts**: Structures `wayfinder:<type>` tickets (`grilling`, `research`, `prototype`, `task`) with line-anchored execution metadata (`**Context:**`, `**Question/Hypothesis:**`, `**Verification Criteria:**`, `**Guardrails:**`).
+  - **Subagent-Driven Resolution Loop**:
+    - Dispatches `primary-researcher` for `research` tickets via the Three-Tag Contract.
+    - Dispatches `prototype-builder` with `Workspace: "branch"` for `prototype` spikes.
+    - Launches interactive decision rounds via `ask_question` for `grilling` tickets.
+  - **Dual-Layer Map Cockpit & Canonical On-Disk Persistence (ADR 0033 Alignment)**: Persists `.scratch/<effort-slug>/map.md` on disk as the canonical source of truth with real-time UI artifact mirroring, dynamic frontier filtering, and fog graduation.
+  - **Automated Specification Hand-Off Protocol**: When all frontier tickets settle and fog is empty, compiles the decision ledger into a Structured Session Brief for `/to-spec`.
+
+
 
 
 
