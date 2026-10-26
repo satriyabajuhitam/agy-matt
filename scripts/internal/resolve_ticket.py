@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Sequence
@@ -158,7 +157,10 @@ def _record_verified_commit_in_anchor(
             existing_commits.append(clean_sha_val)
             needs_update = True
 
-        if active_phase is not None and existing_anchor.get("activePhase") != active_phase:
+        existing_phase = existing_anchor.get("activePhase")
+        can_update_phase = existing_phase in ("implementation", "implement", "", None)
+
+        if can_update_phase and active_phase is not None and existing_phase != active_phase:
             needs_update = True
 
         # Purge legacy commandCenterConversationId to strictly satisfy [ZERO-02] pure schema
@@ -178,10 +180,11 @@ def _record_verified_commit_in_anchor(
                 data["feature"] = feature_dir.name
             if "createdAt" not in data:
                 data["createdAt"] = now_utc
-            if active_phase is not None:
-                data["activePhase"] = active_phase
-            elif "activePhase" not in data:
-                data["activePhase"] = "implementation"
+            if can_update_phase:
+                if active_phase is not None:
+                    data["activePhase"] = active_phase
+                elif "activePhase" not in data:
+                    data["activePhase"] = "implementation"
             if "executionMode" not in data:
                 data["executionMode"] = "manual"
             if "fixLoopCount" not in data:
@@ -531,9 +534,11 @@ def update_task_graph_progress(
                     lifecycle_updated = True
                 elif phase_num_cell == "5" or "code review" in phase_name_cell:
                     if all_resolved:
-                        cols[3] = " 🟡 in-progress "
-                        line = "|".join(cols)
-                        lifecycle_updated = True
+                        curr_phase_5_status = cols[3].strip()
+                        if curr_phase_5_status == "⬜ pending" or "pending" in curr_phase_5_status.lower():
+                            cols[3] = " 🟡 in-progress "
+                            line = "|".join(cols)
+                            lifecycle_updated = True
                 updated_lines.append(line)
                 continue
 
@@ -559,7 +564,7 @@ def update_task_graph_progress(
                     if matches:
                         curr_status = cols[effective_status_idx].strip()
                         has_backticks = curr_status.startswith("`") and curr_status.endswith("`")
-                        clean_new = new_status.strip().strip("`")
+                        clean_new = re.sub(r"[\r\n|]", "", new_status).strip().strip("`")
                         if not clean_new.startswith("✅") and "resolved" in clean_new.lower():
                             clean_new = f"✅ {clean_new}"
                         if has_backticks:
@@ -568,7 +573,8 @@ def update_task_graph_progress(
                             cols[effective_status_idx] = f" {clean_new} "
 
                         if commit_sha and commit_col_idx is not None and len(cols) > commit_col_idx:
-                            cols[commit_col_idx] = f" {commit_sha.strip()} "
+                            clean_commit = re.sub(r"[\r\n|]", "", commit_sha).strip()
+                            cols[commit_col_idx] = f" {clean_commit} "
 
                         line = "|".join(cols)
                         table_updated = True
@@ -703,7 +709,7 @@ def resolve_ticket_atomic(
     clean_ref = str(ticket_ref).strip()
     clean_sha = str(commit_sha).strip()
 
-    if not clean_sha or clean_sha.lower() in ("none", "null", "undefined") or re.search(r"\s", clean_sha):
+    if not clean_sha or clean_sha.lower() in ("none", "null", "undefined") or re.search(r"[\s|]", clean_sha):
         return ResolutionResult(1, f"Error: Invalid commit-sha '{commit_sha}'. A valid non-empty git commit SHA or reference is required.")
 
     validator = ManifestValidator()

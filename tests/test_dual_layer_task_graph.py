@@ -1009,6 +1009,207 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         self.assertTrue(any("REFRESH-02" in e.message for e in errors))
 
 
+class TestSecurityHardeningsDualLayerTaskGraph(unittest.TestCase):
+    """
+    Covers security vulnerabilities and defensive hardenings [SEC-01] through [SEC-07].
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.test_dir = tempfile.mkdtemp()
+        self.root = Path(self.test_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_sec_01_resolve_artifact_file_traversal_and_non_markdown(self):
+        """[SEC-01] ManifestValidator._resolve_artifact_file raises ValueError on path traversal and non-markdown targets."""
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_artifact_file("../evil/path.md")
+        self.assertIn("Path traversal detected", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_artifact_file("/tmp/foo/../../etc/passwd.md")
+        self.assertIn("Path traversal detected", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_artifact_file(".bashrc")
+        self.assertIn("dotfiles or hidden files", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_artifact_file("/path/to/target.json")
+        self.assertIn("must be a Markdown file", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_artifact_file("arbitrary_binary.exe")
+        self.assertIn("must be a Markdown file", str(ctx.exception))
+
+        valid_file = self.validator._resolve_artifact_file("dashboard.md")
+        self.assertEqual(valid_file, Path("dashboard.md"))
+
+        valid_dir = self.validator._resolve_artifact_file("/valid/dir")
+        self.assertEqual(valid_dir, Path("/valid/dir/task-graph.md"))
+
+        self.assertIsNone(self.validator._resolve_artifact_file(None))
+        self.assertIsNone(self.validator._resolve_artifact_file(""))
+
+    def test_sec_02_resolve_feature_dir_traversal(self):
+        """[SEC-02] ManifestValidator._resolve_feature_dir raises ValueError on path traversal and empty targets."""
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_feature_dir("../escaped_dir")
+        self.assertIn("Path traversal detected", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            self.validator._resolve_feature_dir("/safe/path/../../etc")
+        self.assertIn("Path traversal detected", str(ctx.exception))
+
+        with self.assertRaises(ValueError):
+            self.validator._resolve_feature_dir("")
+
+        res = self.validator._resolve_feature_dir("/path/to/feature")
+        self.assertEqual(res, Path("/path/to/feature"))
+
+    def test_sec_03_update_task_graph_progress_sanitization_and_atomic_rejection(self):
+        """[SEC-03] update_task_graph_progress strips newlines and '|' delimiters; resolve_ticket_atomic rejects commit_sha containing '|'."""
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic, update_task_graph_progress
+
+        tg_file = self.root / "task-graph.md"
+        tg_content = (
+            "# Task Graph: Feature Dashboard\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 4 | Implementation Swarm | 🟡 in-progress | `/implement <NN>` | Verified Commits |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | Code Review |\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Engine | None | ready-for-agent | - |\n"
+        )
+        tg_file.write_text(tg_content, encoding="utf-8")
+
+        updated = update_task_graph_progress(
+            tg_file,
+            ticket_ref="01",
+            new_status="resolved | injected_status \n newline",
+            commit_sha="a1b2c3d | evil_injection \n newline",
+        )
+        self.assertTrue(updated)
+
+        result_content = tg_file.read_text(encoding="utf-8")
+        for line in result_content.splitlines():
+            if line.startswith("| 01 |"):
+                cols = [c.strip() for c in line.split("|")[1:-1]]
+                self.assertEqual(len(cols), 5, f"Markdown table row broken by injection: {line}")
+                status_col = cols[3]
+                commit_col = cols[4]
+                self.assertNotIn("|", status_col)
+                self.assertNotIn("\n", status_col)
+                self.assertNotIn("|", commit_col)
+                self.assertNotIn("\n", commit_col)
+                self.assertIn("a1b2c3d", commit_col)
+                self.assertIn("evil_injection", commit_col)
+
+        res = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="a1b2c3d|evil_pipe",
+            root_dir=self.root,
+        )
+        self.assertEqual(res.exit_code, 1)
+        self.assertIn("Invalid commit-sha", res.message)
+
+    def test_sec_04_render_task_dashboard_escapes_pipes(self):
+        """[SEC-04] render_task_dashboard escapes pipes in subrow_scope and table cells."""
+        tickets = [
+            {
+                "id": "01|evil",
+                "title": "Title with | pipe",
+                "blockers": ["00|bad"],
+                "status": "ready-for-agent | evil_status",
+                "commit": "c111|injected_sha",
+            }
+        ]
+        subrow = {
+            "phase": "5",
+            "status": "🟡 in-progress | bad_pipe",
+            "command": "/implement fix | inject",
+            "scope": "Line 1 with | pipe\nLine 2 with | pipe",
+        }
+        rendered = self.validator.render_task_dashboard(
+            tickets=tickets,
+            active_frontier=["01|evil"],
+            feature_slug="sec04-test",
+            remediation_subrow=subrow,
+        )
+
+        for line in rendered.splitlines():
+            if line.startswith("|") and not line.startswith("| :-"):
+                pipes = re.findall(r"(?<!\\)\|", line)
+                self.assertEqual(
+                    len(pipes),
+                    6,
+                    f"Table column structure compromised by unescaped pipe in line:\n{line}\n(found {len(pipes)} unescaped pipes)",
+                )
+
+    def test_sec_05_update_task_graph_progress_preserves_non_pending_phase_5(self):
+        """[SEC-05] update_task_graph_progress preserves Phase 5 when already in fix-loop or escalated."""
+        from scripts.internal.resolve_ticket import update_task_graph_progress
+
+        tg_file = self.root / "task-graph.md"
+        tg_content = (
+            "# Task Graph: Feature Dashboard\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 4 | Implementation Swarm | 🟡 in-progress (1/2 resolved) | `/implement <NN>` | Verified Commits |\n"
+            "| 5 | Two-Axis Code Review | 🔄 fix-loop (attempt 1/2) | `/code-review` | Code Review |\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Engine | None | ✅ resolved | c111 |\n"
+            "| 02 | API Route | None | ready-for-agent | - |\n"
+        )
+        tg_file.write_text(tg_content, encoding="utf-8")
+
+        updated = update_task_graph_progress(
+            tg_file,
+            ticket_ref="02",
+            commit_sha="c222",
+            dag_complete=True,
+        )
+        self.assertTrue(updated)
+        new_content = tg_file.read_text(encoding="utf-8")
+        self.assertIn("🔄 fix-loop (attempt 1/2)", new_content)
+        self.assertNotIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", new_content)
+
+    def test_sec_06_record_verified_commit_preserves_advanced_active_phase(self):
+        """[SEC-06] _record_verified_commit_in_anchor preserves activePhase when already advanced beyond implementation."""
+        from scripts.internal.resolve_ticket import _record_verified_commit_in_anchor
+
+        feat_dir = self.root / ".scratch" / "sec06-feat"
+        feat_dir.mkdir(parents=True, exist_ok=True)
+        session_file = feat_dir / "session.json"
+        session_file.write_text(
+            json.dumps({
+                "feature": "sec06-feat",
+                "activePhase": "security-audit",
+                "reviewedCommits": ["c111"],
+            }, indent=2),
+            encoding="utf-8",
+        )
+
+        _record_verified_commit_in_anchor(
+            self.validator,
+            feat_dir,
+            clean_sha="c222",
+            active_phase="implementation",
+        )
+
+        data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertEqual(data["activePhase"], "security-audit")
+        self.assertIn("c222", data["reviewedCommits"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

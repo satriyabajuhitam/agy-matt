@@ -2729,7 +2729,12 @@ class ManifestValidator:
 
     @staticmethod
     def _resolve_feature_dir(target: Path | str) -> Path:
-        raw = Path(target)
+        if not target or not str(target).strip():
+            raise ValueError("Target path must be a non-empty string or Path.")
+        target_raw = str(target).strip()
+        if ".." in Path(target_raw).parts:
+            raise ValueError(f"Path traversal detected in target path: {target}")
+        raw = Path(target_raw)
         curr = raw.parent if (raw.is_file() or raw.suffix in (".json", ".md")) else raw
         if curr.name == "issues":
             return curr.parent
@@ -2742,9 +2747,16 @@ class ManifestValidator:
     def _resolve_artifact_file(artifact_path: Path | str | None) -> Path | None:
         if not artifact_path or not str(artifact_path).strip():
             return None
-        art = Path(artifact_path)
+        art_raw = str(artifact_path).strip()
+        if ".." in Path(art_raw).parts:
+            raise ValueError(f"Path traversal detected in artifact_path: {artifact_path}")
+        art = Path(art_raw)
+        if art.name.startswith(".") and not art.name.lower().endswith((".md", ".markdown")):
+            raise ValueError(f"Artifact path cannot target dotfiles or hidden files: {art.name}")
         if art.is_dir() or not art.suffix:
             return art / "task-graph.md"
+        if art.suffix.lower() not in (".md", ".markdown"):
+            raise ValueError(f"Artifact file target must be a Markdown file (.md), got: {art.name}")
         return art
 
     def update_session_anchor(
@@ -5305,14 +5317,17 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             render_subrow = False
 
         if subrow_scope:
-            if "target fix scope" in subrow_scope.lower():
-                deliverable_text = subrow_scope
+            clean_scope = re.sub(r"[\r\n]+", " ", subrow_scope).strip().replace("|", "\\|")
+            if "target fix scope" in clean_scope.lower():
+                deliverable_text = clean_scope
             else:
-                deliverable_text = f"Target fix scope: {subrow_scope}"
+                deliverable_text = f"Target fix scope: {clean_scope}"
         else:
             deliverable_text = "Target fix scope"
 
-        remediation_row = f"| | ↳ Remediation Fix | {subrow_status} | {subrow_command} | {deliverable_text} |"
+        escaped_subrow_status = subrow_status.replace("|", "\\|")
+        escaped_subrow_command = subrow_command.replace("|", "\\|")
+        remediation_row = f"| | ↳ Remediation Fix | {escaped_subrow_status} | {escaped_subrow_command} | {deliverable_text} |"
 
         lifecycle_rows = [
             "## 🧭 Main Flow Lifecycle",
@@ -5410,7 +5425,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             commit_val = str(t.get("commit") or t.get("commit_sha") or t.get("verified_commit") or t.get("Verified Commit") or t.get("sha") or "").strip()
             commit_display = commit_val if commit_val else "-"
 
-            table_rows.append(f"| {clean_id} | {escaped_table_title} | {blockers_display} | {display_status} | {commit_display} |")
+            escaped_clean_id = clean_id.replace("|", "\\|")
+            escaped_display_status = display_status.replace("|", "\\|")
+            escaped_commit_display = commit_display.replace("|", "\\|")
+            escaped_blockers_display = blockers_display.replace("|", "\\|")
+
+            table_rows.append(f"| {escaped_clean_id} | {escaped_table_title} | {escaped_blockers_display} | {escaped_display_status} | {escaped_commit_display} |")
 
         mermaid_lines.append("```")
 
