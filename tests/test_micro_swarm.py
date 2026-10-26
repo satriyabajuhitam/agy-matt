@@ -5622,6 +5622,234 @@ class TestDualDomainSecurityGateIntegrity(unittest.TestCase):
         self.assertIn("dual-domain security gate", content.lower())
 
 
+class TestDualDomainSecurityGateScoping(unittest.TestCase):
+    """Verifies Ticket 03: Dual-Domain Threat Scoping for Security Audit ([DUDO-01])."""
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+
+    def test_dudo_01_evaluate_trigger_h_detects_domain_b_cli_scripts(self):
+        """[DUDO-01] GIVEN CLI shell scripts WHEN evaluate_trigger_h is called THEN it matches Domain B attack surfaces."""
+        cli_scripts = [
+            "bin/deploy.sh",
+            "setup.sh",
+            "scripts/internal/runner.sh",
+            "tools/migrate.sh",
+        ]
+        for script in cli_scripts:
+            matched, files = self.validator.evaluate_trigger_h([script])
+            self.assertTrue(matched, f"Expected {script} to match Domain B")
+            self.assertEqual(files, [script])
+
+        test_scripts = [
+            "tests/test_runner.sh",
+            "tests/e2e.test.sh",
+        ]
+        matched, files = self.validator.evaluate_trigger_h(test_scripts)
+        self.assertFalse(matched)
+        self.assertEqual(files, [])
+
+    def test_dudo_01_evaluate_trigger_h_detects_domain_b_tokens_across_python_files(self):
+        """[DUDO-01] GIVEN python files with subprocess, sqlite3, or tempfile operations WHEN evaluate_trigger_h is called THEN it matches Domain B."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            (tmp_root / "bin").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "src").mkdir(parents=True, exist_ok=True)
+
+            sub_py = tmp_root / "bin" / "cli.py"
+            sub_py.write_text("import subprocess\ndef main(): subprocess.run(['echo', 'hi'])\n", encoding="utf-8")
+
+            sql_py = tmp_root / "src" / "db.py"
+            sql_py.write_text("import sqlite3\ndef conn(): return sqlite3.connect('app.db')\n", encoding="utf-8")
+
+            tmp_py = tmp_root / "src" / "tmp_worker.py"
+            tmp_py.write_text("import tempfile\ndef mk(): return tempfile.NamedTemporaryFile()\n", encoding="utf-8")
+
+            clean_py = tmp_root / "src" / "utils.py"
+            clean_py.write_text("def helper(): return 42\n", encoding="utf-8")
+
+            matched, files = self.validator.evaluate_trigger_h(["bin/cli.py"], repo_path=tmp_dir)
+            self.assertTrue(matched)
+            self.assertEqual(files, ["bin/cli.py"])
+
+            matched, files = self.validator.evaluate_trigger_h(["src/db.py"], repo_path=tmp_dir)
+            self.assertTrue(matched)
+            self.assertEqual(files, ["src/db.py"])
+
+            matched, files = self.validator.evaluate_trigger_h(["src/tmp_worker.py"], repo_path=tmp_dir)
+            self.assertTrue(matched)
+            self.assertEqual(files, ["src/tmp_worker.py"])
+
+            matched, files = self.validator.evaluate_trigger_h(["src/utils.py"], repo_path=tmp_dir)
+            self.assertFalse(matched)
+            self.assertEqual(files, [])
+
+    def test_dudo_01_evaluate_trigger_h_detects_domain_b_diff_tokens(self):
+        """[DUDO-01] GIVEN a diff modifying tempfile or sqlite3 in a python file WHEN evaluate_trigger_h is called THEN it detects Domain B."""
+        raw_diff_tempfile = (
+            "diff --git a/tools/worker.py b/tools/worker.py\n"
+            "--- a/tools/worker.py\n"
+            "+++ b/tools/worker.py\n"
+            "@@ -1,3 +1,4 @@\n"
+            "+import tempfile\n"
+            " def process(): pass\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(raw_diff_tempfile)
+        self.assertTrue(matched)
+        self.assertEqual(files, ["tools/worker.py"])
+
+    def test_dudo_01_skills_security_audit_documents_domain_b_scoping_and_dispatch(self):
+        """[DUDO-01] skills/security-audit/SKILL.md documents Domain B attack surface scoping and subagent dispatch."""
+        skill_path = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
+        content = skill_path.read_text(encoding="utf-8")
+        self.assertIn("[DUDO-01]", content)
+        self.assertIn("Domain B", content)
+        self.assertIn("Domain A", content)
+        self.assertIn("subprocess", content.lower())
+        self.assertIn("sqlite", content.lower())
+        self.assertIn("temp", content.lower())
+        self.assertTrue(
+            "not skipped" in content.lower() or "not silently bypassed" in content.lower() or "not be skipped" in content.lower(),
+            "Must state that repositories without web endpoints are not skipped when Domain B surfaces are modified",
+        )
+
+    def test_dudo_01_agents_security_auditor_documents_domain_b_threat_vectors(self):
+        """[DUDO-01] agents/security-auditor.md documents Domain B threat vectors."""
+        agent_path = REPO_ROOT / "agents" / "security-auditor.md"
+        content = agent_path.read_text(encoding="utf-8")
+        self.assertIn("Domain B", content)
+        self.assertIn("subprocess", content.lower())
+
+    def test_dudo_01_evaluate_trigger_h_detects_sqlite_query_logic_in_unified_diff(self):
+        """[DUDO-01] GIVEN diffs modifying cursor.execute, conn.execute, or db.execute WHEN evaluate_trigger_h is called THEN it detects Domain B."""
+        diff_cursor = (
+            "diff --git a/scripts/query_tool.py b/scripts/query_tool.py\n"
+            "--- a/scripts/query_tool.py\n"
+            "+++ b/scripts/query_tool.py\n"
+            "@@ -10,3 +10,4 @@\n"
+            " def fetch_records(cursor, ticket_id):\n"
+            "-    return []\n"
+            "+    cursor.execute(f\"SELECT * FROM tickets WHERE id = '{ticket_id}'\")\n"
+            "+    return cursor.fetchall()\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(diff_cursor)
+        self.assertTrue(matched)
+        self.assertEqual(files, ["scripts/query_tool.py"])
+
+        diff_conn = (
+            "diff --git a/tools/audit.py b/tools/audit.py\n"
+            "--- a/tools/audit.py\n"
+            "+++ b/tools/audit.py\n"
+            "@@ -5,2 +5,3 @@\n"
+            " def log(conn, user, action):\n"
+            "+    conn.execute(\"INSERT INTO audit_log VALUES (?, ?)\", (user, action))\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(diff_conn)
+        self.assertTrue(matched)
+        self.assertEqual(files, ["tools/audit.py"])
+
+        diff_db = (
+            "diff --git a/src/session_manager.py b/src/session_manager.py\n"
+            "--- a/src/session_manager.py\n"
+            "+++ b/src/session_manager.py\n"
+            "@@ -15,2 +15,3 @@\n"
+            " def close(db, sid):\n"
+            "+    db.execute(\"UPDATE sessions SET active = 0 WHERE id = ?\", (sid,))\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(diff_db)
+        self.assertTrue(matched)
+        self.assertEqual(files, ["src/session_manager.py"])
+
+    def test_dudo_01_evaluate_trigger_h_detects_sqlite_query_logic_on_disk(self):
+        """[DUDO-01] GIVEN python files on disk using cursor.execute or conn.execute without sqlite3 import WHEN evaluate_trigger_h is called THEN it matches Domain B."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            db_py = tmp_root / "db_service.py"
+            db_py.write_text(
+                "def update_user(cursor, uid):\n"
+                "    cursor.execute(\"UPDATE users SET active = 1 WHERE id = ?\", (uid,))\n",
+                encoding="utf-8",
+            )
+            matched, files = self.validator.evaluate_trigger_h(["db_service.py"], repo_path=tmp_dir)
+            self.assertTrue(matched)
+            self.assertEqual(files, ["db_service.py"])
+
+    def test_dudo_01_evaluate_trigger_h_lean_bypass_for_clean_python_utilities(self):
+        """[DUDO-01] GIVEN python utilities without Domain B attack vectors WHEN evaluate_trigger_h is called THEN it preserves lean bypass."""
+        clean_diff = (
+            "diff --git a/src/math_helper.py b/src/math_helper.py\n"
+            "--- a/src/math_helper.py\n"
+            "+++ b/src/math_helper.py\n"
+            "@@ -1,2 +1,3 @@\n"
+            " def add(a, b):\n"
+            "-    pass\n"
+            "+    return a + b\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(clean_diff)
+        self.assertFalse(matched)
+        self.assertEqual(files, [])
+
+    def test_dudo_01_evaluate_trigger_h_detects_subprocess_and_tempfile_in_diff(self):
+        """[DUDO-01] GIVEN diffs modifying subprocess.check_call or os.system WHEN evaluate_trigger_h is called THEN it detects Domain B."""
+        diff_proc = (
+            "diff --git a/scripts/build.py b/scripts/build.py\n"
+            "--- a/scripts/build.py\n"
+            "+++ b/scripts/build.py\n"
+            "@@ -3,2 +3,3 @@\n"
+            " def run_build():\n"
+            "+    os.system(\"cargo build --release\")\n"
+        )
+        matched, files = self.validator.evaluate_trigger_h(diff_proc)
+        self.assertTrue(matched)
+        self.assertEqual(files, ["scripts/build.py"])
+
+    def test_dudo_01_validator_enforces_domain_b_invariants_in_security_audit(self):
+        """[DUDO-01] validate_dual_domain_security_gate_invariants validates security-audit skill and auditor agent."""
+        scanned, errors = self.validator.validate_dual_domain_security_gate_invariants(REPO_ROOT)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {errors}")
+        self.assertGreaterEqual(scanned, 6)
+
+    def test_dudo_01_validator_catches_corrupted_security_audit_skill_and_agent(self):
+        """[DUDO-01] validate_dual_domain_security_gate_invariants catches corrupted security-audit skill or agent."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            (tmp_root / "skills" / "to-tickets").mkdir(parents=True)
+            (tmp_root / "rules").mkdir(parents=True)
+            (tmp_root / "scripts" / "internal").mkdir(parents=True)
+            (tmp_root / "docs" / "specs" / "implement").mkdir(parents=True)
+            (tmp_root / "skills" / "security-audit").mkdir(parents=True)
+            (tmp_root / "agents").mkdir(parents=True)
+
+            living_spec = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+            (tmp_root / "skills" / "to-tickets" / "SKILL.md").write_text((REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8"), encoding="utf-8")
+            (tmp_root / "rules" / "subagent-orchestration.md").write_text((REPO_ROOT / "rules" / "subagent-orchestration.md").read_text(encoding="utf-8"), encoding="utf-8")
+            (tmp_root / "scripts" / "internal" / "verify_integrity.py").write_text("", encoding="utf-8")
+            (tmp_root / "docs" / "specs" / "implement" / "spec.md").write_text(living_spec.read_text(encoding="utf-8"), encoding="utf-8")
+
+            valid_sec_audit = (REPO_ROOT / "skills" / "security-audit" / "SKILL.md").read_text(encoding="utf-8")
+            valid_agent = (REPO_ROOT / "agents" / "security-auditor.md").read_text(encoding="utf-8")
+
+            sec_audit_file = tmp_root / "skills" / "security-audit" / "SKILL.md"
+            agent_file = tmp_root / "agents" / "security-auditor.md"
+
+            sec_audit_file.write_text(valid_sec_audit, encoding="utf-8")
+            agent_file.write_text(valid_agent, encoding="utf-8")
+
+            _, errs = self.validator.validate_dual_domain_security_gate_invariants(tmp_root)
+            self.assertEqual(errs, [])
+
+            # Corrupted [DUDO-01] tag
+            sec_audit_file.write_text(valid_sec_audit.replace("[DUDO-01]", "[CORRUPT-01]"), encoding="utf-8")
+            _, errs = self.validator.validate_dual_domain_security_gate_invariants(tmp_root)
+            self.assertTrue(any("skills/security-audit/SKILL.md must reference scenario [DUDO-01]" in e.message for e in errs))
+
+            # Corrupted Domain B in agent
+            sec_audit_file.write_text(valid_sec_audit, encoding="utf-8")
+            agent_file.write_text(valid_agent.replace("Domain B", "Corrupted Domain"), encoding="utf-8")
+            _, errs = self.validator.validate_dual_domain_security_gate_invariants(tmp_root)
+            self.assertTrue(any("agents/security-auditor.md must document Domain B" in e.message for e in errs))
+
+
 class TestSubagentIntermediateCommitPrune(unittest.TestCase):
     """
     Verifies Ticket 01: [PRUNE] Eliminate Subagent Intermediate Git Commits ([PRUNE-01]).
@@ -7296,6 +7524,478 @@ class TestStageGatedGuardrailsAndLivingSpecReconciliation(unittest.TestCase):
         # Removed requirements must not be present
         self.assertNotIn("### Requirement: Dynamic Session Health and Structural Discovery", content)
         self.assertNotIn("### Requirement: Machine-Readable Verdict Signal Parsing and Routing State Machine", content)
+
+
+class TestEvaluationReviewerPrompting(unittest.TestCase):
+    """
+    [EVLP-01] [EVLP-02] Behavioral verification for Ephemeral Reviewer Prompting and Bounded Output.
+    Asserts Three-Tag Contract (<original_task>, <context_pointers>, <instructions>)
+    and Bounded Verification Output Invariant (<= 15 line chat summary, disk persistence)
+    across skills/code-review/SKILL.md, skills/security-audit/SKILL.md, and ManifestValidator.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.code_review_path = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+        self.security_audit_path = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
+
+    def test_evlp_01_code_review_three_tag_prompt_enclosure(self):
+        """[EVLP-01] skills/code-review/SKILL.md Step 4 encloses reviewer prompts with Three-Tag Contract."""
+        self.assertTrue(self.code_review_path.is_file(), "skills/code-review/SKILL.md must exist")
+        content = self.code_review_path.read_text(encoding="utf-8")
+
+        self.assertIn("[EVLP-01]", content, "skills/code-review/SKILL.md must reference scenario [EVLP-01]")
+
+        for tag in ("<original_task>", "</original_task>", "<context_pointers>", "</context_pointers>", "<instructions>", "</instructions>"):
+            self.assertIn(tag, content, f"skills/code-review/SKILL.md must define tag '{tag}'")
+
+        self.assertRegex(
+            content,
+            r"(?s)<original_task>.*?git diff.*?<fixed-point>\.\.\.HEAD.*?</original_task>",
+            "code-review subagent prompt must enclose target diff boundaries within <original_task>",
+        )
+        self.assertRegex(
+            content,
+            r"(?s)<context_pointers>.*?(?:rules/AGENTS\.md|fowler-smells\.md|<spec_path_or_content>).*?</context_pointers>",
+            "code-review subagent prompt must enclose standards or spec pointers within <context_pointers>",
+        )
+        self.assertRegex(
+            content,
+            r"(?s)<instructions>.*?(?:Tripartite Spec Audit|standard violations|Limit to 400 words).*?</instructions>",
+            "code-review subagent prompt must enclose review instructions within <instructions>",
+        )
+
+    def test_evlp_01_security_audit_three_tag_prompt_enclosure(self):
+        """[EVLP-01] skills/security-audit/SKILL.md Step 2 encloses security-auditor prompt with Three-Tag Contract."""
+        self.assertTrue(self.security_audit_path.is_file(), "skills/security-audit/SKILL.md must exist")
+        content = self.security_audit_path.read_text(encoding="utf-8")
+
+        self.assertIn("[EVLP-01]", content, "skills/security-audit/SKILL.md must reference scenario [EVLP-01]")
+
+        for tag in ("<original_task>", "</original_task>", "<context_pointers>", "</context_pointers>", "<instructions>", "</instructions>"):
+            self.assertIn(tag, content, f"skills/security-audit/SKILL.md must define tag '{tag}'")
+
+        self.assertRegex(
+            content,
+            r"(?s)<original_task>.*?(?:<scope>|git diff).*?</original_task>",
+            "security-audit subagent prompt must enclose target diff boundaries within <original_task>",
+        )
+        self.assertRegex(
+            content,
+            r"(?s)<context_pointers>.*?(?:threat vectors|agents/security-auditor\.md).*?</context_pointers>",
+            "security-audit subagent prompt must enclose threat vector definitions within <context_pointers>",
+        )
+        self.assertRegex(
+            content,
+            r"(?s)<instructions>.*?(?:threat matrix|remediation diffs).*?</instructions>",
+            "security-audit subagent prompt must enclose reporting instructions within <instructions>",
+        )
+
+    def test_evlp_02_code_review_bounded_evaluation_output(self):
+        """[EVLP-02] skills/code-review/SKILL.md Step 5 mandates disk persistence and <= 15 line chat transcript."""
+        self.assertTrue(self.code_review_path.is_file())
+        content = self.code_review_path.read_text(encoding="utf-8")
+
+        self.assertIn("[EVLP-02]", content, "skills/code-review/SKILL.md must reference scenario [EVLP-02]")
+        self.assertRegex(
+            content,
+            r"(?i)(?:<conversation-artifacts>|<artifact-dir>)/code-review-<id>\.md",
+            "skills/code-review/SKILL.md must persist authoritative report to artifact directory",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)15\s+lines\s+or\s+fewer",
+            "skills/code-review/SKILL.md must bound chat transcript summary to 15 lines or fewer",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)context\s+window\s+(?:remains\s+)?protected\s+from\s+raw\s+(?:hunk|diff)",
+            "skills/code-review/SKILL.md must protect primary coordinator context from raw hunk flooding",
+        )
+
+    def test_evlp_02_security_audit_bounded_evaluation_output(self):
+        """[EVLP-02] skills/security-audit/SKILL.md Step 3 mandates disk persistence and <= 15 line chat transcript."""
+        self.assertTrue(self.security_audit_path.is_file())
+        content = self.security_audit_path.read_text(encoding="utf-8")
+
+        self.assertIn("[EVLP-02]", content, "skills/security-audit/SKILL.md must reference scenario [EVLP-02]")
+        self.assertIn(
+            ".scratch/security/audit-<sha>.md",
+            content,
+            "skills/security-audit/SKILL.md must persist authoritative report to .scratch/security/audit-<sha>.md",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)15\s+lines\s+or\s+fewer",
+            "skills/security-audit/SKILL.md must bound chat transcript summary to 15 lines or fewer",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)context\s+window\s+(?:remains\s+)?protected\s+from\s+raw\s+(?:hunk|diff)",
+            "skills/security-audit/SKILL.md must protect primary coordinator context from raw hunk flooding",
+        )
+
+    def test_evaluation_phase_invariants_validator(self):
+        """[EVLP-01] [EVLP-02] ManifestValidator.validate_evaluation_phase_invariants verifies clean and mutated workspaces."""
+        self.assertTrue(
+            hasattr(self.validator, "validate_evaluation_phase_invariants"),
+            "ManifestValidator must implement validate_evaluation_phase_invariants",
+        )
+        count, errors = self.validator.validate_evaluation_phase_invariants(REPO_ROOT)
+        self.assertEqual(count, 4, f"Expected 4 evaluation phase invariants scanned, got {count}")
+        self.assertEqual(errors, [], f"Expected 0 errors on clean workspace, got: {errors}")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tmp_cr_dir = tmp_root / "skills" / "code-review"
+            tmp_cr_dir.mkdir(parents=True, exist_ok=True)
+            tmp_sec_dir = tmp_root / "skills" / "security-audit"
+            tmp_sec_dir.mkdir(parents=True, exist_ok=True)
+
+            # Missing files test
+            _, missing_errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(any("skills/code-review/SKILL.md" in e.message for e in missing_errs))
+            self.assertTrue(any("skills/security-audit/SKILL.md" in e.message for e in missing_errs))
+
+            # Populate valid files
+            (tmp_cr_dir / "SKILL.md").write_text(self.code_review_path.read_text(encoding="utf-8"), encoding="utf-8")
+            (tmp_sec_dir / "SKILL.md").write_text(self.security_audit_path.read_text(encoding="utf-8"), encoding="utf-8")
+
+            # Must be clean with valid files
+            _, clean_errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertEqual(clean_errs, [])
+
+            # Corrupted code-review [EVLP-01]
+            (tmp_cr_dir / "SKILL.md").write_text(
+                self.code_review_path.read_text(encoding="utf-8").replace("<original_task>", "<mutated_task>"),
+                encoding="utf-8",
+            )
+            _, mut_cr_errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(any("skills/code-review/SKILL.md must define tag '<original_task>'" in e.message for e in mut_cr_errs))
+
+            # Corrupted security-audit [EVLP-02]
+            (tmp_cr_dir / "SKILL.md").write_text(self.code_review_path.read_text(encoding="utf-8"), encoding="utf-8")
+            (tmp_sec_dir / "SKILL.md").write_text(
+                self.security_audit_path.read_text(encoding="utf-8").replace("15 lines or fewer", "unlimited lines"),
+                encoding="utf-8",
+            )
+            _, mut_sec_errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(any("skills/security-audit/SKILL.md must bound chat transcript summary to 15 lines or fewer" in e.message for e in mut_sec_errs))
+
+
+class TestEvaluationRemediationMode(unittest.TestCase):
+    """
+    [REMD-01] [REMD-02] Behavioral verification for Opt-In Remediation Worker Mode.
+    Asserts support for --fix flag, Ephemeral Remediation Worker dispatch in Workspace: "inherit",
+    Double-Verification Gate, atomic git fix commits (fix(review): ... or fix(security): ...),
+    resilient phase reporting recording remediated: true and commit SHA in session.json,
+    and turn conclusion under Recommend-and-Stop without pull request authoring.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.code_review_path = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+        self.security_audit_path = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
+
+    def test_remd_01_code_review_documents_opt_in_remediation_mode(self):
+        """[REMD-01] skills/code-review/SKILL.md documents --fix flag and Ephemeral Remediation Worker dispatch."""
+        self.assertTrue(self.code_review_path.is_file(), "skills/code-review/SKILL.md must exist")
+        content = self.code_review_path.read_text(encoding="utf-8")
+
+        self.assertIn("[REMD-01]", content, "skills/code-review/SKILL.md must reference scenario [REMD-01]")
+        self.assertIn("--fix", content, "skills/code-review/SKILL.md must document --fix flag")
+        self.assertRegex(
+            content,
+            r"(?i)Ephemeral Remediation Worker",
+            "skills/code-review/SKILL.md must reference Ephemeral Remediation Worker",
+        )
+        self.assertIn(
+            'Workspace: "inherit"',
+            content,
+            "skills/code-review/SKILL.md must dispatch remediation worker in Workspace: 'inherit'",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)regression tests?",
+            "skills/code-review/SKILL.md must mandate adding regression tests covering remediated defects",
+        )
+
+    def test_remd_01_security_audit_documents_opt_in_remediation_mode(self):
+        """[REMD-01] skills/security-audit/SKILL.md documents --fix flag and Ephemeral Remediation Worker dispatch."""
+        self.assertTrue(self.security_audit_path.is_file(), "skills/security-audit/SKILL.md must exist")
+        content = self.security_audit_path.read_text(encoding="utf-8")
+
+        self.assertIn("[REMD-01]", content, "skills/security-audit/SKILL.md must reference scenario [REMD-01]")
+        self.assertIn("--fix", content, "skills/security-audit/SKILL.md must document --fix flag")
+        self.assertRegex(
+            content,
+            r"(?i)Ephemeral Remediation Worker",
+            "skills/security-audit/SKILL.md must reference Ephemeral Remediation Worker",
+        )
+        self.assertIn(
+            'Workspace: "inherit"',
+            content,
+            "skills/security-audit/SKILL.md must dispatch remediation worker in Workspace: 'inherit'",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)regression tests?",
+            "skills/security-audit/SKILL.md must mandate adding regression tests covering remediated vulnerabilities",
+        )
+
+    def test_remd_02_code_review_documents_atomic_commit_and_session_sync(self):
+        """[REMD-02] skills/code-review/SKILL.md mandates atomic fix commit, session.json sync, and Recommend-and-Stop."""
+        content = self.code_review_path.read_text(encoding="utf-8")
+
+        self.assertIn("[REMD-02]", content, "skills/code-review/SKILL.md must reference scenario [REMD-02]")
+        self.assertRegex(
+            content,
+            r"fix\(review\):",
+            "skills/code-review/SKILL.md must specify atomic commit prefix 'fix(review):'",
+        )
+        self.assertIn(
+            "remediated: true",
+            content,
+            "skills/code-review/SKILL.md must document recording 'remediated: true' in session.json",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Recommend-and-Stop",
+            "skills/code-review/SKILL.md must conclude turn under Recommend-and-Stop",
+        )
+
+    def test_remd_02_security_audit_documents_atomic_commit_and_session_sync(self):
+        """[REMD-02] skills/security-audit/SKILL.md mandates atomic fix commit, session.json sync, and Recommend-and-Stop."""
+        content = self.security_audit_path.read_text(encoding="utf-8")
+
+        self.assertIn("[REMD-02]", content, "skills/security-audit/SKILL.md must reference scenario [REMD-02]")
+        self.assertRegex(
+            content,
+            r"fix\(security\):",
+            "skills/security-audit/SKILL.md must specify atomic commit prefix 'fix(security):'",
+        )
+        self.assertIn(
+            "remediated: true",
+            content,
+            "skills/security-audit/SKILL.md must document recording 'remediated: true' in session.json",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Recommend-and-Stop",
+            "skills/security-audit/SKILL.md must conclude turn under Recommend-and-Stop",
+        )
+
+    def test_remd_02_report_phase_atomic_records_remediation_metadata(self):
+        """[REMD-02] report_phase_atomic writes remediated: true and commit SHA to session.json."""
+        from scripts.internal.report_phase import report_phase_atomic
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            scratch_feat = tmp_root / ".scratch" / "feature-test"
+            scratch_feat.mkdir(parents=True, exist_ok=True)
+            session_file = scratch_feat / "session.json"
+            session_file.write_text(
+                json.dumps({
+                    "feature": "feature-test",
+                    "createdAt": "2026-10-26T12:00:00Z",
+                    "activePhase": "implementation",
+                    "fixLoopCount": 0,
+                    "reviewedCommits": ["initial123"],
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            res = report_phase_atomic(
+                phase="code-review",
+                verdict="PASS",
+                feature_dir=scratch_feat,
+                summary="Remediated code defects",
+                remediated=True,
+                commit_sha="c0ffee1",
+            )
+            self.assertEqual(res.exit_code, 0, f"Expected 0, got message: {res.message}")
+
+            saved_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertTrue(saved_data.get("remediated"), "session.json must record remediated: true")
+            self.assertEqual(saved_data.get("commitSha"), "c0ffee1", "session.json must record commitSha")
+            self.assertIn("c0ffee1", saved_data.get("reviewedCommits", []), "commit SHA must be appended to reviewedCommits")
+            self.assertEqual(saved_data.get("activePhase"), "code-review")
+
+    def test_remd_02_report_phase_cli_flags_record_remediation_metadata(self):
+        """[REMD-02] report_phase.py CLI accepts --remediated and --commit-sha flags."""
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            scratch_feat = tmp_root / ".scratch" / "sec-feat"
+            scratch_feat.mkdir(parents=True, exist_ok=True)
+            session_file = scratch_feat / "session.json"
+            session_file.write_text(
+                json.dumps({
+                    "feature": "sec-feat",
+                    "createdAt": "2026-10-26T12:00:00Z",
+                    "activePhase": "security-audit",
+                    "fixLoopCount": 0,
+                    "reviewedCommits": ["prev999"],
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            cmd = [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "internal" / "report_phase.py"),
+                "security-audit",
+                "PASS",
+                "--feature-dir",
+                str(scratch_feat),
+                "--summary",
+                "Remediated security vulnerabilities",
+                "--remediated",
+                "--commit-sha",
+                "deadbeef",
+            ]
+            run_res = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(run_res.returncode, 0, f"CLI error: {run_res.stderr}")
+
+            saved_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertTrue(saved_data.get("remediated"))
+            self.assertEqual(saved_data.get("commitSha"), "deadbeef")
+            self.assertIn("deadbeef", saved_data.get("reviewedCommits", []))
+
+
+class TestTrack32Integrity(unittest.TestCase):
+    """
+    [AIRGAP-02] and Track 32 Mechanical Verification.
+    Asserts Strict PR Airgap preservation during active remediation across rules and skills,
+    verifies living specification reconciliation, and validates Track 32 invariants
+    via ManifestValidator.validate_track_32_invariants.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.guardrails_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.agents_rule_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.code_review_path = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+        self.security_audit_path = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
+        self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+
+    def test_airgap_02_rules_codify_strict_pr_airgap_during_active_remediation(self):
+        """[AIRGAP-02] rules/gemini-behavior-guardrails.md and rules/AGENTS.md codify airgap during active remediation."""
+        self.assertTrue(self.guardrails_path.is_file())
+        content = self.guardrails_path.read_text(encoding="utf-8")
+        self.assertIn("[AIRGAP-02]", content)
+        self.assertRegex(
+            content,
+            r"(?i)remediation.*?Recommend-and-Stop",
+            "Guardrails must mandate Recommend-and-Stop after remediation",
+        )
+        self.assertIn(".scratch/pr-body.md", content)
+        self.assertIn("gh pr create", content)
+
+        agents_content = self.agents_rule_path.read_text(encoding="utf-8")
+        self.assertIn("[AIRGAP-02]", agents_content)
+
+    def test_airgap_02_skills_codify_strict_pr_airgap_during_active_remediation(self):
+        """[AIRGAP-02] Evaluation skills codify strict PR airgap during active remediation with --fix."""
+        cr_content = self.code_review_path.read_text(encoding="utf-8")
+        self.assertIn("[AIRGAP-02]", cr_content)
+        self.assertRegex(
+            cr_content,
+            r"(?is)--fix.*?\.scratch/pr-body\.md.*?gh pr create.*?Recommend-and-Stop",
+            "skills/code-review/SKILL.md must bar PR creation during --fix and mandate Recommend-and-Stop",
+        )
+
+        sec_content = self.security_audit_path.read_text(encoding="utf-8")
+        self.assertIn("[AIRGAP-02]", sec_content)
+        self.assertRegex(
+            sec_content,
+            r"(?is)--fix.*?\.scratch/pr-body\.md.*?gh pr create.*?Recommend-and-Stop",
+            "skills/security-audit/SKILL.md must bar PR creation during --fix and mandate Recommend-and-Stop",
+        )
+
+    def test_airgap_02_living_spec_reconciliation_contains_scenario(self):
+        """[AIRGAP-02] docs/specs/implement/spec.md contains scenario [AIRGAP-02] and passes SpecValidator."""
+        self.assertTrue(self.living_spec_path.is_file())
+        content = self.living_spec_path.read_text(encoding="utf-8")
+        self.assertIn("#### Scenario: [AIRGAP-02] Strict PR airgap preservation during active remediation", content)
+        self.assertIn("GIVEN an evaluation session executing with the `--fix` flag", content)
+        self.assertIn("THEN the agent terminates its turn immediately with Recommend-and-Stop", content)
+        self.assertIn("AND the agent does NOT draft a PR body or execute `gh pr create`", content)
+
+        from scripts.internal.verify_spec import SpecValidator
+        spec_validator = SpecValidator()
+        res = spec_validator.validate_file(self.living_spec_path, strict=True, workspace_root=REPO_ROOT)
+        self.assertTrue(res["valid"], f"Living spec validation failed: {res.get('errors')}")
+
+    def test_track32_mechanical_validator_clean_repo(self):
+        """ManifestValidator.validate_track_32_invariants reports 0 errors on clean workspace."""
+        self.assertTrue(hasattr(self.validator, "validate_track_32_invariants"))
+        scanned, errors = self.validator.validate_track_32_invariants(REPO_ROOT)
+        self.assertEqual(len(errors), 0, f"Expected 0 errors on clean repo, got: {errors}")
+        self.assertEqual(scanned, 6, f"Expected 6 invariants scanned, got {scanned}")
+
+    def test_track32_mechanical_validator_catches_mutations(self):
+        """ManifestValidator.validate_track_32_invariants detects corrupted Track 32 invariants."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            (tmp_root / "skills" / "code-review").mkdir(parents=True)
+            (tmp_root / "skills" / "security-audit").mkdir(parents=True)
+            (tmp_root / "rules").mkdir(parents=True)
+
+            shutil.copy(self.code_review_path, tmp_root / "skills" / "code-review" / "SKILL.md")
+            shutil.copy(self.security_audit_path, tmp_root / "skills" / "security-audit" / "SKILL.md")
+            shutil.copy(self.guardrails_path, tmp_root / "rules" / "gemini-behavior-guardrails.md")
+
+            # Clean check on copied files
+            count, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertEqual(len(errs), 0, f"Expected 0 errors on clean temp root, got: {errs}")
+            self.assertEqual(count, 6)
+
+            # 1. Corrupt resilient reporting cascade in code-review
+            cr_file = tmp_root / "skills" / "code-review" / "SKILL.md"
+            orig_cr = cr_file.read_text(encoding="utf-8")
+            cr_file.write_text(orig_cr.replace("./scripts/report-phase.sh", "./scripts/other-script.sh"), encoding="utf-8")
+            _, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertTrue(any("TRACK32_CASCADE_VIOLATION" in e.category for e in errs))
+
+            cr_file.write_text(orig_cr, encoding="utf-8")
+
+            # 2. Corrupt Three-Tag Contract in security-audit
+            sec_file = tmp_root / "skills" / "security-audit" / "SKILL.md"
+            orig_sec = sec_file.read_text(encoding="utf-8")
+            sec_file.write_text(orig_sec.replace("<original_task>", "<task>"), encoding="utf-8")
+            _, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertTrue(any("TRACK32_THREE_TAG_VIOLATION" in e.category for e in errs))
+
+            sec_file.write_text(orig_sec, encoding="utf-8")
+
+            # 3. Corrupt bounded output summary limit
+            sec_file.write_text(orig_sec.replace("15 lines or fewer", "100 lines or fewer"), encoding="utf-8")
+            _, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertTrue(any("TRACK32_BOUNDED_OUTPUT_VIOLATION" in e.category for e in errs))
+
+            sec_file.write_text(orig_sec, encoding="utf-8")
+
+            # 4. Corrupt Domain B attack surface detection in security-audit
+            sec_file.write_text(orig_sec.replace("[DUDO-01]", "[MUTATED-DUDO]"), encoding="utf-8")
+            _, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertTrue(any("TRACK32_DUAL_DOMAIN_VIOLATION" in e.category for e in errs))
+
+            sec_file.write_text(orig_sec, encoding="utf-8")
+
+            # 5. Corrupt --fix remediation worker mode
+            cr_file.write_text(orig_cr.replace("[REMD-01]", "[MUTATED-REMD]"), encoding="utf-8")
+            _, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertTrue(any("TRACK32_REMEDIATION_VIOLATION" in e.category for e in errs))
+
+            cr_file.write_text(orig_cr, encoding="utf-8")
+
+            # 6. Corrupt [AIRGAP-02] in rules/gemini-behavior-guardrails.md
+            guard_file = tmp_root / "rules" / "gemini-behavior-guardrails.md"
+            orig_guard = guard_file.read_text(encoding="utf-8")
+            guard_file.write_text(orig_guard.replace("[AIRGAP-02]", "[MUTATED-AIRGAP]"), encoding="utf-8")
+            _, errs = self.validator.validate_track_32_invariants(tmp_root)
+            self.assertTrue(any("TRACK32_AIRGAP_VIOLATION" in e.category for e in errs))
 
 
 if __name__ == "__main__":

@@ -41,6 +41,8 @@ Options:
   --root <path>               Repository or workspace root directory (default: auto-detected)
   --feature-dir <path>        Explicit path to feature scratch directory
   --feature-slug <name>       Explicit feature slug identifier
+  --remediated                Record remediation completion in session.json
+  --commit-sha <sha>          Commit SHA of remediation commit to record in session.json
   -h, --help                  Show this usage guide and exit
 USAGE_EOF
 }

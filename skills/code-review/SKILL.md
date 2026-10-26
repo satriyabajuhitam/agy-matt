@@ -48,8 +48,14 @@ Autonomously resolve the active spec file from `.scratch/<feature-slug>/spec.md`
 2. Load the [Fowler Smell Baseline](./resources/fowler-smells.md) (12 canonical code smells).
    *Rule*: Documented repository standards always override the baseline. Tool-enforced rules (linters/compilers) are skipped.
 
-### Step 4: Dispatch Parallel Subagents via `invoke_subagent`
+### Step 4: Dispatch Parallel Subagents via `invoke_subagent` ([EVLP-01])
 Spawn both reviews in parallel using Antigravity's native `invoke_subagent` with the bundled reviewer agent (`agents/code-reviewer.md`).
+
+**Ephemeral Reviewer Prompting Invariant ([EVLP-01])**:
+Prompts dispatched to `code-reviewer` MUST enforce the standardized Three-Tag Contract (`<original_task>`, `<context_pointers>`, `<instructions>`):
+- `<original_task>`: Encloses target diff boundaries (e.g. `git diff <fixed-point>...HEAD`).
+- `<context_pointers>`: Encloses rules, repository standards (`rules/AGENTS.md`, `CODING_STANDARDS.md`), the Fowler smell baseline (`resources/fowler-smells.md`), or originating spec pointers (`<spec_path_or_content>`).
+- `<instructions>`: Encloses review and reporting directives (e.g. hard standard violations, Tripartite Spec Audit, concise limits).
 
 **Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
 - **Turn 1 (Silent Dispatch)**: Execute `invoke_subagent` silently without pre-call chat announcements or speculative commentary.
@@ -66,13 +72,13 @@ Spawn both reviews in parallel using Antigravity's native `invoke_subagent` with
       "TypeName": "code-reviewer",
       "Role": "Standards Reviewer",
       "Model": "flash",
-      "Prompt": "Review git diff <fixed-point>...HEAD against repo standards and the Fowler smell baseline. Report hard standard violations and smell judgement calls with file paths and hunks. Limit to 400 words."
+      "Prompt": "<original_task>\nReview git diff <fixed-point>...HEAD\n</original_task>\n<context_pointers>\nRepository standards: rules/AGENTS.md, CODING_STANDARDS.md\nFowler baseline: skills/code-review/resources/fowler-smells.md\n</context_pointers>\n<instructions>\nReport hard standard violations and smell judgement calls with file paths and hunks. Limit to 400 words.\n</instructions>"
     },
     {
       "TypeName": "code-reviewer",
       "Role": "Spec Conformance Reviewer",
       "Model": "flash",
-      "Prompt": "Review git diff <fixed-point>...HEAD against the spec (<spec_path_or_content>). Execute the Tripartite Spec Audit: 1. Were all ADDED scenarios covered by passing behavior tests at public seams? 2. Were all MODIFIED behaviors verified without breaking preserved baseline scenarios? 3. Were all REMOVED requirements completely excised with zero lingering call sites? Quote spec lines and scenario tags. Limit to 400 words."
+      "Prompt": "<original_task>\nReview git diff <fixed-point>...HEAD\n</original_task>\n<context_pointers>\nOriginating specification: <spec_path_or_content>\n</context_pointers>\n<instructions>\nExecute the Tripartite Spec Audit: 1. Were all ADDED scenarios covered by passing behavior tests at public seams? 2. Were all MODIFIED behaviors verified without breaking preserved baseline scenarios? 3. Were all REMOVED requirements completely excised with zero lingering call sites? Quote spec lines and scenario tags. Limit to 400 words.\n</instructions>"
     }
   ]
 }
@@ -80,7 +86,7 @@ Spawn both reviews in parallel using Antigravity's native `invoke_subagent` with
 
 *Note*: If no spec was located, dispatch only the Standards reviewer.
 
-### Step 5: Aggregate into Antigravity Review Artifact
+### Step 5: Aggregate into Antigravity Review Artifact & Bounded Output ([EVLP-02], [BND-01], [BND-02])
 Synthesize the subagent reports side-by-side using the [Review Artifact Template](./resources/review-artifact-template.md):
 - Present `## Standards Review` and `## Spec Review` under distinct headers.
 - For Axis B (Spec Review), report the tripartite audit findings explicitly:
@@ -89,20 +95,62 @@ Synthesize the subagent reports side-by-side using the [Review Artifact Template
   3. **REMOVED Requirements**: Confirmed that deprecated requirements are completely excised with zero lingering call sites or dead code.
 - Quote affected code hunks and specific requirements/scenario tags.
 - Conclude with the worst issue *within each axis*.
-- **Storage & Git Invariant**: Render the authoritative review artifact in the session artifact directory (`<conversation-artifacts>/code-review-<id>.md`). Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
+- **Authoritative Storage & Bounded Verification Output Invariant ([EVLP-02], [BND-01], [BND-02])**:
+  1. **Disk Persistence**: Render the authoritative detailed review report to disk in the session artifact directory (`<conversation-artifacts>/code-review-<id>.md` or `<artifact-dir>/code-review-<id>.md`). Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
+  2. **Bounded Chat Transcript**: In the conversational chat transcript, present only a bounded verdict summary table of 15 lines or fewer. Do NOT dump raw diff hunks, verbose traces, or extensive findings into the main chat window. The primary coordinator context window remains protected from raw hunk flooding.
 
-### Step 6: Post-Review Delivery Handoff (Zero-Click Push & Lean Main-Flow)
-Enforce the **Zero-Click Push Invariant** and lean main-flow ergonomics upon concluding the review:
-- If either axis yields `FAIL` or blocking non-conformance:
-  Instruct the user to address violations in an active ticket or revision session before re-reviewing.
-- If both axes yield `PASS` / `CONFORMANT`:
-  Automatically output minimal, 1-line execution handoff commands directly in chat (prohibiting multi-line starter prompt blocks):
+### Step 6: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01], [CASC-02])
+Upon synthesizing the review artifact and rendering verdicts across both axes:
 
-  1. **Pre-PR Security Gate** (mandatory if attack surfaces `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/auth/**` were modified):
-     `/security-audit`
+1. **Opt-In Active Remediation Mode (`--fix`) ([REMD-01], [REMD-02])**:
+   - By default, `/code-review` is a pure read-only evaluation gate concluding with Recommend-and-Stop.
+   - When invoked with the explicit `--fix` flag (e.g. `/code-review --fix`) and blocking violations are detected on either axis (Standards violations or Spec non-conformance):
+     1. **Ephemeral Remediation Worker Dispatch ([REMD-01])**:
+        The primary coordinator dispatches a freshly spawned Ephemeral Remediation Worker with clean context in `Workspace: "inherit"`.
+        The worker applies code patches in-place and adds regression tests covering the fixed behavior.
+        The worker verifies all test suites and compiler checks pass cleanly with exit code 0 (`BUILDER_GREEN`).
+     2. **Coordinator Double-Verification Gate & Atomic Commit ([REMD-02])**:
+        The coordinator verifies exit code 0 at the Double-Verification Gate (`tsc --noEmit` and test suites exit 0).
+        The coordinator creates an atomic git commit on HEAD:
+        ```bash
+        git commit -m "fix(review): remediate standards and spec review findings"
+        ```
+     3. **Resilient Phase Reporting & Session Anchor Sync ([REMD-02])**:
+        The coordinator executes the resilient phase reporting cascade with `--remediated` and `--commit-sha`:
+        ```bash
+        [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)"
+        ```
+        This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
+     4. **Recommend-and-Stop Protocol ([AIRGAP-01], [AIRGAP-02])**:
+        The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]).
 
-  2. **Pull Request Synthesis**:
-     `/pr`
+2. **Default Resilient Phase Reporting Cascade ([CASC-01], [CASC-02])**:
+   When `--fix` is not passed, execute the two-stage resilient CLI cascade to update `.scratch/<feature-slug>/session.json` (`activePhase: "code-review"`) and output the conspicuous STOP TURN banner, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
+   ```bash
+   # If both axes yield PASS / CONFORMANT:
+   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS --summary "Standards and Spec conformant" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS --summary "Standards and Spec conformant"
+
+   # If either axis yields FAIL or blocking non-conformance:
+   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review FAIL --summary "Violations detected on <Standards/Spec> axis" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review FAIL --summary "Violations detected on <Standards/Spec> axis"
+   ```
+
+3. **Strict PR Airgap Invariant ([AIRGAP-01], [AIRGAP-02])**:
+   - The `/code-review` session is an evaluation gate and is **strictly barred from drafting PR bodies** or outputting pull request descriptions.
+   - Even when executing with `--fix`, the agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`** and **strictly prohibited from executing `gh pr create`** ([AIRGAP-02]). Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session.
+
+4. **Lean Delivery Handoff & Recommend-and-Stop**:
+   - If either axis yields `FAIL`:
+     Instruct the user to address violations in an active ticket or revision session before re-reviewing (or invoke `/code-review --fix`). Conclude the turn immediately with **Recommend-and-Stop**.
+   - If both axes yield `PASS` / `CONFORMANT`:
+     Automatically output minimal, 1-line execution handoff commands directly in chat (prohibiting multi-line starter prompt blocks):
+     1. **Pre-PR Security Gate** (mandatory if attack surfaces `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/auth/**` were modified):
+        `/security-audit`
+     2. **Pull Request Synthesis**:
+        `/pr`
+
+5. **STOP YOUR TURN IMMEDIATELY**:
+   Conclude turn immediately with **Recommend-and-Stop** upon observing the conspicuous STOP TURN banner emitted by the phase reporter. Do NOT proceed with unprompted code modifications, patch application, or PR drafting.
+
 
 ---
 

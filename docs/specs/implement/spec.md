@@ -411,7 +411,7 @@ The system SHALL provide a zero-dependency CLI executable `./scripts/report-phas
 - AND it exits with code 0 without invoking `agentapi_client.py` or attempting socket transmission
 
 ### Requirement: Strict PR Airgap in Evaluation Phases
-Evaluation sessions (`/code-review` and `/security-audit`) SHALL NOT draft pull request bodies, modify `.scratch/pr-body.md`, or execute `gh pr create`, isolating PR authoring exclusively to dedicated `/pr` sessions or Command Center delivery dispatchers.
+Evaluation sessions (`/code-review` and `/security-audit`) SHALL NOT draft pull request bodies, modify `.scratch/pr-body.md`, or execute `gh pr create`, isolating PR authoring exclusively to dedicated `/pr` sessions or Command Center delivery dispatchers, even when executing automated remediation via `--fix`.
 
 #### Scenario: [AIRGAP-01] Strict ban on PR drafting in security audit session
 - GIVEN an active `/security-audit` session completing its threat analysis
@@ -419,6 +419,12 @@ Evaluation sessions (`/code-review` and `/security-audit`) SHALL NOT draft pull 
 - THEN the agent terminates its turn immediately with Recommend-and-Stop
 - AND the agent does NOT create `.scratch/pr-body.md`
 - AND the agent does NOT execute `gh pr create` or output a draft PR body in the audit session
+
+#### Scenario: [AIRGAP-02] Strict PR airgap preservation during active remediation
+- GIVEN an evaluation session executing with the `--fix` flag
+- WHEN the coordinator commits the verified remediation slice
+- THEN the agent terminates its turn immediately with Recommend-and-Stop
+- AND the agent does NOT draft a PR body or execute `gh pr create`
 
 ### Requirement: Manual Operator Hand-Off and Terminal Recommendation
 The ticket resolution and phase reporting engines SHALL format copy-pasteable 1-line execution recommendations directly in terminal standard output, empowering the human operator to manually steer transitions between tickets and SDLC phases.
@@ -497,3 +503,64 @@ The plugin manifest validator and test suite MUST enforce the absolute prohibiti
 - WHEN inspecting the JSON keys
 - THEN the schema contains `feature`, `createdAt`, `activePhase`, `fixLoopCount`, and `reviewedCommits`
 - AND the schema contains zero occurrences of `commandCenterConversationId`
+
+### Requirement: Resilient Phase Reporting Cascade
+The `/code-review` and `/security-audit` execution engines SHALL mandate executing the resilient phase reporting cascade (`[ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh <phase> <verdict> --summary "<summary>" || .agents/plugins/agy-matt/scripts/report-phase.sh <phase> <verdict> --summary "<summary>"`), eliminating `Exit 127` failures across consumer workspaces and guaranteeing atomic synchronization of `activePhase` in `.scratch/<feature-slug>/session.json`.
+
+#### Scenario: [CASC-01] Resilient phase reporting cascade execution in evaluation runbooks
+- GIVEN an evaluation session (`/code-review` Step 6 or `/security-audit` Step 5) concluding an audit
+- WHEN the agent formats and executes the terminal reporting command
+- THEN it MUST execute the two-stage fallback cascade checking `./scripts/report-phase.sh` before `.agents/plugins/agy-matt/scripts/report-phase.sh`
+- AND the command MUST update `.scratch/<feature-slug>/session.json` with `activePhase` set to the evaluated phase
+- AND it MUST display the conspicuous STOP TURN banner directing turn conclusion with Recommend-and-Stop
+
+#### Scenario: [CASC-02] Code-review phase completion synchronization
+- GIVEN a `/code-review` session completing both Standards and Spec axes
+- WHEN the review concludes with both axes passing or either axis failing
+- THEN Step 6 MUST execute the resilient phase reporting command with phase `code-review` and corresponding verdict `PASS` or `FAIL`
+- AND the agent MUST conclude the turn immediately with Recommend-and-Stop upon observing the STOP TURN banner
+
+### Requirement: Evaluation Reviewer Ephemeral Prompting and Bounded Output
+The `/code-review` and `/security-audit` orchestration engines SHALL dispatch reviewer subagents using the standardized Three-Tag enclosure (`<original_task>`, `<context_pointers>`, `<instructions>`) and enforce the Bounded Verification Output Invariant (`[BND-01]`, `[BND-02]`), persisting exhaustive findings to disk while bounding chat transcript summaries to 15 lines or fewer.
+
+#### Scenario: [EVLP-01] Three-tag reviewer subagent prompt enclosure
+- GIVEN `/code-review` or `/security-audit` spawning reviewer subagents via `invoke_subagent`
+- WHEN constructing the subagent prompts
+- THEN the prompt MUST enclose target diff boundaries or commits within `<original_task>`
+- AND the prompt MUST enclose rules, standards pointers, or threat vector definitions within `<context_pointers>`
+- AND the prompt MUST enclose review and reporting directives within `<instructions>`
+
+#### Scenario: [EVLP-02] Bounded evaluation output in chat transcript
+- GIVEN reviewer subagents returning evaluation findings with code evidence hunks
+- WHEN synthesizing the review or security audit report
+- THEN the authoritative detailed report MUST be written to disk in `.scratch/security/audit-<sha>.md` or `<artifact-dir>/code-review-<id>.md`
+- AND the chat transcript MUST present only a bounded verdict summary table of 15 lines or fewer
+- AND the primary coordinator context window remains protected from raw hunk flooding
+
+### Requirement: Opt-In Evaluation Remediation Mode
+The `/code-review` and `/security-audit` skills SHALL support an explicit opt-in `--fix` flag (e.g. `/code-review --fix`, `/security-audit --fix`), authorizing the coordinator to dispatch an Ephemeral Remediation Worker in `Workspace: "inherit"` to apply verified in-place patches and regression tests, execute the Double-Verification Gate, create an atomic fix commit, and record `remediated: true` in session metadata without violating the Strict PR Airgap.
+
+#### Scenario: [REMD-01] Ephemeral remediation worker dispatch on blocking findings
+- GIVEN an evaluation session invoked with the `--fix` flag detecting blocking violations (Standards/Spec failures or Critical/High security flaws)
+- WHEN the audit report is synthesized
+- THEN the orchestrator dispatches a freshly spawned Ephemeral Remediation Worker with clean context in `Workspace: "inherit"`
+- AND the worker patches the identified defects in-place and adds regression tests
+- AND all test suites and compiler checks pass cleanly with exit code 0
+
+#### Scenario: [REMD-02] Atomic coordinator remediation commit and session sync
+- GIVEN an Ephemeral Remediation Worker that has successfully patched defects and verified tests
+- WHEN reporting back to the primary Pipeline Coordinator
+- THEN the coordinator verifies exit code 0 at the Double-Verification Gate
+- AND the coordinator creates an atomic git commit on HEAD (`fix(review): ...` or `fix(security): ...`)
+- AND the coordinator executes the resilient phase reporting cascade recording `remediated: true` and the commit SHA in `session.json`
+- AND the coordinator concludes the turn immediately with Recommend-and-Stop without creating a pull request
+
+### Requirement: Dual-Domain Threat Scoping for Security Audit
+The `/security-audit` skill SHALL autonomously evaluate changed files against both Domain A (Web APIs, routes, server actions, client-server boundaries) and Domain B (CLI scripts, subprocess callers, shell interpolation, path traversal, file permissions) to determine whether an audit is required.
+
+#### Scenario: [DUDO-01] Automated Domain B attack surface detection
+- GIVEN a feature branch or commit modifying CLI scripts (`*.sh`, `*.py`), subprocess invocations, or SQLite query logic
+- WHEN `/security-audit` is invoked without arguments
+- THEN it detects Domain B attack surface patterns
+- AND it dispatches the `security-auditor` subagent with targeted Domain B threat vectors
+- AND it does NOT skip the audit due to the absence of web routes

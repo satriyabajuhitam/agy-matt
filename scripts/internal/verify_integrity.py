@@ -2730,10 +2730,12 @@ class ManifestValidator:
         fix_loop_count: int | None = None,
         reviewed_commits: list[str] | None = None,
         feature_slug: str | None = None,
+        remediated: bool | None = None,
+        commit_sha: str | None = None,
     ) -> Path:
         """
-        [STATE-01] Updates Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
-        Updates activePhase, fixLoopCount, and reviewedCommits, and persists to disk immediately.
+        [STATE-01] [REMD-02] Updates Command Center Session Anchor metadata (.scratch/<feature-slug>/session.json).
+        Updates activePhase, fixLoopCount, reviewedCommits, and remediation metadata, persisting to disk immediately.
         """
         if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
             raise ValueError("A non-empty tracker_dir_or_feature_dir is required to update session anchor")
@@ -2769,6 +2771,18 @@ class ManifestValidator:
                 if cs and cs not in cleaned_commits:
                     cleaned_commits.append(cs)
             data["reviewedCommits"] = cleaned_commits
+
+        if remediated is not None:
+            data["remediated"] = bool(remediated)
+
+        if commit_sha is not None:
+            clean_sha = str(commit_sha).strip()
+            if clean_sha:
+                data["commitSha"] = clean_sha
+                data["remediationCommit"] = clean_sha
+                if "reviewedCommits" in data and isinstance(data["reviewedCommits"], list):
+                    if clean_sha not in data["reviewedCommits"]:
+                        data["reviewedCommits"].append(clean_sha)
 
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return target_file
@@ -3364,10 +3378,15 @@ class ManifestValidator:
     )
 
     TRIGGER_H_DOMAIN_B_PATTERNS: tuple[str, ...] = (
-        r"(?:^|/)scripts/.*\.sh$",
-        r"(?:^|/)hooks/.*\.sh$",
+        r"\.sh$",
         r"(?:^|/)hooks\.json$",
         r"(?:^|/)agentapi_client\.py$",
+    )
+
+    TRIGGER_H_DOMAIN_B_TOKEN_PATTERN: str = (
+        r"\b(subprocess|sqlite3|shlex|tempfile|mktemp|os\.(?:system|popen|exec[a-z]*|spawn[a-z]*)|"
+        r"(?:cursor|conn|connection|db)\.(?:execute|executemany))\b|"
+        r"(?:\.execute(?:many)?\s*\(\s*(?:f[\"']|[\"'].*?\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b))"
     )
 
     TRIGGER_H_PATTERNS: tuple[str, ...] = TRIGGER_H_DOMAIN_A_PATTERNS + TRIGGER_H_DOMAIN_B_PATTERNS
@@ -3482,18 +3501,18 @@ class ManifestValidator:
                     sections.append((current_files, "\n".join(current_lines)))
 
                 for sec_files, sec_diff in sections:
-                    has_domain_b_tokens = bool(re.search(r"\b(subprocess|sqlite3|shlex|os\.(?:system|popen|exec[a-z]*))\b", sec_diff))
+                    has_domain_b_tokens = bool(re.search(self.TRIGGER_H_DOMAIN_B_TOKEN_PATTERN, sec_diff, re.IGNORECASE))
                     for f in sec_files:
                         norm = f.replace("\\", "/")
                         is_test = self.is_pure_test_file(norm)
 
-                        is_domain_b_pattern = any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_B_PATTERNS)
+                        is_domain_b_pattern = not is_test and any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_B_PATTERNS)
                         is_domain_a_pattern = not is_test and any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_A_PATTERNS)
 
                         is_server_candidate = not is_test and norm.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"))
                         has_use_server = is_server_candidate and bool(re.search(r"['\"]use server['\"]", sec_diff))
 
-                        is_script_py = not is_test and bool(re.search(r"(?:^|/)scripts/(?:internal/)?.*\.py$", norm, re.IGNORECASE))
+                        is_script_py = not is_test and norm.endswith(".py")
                         has_py_surface = False
                         if is_script_py:
                             if has_domain_b_tokens:
@@ -3504,7 +3523,7 @@ class ManifestValidator:
                                     if cand_path.is_file():
                                         try:
                                             content = cand_path.read_text(encoding="utf-8", errors="replace")
-                                            if re.search(r"\b(subprocess|sqlite3|shlex|os\.(?:system|popen|exec[a-z]*))\b", content):
+                                            if re.search(self.TRIGGER_H_DOMAIN_B_TOKEN_PATTERN, content, re.IGNORECASE):
                                                 has_py_surface = True
                                                 break
                                         except Exception:
@@ -3540,11 +3559,11 @@ class ManifestValidator:
             norm = f_clean.replace("\\", "/")
             is_test = self.is_pure_test_file(norm)
 
-            is_domain_b_pattern = any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_B_PATTERNS)
+            is_domain_b_pattern = not is_test and any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_B_PATTERNS)
             is_domain_a_pattern = not is_test and any(re.search(pat, norm, re.IGNORECASE) for pat in self.TRIGGER_H_DOMAIN_A_PATTERNS)
 
             is_server_candidate = not is_test and norm.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"))
-            is_script_py = not is_test and bool(re.search(r"(?:^|/)scripts/(?:internal/)?.*\.py$", norm, re.IGNORECASE))
+            is_script_py = not is_test and norm.endswith(".py")
 
             is_match = is_domain_a_pattern or is_domain_b_pattern
             if not is_match and repo_candidates:
@@ -3556,7 +3575,7 @@ class ManifestValidator:
                             if is_server_candidate and re.search(r"['\"]use server['\"]", content):
                                 is_match = True
                                 break
-                            if is_script_py and re.search(r"\b(subprocess|sqlite3|shlex|os\.(?:system|popen|exec[a-z]*))\b", content):
+                            if is_script_py and re.search(self.TRIGGER_H_DOMAIN_B_TOKEN_PATTERN, content, re.IGNORECASE):
                                 is_match = True
                                 break
                         except Exception:
@@ -7329,6 +7348,48 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if baseline_tag not in spec_content:
                 errors.append(ValidationError(living_spec, "LIVING_SPEC_RECONCILIATION_VIOLATION", f"docs/specs/implement/spec.md missing preserved baseline scenario {baseline_tag}"))
 
+        # Invariant 6: [DUDO-01] Dual-Domain Threat Scoping in skills/security-audit/SKILL.md
+        sec_audit_skill = root / "skills" / "security-audit" / "SKILL.md"
+        if sec_audit_skill.is_file():
+            invariants_scanned += 1
+            try:
+                sa_content = sec_audit_skill.read_text(encoding="utf-8")
+                if "[DUDO-01]" not in sa_content:
+                    errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [DUDO-01]"))
+                if "Domain B" not in sa_content or "Domain A" not in sa_content:
+                    errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must document Domain A and Domain B attack surfaces"))
+                if "subprocess" not in sa_content.lower():
+                    errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must document subprocess invocations in Domain B"))
+                if "sqlite" not in sa_content.lower():
+                    errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must document SQLite query logic in Domain B"))
+                if "temp" not in sa_content.lower():
+                    errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must document temporary file operations in Domain B"))
+                if "not skipped" not in sa_content.lower() and "not silently bypassed" not in sa_content.lower() and "not be skipped" not in sa_content.lower():
+                    errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "skills/security-audit/SKILL.md must mandate that repositories without web endpoints are not skipped when Domain B surfaces are modified"))
+            except Exception as exc:
+                errors.append(ValidationError(sec_audit_skill, "FILE_READ_ERROR", f"Could not read {sec_audit_skill.name}: {exc}"))
+        elif (root / "skills" / "security-audit").is_dir():
+            errors.append(ValidationError(sec_audit_skill, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "Missing required skill 'skills/security-audit/SKILL.md'"))
+
+        # Invariant 7: [DUDO-01] Domain B Threat Vectors in agents/security-auditor.md
+        sec_auditor_agent = root / "agents" / "security-auditor.md"
+        if sec_auditor_agent.is_file():
+            invariants_scanned += 1
+            try:
+                agent_content = sec_auditor_agent.read_text(encoding="utf-8")
+                if "Domain B" not in agent_content:
+                    errors.append(ValidationError(sec_auditor_agent, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "agents/security-auditor.md must document Domain B Threat Vectors"))
+                if "subprocess" not in agent_content.lower():
+                    errors.append(ValidationError(sec_auditor_agent, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "agents/security-auditor.md must document subprocess injection threat vector"))
+                if "sqlite" not in agent_content.lower():
+                    errors.append(ValidationError(sec_auditor_agent, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "agents/security-auditor.md must document SQLite query injection threat vector"))
+                if "temp" not in agent_content.lower():
+                    errors.append(ValidationError(sec_auditor_agent, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "agents/security-auditor.md must document insecure temporary file threat vector"))
+            except Exception as exc:
+                errors.append(ValidationError(sec_auditor_agent, "FILE_READ_ERROR", f"Could not read {sec_auditor_agent.name}: {exc}"))
+        elif (root / "agents").is_dir():
+            errors.append(ValidationError(sec_auditor_agent, "DUAL_DOMAIN_THREAT_SCOPING_VIOLATION", "Missing required agent 'agents/security-auditor.md'"))
+
         return invariants_scanned, errors
 
     def validate_execution_state_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
@@ -7826,6 +7887,208 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(spec_file, "BOUNDED_VERIFICATION_VIOLATION", "docs/specs/implement/spec.md must define Bounded Verification Output Invariant"))
             except (OSError, UnicodeDecodeError) as exc:
                 errors.append(ValidationError(spec_file, "FILE_READ_ERROR", f"Could not read {spec_file.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_evaluation_phase_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 32 Ephemeral Reviewer Prompting and Bounded Output invariants ([EVLP-01], [EVLP-02], ADR 0032):
+        1. skills/code-review/SKILL.md Step 4 encloses reviewer prompts with Three-Tag Contract ([EVLP-01])
+        2. skills/code-review/SKILL.md Step 5 mandates bounded chat output (<= 15 lines) and artifact disk persistence ([EVLP-02])
+        3. skills/security-audit/SKILL.md Step 2 encloses security-auditor prompt with Three-Tag Contract ([EVLP-01])
+        4. skills/security-audit/SKILL.md Step 3 mandates bounded chat output (<= 15 lines) and .scratch/security disk persistence ([EVLP-02])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 4
+
+        root = Path(root_dir)
+        code_review_skill = root / "skills" / "code-review" / "SKILL.md"
+        security_audit_skill = root / "skills" / "security-audit" / "SKILL.md"
+
+        if not code_review_skill.is_file():
+            errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "Missing required skill 'skills/code-review/SKILL.md'"))
+        else:
+            try:
+                cr_content = code_review_skill.read_text(encoding="utf-8")
+                if "[EVLP-01]" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must reference scenario [EVLP-01]"))
+                for tag in ("<original_task>", "</original_task>", "<context_pointers>", "</context_pointers>", "<instructions>", "</instructions>"):
+                    if tag not in cr_content:
+                        errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", f"skills/code-review/SKILL.md must define tag '{tag}'"))
+                if "[EVLP-02]" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must reference scenario [EVLP-02]"))
+                if not re.search(r"(?i)code-review-<id>\.md", cr_content):
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must persist authoritative report to code-review-<id>.md"))
+                if not re.search(r"(?i)15\s+lines\s+or\s+fewer", cr_content):
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must bound chat transcript summary to 15 lines or fewer"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(code_review_skill, "FILE_READ_ERROR", f"Could not read {code_review_skill.name}: {exc}"))
+
+        if not security_audit_skill.is_file():
+            errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "Missing required skill 'skills/security-audit/SKILL.md'"))
+        else:
+            try:
+                sec_content = security_audit_skill.read_text(encoding="utf-8")
+                if "[EVLP-01]" not in sec_content:
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [EVLP-01]"))
+                for tag in ("<original_task>", "</original_task>", "<context_pointers>", "</context_pointers>", "<instructions>", "</instructions>"):
+                    if tag not in sec_content:
+                        errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", f"skills/security-audit/SKILL.md must define tag '{tag}'"))
+                if "[EVLP-02]" not in sec_content:
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [EVLP-02]"))
+                if ".scratch/security/audit-<sha>.md" not in sec_content:
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must persist authoritative report to .scratch/security/audit-<sha>.md"))
+                if not re.search(r"(?i)15\s+lines\s+or\s+fewer", sec_content):
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must bound chat transcript summary to 15 lines or fewer"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(security_audit_skill, "FILE_READ_ERROR", f"Could not read {security_audit_skill.name}: {exc}"))
+
+        return invariants_scanned, errors
+
+    def validate_track_32_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 32 Evaluation Phase Resilience, Remediation Airgap & Integrity Invariants (ADR 0032):
+        1. Resilient Phase Reporting Cascade ([CASC-01], [CASC-02])
+        2. Three-Tag Reviewer Subagent Prompting ([EVLP-01])
+        3. Bounded Evaluation Output & Disk Persistence ([EVLP-02], [BND-01], [BND-02])
+        4. Dual-Domain Attack Surface Detection ([DUDO-01])
+        5. Opt-In Remediation Worker Mode & Atomic Fix Commits ([REMD-01], [REMD-02])
+        6. Strict PR Airgap Preservation during Active Remediation ([AIRGAP-02])
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 6
+
+        root = Path(root_dir)
+        code_review_skill = root / "skills" / "code-review" / "SKILL.md"
+        security_audit_skill = root / "skills" / "security-audit" / "SKILL.md"
+        guardrails_rule = root / "rules" / "gemini-behavior-guardrails.md"
+
+        cr_content: str | None = None
+        if not code_review_skill.is_file():
+            errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "Missing required skill 'skills/code-review/SKILL.md'"))
+        else:
+            try:
+                cr_content = code_review_skill.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(code_review_skill, "FILE_READ_ERROR", f"Could not read {code_review_skill.name}: {exc}"))
+
+        sec_content: str | None = None
+        if not security_audit_skill.is_file():
+            errors.append(ValidationError(security_audit_skill, "TRACK32_CASCADE_VIOLATION", "Missing required skill 'skills/security-audit/SKILL.md'"))
+        else:
+            try:
+                sec_content = security_audit_skill.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(security_audit_skill, "FILE_READ_ERROR", f"Could not read {security_audit_skill.name}: {exc}"))
+
+        guard_content: str | None = None
+        if not guardrails_rule.is_file():
+            errors.append(ValidationError(guardrails_rule, "TRACK32_AIRGAP_VIOLATION", "Missing required rule 'rules/gemini-behavior-guardrails.md'"))
+        else:
+            try:
+                guard_content = guardrails_rule.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(guardrails_rule, "FILE_READ_ERROR", f"Could not read {guardrails_rule.name}: {exc}"))
+
+        # --- Invariant 1: Resilient Phase Reporting Cascade ([CASC-01], [CASC-02]) ---
+        cascade_pattern = r"\[\s+-f\s+[\"']\./scripts/report-phase\.sh[\"']\s+\]\s+&&\s+\./scripts/report-phase\.sh\s+\S+\s+\S+.*?\|\|\s+\.agents/plugins/agy-matt/scripts/report-phase\.sh"
+        if cr_content is not None:
+            if not re.search(cascade_pattern, cr_content):
+                errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must mandate resilient phase reporting cascade"))
+            if "[CASC-01]" not in cr_content:
+                errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must reference scenario [CASC-01]"))
+            if "[CASC-02]" not in cr_content:
+                errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must reference scenario [CASC-02]"))
+
+        if sec_content is not None:
+            if not re.search(cascade_pattern, sec_content):
+                errors.append(ValidationError(security_audit_skill, "TRACK32_CASCADE_VIOLATION", "skills/security-audit/SKILL.md must mandate resilient phase reporting cascade"))
+            if "[CASC-01]" not in sec_content:
+                errors.append(ValidationError(security_audit_skill, "TRACK32_CASCADE_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [CASC-01]"))
+
+        # --- Invariant 2: Three-Tag Reviewer Subagent Prompt Enclosure ([EVLP-01]) ---
+        required_tags = ("<original_task>", "</original_task>", "<context_pointers>", "</context_pointers>", "<instructions>", "</instructions>")
+        if cr_content is not None:
+            if "[EVLP-01]" not in cr_content:
+                errors.append(ValidationError(code_review_skill, "TRACK32_THREE_TAG_VIOLATION", "skills/code-review/SKILL.md must reference scenario [EVLP-01]"))
+            for tag in required_tags:
+                if tag not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "TRACK32_THREE_TAG_VIOLATION", f"skills/code-review/SKILL.md must define tag '{tag}'"))
+
+        if sec_content is not None:
+            if "[EVLP-01]" not in sec_content:
+                errors.append(ValidationError(security_audit_skill, "TRACK32_THREE_TAG_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [EVLP-01]"))
+            for tag in required_tags:
+                if tag not in sec_content:
+                    errors.append(ValidationError(security_audit_skill, "TRACK32_THREE_TAG_VIOLATION", f"skills/security-audit/SKILL.md must define tag '{tag}'"))
+
+        # --- Invariant 3: Bounded Evaluation Output & Disk Persistence ([EVLP-02], [BND-01], [BND-02]) ---
+        if cr_content is not None:
+            if "[EVLP-02]" not in cr_content:
+                errors.append(ValidationError(code_review_skill, "TRACK32_BOUNDED_OUTPUT_VIOLATION", "skills/code-review/SKILL.md must reference scenario [EVLP-02]"))
+            if not re.search(r"(?i)code-review-<id>\.md", cr_content):
+                errors.append(ValidationError(code_review_skill, "TRACK32_BOUNDED_OUTPUT_VIOLATION", "skills/code-review/SKILL.md must persist authoritative report to code-review-<id>.md"))
+            if not re.search(r"(?i)15\s+lines\s+or\s+fewer", cr_content):
+                errors.append(ValidationError(code_review_skill, "TRACK32_BOUNDED_OUTPUT_VIOLATION", "skills/code-review/SKILL.md must bound chat transcript summary to 15 lines or fewer"))
+
+        if sec_content is not None:
+            if "[EVLP-02]" not in sec_content:
+                errors.append(ValidationError(security_audit_skill, "TRACK32_BOUNDED_OUTPUT_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [EVLP-02]"))
+            if ".scratch/security/audit-<sha>.md" not in sec_content:
+                errors.append(ValidationError(security_audit_skill, "TRACK32_BOUNDED_OUTPUT_VIOLATION", "skills/security-audit/SKILL.md must persist authoritative report to .scratch/security/audit-<sha>.md"))
+            if not re.search(r"(?i)15\s+lines\s+or\s+fewer", sec_content):
+                errors.append(ValidationError(security_audit_skill, "TRACK32_BOUNDED_OUTPUT_VIOLATION", "skills/security-audit/SKILL.md must bound chat transcript summary to 15 lines or fewer"))
+
+        # --- Invariant 4: Dual-Domain Threat Scoping & Detection ([DUDO-01]) ---
+        if sec_content is not None:
+            if "[DUDO-01]" not in sec_content:
+                errors.append(ValidationError(security_audit_skill, "TRACK32_DUAL_DOMAIN_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [DUDO-01]"))
+            if not re.search(r"(?i)Domain B", sec_content):
+                errors.append(ValidationError(security_audit_skill, "TRACK32_DUAL_DOMAIN_VIOLATION", "skills/security-audit/SKILL.md must evaluate Domain B attack surfaces"))
+            if not re.search(r"\*\.sh|\*\.py", sec_content):
+                errors.append(ValidationError(security_audit_skill, "TRACK32_DUAL_DOMAIN_VIOLATION", "skills/security-audit/SKILL.md must inspect CLI scripts (*.sh, *.py)"))
+
+        # --- Invariant 5: Opt-In Remediation Worker Mode & Atomic Fix Commits ([REMD-01], [REMD-02]) ---
+        if cr_content is not None:
+            if "[REMD-01]" not in cr_content:
+                errors.append(ValidationError(code_review_skill, "TRACK32_REMEDIATION_VIOLATION", "skills/code-review/SKILL.md must reference scenario [REMD-01]"))
+            if "[REMD-02]" not in cr_content:
+                errors.append(ValidationError(code_review_skill, "TRACK32_REMEDIATION_VIOLATION", "skills/code-review/SKILL.md must reference scenario [REMD-02]"))
+            if "--fix" not in cr_content:
+                errors.append(ValidationError(code_review_skill, "TRACK32_REMEDIATION_VIOLATION", "skills/code-review/SKILL.md must support --fix flag"))
+            if "fix(review):" not in cr_content:
+                errors.append(ValidationError(code_review_skill, "TRACK32_REMEDIATION_VIOLATION", "skills/code-review/SKILL.md must specify commit prefix fix(review):"))
+
+        if sec_content is not None:
+            if "[REMD-01]" not in sec_content:
+                errors.append(ValidationError(security_audit_skill, "TRACK32_REMEDIATION_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [REMD-01]"))
+            if "[REMD-02]" not in sec_content:
+                errors.append(ValidationError(security_audit_skill, "TRACK32_REMEDIATION_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [REMD-02]"))
+            if "--fix" not in sec_content:
+                errors.append(ValidationError(security_audit_skill, "TRACK32_REMEDIATION_VIOLATION", "skills/security-audit/SKILL.md must support --fix flag"))
+            if "fix(security):" not in sec_content:
+                errors.append(ValidationError(security_audit_skill, "TRACK32_REMEDIATION_VIOLATION", "skills/security-audit/SKILL.md must specify commit prefix fix(security):"))
+
+        # --- Invariant 6: Strict PR Airgap Preservation during Active Remediation ([AIRGAP-02]) ---
+        if guard_content is not None:
+            if "[AIRGAP-02]" not in guard_content:
+                errors.append(ValidationError(guardrails_rule, "TRACK32_AIRGAP_VIOLATION", "rules/gemini-behavior-guardrails.md must reference scenario [AIRGAP-02]"))
+            if ".scratch/pr-body.md" not in guard_content or "gh pr create" not in guard_content:
+                errors.append(ValidationError(guardrails_rule, "TRACK32_AIRGAP_VIOLATION", "rules/gemini-behavior-guardrails.md must forbid .scratch/pr-body.md and gh pr create"))
+            if not re.search(r"(?i)Recommend-and-Stop", guard_content):
+                errors.append(ValidationError(guardrails_rule, "TRACK32_AIRGAP_VIOLATION", "rules/gemini-behavior-guardrails.md must mandate Recommend-and-Stop"))
+
+        if cr_content is not None:
+            if "[AIRGAP-02]" not in cr_content:
+                errors.append(ValidationError(code_review_skill, "TRACK32_AIRGAP_VIOLATION", "skills/code-review/SKILL.md must reference scenario [AIRGAP-02]"))
+            if not re.search(r"(?is)--fix.*?\.scratch/pr-body\.md.*?gh pr create.*?Recommend-and-Stop", cr_content):
+                errors.append(ValidationError(code_review_skill, "TRACK32_AIRGAP_VIOLATION", "skills/code-review/SKILL.md must preserve PR airgap under --fix"))
+
+        if sec_content is not None:
+            if "[AIRGAP-02]" not in sec_content:
+                errors.append(ValidationError(security_audit_skill, "TRACK32_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [AIRGAP-02]"))
+            if not re.search(r"(?is)--fix.*?\.scratch/pr-body\.md.*?gh pr create.*?Recommend-and-Stop", sec_content):
+                errors.append(ValidationError(security_audit_skill, "TRACK32_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must preserve PR airgap under --fix"))
 
         return invariants_scanned, errors
 
@@ -8694,6 +8957,19 @@ def run_integrity_check(
     all_errors.extend(bnd_errors)
     if verbose or not bnd_errors:
         reporter.report_success("bounded verification output invariants", bnd_scanned)
+
+    # 3zh. Evaluation phase ephemeral prompting & bounded output invariants (Track 32 [EVLP-01], [EVLP-02], ADR 0032)
+    eval_scanned, eval_errors = manifest_validator.validate_evaluation_phase_invariants(root_dir)
+    all_errors.extend(eval_errors)
+    if verbose or not eval_errors:
+        reporter.report_success("evaluation phase ephemeral prompting & bounded output invariants", eval_scanned)
+
+    # 3zi. Track 32 evaluation phase resilience, remediation airgap & integrity invariants ([CASC-01], [CASC-02], [EVLP-01], [EVLP-02], [DUDO-01], [REMD-01], [REMD-02], [AIRGAP-02])
+    track32_scanned, track32_errors = manifest_validator.validate_track_32_invariants(root_dir)
+    all_errors.extend(track32_errors)
+    if verbose or not track32_errors:
+        reporter.report_success("Track 32 evaluation phase resilience & remediation airgap invariants", track32_scanned)
+
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

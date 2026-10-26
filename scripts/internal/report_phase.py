@@ -193,10 +193,13 @@ def report_phase_atomic(
     current_conversation_id: str | None = None,
     app_data_dir: Path | str | None = None,
     active_phase: str | None = None,
+    remediated: bool = False,
+    commit_sha: str = "",
 ) -> PhaseReportResult:
     """
-    [REPT-01] [AIRGAP-01] [PRUNE-01] Local phase reporting helper.
+    [REPT-01] [AIRGAP-01] [PRUNE-01] [REMD-02] Local phase reporting helper.
     Records phase completion in session.json, formats evaluation summary and findings,
+    persists remediation metadata when --remediated is set,
     and returns prominent STOP TURN banner without network IPC or ConnectRPC signal dispatch.
     """
     if not phase or not str(phase).strip():
@@ -286,13 +289,28 @@ def report_phase_atomic(
     stop_banner = format_stop_turn_banner(clean_phase, clean_verdict)
 
     phase_to_record = active_phase or clean_phase
+    clean_remediation_sha = commit_sha.strip() or (clean_commits.split()[0] if (remediated and clean_commits) else "")
     try:
-        validator.update_session_anchor(resolved_feat_dir, active_phase=phase_to_record)
+        validator.update_session_anchor(
+            resolved_feat_dir,
+            active_phase=phase_to_record,
+            feature_slug=feature_slug,
+            remediated=remediated if remediated else None,
+            commit_sha=clean_remediation_sha if clean_remediation_sha else None,
+        )
     except (json.JSONDecodeError, OSError, ValueError) as exc:
         try:
             curr_data = json.loads(session_file.read_text(encoding="utf-8"))
             if isinstance(curr_data, dict):
                 curr_data["activePhase"] = phase_to_record
+                if remediated:
+                    curr_data["remediated"] = True
+                if clean_remediation_sha:
+                    curr_data["commitSha"] = clean_remediation_sha
+                    curr_data["remediationCommit"] = clean_remediation_sha
+                    if "reviewedCommits" in curr_data and isinstance(curr_data["reviewedCommits"], list):
+                        if clean_remediation_sha not in curr_data["reviewedCommits"]:
+                            curr_data["reviewedCommits"].append(clean_remediation_sha)
                 session_file.write_text(json.dumps(curr_data, indent=2) + "\n", encoding="utf-8")
             else:
                 return PhaseReportResult(1, f"Error updating activePhase in session.json: {exc}")
@@ -311,6 +329,11 @@ def report_phase_atomic(
         details_lines.append("Findings: All checks completed.")
     else:
         details_lines.append(f"Findings: {summary_clean}")
+    if remediated:
+        rem_detail = "Remediation: Completed (remediated: true)"
+        if clean_remediation_sha:
+            rem_detail += f" (commit: {clean_remediation_sha})"
+        details_lines.append(rem_detail)
 
     details_block = "\n".join(details_lines)
     msg = (
@@ -341,6 +364,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--feature-dir", default="", help="Explicit path to feature scratch directory")
     parser.add_argument("--feature-slug", default="", help="Explicit feature slug identifier")
     parser.add_argument("--active-phase", default=None, help="Explicit activePhase to set in session.json")
+    parser.add_argument("--remediated", action="store_true", default=False, help="Record remediation completion in session.json")
+    parser.add_argument("--commit-sha", default="", help="Commit SHA of remediation commit to record in session.json")
     parser.add_argument("--app-data-dir", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--client-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--timeout", type=float, default=None, help=argparse.SUPPRESS)
@@ -373,6 +398,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         branch=args.branch,
         app_data_dir=app_data_arg,
         active_phase=args.active_phase,
+        remediated=args.remediated,
+        commit_sha=args.commit_sha,
     )
 
     if exit_code == 0:

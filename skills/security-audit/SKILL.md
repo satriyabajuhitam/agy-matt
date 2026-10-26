@@ -62,6 +62,17 @@ flowchart TD
 5. **Client Secret Exposure**:
    Private environment variables (`STRIPE_SECRET`, database connection URLs, private keys) must never be imported into browser client bundles (`'use client'`).
 
+### Domain B Threat Vectors: CLI, Tooling & Platform Infrastructure
+
+When evaluating Domain B attack surfaces (CLI scripts `*.sh`, `*.py`, subprocess invocations, SQLite query logic, and temporary file operations), code is evaluated against 3 platform vulnerability categories defined in [`agents/security-auditor.md`](../../agents/security-auditor.md):
+
+6. **Subprocess Injection & Unsafe Command Execution**:
+   Calls to `subprocess.run`, `subprocess.Popen`, `os.system`, or shell execution helpers must never concatenate unescaped external input or invoke `shell=True` with formatted command strings. Safe argument vectors (`["cmd", arg]`) and `shlex.quote` are mandatory.
+7. **SQLite Parameter Binding & Query Injection**:
+   All SQLite queries (`sqlite3.connect().execute`, `cursor.execute`) must use parameterized placeholder bindings (`?` or `:name`) and never format or concatenate raw string variables into SQL statements.
+8. **Insecure Temporary File Operations & Path Traversal**:
+   Temporary files and directories must use secure, race-free standard library primitives (`tempfile.NamedTemporaryFile`, `tempfile.TemporaryDirectory`) with explicit cleanup and permissions, avoiding deprecated `tempfile.mktemp()` or predictable paths in `/tmp`. Path manipulation must validate against directory traversal (`../`).
+
 ---
 
 ## Severity Rubric & Gating Policies
@@ -96,27 +107,37 @@ When invoking `/security-audit`, developers and agents can invoke without argume
 
 # 5. Comprehensive sweep across all attack surface files in the repository
 /security-audit --all
+
+# 6. Opt-in active remediation mode for blocking (Critical/High) vulnerabilities
+/security-audit --fix
 ```
 
 - **Zero-Argument Autonomous Scoping ([AUTO-02])**: When invoked without arguments on a feature branch, `/security-audit` autonomously computes the diff against the base branch (`git merge-base main HEAD`) and evaluates the changes against the 5 full-stack threat vectors without prompting for scoping flags. If invoked on `main`/default branch without staged changes, it audits the working tree diff against `HEAD`.
+- `--fix`: Authorizes the coordinator to dispatch an Ephemeral Remediation Worker in `Workspace: "inherit"` to apply verified in-place patches and regression tests for blocking Critical or High vulnerabilities ([REMD-01], [REMD-02]).
 - `--staged`: Limits audit scope to changes staged in the git index (`git diff --staged`).
 - `--branch <base>`: Audits all commits and working diff on the active branch compared to the merge-base of `<base>`.
 - `--all`: Sweeps all attack surface paths matching:
-  - `**/api/**`
-  - `**/routes/**`
-  - `**/server-actions/**`
-  - `**/*.action.ts`
-  - `**/middleware.ts`
-  - `**/auth/**`
-  - Any file containing `'use server'`
+  - **Domain A (Web & Application Endpoints)**:
+    - `**/api/**`
+    - `**/routes/**`
+    - `**/server-actions/**`
+    - `**/*.action.ts`
+    - `**/middleware.ts`
+    - `**/auth/**`
+    - Any file containing `'use server'`
+  - **Domain B (CLI, Tooling & Platform Infrastructure)**:
+    - All shell scripts (`scripts/**/*.sh`, `hooks/**/*.sh`, CLI `*.sh`)
+    - Python execution scripts and CLI tools `*.py` using subprocess, SQLite parameter bindings, or temporary file operations
+    - Lifecycle hook manifests (`hooks.json`)
+    - Cross-conversation IPC clients (`agentapi_client.py`)
 
 ---
 
 ## Execution Runbook
 
 ### Step 1: Scoping & Attack Surface Identification
-1. **Determine Target Scope ([AUTO-02])**:
-   - If arguments are omitted on a feature branch: autonomously determine the base ref using `git merge-base main HEAD` and evaluate against the 5 full-stack threat vectors without prompting for scoping flags.
+1. **Determine Target Scope ([AUTO-02], [DUDO-01])**:
+   - If arguments are omitted on a feature branch: autonomously determine the base ref using `git merge-base main HEAD` and evaluate against the 5 full-stack threat vectors (Domain A) and CLI/infrastructure vectors (Domain B) without prompting for scoping flags.
    - If user explicitly passed `--staged`, `--branch <base>`, `--range <range>`, or `--all`, respect those flags.
 2. Gather changed files:
    ```bash
@@ -129,13 +150,32 @@ When invoking `/security-audit`, developers and agents can invoke without argume
    # For branch diff against explicit base:
    git diff <base>...HEAD --name-only
    ```
-3. Check whether changed files touch the public attack surface:
-   - If no attack surface files are modified and `--all` was not specified:
+3. **Dual-Domain Attack Surface Scoping ([DUDO-01])**:
+   Evaluate changed files against both attack surface domains:
+   - **Domain A (Web & Application Endpoints)**:
+     - `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or any file declaring `'use server'`.
+   - **Domain B (CLI, Tooling & Platform Infrastructure)**:
+     - CLI automation scripts (`*.sh`, `*.py`).
+     - Subprocess boundary execution (`subprocess.run`, `os.system`, `os.popen`, `os.exec*`).
+     - Local database query parameterization and SQLite query logic (`sqlite3`, `cursor.execute`, `conn.execute`).
+     - Temporary file operations and filesystem helpers (`tempfile`, `mktemp`).
+     - Lifecycle manifests and hooks (`hooks.json`, `hooks/**/*.sh`).
+     - Cross-conversation IPC clients (`agentapi_client.py`).
+   - **Absence of Web Routes Exemption**:
+     Repositories without web endpoints (such as CLI tooling, developer tools, or Antigravity plugins) MUST NOT be skipped when Domain B security-sensitive automation logic is modified.
+   - **Lean Bypass Preservation**:
+     If no attack surface files are modified (i.e. changes are strictly confined to documentation, living specs, ADRs, glossary, or pure unit tests) and `--all` was not specified:
      Output a zero-overhead notice (`"No public attack surface modifications detected; audit skipped."`) and conclude cleanly.
-   - If attack surface files are modified: extract target diff hunks and proceed to Step 2.
+   - If attack surface files are modified (Domain A, Domain B, or both): extract target diff hunks and proceed to Step 2.
 
-### Step 2: Dispatch Dedicated `security-auditor` Subagent
+### Step 2: Dispatch Dedicated `security-auditor` Subagent ([EVLP-01], [DUDO-01])
 Spawn the dedicated security subagent using Antigravity's native `invoke_subagent` with [`agents/security-auditor.md`](../../agents/security-auditor.md):
+
+**Ephemeral Reviewer Prompting Invariant ([EVLP-01], [DUDO-01])**:
+Prompts dispatched to `security-auditor` MUST enforce the standardized Three-Tag Contract (`<original_task>`, `<context_pointers>`, `<instructions>`):
+- `<original_task>`: Encloses target diff boundaries (e.g. `<scope>` or `git diff <fixed-point>...HEAD`).
+- `<context_pointers>`: Encloses threat vector definitions (`agents/security-auditor.md`, 5 full-stack threat vectors for Domain A, and Domain B vectors for CLI scripts/subprocess/sqlite/tempfile).
+- `<instructions>`: Encloses audit and reporting directives targeting detected attack surfaces (Domain A: API routes, server actions, DB mutations; Domain B: subprocess invocations, SQLite parameter bindings, temporary file operations, command injections). Dispatches the `security-auditor` subagent with targeted Domain B threat vectors without skipping audits due to absence of web routes.
 
 ```json
 {
@@ -145,7 +185,7 @@ Spawn the dedicated security subagent using Antigravity's native `invoke_subagen
       "Role": "Semantic Security Auditor",
       "Model": "inherit",
       "Workspace": "inherit",
-      "Prompt": "Perform a semantic security audit on target diff <scope> against the 5 full-stack threat vectors. Focus on files touching API routes, server actions, and database mutations. Report findings using the standard threat matrix and generate remediation diffs for Critical/High findings."
+      "Prompt": "<original_task>\nPerform a semantic security audit on target diff <scope> (git diff <fixed-point>...HEAD).\n</original_task>\n<context_pointers>\nThreat vectors defined in agents/security-auditor.md and SKILL.md: 5 full-stack threat vectors for Domain A (IDOR/tenancy, unauthenticated server actions, boundary schema parsing, mass assignment, client secret exposure) and Domain B vectors (subprocess injection, shell command interpolation, SQLite parameter bindings, insecure temporary file operations).\n</context_pointers>\n<instructions>\nEvaluate detected attack surfaces (Domain A routes/server actions/mutations, Domain B CLI scripts/subprocess/SQLite/tempfiles). Report findings using the standard threat matrix and generate remediation diffs for Critical/High findings.\n</instructions>"
     }
   ]
 }
@@ -153,14 +193,15 @@ Spawn the dedicated security subagent using Antigravity's native `invoke_subagen
 
 *Note*: The subagent executes in an isolated read-only workspace context (`Workspace: "inherit"`), preserving the primary orchestrator's context window.
 
-### Step 3: Parse Findings & Synthesize Report
+### Step 3: Parse Findings, Synthesize Report & Bounded Output ([EVLP-02], [BND-01], [BND-02])
 Synthesize the subagent's evaluation into the [Audit Report Template](./resources/audit-report-template.md):
 1. Compute the overall verdict:
    - `PASSED`: Zero Critical or High findings.
    - `ACTION_REQUIRED`: One or more Critical or High findings detected.
 2. Render the full threat matrix table, code evidence hunks, and copy-paste remediation diffs.
-3. Write the authoritative report to `.scratch/security/audit-<sha>.md` (where `<sha>` is the target commit hash, branch name, or `head`).
-4. Note that `.scratch/` is git-ignored and never committed to the repository.
+3. **Storage & Bounded Verification Output Invariant ([EVLP-02], [BND-01], [BND-02])**:
+   - **Disk Persistence**: Write the authoritative detailed report to `.scratch/security/audit-<sha>.md` (where `<sha>` is the target commit hash, branch name, or `head`). Note that `.scratch/` is git-ignored and never committed to the repository.
+   - **Bounded Chat Transcript**: In the conversational chat transcript, present only a bounded verdict summary table of 15 lines or fewer. Do NOT dump raw diff hunks, verbose traces, or extensive findings into the main chat window. The primary coordinator context window remains protected from raw hunk flooding.
 
 ### Step 4: Enforce Severity Gate
 - **If findings include Critical or High vulnerabilities**:
@@ -171,27 +212,52 @@ Synthesize the subagent's evaluation into the [Audit Report Template](./resource
   - The gate status is **PASSED (Advisory)**.
   - Advisory findings are logged in the audit report and propagated into the PR's `## Merge Danger (Blast Radius)` section.
 
-### Step 5: Phase Reporting & Strict PR Airgap ([REPT-01], [AIRGAP-01])
+### Step 5: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01])
 After presenting the audit report and remediation diffs:
-1. **Execute Phase Reporting CLI ([REPT-01])**:
-   Run the zero-dependency phase reporter to dispatch the standardized Key-Value signal (`SECURITY_AUDIT_RESULT`) to the Command Center and update `activePhase` in `.scratch/<feature-slug>/session.json`:
+
+1. **Opt-In Active Remediation Mode (`--fix`) ([REMD-01], [REMD-02])**:
+   - By default, `/security-audit` operates in **pure read-only mode** with Recommend-and-Stop.
+   - When invoked with the explicit `--fix` flag (e.g. `/security-audit --fix`) and blocking violations (Critical or High vulnerabilities) are detected:
+     1. **Ephemeral Remediation Worker Dispatch ([REMD-01])**:
+        The primary coordinator dispatches a freshly spawned Ephemeral Remediation Worker with clean context in `Workspace: "inherit"`.
+        The worker applies remediation patches in-place and writes regression tests covering the vulnerability.
+        The worker verifies that all test suites and compiler checks pass cleanly with exit code 0 (`BUILDER_GREEN`).
+     2. **Coordinator Double-Verification Gate & Atomic Commit ([REMD-02])**:
+        The coordinator verifies exit code 0 at the Double-Verification Gate (`tsc --noEmit` and test suites exit 0).
+        The coordinator creates an atomic git commit on HEAD:
+        ```bash
+        git commit -m "fix(security): remediate critical and high security vulnerabilities"
+        ```
+     3. **Resilient Phase Reporting & Session Anchor Sync ([REMD-02])**:
+        The coordinator executes the resilient phase reporting cascade with `--remediated` and `--commit-sha`:
+        ```bash
+        [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)"
+        ```
+        This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
+     4. **Recommend-and-Stop Protocol ([AIRGAP-01], [AIRGAP-02])**:
+        The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]).
+
+2. **Default Resilient Phase Reporting Cascade ([REPT-01], [CASC-01])**:
+   When `--fix` is not passed, execute the two-stage resilient CLI cascade to dispatch the standardized Key-Value signal (`SECURITY_AUDIT_RESULT`) to the Command Center and update `activePhase` in `.scratch/<feature-slug>/session.json`, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
    ```bash
    # If PASSED (clean or advisory only):
-   ./scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings"
+   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings"
 
    # If BLOCKED (one or more Critical or High findings):
-   ./scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected"
+   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected"
    ```
-2. **Strict PR Airgap Invariant ([AIRGAP-01])**:
+
+3. **Strict PR Airgap Invariant ([AIRGAP-01], [AIRGAP-02])**:
    - The `/security-audit` session is an evaluation gate and is **strictly barred from drafting PR bodies** or outputting pull request descriptions.
-   - The agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`**.
-   - The agent is **strictly prohibited from executing `gh pr create`** or opening pull requests. Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session or autonomous Command Center delivery.
-3. **Recommend-and-Stop Protocol**:
+   - Even when executing with `--fix`, the agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`** and **strictly prohibited from executing `gh pr create`** ([AIRGAP-02]). Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session or autonomous Command Center delivery.
+
+4. **Recommend-and-Stop Protocol**:
    - Clearly state the recommended action:
-     - If blocked: *"Critical/High vulnerabilities detected. Recommended action: apply the remediation patch diffs below, then re-run `/security-audit` (or `/security-audit --staged`)."*
-     - If clean/advisory: *"Security audit passed. Phase reported to Command Center via `./scripts/report-phase.sh`."*
-4. **STOP YOUR TURN IMMEDIATELY**:
-   - Conclude turn with Recommend-and-Stop upon observing the conspicuous STOP TURN banner emitted by `./scripts/report-phase.sh`.
+     - If blocked: *"Critical/High vulnerabilities detected. Recommended action: apply the remediation patch diffs below, then re-run `/security-audit` (or `/security-audit --staged` or `/security-audit --fix`)."*
+     - If clean/advisory: *"Security audit passed. Phase reported to Command Center via the resilient phase reporter."*
+
+5. **STOP YOUR TURN IMMEDIATELY**:
+   - Conclude turn with **Recommend-and-Stop** upon observing the conspicuous STOP TURN banner emitted by the phase reporting command.
    - Do not unilaterally modify files, apply patches, draft PR bodies, or proceed to other workflow phases without developer authorization.
 
 ---

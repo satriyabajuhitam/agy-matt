@@ -437,8 +437,8 @@ The zero-dependency CLI executable (`scripts/report-phase.sh`) standardizing pos
 _Avoid_: Unstructured prose review reporting, manual agentapi_client invocation, off-piste PR authoring in audit sessions
 
 **Strict PR Airgap Invariant**:
-The phase boundary rule strictly forbidding review and security audit sessions (`/code-review`, `/security-audit`) from drafting pull request bodies, modifying `.scratch/pr-body.md`, or executing `gh pr create`, isolating PR authoring exclusively to dedicated `/pr` sessions or Command Center delivery dispatchers.
-_Avoid_: PR drafting in security audit session, leaking downstream responsibilities into evaluation phases, context contamination
+The phase boundary rule strictly forbidding review and security audit sessions (`/code-review`, `/security-audit`) from drafting pull request bodies, modifying `.scratch/pr-body.md`, or executing `gh pr create`, isolating PR authoring exclusively to dedicated `/pr` sessions or Command Center delivery dispatchers, even when executing automated remediation via `--fix` ([AIRGAP-01], [AIRGAP-02]).
+_Avoid_: PR drafting in security audit session, leaking downstream responsibilities into evaluation phases, context contamination, drafting PRs after `--fix` commits
 
 **Coordinator Commit Authority**:
 The architectural invariant concentrating Git commit creation exclusively in the primary Pipeline Coordinator session during Stage 4 following successful Double-Verification Gate clearance, barring background subagents in `Workspace: "inherit"` from creating intermediate commits on HEAD.
@@ -475,3 +475,39 @@ _Avoid_: Premature ticket resolution, subagent ticket status mutation, intermedi
 **Zero-IPC Filesystem-as-Truth Lifecycle**:
 The operational architecture strictly eliminating autonomous ConnectRPC cross-conversation signaling (`agentapi_client.py send`, legacy `[SIG-01]`, `[SIG-02]`, `[WAKE-01]`, `commandCenterConversationId`) across all skills, rules, and runbooks, relying exclusively on local filesystem state, resilient CLI helpers, and operator-controlled hand-offs under Recommend-and-Stop discipline.
 _Avoid_: Autonomous cross-conversation IPC, background notification sockets, wake-up daemon signaling
+
+**Resilient Phase Reporting Cascade**:
+The deterministic fallback CLI execution pattern (`[ -f "./scripts/report-phase.sh" ] && ... || .agents/plugins/agy-matt/scripts/report-phase.sh`) ensuring evaluation phase reports execute seamlessly across standalone repository clones, consumer plugin workspaces, and symlinked developer environments without Exit 127 errors.
+_Avoid_: Hardcoded script paths, consumer workspace Exit 127, unhandled plugin relative path resolution
+
+**Ephemeral Remediation Worker**:
+An isolated subagent (`Workspace: "inherit"`) dispatched during evaluation phases (`/code-review` or `/security-audit`) under an explicit `--fix` flag to apply verified in-place code patches and regression tests with pristine context before reporting completion.
+_Avoid_: Manual multi-file patching, persistent reviewer session contamination, unverified stylistic edits
+
+**Dual-Domain Threat Scoping**:
+The automated detection process in `/security-audit` evaluating both Domain A (Web APIs, routes, server actions, client-server boundaries) and Domain B (CLI scripts, subprocess execution, shell interpolation, path traversal, file permissions) to determine whether an audit is required.
+_Avoid_: Web-only security bias, skipping CLI tooling attack surfaces, unobserved shell injection vectors
+
+**Dual-Layer Task Graph Cockpit**:
+A unified visual and operational dashboard structure in `task-graph.md` comprising two synchronized layers: a top-level Macro Main Flow Lifecycle Tracker monitoring the 8 sequential software delivery phases, and a bottom-level Micro Ticket DAG and Status Progress Table tracking technical slice dependencies, blockers, and frontier tickets.
+_Avoid_: Ticket-only graph, isolated DAG, flat task list
+
+**Canonical On-Disk Task Graph**:
+The persistent physical markdown file `.scratch/<feature-slug>/task-graph.md` stored directly on the workspace filesystem as the authoritative single source of truth across all independent session tabs (Command Center and Worker Sessions), from which ephemeral Antigravity Brain UI artifacts are rendered and projected.
+_Avoid_: Ephemeral brain-only artifact, session-bound task graph, transient in-memory state
+
+**Main Flow Lifecycle Tracker**:
+The structured tabular section within the Dual-Layer Task Graph Cockpit monitoring macro feature progression across all 8 SDLC phases (Inception, Spec, Tickets, Implementation Swarm, Code Review, Security Audit, PR, Retro), displaying phase numbers, status indicators, executing commands, and linked primary deliverables.
+_Avoid_: Micro-only tracker, hidden lifecycle phases, unobserved phase status
+
+**In-Place Dashboard Refresh**:
+The autonomous procedure wherein the Command Center agent, upon receiving user input or ticket completion notices, re-scans `.scratch/<feature-slug>/` on disk, recalculates the active frontier, and immediately rewrites the local Antigravity UI Artifact in-place via `edit_file` or `write_file` before outputting execution handoffs, preventing stale visual state.
+_Avoid_: Stale dashboard view, passive command center, frozen UI artifact
+
+**Evaluation Feedback Loop**:
+The iterative remediation cycle occurring when post-implementation evaluation gates (`/code-review` or `/security-audit`) detect defects or vulnerabilities, prompting either an in-place remediation via `--fix` or a Command Center-mediated `/implement fix` turn with re-auditing bounded by a 2-cycle circuit breaker (`fixLoopCount <= 2`).
+_Avoid_: Naive linear waterfall, infinite review loops, undocumented audit retries
+
+**Dynamic Phase Status**:
+The adaptive state indicators in the Main Flow Lifecycle Tracker reflecting real-world conditional execution (`✅ completed`, `🟡 in-progress`, `🔄 fix-loop (attempt N/2)`, `⏭️ bypassed (0 attack surface)`, `⚠️ escalated-to-human`), capturing non-linear feedback loops and skipped evaluation stages directly in the task dashboard.
+_Avoid_: Binary pass/fail column, static checklist, inflexible phase progress
