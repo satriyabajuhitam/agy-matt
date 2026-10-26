@@ -91,18 +91,37 @@ Synthesize the subagent reports side-by-side using the [Review Artifact Template
 - Conclude with the worst issue *within each axis*.
 - **Storage & Git Invariant**: Render the authoritative review artifact in the session artifact directory (`<conversation-artifacts>/code-review-<id>.md`). Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
 
-### Step 6: Post-Review Delivery Handoff (Zero-Click Push & Lean Main-Flow)
-Enforce the **Zero-Click Push Invariant** and lean main-flow ergonomics upon concluding the review:
-- If either axis yields `FAIL` or blocking non-conformance:
-  Instruct the user to address violations in an active ticket or revision session before re-reviewing.
-- If both axes yield `PASS` / `CONFORMANT`:
-  Automatically output minimal, 1-line execution handoff commands directly in chat (prohibiting multi-line starter prompt blocks):
+### Step 6: Phase Reporting & Delivery Handoff ([REPT-01], [AIRGAP-01], [CASC-01], [CASC-02])
+Upon synthesizing the review artifact and rendering verdicts across both axes:
 
-  1. **Pre-PR Security Gate** (mandatory if attack surfaces `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/auth/**` were modified):
-     `/security-audit`
+1. **Mandatory Resilient Phase Reporting Cascade ([CASC-01], [CASC-02])**:
+   Execute the two-stage resilient CLI cascade to update `.scratch/<feature-slug>/session.json` (`activePhase: "code-review"`) and output the conspicuous STOP TURN banner, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
+   ```bash
+   # If both axes yield PASS / CONFORMANT:
+   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS --summary "Standards and Spec conformant" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS --summary "Standards and Spec conformant"
 
-  2. **Pull Request Synthesis**:
-     `/pr`
+   # If either axis yields FAIL or blocking non-conformance:
+   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review FAIL --summary "Violations detected on <Standards/Spec> axis" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review FAIL --summary "Violations detected on <Standards/Spec> axis"
+   ```
+
+2. **Strict PR Airgap Invariant ([AIRGAP-01])**:
+   - The `/code-review` session is an evaluation gate and is **strictly barred from drafting PR bodies** or outputting pull request descriptions.
+   - The agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`**.
+   - The agent is **strictly prohibited from executing `gh pr create`** or opening pull requests. Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session.
+
+3. **Lean Delivery Handoff & Recommend-and-Stop**:
+   - If either axis yields `FAIL`:
+     Instruct the user to address violations in an active ticket or revision session before re-reviewing. Conclude the turn immediately with **Recommend-and-Stop**.
+   - If both axes yield `PASS` / `CONFORMANT`:
+     Automatically output minimal, 1-line execution handoff commands directly in chat (prohibiting multi-line starter prompt blocks):
+     1. **Pre-PR Security Gate** (mandatory if attack surfaces `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/auth/**` were modified):
+        `/security-audit`
+     2. **Pull Request Synthesis**:
+        `/pr`
+
+4. **STOP YOUR TURN IMMEDIATELY**:
+   Conclude turn immediately with **Recommend-and-Stop** upon observing the conspicuous STOP TURN banner emitted by the phase reporter. Do NOT proceed with unprompted code modifications, patch application, or PR drafting.
+
 
 ---
 

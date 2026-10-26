@@ -475,3 +475,15 @@ _Avoid_: Premature ticket resolution, subagent ticket status mutation, intermedi
 **Zero-IPC Filesystem-as-Truth Lifecycle**:
 The operational architecture strictly eliminating autonomous ConnectRPC cross-conversation signaling (`agentapi_client.py send`, legacy `[SIG-01]`, `[SIG-02]`, `[WAKE-01]`, `commandCenterConversationId`) across all skills, rules, and runbooks, relying exclusively on local filesystem state, resilient CLI helpers, and operator-controlled hand-offs under Recommend-and-Stop discipline.
 _Avoid_: Autonomous cross-conversation IPC, background notification sockets, wake-up daemon signaling
+
+**Resilient Phase Reporting Cascade**:
+The deterministic fallback CLI execution pattern (`[ -f "./scripts/report-phase.sh" ] && ... || .agents/plugins/agy-matt/scripts/report-phase.sh`) ensuring evaluation phase reports execute seamlessly across standalone repository clones, consumer plugin workspaces, and symlinked developer environments without Exit 127 errors.
+_Avoid_: Hardcoded script paths, consumer workspace Exit 127, unhandled plugin relative path resolution
+
+**Ephemeral Remediation Worker**:
+An isolated subagent (`Workspace: "inherit"`) dispatched during evaluation phases (`/code-review` or `/security-audit`) under an explicit `--fix` flag to apply verified in-place code patches and regression tests with pristine context before reporting completion.
+_Avoid_: Manual multi-file patching, persistent reviewer session contamination, unverified stylistic edits
+
+**Dual-Domain Threat Scoping**:
+The automated detection process in `/security-audit` evaluating both Domain A (Web APIs, routes, server actions, client-server boundaries) and Domain B (CLI scripts, subprocess execution, shell interpolation, path traversal, file permissions) to determine whether an audit is required.
+_Avoid_: Web-only security bias, skipping CLI tooling attack surfaces, unobserved shell injection vectors

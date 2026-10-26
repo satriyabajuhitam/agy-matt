@@ -171,16 +171,16 @@ Synthesize the subagent's evaluation into the [Audit Report Template](./resource
   - The gate status is **PASSED (Advisory)**.
   - Advisory findings are logged in the audit report and propagated into the PR's `## Merge Danger (Blast Radius)` section.
 
-### Step 5: Phase Reporting & Strict PR Airgap ([REPT-01], [AIRGAP-01])
+### Step 5: Phase Reporting & Strict PR Airgap ([REPT-01], [AIRGAP-01], [CASC-01])
 After presenting the audit report and remediation diffs:
-1. **Execute Phase Reporting CLI ([REPT-01])**:
-   Run the zero-dependency phase reporter to dispatch the standardized Key-Value signal (`SECURITY_AUDIT_RESULT`) to the Command Center and update `activePhase` in `.scratch/<feature-slug>/session.json`:
+1. **Execute Resilient Phase Reporting Cascade ([REPT-01], [CASC-01])**:
+   Execute the two-stage resilient CLI cascade to dispatch the standardized Key-Value signal (`SECURITY_AUDIT_RESULT`) to the Command Center and update `activePhase` in `.scratch/<feature-slug>/session.json`, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
    ```bash
    # If PASSED (clean or advisory only):
-   ./scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings"
+   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings"
 
    # If BLOCKED (one or more Critical or High findings):
-   ./scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected"
+   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected"
    ```
 2. **Strict PR Airgap Invariant ([AIRGAP-01])**:
    - The `/security-audit` session is an evaluation gate and is **strictly barred from drafting PR bodies** or outputting pull request descriptions.
@@ -189,9 +189,9 @@ After presenting the audit report and remediation diffs:
 3. **Recommend-and-Stop Protocol**:
    - Clearly state the recommended action:
      - If blocked: *"Critical/High vulnerabilities detected. Recommended action: apply the remediation patch diffs below, then re-run `/security-audit` (or `/security-audit --staged`)."*
-     - If clean/advisory: *"Security audit passed. Phase reported to Command Center via `./scripts/report-phase.sh`."*
+     - If clean/advisory: *"Security audit passed. Phase reported to Command Center via the resilient phase reporter."*
 4. **STOP YOUR TURN IMMEDIATELY**:
-   - Conclude turn with Recommend-and-Stop upon observing the conspicuous STOP TURN banner emitted by `./scripts/report-phase.sh`.
+   - Conclude turn with **Recommend-and-Stop** upon observing the conspicuous STOP TURN banner emitted by the phase reporting command.
    - Do not unilaterally modify files, apply patches, draft PR bodies, or proceed to other workflow phases without developer authorization.
 
 ---

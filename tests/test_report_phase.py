@@ -129,5 +129,130 @@ class TestReportPhasePruneConnectRPC(unittest.TestCase):
                 self.assertNotIn("agentapi_client.py", str(args), "subprocess.run must not invoke agentapi_client.py [PRUNE-01]")
 
 
+class TestResilientPhaseReportingCascade(unittest.TestCase):
+    """
+    [CASC-01] [CASC-02] Behavioral verification for Resilient Phase Reporting Cascade.
+    Validates two-stage CLI fallback cascade across consumer workspaces and skill runbooks.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.consumer_root = Path(self.tmp_dir.name)
+
+        # Initialize consumer git repository to mirror consumer workspace root
+        subprocess.run(["git", "init", "-q"], cwd=str(self.consumer_root), check=True)
+
+        self.feature_slug = "evaluation-phase-feature"
+        self.scratch_dir = self.consumer_root / ".scratch" / self.feature_slug
+        self.scratch_dir.mkdir(parents=True, exist_ok=True)
+
+        initial_session = {
+            "feature": self.feature_slug,
+            "createdAt": "2026-10-26T10:00:00Z",
+            "activePhase": "implementation",
+            "reviewedCommits": ["abcdef123456"],
+        }
+        (self.scratch_dir / "session.json").write_text(json.dumps(initial_session, indent=2) + "\n", encoding="utf-8")
+
+        # Symlink plugin tree into consumer repository under .agents/plugins/agy-matt
+        plugin_scripts_dir = self.consumer_root / ".agents" / "plugins" / "agy-matt" / "scripts"
+        plugin_scripts_dir.mkdir(parents=True, exist_ok=True)
+        os.symlink(REPO_ROOT / "scripts" / "report-phase.sh", plugin_scripts_dir / "report-phase.sh")
+        os.symlink(REPO_ROOT / "scripts" / "internal", plugin_scripts_dir / "internal")
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_resilient_phase_reporting_cascade_casc_01(self):
+        """[CASC-01] Two-stage fallback cascade executes cleanly in consumer workspace and updates activePhase."""
+        code_review_skill = (REPO_ROOT / "skills" / "code-review" / "SKILL.md").read_text(encoding="utf-8")
+        security_audit_skill = (REPO_ROOT / "skills" / "security-audit" / "SKILL.md").read_text(encoding="utf-8")
+
+        expected_cascade_pattern = (
+            '[ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh'
+        )
+        plugin_fallback_pattern = (
+            '.agents/plugins/agy-matt/scripts/report-phase.sh'
+        )
+
+        self.assertIn(expected_cascade_pattern, code_review_skill)
+        self.assertIn(plugin_fallback_pattern, code_review_skill)
+        self.assertIn(expected_cascade_pattern, security_audit_skill)
+        self.assertIn(plugin_fallback_pattern, security_audit_skill)
+
+        # Execute cascade in consumer workspace where ./scripts/report-phase.sh does not exist
+        cascade_cmd = (
+            '[ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings" '
+            '|| .agents/plugins/agy-matt/scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings"'
+        )
+        proc = subprocess.run(
+            ["bash", "-c", cascade_cmd],
+            cwd=str(self.consumer_root),
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+
+        self.assertEqual(proc.returncode, 0, f"Cascade command failed: {proc.stderr}")
+        self.assertIn("STOP TURN: Phase evaluation complete.", proc.stdout)
+        self.assertIn("Phase: security-audit | Verdict: PASS", proc.stdout)
+        self.assertIn("Recommend-and-Stop", proc.stdout)
+
+        # session.json in consumer workspace must reflect updated activePhase
+        session_data = json.loads((self.scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("activePhase"), "security-audit")
+
+    def test_resilient_phase_reporting_cascade_casc_02(self):
+        """[CASC-02] Code-review phase completion updates activePhase and emits STOP TURN for PASS and FAIL."""
+        code_review_skill = (REPO_ROOT / "skills" / "code-review" / "SKILL.md").read_text(encoding="utf-8")
+
+        self.assertIn("code-review PASS", code_review_skill)
+        self.assertIn("code-review FAIL", code_review_skill)
+        self.assertIn("Recommend-and-Stop", code_review_skill)
+
+        # 1. Execute PASS review cascade
+        pass_cmd = (
+            '[ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS --summary "Standards and Spec conformant" '
+            '|| .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS --summary "Standards and Spec conformant"'
+        )
+        pass_proc = subprocess.run(
+            ["bash", "-c", pass_cmd],
+            cwd=str(self.consumer_root),
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(pass_proc.returncode, 0, f"PASS cascade command failed: {pass_proc.stderr}")
+        self.assertIn("STOP TURN: Phase evaluation complete.", pass_proc.stdout)
+        self.assertIn("Phase: code-review | Verdict: PASS", pass_proc.stdout)
+        self.assertIn("Recommend-and-Stop", pass_proc.stdout)
+
+        session_data = json.loads((self.scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("activePhase"), "code-review")
+
+        # 2. Reset activePhase to verify FAIL execution
+        session_data["activePhase"] = "implementation"
+        (self.scratch_dir / "session.json").write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        fail_cmd = (
+            '[ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review FAIL --summary "Violations detected on Standards axis" '
+            '|| .agents/plugins/agy-matt/scripts/report-phase.sh code-review FAIL --summary "Violations detected on Standards axis"'
+        )
+        fail_proc = subprocess.run(
+            ["bash", "-c", fail_cmd],
+            cwd=str(self.consumer_root),
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(fail_proc.returncode, 0, f"FAIL cascade command failed: {fail_proc.stderr}")
+        self.assertIn("STOP TURN: Phase evaluation complete.", fail_proc.stdout)
+        self.assertIn("Phase: code-review | Verdict: FAIL", fail_proc.stdout)
+        self.assertIn("Recommend-and-Stop", fail_proc.stdout)
+
+        session_data = json.loads((self.scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("activePhase"), "code-review")
+
+
 if __name__ == "__main__":
     unittest.main()
