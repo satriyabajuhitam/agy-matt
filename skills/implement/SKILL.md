@@ -183,7 +183,7 @@ flowchart TD
      - No mocking internals; stub only external I/O boundaries.
      - Given/When/Then Scenario Binding: Every scenario tagged in the ticket MUST map 1:1 to an automated behavior test.
      - Clean comment discipline (Fowler Smell #13 ban): Never write "What-comments" repeating syntax or narrating code.
-     - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
+     - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved, and NEVER attempt cross-conversation ConnectRPC signaling or invoke agentapi_client. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
      - Subagents report stage completion without ticket-level resolution status.
      - Prohibition of Intermediate Commits [PRUNE-01]: Subagents MUST NOT execute git add or git commit; report stage completion via send_message with changes staged or in the working tree without committing to HEAD.
      - Anti-Lazy-Truncation: Full file replacements only.
@@ -305,7 +305,7 @@ flowchart TD
      - No mocking internals; stub only external I/O boundaries.
      - Anti-Lazy-Truncation: Full file replacements only.
      - Clean comment discipline (Fowler Smell #13 ban): Never write "What-comments" repeating syntax or narrating code.
-     - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
+     - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved, and NEVER attempt cross-conversation ConnectRPC signaling or invoke agentapi_client. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
      - Subagents report stage completion without ticket-level resolution status.
      - Prohibition of Intermediate Commits [PRUNE-01]: Subagents MUST NOT execute git add or git commit; report stage completion via send_message with changes staged or in the working tree without committing to HEAD.
      - Terminal output hygiene: observe [HYG-01] (targeted test runs) and [HYG-02] (line-bounded file inspection).

@@ -5411,33 +5411,24 @@ class TestWorkerReportResilienceIntegrity(unittest.TestCase):
         self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
 
     def test_recon_01_living_spec_reconciliation_and_scenario_integrity(self):
-        """[RECON-01] docs/specs/implement/spec.md contains reconciled Dynamic Session Health, modified Stage-Gated Single-Dispatch, and preserved baselines."""
+        """[RECON-01] docs/specs/implement/spec.md contains reconciled modified Stage-Gated Single-Dispatch, and preserved baselines."""
         self.assertTrue(self.living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
         content = self.living_spec_path.read_text(encoding="utf-8")
 
-        # 1. Reconciled ADDED Requirement: Dynamic Session Health and Structural Discovery ([DISC-01], [DISC-02])
-        self.assertIn("### Requirement: Dynamic Session Health and Structural Discovery", content)
-        self.assertIn("[DISC-01]", content)
-        self.assertIn("[DISC-02]", content)
-        self.assertIn("Brain artifact fingerprint discovery on stale session anchor", content)
-        self.assertIn("Command history inspection fallback and conspicuous manual banner", content)
-        self.assertIn("task-graph.md", content)
-        self.assertIn("conversations_fts", content)
-
-        # 2. Reconciled MODIFIED Requirement: Stage-Gated Single-Dispatch Invariant ([GATE-01], [IDEMP-01])
+        # 1. Reconciled MODIFIED Requirement: Stage-Gated Single-Dispatch Invariant ([GATE-01], [IDEMP-01])
         self.assertIn("### Requirement: Stage-Gated Single-Dispatch Invariant", content)
         self.assertIn("[GATE-01]", content)
-        self.assertIn("Prohibition of premature ticket resolution and signal dispatch across intermediate stages", content)
+        self.assertIn("Prohibition of premature ticket resolution across intermediate stages", content)
         self.assertIn("explicitly forbids editing ticket markdown files in `.scratch/` or setting `Status: resolved`", content)
         self.assertIn("primary Pipeline Coordinator is strictly barred from concluding its turn upon receiving `send_message`", content)
         self.assertIn("independently executes the Double-Verification Gate and Step 5 `resolve-ticket.sh`", content)
 
         self.assertIn("[IDEMP-01]", content)
-        self.assertIn("Commit-based ticket resolution idempotency and duplicate dispatch prevention", content)
+        self.assertIn("Commit-based ticket resolution idempotency without signal dispatch", content)
         self.assertIn("reviewedCommits", content)
-        self.assertIn("skips ConnectRPC signal dispatch and outputs an idempotent confirmation message with exit code 0", content)
+        self.assertIn("outputs an idempotent confirmation message with exit code 0", content)
 
-        # 3. Preserved baseline requirements and scenarios
+        # 2. Preserved baseline requirements and scenarios
         self.assertIn("### Requirement: Two-Stage Micro-Swarm Orchestration", content)
         self.assertIn("[ORCH-01]", content)
         self.assertIn("[ORCH-02]", content)
@@ -5447,7 +5438,7 @@ class TestWorkerReportResilienceIntegrity(unittest.TestCase):
         self.assertIn("### Requirement: Adaptive Review Gate", content)
         self.assertIn("### Requirement: Fail-Safe Escalation Degradation", content)
 
-        # 4. Validates 100% cleanly against SpecValidator
+        # 3. Validates 100% cleanly against SpecValidator
         from scripts.internal.verify_spec import SpecValidator
         spec_validator = SpecValidator()
         res = spec_validator.validate_file(self.living_spec_path, strict=True, workspace_root=REPO_ROOT)
@@ -5506,11 +5497,11 @@ class TestWorkerReportResilienceIntegrity(unittest.TestCase):
             _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
             self.assertTrue(any(e.category == "STRUCTURAL_DISCOVERY_VIOLATION" for e in errs))
 
-            # 5. Corrupt living spec (remove Dynamic Session Health requirement)
+            # 5. Corrupt living spec (remove Stage-Gated Single-Dispatch requirement)
             verify_file.write_text(orig_verify, encoding="utf-8")
             spec_file = temp_root / "docs" / "specs" / "implement" / "spec.md"
             orig_spec = spec_file.read_text(encoding="utf-8")
-            spec_file.write_text(orig_spec.replace("### Requirement: Dynamic Session Health and Structural Discovery", "### Requirement: Corrupted"), encoding="utf-8")
+            spec_file.write_text(orig_spec.replace("### Requirement: Stage-Gated Single-Dispatch Invariant", "### Requirement: Corrupted"), encoding="utf-8")
             _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
             self.assertTrue(any(e.category == "LIVING_SPEC_RECONCILIATION_VIOLATION" for e in errs))
 
@@ -5534,42 +5525,32 @@ class TestDualDomainSecurityGateIntegrity(unittest.TestCase):
         self.assertTrue(living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
         content = living_spec_path.read_text(encoding="utf-8")
 
-        # 1. Reconciled MODIFIED Scenario: [ROUTE-01] with Dual-Domain Attack Surface Matrix
-        self.assertIn("[ROUTE-01]", content)
-        self.assertIn("Dual-Domain Attack Surface Matrix", content)
-        self.assertIn("Domain A (Web & Application Endpoints", content)
-        self.assertIn("Domain B (CLI, Tooling & Platform Infrastructure", content)
-        self.assertIn("scripts/**/*.sh", content)
-        self.assertIn("agentapi_client.py", content)
-
-        # 2. Reconciled MODIFIED Scenario: [BRIEF-02] with Dual-Domain Trigger H match
+        # 1. Reconciled MODIFIED Scenario: [BRIEF-02] with Dual-Domain Trigger H match
         self.assertIn("[BRIEF-02]", content)
-        self.assertIn("Structured security-audit session brief generation on Dual-Domain Trigger H match", content)
+        self.assertIn("Terminal-bounded security-audit session brief generation", content)
 
-        # 3. Reconciled ADDED Requirement: Security Decision Audit Trail and Transparency ([ROUTE-03])
+        # 2. Reconciled ADDED Requirement: Security Decision Audit Trail and Transparency ([ROUTE-03])
         self.assertIn("### Requirement: Security Decision Audit Trail and Transparency", content)
         self.assertIn("[ROUTE-03]", content)
+        self.assertIn("Dual-Domain Attack Surface Matrix", content)
         self.assertIn("Single-line audit trail emission on review phase routing", content)
         self.assertIn("single-line blockquote log in chat", content)
 
-        # 4. Reconciled ADDED Requirement: Explicit Manual Audit Override ([ROUTE-04])
+        # 3. Reconciled ADDED Requirement: Explicit Manual Audit Override ([ROUTE-04])
         self.assertIn("### Requirement: Explicit Manual Audit Override", content)
         self.assertIn("[ROUTE-04]", content)
         self.assertIn("Manual security audit enforcement via payload or CLI flag", content)
         self.assertIn("audit_required: true", content)
         self.assertIn("--force-audit", content)
 
-        # 5. Preserved baseline requirements and scenarios
+        # 4. Preserved baseline requirements and scenarios
         self.assertIn("[BRIEF-01]", content)
-        self.assertIn("[ROUTE-02]", content)
         self.assertIn("[FIX-01]", content)
         self.assertIn("[FIX-02]", content)
         self.assertIn("[STATE-01]", content)
         self.assertIn("[RES-01]", content)
         self.assertIn("[RES-02]", content)
         self.assertIn("[RUN-01]", content)
-        self.assertIn("[DISC-01]", content)
-        self.assertIn("[DISC-02]", content)
         self.assertIn("[ORCH-01]", content)
         self.assertIn("[ORCH-02]", content)
         self.assertIn("[GATE-01]", content)
@@ -7231,8 +7212,95 @@ class TestTerminalBoundedSessionBriefSynthesis(unittest.TestCase):
         self.assertTrue(is_pr_valid, f"PR brief must pass zero-IPC validation: {pr_errors}")
 
 
+
+class TestStageGatedGuardrailsAndLivingSpecReconciliation(unittest.TestCase):
+    """
+    Verifies Ticket 06 [GATE-01] and living spec reconciliation invariants:
+    - [GATE-01]: GIVEN an active worker session executing Stage 1 (Builder) or Stage 2 (Active Improvement Worker),
+      WHEN a subagent or intermediate stage receives its task brief, THEN the brief's <strict_guardrails> explicitly
+      forbids editing ticket markdown files in .scratch/ or setting Status: resolved, AND the subagent reports stage
+      completion without ticket-level resolution status, AND the primary Pipeline Coordinator is strictly barred from
+      concluding its turn upon receiving send_message, AND the primary Pipeline Coordinator independently executes the
+      Double-Verification Gate and Step 5 resolve-ticket.sh.
+    - Living Spec Reconciliation: docs/specs/implement/spec.md is reconciled with the Zero-IPC Delta Specification,
+      capturing Zero-IPC lifecycle guarantees and updating GLOSSARY.md.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
+        self.implement_skill = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.subagent_rule = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.guardrails_rule = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.glossary = REPO_ROOT / "GLOSSARY.md"
+
+    def test_gate_01_brief_templates_strictly_forbid_ticket_mutation_and_ipc(self):
+        """[GATE-01] Brief templates in implement/SKILL.md strictly forbid editing .scratch/ tickets and IPC."""
+        self.assertTrue(self.implement_skill.is_file())
+        content = self.implement_skill.read_text(encoding="utf-8")
+
+        # Step 2 builder brief guardrails
+        self.assertRegex(
+            content,
+            r"(?is)Ticket Mutation.*?Prohibition.*?NEVER edit ticket (?:markdown )?files in \.scratch/.*?Status: resolved",
+            "Step 2 builder brief must forbid editing ticket markdown files in .scratch/",
+        )
+        self.assertRegex(
+            content,
+            r"(?is)NEVER attempt cross-conversation ConnectRPC signaling.*?agentapi_client",
+            "Step 2 builder brief must forbid cross-conversation ConnectRPC signaling",
+        )
+        self.assertIn("Subagents report stage completion without ticket-level resolution status", content)
+
+    def test_gate_01_coordinator_continuation_and_exclusivity_codified(self):
+        """[GATE-01] rules/subagent-orchestration.md and rules/gemini-behavior-guardrails.md codify continuation mandate."""
+        orch_content = self.subagent_rule.read_text(encoding="utf-8")
+        guard_content = self.guardrails_rule.read_text(encoding="utf-8")
+
+        for c in (orch_content, guard_content):
+            self.assertRegex(
+                c,
+                r"(?is)strictly (?:barred|prohibited) from concluding its turn upon receiving [`]?send_message",
+                "Must bar coordinator from concluding turn upon receiving send_message",
+            )
+            self.assertRegex(
+                c,
+                r"(?is)resolve-ticket\.sh",
+                "Must direct coordinator to execute resolve-ticket.sh in Step 5",
+            )
+
+    def test_gate_01_glossary_defines_stage_gated_and_zero_ipc_invariants(self):
+        """[GATE-01] GLOSSARY.md defines Stage-Gated Single-Dispatch Invariant and Zero-IPC Lifecycle Invariant."""
+        self.assertTrue(self.glossary.is_file())
+        content = self.glossary.read_text(encoding="utf-8")
+        self.assertIn("Stage-Gated Single-Dispatch Invariant", content)
+        self.assertIn("Zero-IPC", content)
+
+    def test_gate_01_living_spec_reconciliation_zero_ipc_guarantees(self):
+        """[GATE-01] docs/specs/implement/spec.md contains reconciled Stage-Gated Single-Dispatch and Zero-IPC guarantees."""
+        self.assertTrue(self.living_spec_path.is_file())
+        content = self.living_spec_path.read_text(encoding="utf-8")
+
+        # Reconciled Stage-Gated Single-Dispatch Invariant
+        self.assertIn("### Requirement: Stage-Gated Single-Dispatch Invariant", content)
+        self.assertIn("[GATE-01]", content)
+        self.assertIn("[IDEMP-01]", content)
+        self.assertIn("operating purely on disk with commit-based idempotency", content)
+        self.assertNotIn("or dispatching ConnectRPC completion signals", content)
+
+        # Reconciled Zero-IPC Filesystem-as-Truth Lifecycle Invariant
+        self.assertIn("### Requirement: Zero-IPC Filesystem-as-Truth Lifecycle Invariant", content)
+        self.assertIn("[ZERO-01]", content)
+        self.assertIn("[ZERO-02]", content)
+
+        # Removed requirements must not be present
+        self.assertNotIn("### Requirement: Dynamic Session Health and Structural Discovery", content)
+        self.assertNotIn("### Requirement: Machine-Readable Verdict Signal Parsing and Routing State Machine", content)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

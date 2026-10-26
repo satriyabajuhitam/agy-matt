@@ -468,8 +468,10 @@ _Avoid_: Passive review, diff spot-check, rubber-stamp verification
 The coordinator execution constraint requiring the primary Pipeline Coordinator to emit only compressed test summaries (`Passed: X, Failed: 0, Exit: 0`) to the chat transcript upon clean Double-Verification Gate clearance, reserving verbose compiler and test traces exclusively for non-zero exit failures to maintain a lean primary context window (< 15k tokens).
 _Avoid_: Verbose test streaming, uncompressed terminal dumping, raw log pollution
 
+**Stage-Gated Single-Dispatch Invariant**:
+The execution boundary rule strictly prohibiting background subagents (Stage 1 Builder and Stage 2 Active Improvement Worker) from mutating ticket statuses on disk in `.scratch/`, setting `Status: resolved`, or attempting cross-conversation ConnectRPC IPC. Ticket resolution via `scripts/resolve-ticket.sh` is solely authorized for the primary Pipeline Coordinator in Step 5 after the Double-Verification Gate exits with code 0, operating purely on disk with commit-based idempotency.
+_Avoid_: Premature ticket resolution, subagent ticket status mutation, intermediate resolve-ticket execution
 
-
-
-
-
+**Zero-IPC Filesystem-as-Truth Lifecycle**:
+The operational architecture strictly eliminating autonomous ConnectRPC cross-conversation signaling (`agentapi_client.py send`, legacy `[SIG-01]`, `[SIG-02]`, `[WAKE-01]`, `commandCenterConversationId`) across all skills, rules, and runbooks, relying exclusively on local filesystem state, resilient CLI helpers, and operator-controlled hand-offs under Recommend-and-Stop discipline.
+_Avoid_: Autonomous cross-conversation IPC, background notification sockets, wake-up daemon signaling

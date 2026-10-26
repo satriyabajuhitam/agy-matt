@@ -13,7 +13,7 @@ Sub-Trigger A2 and Sub-Trigger A3:
 - **Mandatory Ephemeral Worker Context & Clean Conversation Isolation ([EPHM-01], [EPHM-02])**: Distinct subagents via `invoke_subagent`; cross-stage `send_message` reuse prohibited.
 - **Standardized Three-Tag Worker Handoff Contract ([TAG-01], [TAG-02])**: Encloses state in `<original_task>`, `<prior_attempt>`, `<instructions>`.
 - **Fail-Safe Escalation Degradation ([ESC-01])**: On timeout, records `ESCALATION_BYPASSED_TIMEOUT`, advances to Double-Verification Gate without retries.
-- **Pipeline Coordinator Exclusivity & Stage-Gated Single-Dispatch Invariant ([GATE-01])**: Subagents report stage completion; setting `Status: resolved` barred. Coordinator executes Double-Verification and Step 5 `resolve-ticket.sh`.
+- **Pipeline Coordinator Exclusivity & Stage-Gated Single-Dispatch Invariant ([GATE-01])**: Subagents report stage completion; setting `Status: resolved` and attempting IPC are barred. Coordinator executes Double-Verification and Step 5 `resolve-ticket.sh`.
 - **Milestone Notification Stream**: Emits 1-line updates.
 
 ## 3. Skeptical Reporting Protocol & Double-Verification Gate
