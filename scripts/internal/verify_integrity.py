@@ -4443,14 +4443,17 @@ class ManifestValidator:
                     self.update_session_anchor(
                         tracker_dir_or_feature_dir,
                         active_phase="escalation",
+                        failing_phase=failing_phase,
                         reviewed_commits=effective_commits if effective_commits else None,
                     )
+                    self.rescan_and_refresh_dashboard(tracker_dir_or_feature_dir)
                 except Exception:
                     if target_file and target_file.is_file():
                         try:
                             raw_data = json.loads(target_file.read_text(encoding="utf-8"))
                             if isinstance(raw_data, dict):
                                 raw_data["activePhase"] = "escalation"
+                                raw_data["failingPhase"] = failing_phase
                                 target_file.write_text(json.dumps(raw_data, indent=2) + "\n", encoding="utf-8")
                         except Exception:
                             pass
@@ -4473,15 +4476,20 @@ class ManifestValidator:
                 self.update_session_anchor(
                     tracker_dir_or_feature_dir,
                     active_phase="fix",
+                    failing_phase=failing_phase,
+                    remediation_scope=findings,
                     fix_loop_count=new_count,
                     reviewed_commits=effective_commits if effective_commits else None,
                 )
+                self.rescan_and_refresh_dashboard(tracker_dir_or_feature_dir)
             except Exception:
                 if target_file and target_file.is_file():
                     try:
                         raw_data = json.loads(target_file.read_text(encoding="utf-8"))
                         if isinstance(raw_data, dict):
                             raw_data["activePhase"] = "fix"
+                            raw_data["failingPhase"] = failing_phase
+                            raw_data["remediationScope"] = findings
                             raw_data["fixLoopCount"] = new_count
                             if effective_commits:
                                 raw_data["reviewedCommits"] = effective_commits
@@ -4724,7 +4732,7 @@ class ManifestValidator:
             except Exception:
                 pass
 
-        return {
+        ret_val = {
             "verdict": verdict,
             "next_phase": next_phase,
             "active_phase": active_phase,
@@ -4738,6 +4746,11 @@ class ManifestValidator:
             "chat_response": chat_response,
             "manual_override": effective_override,
         }
+        if verdict != "PASS":
+            ret_val["fix_loop_count"] = fix_res.get("fix_loop_count", 1)
+            ret_val["failing_phase"] = fix_res.get("failing_phase", "code-review")
+            ret_val["findings"] = fix_res.get("findings", "")
+        return ret_val
     @staticmethod
     def _is_targeted_verification(cmd: str) -> bool:
         cmd_clean = cmd.strip()
@@ -5130,22 +5143,23 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             except Exception:
                 pass
 
-        anchor_active_phase = str(anchor_data.get("activePhase", "")).strip().lower()
-        anchor_failing_phase = str(anchor_data.get("failingPhase", "")).strip().lower()
+        anchor_active_phase = str(anchor_data.get("activePhase") or anchor_data.get("active_phase") or "").strip().lower()
+        anchor_failing_phase = str(anchor_data.get("failingPhase") or anchor_data.get("failing_phase") or "").strip().lower()
+        raw_fix_loops = anchor_data.get("fixLoopCount") if anchor_data.get("fixLoopCount") is not None else anchor_data.get("fix_loop_count", 0)
         try:
-            anchor_fix_loops = max(0, int(anchor_data.get("fixLoopCount", 0)))
+            anchor_fix_loops = max(0, int(raw_fix_loops))
         except (ValueError, TypeError):
             anchor_fix_loops = 0
         anchor_scope = str(
             anchor_data.get("remediationScope")
+            or anchor_data.get("remediation_scope")
             or anchor_data.get("targetFixScope")
             or anchor_data.get("findings")
             or ""
         ).strip()
-        anchor_audit_bypassed = bool(anchor_data.get("auditBypassed", False))
-        anchor_overrides = anchor_data.get("phaseOverrides")
+        anchor_audit_bypassed = bool(anchor_data.get("auditBypassed") or anchor_data.get("audit_bypassed") or False)
+        anchor_overrides = anchor_data.get("phaseOverrides") or anchor_data.get("phase_overrides")
 
-        # Macro SDLC lifecycle phase progress calculation [COCKPIT-01] [LOOP-01] [LOOP-02]
         if total_tickets == 0:
             phase_4_status = "🟡 in-progress (0/0 resolved)"
         elif all_resolved:
@@ -5167,31 +5181,24 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         }
 
         failing_num = 5
-        if "security" in anchor_failing_phase or "audit" in anchor_failing_phase or anchor_failing_phase in ("6", 6):
+        if any(tok in anchor_failing_phase for tok in ("6", "security", "audit")):
             failing_num = 6
-        elif "code" in anchor_failing_phase or "review" in anchor_failing_phase or anchor_failing_phase in ("5", 5):
+        elif any(tok in anchor_failing_phase for tok in ("5", "code", "review")):
             failing_num = 5
+        elif any(tok in anchor_active_phase for tok in ("security", "audit")) or anchor_active_phase in ("6", 6):
+            failing_num = 6
         elif anchor_active_phase in ("fix", "escalation"):
             failing_num = 5
 
-        if anchor_active_phase == "fix":
-            if failing_num == 6:
-                phase_status_map[5] = "✅ completed"
-                if anchor_fix_loops > 2:
-                    phase_status_map[6] = "⚠️ escalated-to-human"
-                else:
-                    n_att = max(1, anchor_fix_loops)
-                    phase_status_map[6] = f"🔄 fix-loop (attempt {n_att}/2)"
-                phase_status_map[7] = "⬜ pending"
-            else:
-                if anchor_fix_loops > 2:
-                    phase_status_map[5] = "⚠️ escalated-to-human"
-                else:
-                    n_att = max(1, anchor_fix_loops)
-                    phase_status_map[5] = f"🔄 fix-loop (attempt {n_att}/2)"
-                phase_status_map[6] = "⬜ pending"
-                phase_status_map[7] = "⬜ pending"
-        elif anchor_active_phase == "escalation":
+        if remediation_subrow and isinstance(remediation_subrow, dict):
+            r_ph = remediation_subrow.get("phase") or remediation_subrow.get("failing_phase")
+            if r_ph is not None and str(r_ph).lower() in ("6", "security-audit", "security", "audit", "phase-6", "phase 6"):
+                failing_num = 6
+
+        is_escalated = anchor_fix_loops > 2 or anchor_active_phase == "escalation"
+        n_att = max(1, anchor_fix_loops)
+
+        if is_escalated:
             if failing_num == 6:
                 phase_status_map[5] = "✅ completed"
                 phase_status_map[6] = "⚠️ escalated-to-human"
@@ -5199,7 +5206,16 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 phase_status_map[5] = "⚠️ escalated-to-human"
                 phase_status_map[6] = "⬜ pending"
             phase_status_map[7] = "⬜ pending"
-        elif anchor_active_phase == "security-audit":
+        elif anchor_active_phase == "fix":
+            if failing_num == 6:
+                phase_status_map[5] = "✅ completed"
+                phase_status_map[6] = f"🔄 fix-loop (attempt {n_att}/2)"
+                phase_status_map[7] = "⬜ pending"
+            else:
+                phase_status_map[5] = f"🔄 fix-loop (attempt {n_att}/2)"
+                phase_status_map[6] = "⬜ pending"
+                phase_status_map[7] = "⬜ pending"
+        elif anchor_active_phase in ("security-audit", "security", "audit"):
             phase_status_map[5] = "✅ completed"
             phase_status_map[6] = "🟡 in-progress"
             phase_status_map[7] = "⬜ pending"
@@ -5210,6 +5226,17 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             else:
                 phase_status_map[6] = "✅ completed"
             phase_status_map[7] = "🟡 in-progress"
+
+        if remediation_subrow and isinstance(remediation_subrow, dict) and not is_escalated:
+            r_ph = remediation_subrow.get("phase") or remediation_subrow.get("failing_phase")
+            sub_target = 6 if str(r_ph).lower() in ("6", "security-audit", "security", "audit", "phase-6", "phase 6") else 5
+            if sub_target == 6:
+                phase_status_map[5] = "✅ completed"
+                if "fix-loop" not in phase_status_map[6]:
+                    phase_status_map[6] = f"🔄 fix-loop (attempt {n_att}/2)"
+            else:
+                if "fix-loop" not in phase_status_map[5]:
+                    phase_status_map[5] = f"🔄 fix-loop (attempt {n_att}/2)"
 
         if anchor_overrides and isinstance(anchor_overrides, dict):
             for p_k, p_v in anchor_overrides.items():
@@ -5235,19 +5262,16 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 if p_num is not None and p_num in phase_status_map:
                     phase_status_map[p_num] = str(p_stat).strip()
 
-        # [LOOP-02] When Phase 6 is bypassed, Phase 7 is unblocked
         if "bypassed" in phase_status_map[6].lower():
-            if phase_status_map[7] == "⬜ pending":
-                phase_status_map[7] = "🟡 in-progress"
-            if phase_status_map[5] == "🟡 in-progress":
+            if phase_status_map[5] in ("🟡 in-progress", "⬜ pending"):
                 phase_status_map[5] = "✅ completed"
+            if all_resolved and phase_status_map[7] == "⬜ pending":
+                phase_status_map[7] = "🟡 in-progress"
 
-        # [LOOP-02] If fixLoopCount exceeds 2, update phase status to escalated-to-human
-        for p_idx in (5, 6):
-            if "fix-loop" in phase_status_map[p_idx] and anchor_fix_loops > 2:
-                phase_status_map[p_idx] = "⚠️ escalated-to-human"
+        if anchor_fix_loops > 2:
+            target_esc_phase = 6 if failing_num == 6 else 5
+            phase_status_map[target_esc_phase] = "⚠️ escalated-to-human"
 
-        # Determine indented remediation sub-row rendering [LOOP-01]
         render_subrow = False
         subrow_phase = failing_num
         subrow_status = "🟡 in-progress"
@@ -5258,7 +5282,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             render_subrow = True
             r_ph = remediation_subrow.get("phase") or remediation_subrow.get("failing_phase")
             if r_ph is not None:
-                if str(r_ph) in ("6", "security-audit", "security", "audit"):
+                if str(r_ph).lower() in ("6", "security-audit", "security", "audit", "phase-6", "phase 6"):
                     subrow_phase = 6
                 else:
                     subrow_phase = 5
@@ -5267,9 +5291,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if not subrow_command.startswith("`"):
                 subrow_command = f"`{subrow_command}`"
             subrow_scope = str(remediation_subrow.get("scope") or remediation_subrow.get("target_fix_scope") or subrow_scope).strip()
-        elif anchor_active_phase == "fix" and anchor_fix_loops <= 2:
+        elif anchor_active_phase == "fix" and not is_escalated:
             render_subrow = True
-        elif "fix-loop" in phase_status_map[5] or "fix-loop" in phase_status_map[6]:
+        elif ("fix-loop" in phase_status_map[5] or "fix-loop" in phase_status_map[6]) and not is_escalated:
             if "fix-loop" in phase_status_map[6] and phase_status_map[6] != "⚠️ escalated-to-human":
                 render_subrow = True
                 subrow_phase = 6
@@ -5277,7 +5301,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 render_subrow = True
                 subrow_phase = 5
 
-        if phase_status_map.get(subrow_phase) == "⚠️ escalated-to-human":
+        if phase_status_map.get(subrow_phase) == "⚠️ escalated-to-human" or is_escalated:
             render_subrow = False
 
         if subrow_scope:
@@ -5884,28 +5908,43 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         reviewed_commits=reviewed_commits,
                     )
                     active_phase = "code-review"
+                    dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
+                        tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
+                        artifact_path=artifact_path,
+                    )
                 except Exception:
                     pass
 
-            # [LOOP-02] Circuit breaker escalation halts automated retries
             if active_phase == "escalation" or fix_loop_count > 2:
                 failing_phase = str(anchor.get("failingPhase", "code-review") if anchor else "code-review").strip()
+                if anchor and active_phase != "escalation":
+                    try:
+                        self.update_session_anchor(
+                            tracker_dir_or_feature_dir,
+                            active_phase="escalation",
+                            failing_phase=failing_phase,
+                        )
+                        dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
+                            tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
+                            artifact_path=artifact_path,
+                        )
+                    except Exception:
+                        pass
                 chat_response = (
                     f"> ⚠️ Escalation: Circuit breaker tripped after {fix_loop_count} failed remediation cycles on {failing_phase}. "
                     "Automated retries halted awaiting operator intervention."
                 )
                 return chat_response, dashboard
 
-            # [LOOP-01] Active fix loop representation
             if active_phase == "fix":
                 failing_phase = str(anchor.get("failingPhase", "code-review") if anchor else "code-review").strip()
+                attempt_num = max(1, fix_loop_count)
                 chat_response = (
-                    f"> 🔄 Fix loop in-progress (attempt {fix_loop_count}/2) following {failing_phase} findings.\n\n"
+                    f"> 🔄 Fix loop in-progress (attempt {attempt_num}/2) following {failing_phase} findings.\n\n"
                     "/implement fix"
                 )
                 return chat_response, dashboard
 
-            # [LOOP-02] Pull request phase transition
             if active_phase == "pr":
                 chat_response = (
                     "🎉 All tickets in the task graph are resolved and security evaluation complete!\n\n"
@@ -5950,6 +5989,21 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         detected_branch = res.stdout.strip()
                 except Exception:
                     pass
+
+            if active_phase in ("security-audit", "security", "audit"):
+                brief = self.build_security_audit_brief(
+                    spec_path=spec_line,
+                    delta_spec_path=delta_spec,
+                    commits=reviewed_commits,
+                    branch=detected_branch,
+                    conversation_id=cid,
+                )
+                chat_response = (
+                    "🎉 All tickets in the task graph are resolved and code review passed!\n\n"
+                    "### Downstream Phase Handoff: Semantic Security Audit\n\n"
+                    f"{brief}"
+                )
+                return chat_response, dashboard
 
             brief = self.build_session_brief(
                 phase="code-review",

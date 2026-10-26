@@ -716,6 +716,139 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
         self.assertIn("escalat", chat_resp.lower())
         self.assertNotIn("/implement fix", chat_resp)
 
+    def test_loop_01_route_code_review_failure_updates_anchor_and_refreshes_dashboard(self):
+        """[LOOP-01] When /code-review fails, session.json records failingPhase/scope and task-graph.md refreshes immediately."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("cr-fail-refresh")
+
+        session_file = feature_dir / "session.json"
+        session_data = {
+            "commandCenterConversationId": "conv-fail-1",
+            "feature": "cr-fail-refresh",
+            "createdAt": "2026-10-26T12:00:00+00:00",
+            "activePhase": "code-review",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["c111111"],
+        }
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        review_failure_payload = {
+            "verdict": "FAIL",
+            "axis_standards": "FAIL",
+            "axis_spec": "PASS",
+            "findings": "Missing runtime schema validation at boundary",
+            "commits_reviewed": ["c111111"],
+        }
+
+        result = self.validator.route_code_review_verdict(
+            payload=review_failure_payload,
+            tracker_dir_or_feature_dir=feature_dir,
+            commits=["c111111"],
+        )
+
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertEqual(result["next_phase"], "fix")
+        self.assertEqual(result["fix_loop_count"], 1)
+
+        saved_session = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved_session.get("activePhase"), "fix")
+        self.assertEqual(saved_session.get("failingPhase"), "code-review")
+        self.assertEqual(saved_session.get("fixLoopCount"), 1)
+        self.assertIn("Missing runtime schema validation", str(saved_session.get("remediationScope")))
+
+        canonical_tg = feature_dir / "task-graph.md"
+        self.assertTrue(canonical_tg.is_file(), "task-graph.md must be refreshed on evaluation failure")
+        tg_content = canonical_tg.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | 🔄 fix-loop (attempt 1/2) |", tg_content)
+        self.assertIn("↳ Remediation Fix", tg_content)
+        self.assertIn("Missing runtime schema validation", tg_content)
+
+    def test_loop_02_format_reaction_handles_security_audit_active_phase(self):
+        """[LOOP-02] When activePhase is security-audit, format_command_center_reaction returns security audit handoff."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("sec-audit-active")
+
+        session_file = feature_dir / "session.json"
+        session_data = {
+            "commandCenterConversationId": "conv-sec-active-1",
+            "feature": "sec-audit-active",
+            "createdAt": "2026-10-26T12:00:00+00:00",
+            "activePhase": "security-audit",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["c111111", "c222222"],
+        }
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        chat_resp, dashboard = self.validator.format_command_center_reaction(feature_dir)
+        self.assertIn("Security Audit", chat_resp)
+        self.assertIn("/security-audit", chat_resp)
+        self.assertNotIn("Handoff: Code Review", chat_resp)
+
+    def test_loop_02_circuit_breaker_escalates_when_active_phase_is_security_audit(self):
+        """[LOOP-02] When fixLoopCount exceeds 2 on security-audit, Phase 6 is updated to '⚠️ escalated-to-human'."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("sec-breaker-flow")
+
+        session_file = feature_dir / "session.json"
+        session_data = {
+            "commandCenterConversationId": "conv-sec-breaker-1",
+            "feature": "sec-breaker-flow",
+            "createdAt": "2026-10-26T12:00:00+00:00",
+            "activePhase": "security-audit",
+            "failingPhase": "security-audit",
+            "fixLoopCount": 3,
+            "reviewedCommits": ["c111111"],
+        }
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        dashboard = self.validator.render_task_dashboard(
+            tickets=tickets,
+            active_frontier=[],
+            feature_slug="sec-breaker-flow",
+            session_anchor=session_data,
+        )
+
+        self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", dashboard)
+        self.assertIn("| 6 | Semantic Security Audit | ⚠️ escalated-to-human |", dashboard)
+        self.assertNotIn("↳ Remediation Fix", dashboard)
+
+        chat_resp, _ = self.validator.format_command_center_reaction(feature_dir)
+        self.assertIn("security-audit", chat_resp)
+        self.assertIn("escalat", chat_resp.lower())
+
+    def test_loop_01_remediation_subrow_parameter_syncs_lifecycle_phases(self):
+        """[LOOP-01] Explicit remediation_subrow parameter updates the targeted evaluation phase to fix-loop."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("subrow-param-flow")
+
+        dashboard = self.validator.render_task_dashboard(
+            tickets=tickets,
+            active_frontier=[],
+            feature_slug="subrow-param-flow",
+            remediation_subrow={"phase": 6, "scope": "Fix IDOR in tenant route", "command": "/implement fix"},
+        )
+
+        self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", dashboard)
+        self.assertIn("| 6 | Semantic Security Audit | 🔄 fix-loop (attempt 1/2) |", dashboard)
+        self.assertIn("↳ Remediation Fix", dashboard)
+        self.assertIn("Fix IDOR in tenant route", dashboard)
+
+    def test_loop_01_fix_attempt_formatting_never_zero(self):
+        """[LOOP-01] When activePhase is fix with fixLoopCount 0, chat handoff formats attempt as 1/2 rather than 0/2."""
+        feature_dir, issues_dir, tickets = self._setup_feature_env("fix-zero-count")
+
+        session_file = feature_dir / "session.json"
+        session_data = {
+            "commandCenterConversationId": "conv-zero-1",
+            "feature": "fix-zero-count",
+            "createdAt": "2026-10-26T12:00:00+00:00",
+            "activePhase": "fix",
+            "failingPhase": "code-review",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["c111111"],
+        }
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        chat_resp, _ = self.validator.format_command_center_reaction(feature_dir)
+        self.assertIn("attempt 1/2", chat_resp)
+        self.assertNotIn("attempt 0/2", chat_resp)
+
 
 if __name__ == "__main__":
     unittest.main()
