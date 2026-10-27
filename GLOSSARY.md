@@ -493,16 +493,24 @@ A unified visual and operational dashboard structure in `task-graph.md` comprisi
 _Avoid_: Ticket-only graph, isolated DAG, flat task list
 
 **Canonical On-Disk Task Graph**:
-The persistent physical markdown file `.scratch/<feature-slug>/task-graph.md` stored directly on the workspace filesystem as the authoritative single source of truth across all independent session tabs (Command Center and Worker Sessions), from which ephemeral Antigravity Brain UI artifacts are rendered and projected.
-_Avoid_: Ephemeral brain-only artifact, session-bound task graph, transient in-memory state
+The persistent physical markdown file `.scratch/<feature-slug>/task-graph.md` stored directly on the workspace filesystem as the authoritative single source of truth across all independent session tabs (Command Center and Worker Sessions), operating without Antigravity Brain UI artifact mirroring and accessed via direct `file://` links.
+_Avoid_: Ephemeral brain artifact, mirrored UI projection, session-bound task graph, transient in-memory state
+
+**Lean On-Disk Task Graph Protocol**:
+The architectural operating model where `.scratch/<feature-slug>/task-graph.md` is strictly the sole physical source of truth on disk, permanently prohibiting Antigravity Brain UI artifact mirroring (`brain/<conv-id>/task-graph.md`) and prohibiting full markdown progress tables or Mermaid DAG dumps in chat transcripts.
+_Avoid_: Brain artifact mirroring, dual-state synchronization, transcript diagram dumps
+
+**Lean 3-Line Summary Protocol**:
+The standardized, token-bounded chat notification protocol strictly emitting 3 concise lines (`📊 **Progress**`, `🎯 **Active Frontier**`, `📁 **Task Graph**` with a clickable `file://` link) across Command Center, Worker Sessions, and CLI resolution helpers, eliminating transcript token bloat and LLM reasoning degradation.
+_Avoid_: Full markdown table dump in chat, Mermaid transcript dump, verbose status chatter
 
 **Main Flow Lifecycle Tracker**:
 The structured tabular section within the Dual-Layer Task Graph Cockpit monitoring macro feature progression across all 8 SDLC phases (Inception, Spec, Tickets, Implementation Swarm, Code Review, Security Audit, PR, Retro), displaying phase numbers, status indicators, executing commands, and linked primary deliverables.
 _Avoid_: Micro-only tracker, hidden lifecycle phases, unobserved phase status
 
 **In-Place Dashboard Refresh**:
-The autonomous procedure wherein the Command Center agent, upon receiving user input or ticket completion notices, re-scans `.scratch/<feature-slug>/` on disk, recalculates the active frontier, and immediately rewrites the local Antigravity UI Artifact in-place via `edit_file` or `write_file` before outputting execution handoffs, preventing stale visual state.
-_Avoid_: Stale dashboard view, passive command center, frozen UI artifact
+The autonomous procedure wherein the Command Center agent, upon receiving user input or ticket completion notices, re-scans `.scratch/<feature-slug>/` on disk, recalculates the active frontier, updates `.scratch/<feature-slug>/task-graph.md` directly on the workspace filesystem, and outputs a lean 3-line chat summary with a clickable `file://` link, preventing stale visual state without writing to `<appDataDir>/brain/`.
+_Avoid_: Brain UI artifact write, stale dashboard view, passive command center, transcript table dump
 
 **Evaluation Feedback Loop**:
 The iterative remediation cycle occurring when post-implementation evaluation gates (`/code-review` or `/security-audit`) detect defects or vulnerabilities, prompting either an in-place remediation via `--fix` or a Command Center-mediated `/implement fix` turn with re-auditing bounded by a 2-cycle circuit breaker (`fixLoopCount <= 2`).

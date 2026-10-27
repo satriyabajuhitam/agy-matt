@@ -189,9 +189,76 @@ The primary agent must evaluate user requests against these triggers and autonom
   - `spec-implementer` operates at Level 1 and is authorized to spawn ONLY leaf diagnostic subagents (`bug-diagnoser` or `primary-researcher`). Spawning another `spec-implementer` is **strictly prohibited**.
   - Any child specialist subagent spawned at Level 2 is **strictly barred from spawning further subagents**, capping delegation depth strictly at Level 2.
 - **Terminal Output Hygiene Protocol ([HYG-01], [HYG-02])**:
-  - Subagents executing build and test commands MUST enforce strict context budgeting:
     - **Targeted Test Runner Execution ([HYG-01])**: When executing tests during the Red or Green phase, always run targeted tests scoped to the scenario or file using flags like `-t "<scenario-tag>"` and `--bail 1` (e.g. `npm test -- <test-file> -t "<scenario-tag>" --bail 1`, `pytest <test-file> -k "<scenario-tag>" --maxfail=1`, or `python3 -m unittest -k "<scenario-tag>" -f`). Subagents avoid running the full repository test suite until final pre-completion synchronization.
     - **Bounded File Inspection ([HYG-02])**: When inspecting existing source code files exceeding 100 lines of code, always use line-bounded reads (`view_file` or `read_file` with `StartLine` and `EndLine`). Avoid dumping entire unconstrained file buffers into your conversational context.
+
+#### Sub-Trigger A4: Two-Stage Ephemeral Spec Swarm (`/to-spec`)
+- **Scope & Context**: Specification synthesis (`/to-spec` or `/to-spec --delta <domain>`) converting conversational requirements and architectural decisions into an exhaustive, publishable technical specification.
+- **The Pipeline Coordinator Invariant & Anti-Monolithic Authoring**:
+  - In standard multi-requirement specification mode, the primary orchestrator operates exclusively as the **Pipeline Coordinator**.
+  - Monolithic in-session drafting of full specifications in the primary chat session is strictly prohibited (**Anti-Monolithic Invariant**).
+  - Encapsulating drafting and adversarial auditing in ephemeral subagents preserves a lean primary context window (< 15,000 tokens), preventing Antigravity auto-compaction and memory loss during subsequent ticket deconstruction.
+- **Single-Turn Direct Escape Hatch (`--direct`) ([SWARM-02])**:
+  - For trivial single-requirement spec updates, minor docstring corrections, or single-scenario amendments, the operator may supply `--direct` (`/to-spec --direct` or `/to-spec --delta <domain> --direct`).
+  - Under `--direct`, the coordinator synthesizes the specification directly in the primary session without spawning background subagents, bypassing the two-stage swarm, and advances directly to the Double-Verification Gate (Step 4).
+- **Two-Stage Swarm Topology & Handoff Lifecycle ([SWARM-01])**:
+  1. **Stage 1: Spec Drafter Worker Dispatch**:
+     - The coordinator dispatches Stage 1 Spec Drafter Worker via `invoke_subagent`:
+       - **TypeName**: `"self"` (or specialized builder subagent `spec-implementer` / `primary-researcher` for external fact-finding)
+       - **Role**: `"Spec Drafter"`
+       - **Workspace**: `"inherit"`
+       - **Prompt**: Encapsulates design decisions, target domain, active glossary, ADR constraints, and canonical template (Greenfield Living System Spec or Brownfield Delta Spec).
+     - The worker synthesizes the initial specification draft directly to disk at `.scratch/<feature-slug>/spec.md`.
+     - The worker reports stage completion via `send_message` with a concise summary (feature slug, mode, requirement count, proposed seams, scenario count).
+     - Emits Milestone Notification:
+       `> 📝 **Stage 1 (Spec Drafter)**: Synthesizing initial specification draft in background...`
+  2. **Stage 2: Adversarial Spec Auditor Dispatch & Three-Tag Contract**:
+     - The coordinator dispatches Stage 2 Adversarial Spec Auditor as a distinct subagent via `invoke_subagent`:
+       - **TypeName**: `"self"` (or specialized reviewer subagent `code-reviewer` / `design-explorer` / adversarial worker)
+       - **Role**: `"Adversarial Spec Auditor"`
+       - **Workspace**: `"inherit"`
+       - **Pristine Context Window**: Spawns as a brand-new subagent with a pristine context window (0 prior tokens), completely insulated from conversational history and Stage 1 tool traces.
+       - **Standardized Three-Tag Worker Handoff Contract**: State is encapsulated strictly using three tags without dumping raw terminal test runner outputs or verbose compiler logs:
+         ```markdown
+         <original_task>
+         Feature title, target domain, and core requirements from conversational context / /grill-with-docs.
+         </original_task>
+
+         <prior_attempt>
+         Spec file pointer (.scratch/<feature-slug>/spec.md) and Stage 1 synthesis summary.
+         </prior_attempt>
+
+         <instructions>
+         Adversarial red-teaming directives:
+         1. Mandatory Physical Testing Seam Verification ([SEAM-01], [SEAM-02]): Physically inspect referenced source files and test suites using read_file, confirming public functions, API routes, or CLI flags exist in the physical codebase; if a draft references non-existent files or unexported symbols, refactor the testing seam in-place in .scratch/<feature-slug>/spec.md to target the actual public module boundary ([SEAM-01]). For greenfield modules without existing source files, verify parent package boundaries and declare the seam as a new public interface contract requiring vertical slice scaffolding in Ticket 01; reject private internal helper seams or mocking internal implementation details and rewrite the scenario in-place to exercise the highest public boundary ([SEAM-02]).
+         2. Adversarial Scenario Quota Enforcement ([QUOTA-01], [QUOTA-02]): Verify every requirement contains at least one negative ([ERR-xx]) or boundary ([EDGE-xx]) scenario, probe across the 3 mandatory failure categories (Boundary & Schema Validation Failure, External Dependency & IO/Network Failure, State Conflicts & Concurrency/Idempotency), and if any category is missing or a requirement contains only happy-path scenarios, actively synthesize missing scenarios and inject the Given/When/Then steps directly into .scratch/<feature-slug>/spec.md in-place.
+         3. Mechanical Baseline Diff Check ([DIFF-01], [DIFF-02]): For brownfield delta specifications (--delta), execute the mechanical baseline diff check against docs/specs/<domain>/spec.md (./scripts/verify-spec.sh --diff-check .scratch/<feature-slug>/spec.md). Verify that all baseline scenarios not declared in ## REMOVED Requirements remain intact, preserving Additive Scenario Discipline ([DIFF-01]). If the delta specification draft silently omits or alters an unmentioned baseline scenario, restore the omitted baseline scenario in-place into the delta specification (.scratch/<feature-slug>/spec.md) and append an advisory notice in the audit report confirming mechanical restoration ([DIFF-02]).
+         </instructions>
+         ```
+     - The auditor refines and enriches `.scratch/<feature-slug>/spec.md` directly on disk in-place and reports audit completion via `send_message`.
+     - Emits Milestone Notification:
+       `> 🔍 **Stage 2 (Adversarial Auditor)**: Stress-testing physical seams and injecting negative scenarios...`
+  3. **Stage 3: Double-Verification Gate & Cockpit Sync ([GATE-01])**:
+     - The primary coordinator independently executes the physical Double-Verification Gate in the primary terminal:
+       ```bash
+       ./scripts/verify-spec.sh --validate .scratch/<feature-slug>/spec.md --strict
+       ```
+     - Validates physical seam existence on disk using `read_file`.
+     - Updates Layer 1 Phase 2 (Living / Delta Spec) in `.scratch/<feature-slug>/task-graph.md` to `✅ completed`.
+  4. **Stage 4: Bounded Chat Transcript Output & Recommend-and-Stop Handoff ([GATE-02])**:
+     - The chat summary MUST NOT dump the raw specification content into the transcript.
+     - Strictly bounds chat output to 15 lines or fewer displaying:
+       1. **Requirements count**: Total modular requirements defined.
+       2. **Happy vs adversarial scenario metrics**: Ratio of baseline/happy-path scenarios vs error (`[ERR-xx]`) and boundary (`[EDGE-xx]`) scenarios.
+       3. **Verified physical seams**: List of concrete file paths and exports verified on disk.
+     - Outputs the exact copy-pasteable execution command:
+       ```bash
+       /to-tickets .scratch/<feature-slug>/spec.md
+       ```
+     - Concludes its turn without making further tool calls or initiating implementation (**Recommend-and-Stop**).
+  5. **Failure Circuit Breaker & Lineage Alert ([SWARM-02])**:
+     - If any subagent stage encounters unrecoverable syntax errors, timeout, or empty file generation, the coordinator trips the circuit breaker immediately.
+     - Emits a diagnostic alert in chat with structured failure lineage (`Input`, `Expected`, `Actual`, `Root Cause`).
 
 
 ### Trigger B: Code Review & Pre-Merge Audit $\to$ Auto-Dispatch `code-reviewer`

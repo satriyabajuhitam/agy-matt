@@ -813,6 +813,372 @@ class TestGATEDoubleVerificationAndCockpitSync(unittest.TestCase):
             self.assertNotEqual(res_invalid.returncode, 0, "Invalid spec should fail strict validation")
 
 
+
+class TestEVALSpecSwarmIntegrity(unittest.TestCase):
+    """Verifies Requirement: Mechanical Integrity Evaluator & Swarm Invariant Verification ([EVAL-01], [EVAL-02])."""
+
+    def setUp(self):
+        self.to_spec_path = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        self.assertTrue(self.to_spec_path.is_file(), "skills/to-spec/SKILL.md must exist")
+        self.to_spec_content = self.to_spec_path.read_text(encoding="utf-8")
+
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+
+    def test_eval_01_manifest_and_integrity_validator_enforcement(self):
+        """[EVAL-01] ManifestValidator verifies to-spec SKILL.md and rules/subagent-orchestration.md invariants."""
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        validator = ManifestValidator()
+        self.assertTrue(
+            hasattr(validator, "validate_spec_swarm_invariants"),
+            "ManifestValidator must implement validate_spec_swarm_invariants method",
+        )
+
+        invariants_scanned, errors = validator.validate_spec_swarm_invariants(REPO_ROOT)
+        self.assertGreater(invariants_scanned, 0, "Expected at least 1 invariant scanned")
+        self.assertEqual(len(errors), 0, f"Expected 0 integrity validation errors, got: {errors}")
+
+        # Assert skills/to-spec/SKILL.md documents Two-Stage Ephemeral Swarm, physical seam inspection, and bounded output
+        self.assertIn("Two-Stage Ephemeral Spec Swarm", self.to_spec_content)
+        self.assertIn("Mandatory Physical Testing Seam Verification Protocol", self.to_spec_content)
+        self.assertRegex(self.to_spec_content, r"(?i)15 lines or fewer|<=\s*15 lines")
+
+        # Assert rules/subagent-orchestration.md codifies /to-spec delegation trigger and Three-Tag handoff
+        self.assertIn("/to-spec", self.orch_content)
+        self.assertRegex(self.orch_content, r"(?i)Two-Stage Ephemeral Spec Swarm")
+        self.assertIn("<original_task>", self.orch_content)
+        self.assertIn("<prior_attempt>", self.orch_content)
+        self.assertIn("<instructions>", self.orch_content)
+
+    def test_eval_02_e2e_swarm_topology(self):
+        """[EVAL-02] Verifies swarm topology (Stage 1 drafter/researcher, Stage 2 auditor/reviewer/explorer)."""
+        orch = self.orch_content
+
+        # Sub-Trigger for to-spec in rules/subagent-orchestration.md
+        self.assertRegex(
+            orch,
+            r"Sub-Trigger\s+A4:\s+Two-Stage Ephemeral Spec Swarm",
+            "rules/subagent-orchestration.md must declare Sub-Trigger A4: Two-Stage Ephemeral Spec Swarm",
+        )
+
+        # Stage 1: Drafter / researcher
+        self.assertRegex(
+            orch,
+            r"(?is)Stage 1:.*?Spec Drafter.*?(?:spec-implementer|primary-researcher|TypeName:\s*\"self\")",
+            "Sub-Trigger A4 must document Stage 1 Spec Drafter dispatching spec-implementer / primary-researcher or TypeName 'self'",
+        )
+
+        # Stage 2: Auditor / reviewer / explorer
+        self.assertRegex(
+            orch,
+            r"(?is)Stage 2:.*?Adversarial Spec Auditor.*?(?:code-reviewer|design-explorer|adversarial worker)",
+            "Sub-Trigger A4 must document Stage 2 Adversarial Spec Auditor dispatching code-reviewer / design-explorer / adversarial worker",
+        )
+
+        # Pristine context window
+        self.assertRegex(
+            orch,
+            r"(?i)pristine context window|0 prior tokens",
+            "Sub-Trigger A4 must document pristine context window for Stage 2 Auditor",
+        )
+
+        # Three-Tag Contract
+        self.assertIn("<original_task>", orch)
+        self.assertIn("<prior_attempt>", orch)
+        self.assertIn("<instructions>", orch)
+
+    def test_eval_02_e2e_physical_seam_validation(self):
+        """[EVAL-02] Physical seam validation via ./scripts/verify-spec.sh --verify-seams."""
+        verify_script = REPO_ROOT / "scripts" / "verify-spec.sh"
+        self.assertTrue(verify_script.is_file(), "scripts/verify-spec.sh must exist")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            valid_spec = tmp / "valid_seam_spec.md"
+            valid_spec.write_text(
+                "# Spec: Seam Verification Pass\n\n"
+                "Domain: verification\n"
+                "Status: ready-for-agent\n\n"
+                "## User Stories & Testing Seams\n"
+                "- Primary Seam: `scripts/internal/verify_integrity.py`\n\n"
+                "## Requirements\n\n"
+                "### Requirement: Seam Checking\n"
+                "Verifies valid seam.\n\n"
+                "#### Scenario: [SEAM-01] Valid seam inspection\n"
+                "- GIVEN an existing source file\n"
+                "- WHEN seam is verified\n"
+                "- THEN verify-seams succeeds\n",
+                encoding="utf-8",
+            )
+
+            res_valid = subprocess.run(
+                [str(verify_script), "--verify-seams", str(valid_spec), "--repo-root", str(REPO_ROOT)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                res_valid.returncode,
+                0,
+                f"Expected verify-seams exit 0 for valid file but got {res_valid.returncode}: {res_valid.stderr}",
+            )
+            self.assertIn("scripts/internal/verify_integrity.py", res_valid.stdout)
+
+            invalid_spec = tmp / "invalid_seam_spec.md"
+            invalid_spec.write_text(
+                "# Spec: Seam Verification Fail\n\n"
+                "Domain: verification\n"
+                "Status: ready-for-agent\n\n"
+                "## User Stories & Testing Seams\n"
+                "- Primary Seam: `src/nonexistent/hallucinated_module.ts`\n\n"
+                "## Requirements\n\n"
+                "### Requirement: Seam Checking\n"
+                "Verifies invalid seam.\n\n"
+                "#### Scenario: [SEAM-01] Missing seam inspection\n"
+                "- GIVEN a missing source file\n"
+                "- WHEN seam is verified\n"
+                "- THEN verify-seams fails\n",
+                encoding="utf-8",
+            )
+
+            res_invalid = subprocess.run(
+                [str(verify_script), "--verify-seams", str(invalid_spec), "--repo-root", str(REPO_ROOT)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(
+                res_invalid.returncode,
+                0,
+                "Expected verify-seams non-zero exit for non-existent seam file",
+            )
+
+    def test_eval_02_e2e_adversarial_scenario_quota_injection(self):
+        """[EVAL-02] Adversarial scenario quota injection (Gherkin scenarios with error/edge cases)."""
+        content = self.to_spec_content
+
+        # Verifies requirements contain negative [ERR-xx] or boundary [EDGE-xx] scenarios
+        self.assertRegex(
+            content,
+            r"(?i)every requirement MUST contain at least one negative scenario\s*\(`?\[ERR-xx\]`?\)\s*or boundary scenario\s*\(`?\[EDGE-xx\]`?\)",
+        )
+
+        # Probes across 3 mandatory failure categories
+        self.assertIn("Boundary & Schema Validation Failure", content)
+        self.assertIn("External Dependency & IO/Network Failure", content)
+        self.assertIn("State Conflicts & Concurrency/Idempotency", content)
+
+        # In-place injection
+        self.assertRegex(
+            content,
+            r"(?i)injects? the Given/When/Then steps directly into `?\.scratch/<feature-slug>/spec\.md`? in-place",
+        )
+
+    def test_eval_02_e2e_baseline_diff_protection_and_reconcile(self):
+        """[EVAL-02] Baseline diff protection (--reconcile and --diff-check preserving baseline scenarios)."""
+        from scripts.internal.verify_spec import SpecBaselineDiffChecker, SpecReconciler
+
+        living_spec = (
+            "# Spec: User Management\n\n"
+            "Domain: users\n"
+            "Status: ready-for-agent\n\n"
+            "## Requirements\n\n"
+            "### Requirement: User Profile\n"
+            "User profile management.\n\n"
+            "#### Scenario: [USER-01] Fetch profile\n"
+            "- GIVEN existing user\n"
+            "- WHEN profile requested\n"
+            "- THEN return user details\n\n"
+            "#### Scenario: [USER-02] Update display name\n"
+            "- GIVEN valid new name\n"
+            "- WHEN display name updated\n"
+            "- THEN name is updated\n"
+        )
+
+        delta_spec = (
+            "# Spec Delta: Extended Profile\n\n"
+            "Target Domain: users\n"
+            "Target Spec: docs/specs/users/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## MODIFIED Requirements\n\n"
+            "### Requirement: User Profile\n"
+            "User profile management with avatar.\n\n"
+            "#### Scenario: [USER-01] Fetch profile with avatar\n"
+            "- GIVEN existing user with avatar\n"
+            "- WHEN profile requested\n"
+            "- THEN return user details and avatar url\n"
+        )
+
+        # 1. Baseline diff check detects omission of [USER-02]
+        checker = SpecBaselineDiffChecker()
+        diff_res = checker.diff_check(delta_spec, living_spec)
+        self.assertFalse(diff_res["valid"])
+        self.assertEqual(len(diff_res["omitted_scenarios"]), 1)
+        self.assertEqual(diff_res["omitted_scenarios"][0]["tag"], "USER-02")
+
+        # 2. Reconciler preserves [USER-02] in living spec via Additive Scenario Merging
+        reconciler = SpecReconciler()
+        reconciled = reconciler.reconcile_strings(delta_spec, living_spec)
+        self.assertIn("[USER-01] Fetch profile with avatar", reconciled)
+        self.assertIn("[USER-02] Update display name", reconciled)
+
+
+
+    def test_eval_01_rules_agents_and_operational_invariants_sub_trigger_a4_enforcement(self):
+        """[EVAL-01] Validates rules/AGENTS.md and operational-invariants.md reference Sub-Trigger A4."""
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        # 1. Assert rules/AGENTS.md references Sub-Trigger A4 / Two-Stage Ephemeral Spec Swarm
+        agents_content = (REPO_ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertTrue(
+            "Sub-Trigger A4" in agents_content or "Two-Stage Ephemeral Spec Swarm" in agents_content,
+            "rules/AGENTS.md must reference Sub-Trigger A4 or Two-Stage Ephemeral Spec Swarm",
+        )
+
+        # 2. Assert rules/operational-invariants.md references Sub-Trigger A4
+        op_content = (REPO_ROOT / "rules" / "operational-invariants.md").read_text(encoding="utf-8")
+        self.assertTrue(
+            "Sub-Trigger A4" in op_content or "Two-Stage Ephemeral Spec Swarm" in op_content,
+            "rules/operational-invariants.md must reference Sub-Trigger A4 or Two-Stage Ephemeral Spec Swarm",
+        )
+
+        # 3. Assert validator flags violations when missing
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            rules_dir = tmp / "rules"
+            rules_dir.mkdir()
+            skills_dir = tmp / "skills" / "to-spec"
+            skills_dir.mkdir(parents=True)
+
+            # Copy valid to-spec skill and subagent-orchestration
+            (skills_dir / "SKILL.md").write_text(self.to_spec_content, encoding="utf-8")
+            (rules_dir / "subagent-orchestration.md").write_text(self.orch_content, encoding="utf-8")
+
+            # Missing Sub-Trigger A4 in rules/AGENTS.md
+            (rules_dir / "AGENTS.md").write_text("# Master Composer\nNo sub-trigger here\n", encoding="utf-8")
+            (rules_dir / "operational-invariants.md").write_text("# Op Invariants\nNo sub-trigger here\n", encoding="utf-8")
+
+            scanned, errors = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(
+                any("rules/AGENTS.md must reference Sub-Trigger A4" in e.message for e in errors),
+                "Validator must report violation when rules/AGENTS.md lacks Sub-Trigger A4",
+            )
+            self.assertTrue(
+                any("rules/operational-invariants.md must reference Sub-Trigger A4" in e.message for e in errors),
+                "Validator must report violation when rules/operational-invariants.md lacks Sub-Trigger A4",
+            )
+
+    def test_eval_02_e2e_seam_verification_symbol_and_line_anchors(self):
+        """[EVAL-02] Physical seam verification supports #symbol, :symbol, and :line suffixes."""
+        verify_script = REPO_ROOT / "scripts" / "verify-spec.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            spec_file = tmp / "symbol_seam_spec.md"
+            spec_file.write_text(
+                "# Spec: Symbol Anchors\n\n"
+                "Domain: verification\n"
+                "Status: ready-for-agent\n\n"
+                "## User Stories & Testing Seams\n"
+                "- Primary Seam: `scripts/internal/verify_integrity.py#validate_spec_swarm_invariants`\n"
+                "- Secondary Seam: `scripts/internal/verify_integrity.py:ManifestValidator`\n"
+                "- Line Seam: `scripts/internal/verify_integrity.py:42`\n\n"
+                "## Requirements\n\n"
+                "### Requirement: Seam Checking\n"
+                "#### Scenario: [SEAM-01] Valid seam\n"
+                "- GIVEN valid seams with symbols\n"
+                "- WHEN seam verified\n"
+                "- THEN exit 0\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [str(verify_script), "--verify-seams", str(spec_file), "--repo-root", str(REPO_ROOT)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"Expected 0 but got {res.returncode}: {res.stderr}")
+            self.assertIn("scripts/internal/verify_integrity.py", res.stdout)
+
+    def test_eval_02_e2e_greenfield_localized_context_and_hallucination_rejection(self):
+        """[EVAL-02] Greenfield inspection is localized and rejects hallucinated seams despite intro greenfield mentions."""
+        verify_script = REPO_ROOT / "scripts" / "verify-spec.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+
+            # Adversarial test: General greenfield project in header, but hallucinated seam in body -> MUST FAIL
+            bad_spec = tmp / "hallucinated_with_intro_greenfield.md"
+            bad_spec.write_text(
+                "# Spec: Greenfield System Architecture\n\n"
+                "This is a massive greenfield platform build from scratch.\n"
+                "Domain: greenfield\n"
+                "Status: ready-for-agent\n\n"
+                "## User Stories & Testing Seams\n"
+                "- Primary Seam: `src/hallucinated/nonexistent_seam.ts`\n\n"
+                "## Requirements\n\n"
+                "### Requirement: Test\n"
+                "#### Scenario: [REQ-01] Test\n"
+                "- GIVEN a\n- WHEN b\n- THEN c\n",
+                encoding="utf-8",
+            )
+            res_bad = subprocess.run(
+                [str(verify_script), "--verify-seams", str(bad_spec), "--repo-root", str(REPO_ROOT)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_bad.returncode, 0, "Seam verifier must NOT allow hallucinated seam due to intro greenfield")
+            self.assertIn("Referenced testing seam does not exist on disk", res_bad.stderr)
+
+            # Explicit localized greenfield contract -> MUST PASS
+            good_spec = tmp / "explicit_greenfield_contract.md"
+            good_spec.write_text(
+                "# Spec: Explicit Greenfield Contract\n\n"
+                "Domain: core\n"
+                "Status: ready-for-agent\n\n"
+                "## User Stories & Testing Seams\n"
+                "- Primary Seam (Greenfield public interface contract requiring vertical slice scaffolding in Ticket 01): `src/core/new_engine.ts`\n\n"
+                "## Requirements\n\n"
+                "### Requirement: Core Engine\n"
+                "#### Scenario: [CORE-01] Engine start\n"
+                "- GIVEN new engine\n- WHEN started\n- THEN ok\n",
+                encoding="utf-8",
+            )
+            res_good = subprocess.run(
+                [str(verify_script), "--verify-seams", str(good_spec), "--repo-root", str(REPO_ROOT)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_good.returncode, 0, f"Expected 0 for explicit greenfield contract but got {res_good.returncode}: {res_good.stderr}")
+            self.assertIn("[GREENFIELD CONTRACT] src/core/new_engine.ts", res_good.stdout)
+
+    def test_eval_02_e2e_empty_spec_and_json_error_handling(self):
+        """[EVAL-02] Empty spec file and missing file return valid JSON errors under --json."""
+        verify_script = REPO_ROOT / "scripts" / "verify-spec.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            empty_spec = tmp / "empty_spec.md"
+            empty_spec.write_text("   \n\n  ", encoding="utf-8")
+
+            res_empty = subprocess.run(
+                [str(verify_script), "--verify-seams", str(empty_spec), "--json"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_empty.returncode, 0)
+            import json
+            data = json.loads(res_empty.stdout)
+            self.assertFalse(data["valid"])
+            self.assertIn("Specification content is empty", data["errors"][0])
+
+            res_missing = subprocess.run(
+                [str(verify_script), "--verify-seams", str(tmp / "nonexistent.md"), "--json"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_missing.returncode, 0)
+            data_missing = json.loads(res_missing.stdout)
+            self.assertFalse(data_missing["valid"])
+            self.assertTrue(any("not found" in err for err in data_missing["errors"]))
+
 if __name__ == "__main__":
     unittest.main()
 

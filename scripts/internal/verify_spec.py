@@ -1000,6 +1000,103 @@ class SpecCoverageChecker:
                 "scenarios": scenario_mapping,
             },
         }
+class SpecSeamVerifier:
+    """
+    Physically verifies testing seams declared in specifications exist on disk.
+    Detects referenced source files and tests, verifies physical existence,
+    and handles greenfield interface contract declarations.
+    """
+
+    @staticmethod
+    def _clean_seam_path(raw_path: str) -> str:
+        # Strip wrapping delimiters and protocol prefixes
+        p = raw_path.strip().strip("`'\"")
+        if p.startswith("http://") or p.startswith("https://") or p.startswith("#"):
+            return ""
+        # Strip #symbol fragments (e.g., file.py#method -> file.py)
+        p = p.split("#")[0].strip().strip("`'\"")
+        # Strip :symbol or :line fragments after known file extensions (e.g., file.ts:login or file.py:42)
+        p = re.sub(r"(\.[a-zA-Z0-9]+):.*$", r"\1", p).strip().strip("`'\"")
+        return p
+
+    def verify_seams_file(self, spec_path: Path | str, repo_root: Path | str = ".") -> Dict[str, Any]:
+        s_path = Path(spec_path)
+        if s_path.is_dir() and (s_path / "spec.md").is_file():
+            s_path = s_path / "spec.md"
+        if not s_path.exists():
+            raise FileNotFoundError(f"Specification file not found: {s_path}")
+        content = s_path.read_text(encoding="utf-8")
+        return self.verify_seams_string(content, repo_root=repo_root, spec_file=str(s_path))
+
+    def verify_seams_string(self, spec_content: str, repo_root: Path | str = ".", spec_file: str = "") -> Dict[str, Any]:
+        root = Path(repo_root)
+        errors: List[str] = []
+        verified_seams: List[str] = []
+        greenfield_contracts: List[str] = []
+
+        if not spec_content.strip():
+            return {
+                "valid": False,
+                "spec_file": spec_file,
+                "verified_seams": [],
+                "greenfield_contracts": [],
+                "errors": ["Specification content is empty"],
+            }
+
+        found_paths: Set[str] = set()
+
+        seams_section_match = re.search(r"(?is)##\s*(?:User Stories\s*&\s*)?Testing Seams.*?(?=\n##|\Z)", spec_content)
+        if seams_section_match:
+            section_text = seams_section_match.group(0)
+            for m in re.finditer(r"[`'\"]([a-zA-Z0-9_\-./]+\.[a-zA-Z0-9]+(?:[#:].*?)?)[`'\"]", section_text):
+                cleaned = self._clean_seam_path(m.group(1))
+                if cleaned and "." in cleaned:
+                    found_paths.add(cleaned)
+
+        seam_patterns = [
+            r"(?i)(?:Primary|Target|Testing)?\s*Seam(?:s)?\s*:\s*[`'\"]([^`'\"]+)[`'\"]",
+            r"(?i)(?:Primary|Target|Testing)?\s*Seam(?:s)?\s*:\s*([^\s\n,;]+)",
+            r"(?i)\b(?:seam\s+file|testing\s+seam)\s+[`'\"]([^`'\"]+)[`'\"]",
+        ]
+        for pattern in seam_patterns:
+            for match in re.finditer(pattern, spec_content):
+                cleaned = self._clean_seam_path(match.group(1))
+                if cleaned and "." in cleaned:
+                    found_paths.add(cleaned)
+
+        lines = spec_content.splitlines()
+        for path_str in sorted(found_paths):
+            target_path = root / path_str
+            if target_path.exists():
+                verified_seams.append(path_str)
+                continue
+
+            # Localize greenfield contract inspection to the seam declaration context (+/- 2 lines)
+            is_greenfield = False
+            for i, line in enumerate(lines):
+                if path_str in line:
+                    context_window = "\n".join(lines[max(0, i - 2) : min(len(lines), i + 3)])
+                    if re.search(
+                        r"(?i)\b(?:greenfield|new\s+(?:public\s+)?interface\s+contract|vertical\s+slice\s+scaffolding|to\s+be\s+created|scaffold(?:ed)?\s+in\s+ticket)\b",
+                        context_window,
+                    ):
+                        is_greenfield = True
+                        break
+
+            if is_greenfield:
+                greenfield_contracts.append(path_str)
+            else:
+                errors.append(f"Referenced testing seam does not exist on disk: '{path_str}'")
+
+        valid = len(errors) == 0
+
+        return {
+            "valid": valid,
+            "spec_file": spec_file,
+            "verified_seams": verified_seams,
+            "greenfield_contracts": greenfield_contracts,
+            "errors": errors,
+        }
 
 
 class WorkflowDAGChecker:
@@ -1241,6 +1338,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     diff_parser.add_argument("--restore", action="store_true", help="Restore omitted baseline scenarios in-place into delta specification")
     diff_parser.add_argument("--json", action="store_true", help="Output structured JSON diff report")
 
+    # Mode 6: --verify-seams <spec_file> [--repo-root <dir>] [--json] [--strict]
+    seam_parser = subparsers.add_parser("verify-seams", help="Physically verify testing seams declared in specification exist on disk")
+    seam_parser.add_argument("spec_file", nargs="?", default=None, help="Path to specification file")
+    seam_parser.add_argument("--repo-root", default=".", help="Root directory of repository")
+    seam_parser.add_argument("--json", action="store_true", help="Output structured JSON report")
+    seam_parser.add_argument("--strict", action="store_true", help="Fail if zero testing seams are declared or verified")
+
     return parser
 
 
@@ -1260,6 +1364,8 @@ def parse_cli_args(argv: List[str]) -> Tuple[str, Dict[str, Any]]:
             normalized.append("check-dag")
         elif arg == "--diff-check":
             normalized.append("diff-check")
+        elif arg == "--verify-seams":
+            normalized.append("verify-seams")
         else:
             normalized.append(arg)
         i += 1
@@ -1427,6 +1533,47 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0 if report["valid"] or (restore and report.get("restored")) else 1
         except Exception as exc:
             print(f"Error during baseline diff check: {exc}", file=sys.stderr)
+            return 1
+
+    elif command == "verify-seams":
+        verifier = SpecSeamVerifier()
+        spec_arg = args.get("spec_file")
+        if not spec_arg:
+            discovered_spec, _ = auto_discover_spec_and_issues(None, None)
+            if not discovered_spec:
+                err_msg = "Spec file not provided and auto-discovery found no .scratch/*/spec.md"
+                if args.get("json"):
+                    print(json.dumps({"valid": False, "errors": [err_msg]}, indent=2))
+                else:
+                    print(f"Error: {err_msg}", file=sys.stderr)
+                return 1
+            spec_arg = str(discovered_spec)
+        repo_root = args.get("repo_root", ".")
+        try:
+            report = verifier.verify_seams_file(spec_arg, repo_root=repo_root)
+            strict_mode = bool(args.get("strict"))
+            if strict_mode and not report["verified_seams"] and not report.get("greenfield_contracts"):
+                report["valid"] = False
+                report["errors"].append("Strict mode: No testing seams or greenfield contracts verified in specification")
+
+            if args.get("json"):
+                print(json.dumps(report, indent=2))
+            else:
+                if report["valid"]:
+                    seams_str = ", ".join(report["verified_seams"]) if report["verified_seams"] else "none detected"
+                    print(f"✓ Physical Seams Verified: {spec_arg} ({len(report['verified_seams'])} physical seams: {seams_str})")
+                    for gf in report.get("greenfield_contracts", []):
+                        print(f"  [GREENFIELD CONTRACT] {gf}")
+                else:
+                    print(f"✗ Physical Seam Verification failed: {spec_arg}", file=sys.stderr)
+                    for err in report["errors"]:
+                        print(f"  - {err}", file=sys.stderr)
+            return 0 if report["valid"] else 1
+        except Exception as exc:
+            if args.get("json"):
+                print(json.dumps({"valid": False, "spec_file": spec_arg, "errors": [str(exc)]}, indent=2))
+            else:
+                print(f"Error during seam verification: {exc}", file=sys.stderr)
             return 1
 
     else:
