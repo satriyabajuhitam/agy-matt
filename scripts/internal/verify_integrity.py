@@ -5865,9 +5865,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         artifact_path: Path | str | None = None,
     ) -> tuple[Path, str]:
         """
-        [DISK-01] [BAN-01] [DISK-02] [EDGE-DISK-02] Persists the canonical Dual-Layer Task Graph Cockpit directly and
+        [DISK-01] [BAN-01] [DISK-02] [EDGE-DISK-02] [ERR-DISK-01] [EDGE-DISK-01] Persists the canonical Dual-Layer Task Graph Cockpit directly and
         exclusively to .scratch/<feature-slug>/task-graph.md on the workspace filesystem, permanently
-        barring all write operations to conversation brain artifact directories.
+        barring all write operations to conversation brain artifact directories. Automatically creates parent directories
+        recursively (parents=True, exist_ok=True) and raises actionable PermissionError or IOError on read-only filesystems.
         Returns (canonical_path, dashboard_content).
         """
         feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir)
@@ -5886,9 +5887,20 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         frontier = self.calculate_unblocked_frontier(tickets)
         dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
 
-        feature_dir.mkdir(parents=True, exist_ok=True)
         canonical_path = feature_dir / "task-graph.md"
-        canonical_path.write_text(dashboard, encoding="utf-8")
+        try:
+            feature_dir.mkdir(parents=True, exist_ok=True)
+            canonical_path.write_text(dashboard, encoding="utf-8")
+        except PermissionError as exc:
+            raise PermissionError(
+                f"Failed to persist canonical task graph: destination path '{canonical_path}' is not writeable. "
+                f"Ensure filesystem write permissions are granted: {exc}"
+            ) from exc
+        except OSError as exc:
+            raise IOError(
+                f"Failed to persist canonical task graph: destination path '{canonical_path}' could not be written. "
+                f"Filesystem error: {exc}"
+            ) from exc
 
         return canonical_path, dashboard
 

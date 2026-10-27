@@ -372,6 +372,70 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         count, errors = self.validator.validate_ticket_deconstruction_invariants(fake_root)
         self.assertTrue(any("⬜ pending" in e.message for e in errors))
 
+    def test_disk_03_err_disk_01_read_only_filesystem_raises_actionable_error(self):
+        """[ERR-DISK-01] GIVEN a feature directory .scratch/<feature-slug>/ on a read-only filesystem or with restricted write permissions, WHEN /to-tickets or write_canonical_task_dashboard attempts to persist task-graph.md, THEN the engine raises a deterministic IOError or PermissionError with an actionable failure message specifying the unwriteable file path, AND the engine strictly refuses to silently fall back to conversation brain UI artifacts or in-memory volatile storage."""
+        feature_slug = "read-only-feature"
+        feature_dir = self.root / ".scratch" / feature_slug
+        feature_dir.mkdir(parents=True, exist_ok=True)
+        canonical_target = feature_dir / "task-graph.md"
+
+        brain_conv_dir = self.root / "appDataDir" / "brain" / "conv-err-disk-01"
+        brain_conv_dir.mkdir(parents=True, exist_ok=True)
+        brain_task_graph = brain_conv_dir / "task-graph.md"
+
+        feature_dir.chmod(0o555)
+        try:
+            with self.assertRaises((PermissionError, IOError)) as ctx:
+                self.validator.write_canonical_task_dashboard(
+                    feature_dir,
+                    artifact_path=brain_task_graph,
+                )
+
+            err_msg = str(ctx.exception)
+            self.assertIn(str(canonical_target), err_msg)
+            self.assertIn("destination path", err_msg.lower())
+            self.assertFalse(brain_task_graph.exists(), "Engine must strictly refuse to fall back to brain UI artifacts")
+        finally:
+            feature_dir.chmod(0o755)
+
+        scratch_dir = self.root / ".scratch_ro"
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+        blocked_feature_dir = scratch_dir / "blocked-slug"
+        blocked_canonical_target = blocked_feature_dir / "task-graph.md"
+        scratch_dir.chmod(0o555)
+        try:
+            with self.assertRaises((PermissionError, IOError)) as ctx2:
+                self.validator.write_canonical_task_dashboard(blocked_feature_dir)
+            err_msg2 = str(ctx2.exception)
+            self.assertIn(str(blocked_canonical_target), err_msg2)
+            self.assertIn("destination path", err_msg2.lower())
+        finally:
+            scratch_dir.chmod(0o755)
+
+    def test_disk_03_edge_disk_01_automated_parent_directory_creation(self):
+        """[EDGE-DISK-01] GIVEN a feature slug where .scratch/<feature-slug>/ or its parent directory does not yet exist, WHEN write_canonical_task_dashboard is invoked with the target path, THEN the persistence engine automatically creates all necessary parent directories using parents=True, exist_ok=True, AND the canonical on-disk task-graph.md is successfully written without directory traversal or existence errors."""
+        feature_slug = "brand-new-slug"
+        feature_dir = self.root / "uninitialized_scratch" / feature_slug
+        self.assertFalse(feature_dir.parent.exists())
+        self.assertFalse(feature_dir.exists())
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(feature_dir)
+
+        self.assertTrue(canonical_path.is_file())
+        self.assertEqual(canonical_path, feature_dir / "task-graph.md")
+        self.assertTrue(feature_dir.is_dir())
+        self.assertTrue(feature_dir.parent.is_dir())
+        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/0 resolved) |", content)
+
+        nested_feature_dir = self.root / "nested_scratch" / "deep_feature"
+        ticket_path = nested_feature_dir / "issues" / "01-ticket.md"
+        self.assertFalse(nested_feature_dir.exists())
+
+        canonical_nested, nested_content = self.validator.write_canonical_task_dashboard(ticket_path)
+        self.assertTrue(canonical_nested.is_file())
+        self.assertEqual(canonical_nested, nested_feature_dir / "task-graph.md")
+        self.assertTrue(nested_feature_dir.is_dir())
+
 
 class TestRESDualLayerTaskGraph(unittest.TestCase):
     """
