@@ -134,12 +134,27 @@ When invoked without flags, the primary orchestrator transitions to the **Pipeli
      - `<instructions>`: Adversarial red-teaming directives:
        1. Physically inspect referenced source files and test suites using `read_file`, confirming public functions, API routes, or CLI flags exist in the physical codebase; if a draft references non-existent files or unexported symbols, refactor the testing seam in-place in `.scratch/<feature-slug>/spec.md` to target the actual public module boundary ([SEAM-01]).
        2. For greenfield modules without existing source files, verify parent package boundaries and declare the seam as a new public interface contract requiring vertical slice scaffolding in Ticket 01; reject private internal helper seams or mocking internal implementation details and rewrite the scenario in-place to exercise the highest public boundary ([SEAM-02]).
-       3. Enforce adversarial scenario quota in-place and execute mechanical baseline diff check for brownfield delta specs.
+       3. Enforce Adversarial Scenario Quota ([QUOTA-01], [QUOTA-02]): verify every requirement contains at least one negative (`[ERR-xx]`) or boundary (`[EDGE-xx]`) scenario, probe across the 3 mandatory failure categories (Boundary & Schema Validation Failure, External Dependency & IO/Network Failure, State Conflicts & Concurrency/Idempotency), and if any category is missing or a requirement contains only happy-path scenarios, actively synthesize missing scenarios and inject the Given/When/Then steps directly into `.scratch/<feature-slug>/spec.md` in-place.
+       4. Execute mechanical baseline diff check for brownfield delta specs.
 2. The auditor refines and enriches `.scratch/<feature-slug>/spec.md` directly on disk and reports audit completion via `send_message`.
 3. Emits milestone notification:
    `> 🔍 **Stage 2 (Adversarial Auditor)**: Stress-testing physical seams and injecting negative scenarios...`
 
-#### 4. Failure Circuit Breaker & Lineage Alert ([SWARM-02])
+#### 4. Adversarial Scenario Quota & Anti-Happy-Path Enforcement ([QUOTA-01], [QUOTA-02])
+The Stage 2 Adversarial Spec Auditor MUST enforce the **Adversarial Scenario Quota** across all requirements in the specification, combating model happy-path bias:
+
+1. **Mandatory Error or Boundary Scenario per Requirement ([QUOTA-01])**:
+   - GIVEN a completed specification reviewed by the Stage 2 Auditor, when evaluating each requirement group, every requirement MUST contain at least one negative scenario (`[ERR-xx]`) or boundary scenario (`[EDGE-xx]`).
+   - Requirements lacking negative scenarios are rejected by the auditor for in-place enrichment. The auditor actively synthesizes explicit negative/boundary scenarios directly into the specification draft.
+
+2. **Three-Category Failure Coverage & In-Place Injection ([QUOTA-02])**:
+   - GIVEN the aggregate scenarios across the specification, when auditing failure mode distribution, the specification MUST probe at least three risk categories:
+     1. **Boundary & Schema Validation Failure**: Malformed payloads, out-of-range parameters, missing required fields, type mismatches.
+     2. **External Dependency & IO/Network Failure**: Timeouts, connection drops, filesystem or disk write errors, downstream service failures.
+     3. **State Conflicts & Concurrency/Idempotency**: Race conditions, duplicate submissions, expired tokens/leases, concurrent mutations.
+   - If any category is missing or a requirement contains only happy-path scenarios, the auditor actively synthesizes missing scenarios and injects the Given/When/Then steps directly into `.scratch/<feature-slug>/spec.md` in-place.
+
+#### 5. Failure Circuit Breaker & Lineage Alert ([SWARM-02])
 If any subagent stage encounters unrecoverable syntax errors, timeout, or empty file generation:
 - The coordinator trips the **circuit breaker** immediately, halting retries and avoiding runaway loops.
 - Emits a high-priority diagnostic alert in chat with structured **failure lineage**:

@@ -169,6 +169,76 @@ class TestSEAMPhysicalVerification(unittest.TestCase):
         )
 
 
+class TestQUOTAAdversarialScenarios(unittest.TestCase):
+    """Verifies Requirement: Adversarial Scenario Quota & Anti-Happy-Path Enforcement ([QUOTA-01], [QUOTA-02])."""
+
+    def setUp(self):
+        self.to_spec_path = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        self.assertTrue(self.to_spec_path.is_file(), "skills/to-spec/SKILL.md must exist")
+        self.to_spec_content = self.to_spec_path.read_text(encoding="utf-8")
+
+    def test_quota_01_mandatory_error_or_boundary_scenario_per_requirement(self):
+        """[QUOTA-01] Mandatory error ([ERR-xx]) or boundary ([EDGE-xx]) scenario per requirement."""
+        content = self.to_spec_content
+
+        self.assertRegex(
+            content,
+            r"(?i)Adversarial Scenario Quota & Anti-Happy-Path Enforcement.*?\[QUOTA-01\],?\s*\[QUOTA-02\]",
+            "skills/to-spec/SKILL.md Step 3 must have a dedicated Adversarial Scenario Quota section with [QUOTA-01], [QUOTA-02]",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)every requirement MUST contain at least one negative scenario\s*\(`?\[ERR-xx\]`?\)\s*or boundary scenario\s*\(`?\[EDGE-xx\]`?\)",
+            "skills/to-spec/SKILL.md must mandate that every requirement contains at least one negative or boundary scenario",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)requirements lacking negative scenarios are rejected by the auditor for in-place enrichment",
+            "skills/to-spec/SKILL.md must require auditor to reject requirements lacking negative scenarios for in-place enrichment",
+        )
+
+    def test_quota_02_three_category_failure_coverage_and_in_place_injection(self):
+        """[QUOTA-02] Three risk categories coverage and in-place scenario injection."""
+        content = self.to_spec_content
+
+        self.assertRegex(
+            content,
+            r"(?i)Boundary & Schema Validation Failure",
+            "skills/to-spec/SKILL.md must specify category (1) Boundary & Schema Validation Failure",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)External Dependency & IO/Network Failure",
+            "skills/to-spec/SKILL.md must specify category (2) External Dependency & IO/Network Failure",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)State Conflicts & Concurrency/Idempotency",
+            "skills/to-spec/SKILL.md must specify category (3) State Conflicts & Concurrency/Idempotency",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)if any category is missing or a requirement contains only happy-path scenarios",
+            "skills/to-spec/SKILL.md must identify missing categories or happy-path only requirements",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)auditor actively synthesizes missing scenarios and injects the Given/When/Then steps directly into `?\.scratch/<feature-slug>/spec\.md`? in-place",
+            "skills/to-spec/SKILL.md must mandate in-place synthesis and injection into .scratch/<feature-slug>/spec.md",
+        )
+
+    def test_quota_03_stage2_instructions_quota_directives(self):
+        """[QUOTA-01, QUOTA-02] Verifies Stage 2 Three-Tag instructions encapsulate quota directives."""
+        content = self.to_spec_content
+
+        self.assertRegex(
+            content,
+            r"(?is)`?<instructions>`?:.*?\[QUOTA-01\].*?\[QUOTA-02\]",
+            "skills/to-spec/SKILL.md Stage 2 Three-Tag instructions must reference [QUOTA-01] and [QUOTA-02]",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
