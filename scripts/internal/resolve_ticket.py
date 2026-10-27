@@ -295,6 +295,22 @@ def parse_task_graph_tickets(task_graph_path: Path | str) -> list[dict[str, Any]
     return tickets
 
 
+def is_status_ready_for_agent(status: str) -> bool:
+    """
+    [CLAIM-02] Evaluates whether ticket status represents an unworked ready-for-agent ticket.
+    Filters out non-agent roles (ready-for-human, wontfix, needs-info, needs-triage),
+    in-progress states, and resolved states.
+    """
+    s = status.lower().strip("`* \t")
+    if s.startswith("⚪"):
+        s = s[1:].strip("`* \t")
+    if any(neg in s for neg in ("human", "wontfix", "won't fix", "triage", "info", "blocked", "in-progress", "in_progress", "resolved", "closed", "done")):
+        return False
+    tokens = set(re.findall(r"[a-z0-9_-]+", s))
+    ready_tokens = {"ready-for-agent", "ready_for_agent", "ready"}
+    return bool((tokens & ready_tokens) or not s)
+
+
 def format_operator_handoff(
     tracker_dir_or_feature_dir: Path | str,
     validator: ManifestValidator | None = None,
@@ -345,10 +361,16 @@ def format_operator_handoff(
         else:
             dag_complete = is_dag_completed(base_path, validator=v)
 
-    target_issues_dir = (
-        base_path.parent if base_path.is_file()
-        else ((base_path / "issues") if (base_path / "issues").is_dir() else base_path)
-    )
+    if base_path.is_file():
+        if (base_path.parent / "issues").is_dir():
+            target_issues_dir = base_path.parent / "issues"
+        else:
+            target_issues_dir = base_path.parent
+    else:
+        if (base_path / "issues").is_dir():
+            target_issues_dir = base_path / "issues"
+        else:
+            target_issues_dir = base_path
 
     if dag_complete:
         if lean_summary:
@@ -366,39 +388,42 @@ def format_operator_handoff(
             )
         return format_dag_completion_notice(True)
 
+    scanned_status_map: dict[str, str] = {}
     frontier: list[str] = []
-    if base_path.is_dir() or (base_path.is_file() and base_path.name.lower() != "task-graph.md"):
+    scan_source = target_issues_dir if target_issues_dir.is_dir() else (base_path if base_path.is_dir() else None)
+    if scan_source:
         try:
-            tickets = v.scan_tickets_from_tracker(base_path)
+            tickets = v.scan_tickets_from_tracker(scan_source)
             if tickets:
+                scanned_status_map = {
+                    str(t.get("id", "")).strip().lstrip("#").zfill(2): str(t.get("status", ""))
+                    for t in tickets
+                }
                 frontier = v.calculate_unblocked_frontier(tickets)
         except Exception:
             frontier = []
 
-    if not frontier and tg_file and tg_file.is_file():
+    tg_status_map: dict[str, str] = {}
+    if tg_file and tg_file.is_file():
         tg_tickets = parse_task_graph_tickets(tg_file)
         if tg_tickets:
-            resolved_ids = {
-                t["id"] for t in tg_tickets
-                if "resolved" in t["status"].lower() or "✅" in t["status"]
+            tg_status_map = {
+                str(t.get("id", "")).strip().lstrip("#").zfill(2): str(t.get("status", ""))
+                for t in tg_tickets
             }
-            for t in tg_tickets:
-                if t["id"] in resolved_ids:
-                    continue
-                if all(b in resolved_ids for b in t["blockers"]):
-                    frontier.append(t["id"])
+            if not frontier:
+                resolved_ids = {
+                    t["id"] for t in tg_tickets
+                    if ("resolved" in t["status"].lower() or "✅" in t["status"])
+                }
+                for t in tg_tickets:
+                    if t["id"] in resolved_ids:
+                        continue
+                    if all(b in resolved_ids for b in t["blockers"]):
+                        frontier.append(t["id"])
 
     if lean_summary:
-        return v.format_chat_handoff(
-            frontier or [],
-            tracker_dir=target_issues_dir,
-            prefer_paths=prefer_paths,
-            lean_summary=True,
-            task_graph_path=tg_file,
-        )
-
-    if frontier:
-        formatted_frontier: list[str] = []
+        enriched_frontier: list[dict[str, Any]] = []
         for raw_id in frontier:
             clean_id = str(raw_id).strip().lstrip("#")
             if clean_id.lower().startswith("ticket-"):
@@ -407,23 +432,129 @@ def format_operator_handoff(
                 clean_id = f"{int(clean_id):02d}"
 
             target_cmd = clean_id
+            candidate_file: Path | None = None
             if target_issues_dir.is_dir():
                 matches = sorted(target_issues_dir.glob(f"{clean_id}-*.md")) or sorted(target_issues_dir.glob(f"{clean_id}.md"))
                 if matches:
-                    candidate = matches[0]
+                    candidate_file = matches[0]
                     try:
-                        target_cmd = candidate.resolve().relative_to(Path.cwd().resolve()).as_posix()
+                        target_cmd = candidate_file.resolve().relative_to(Path.cwd().resolve()).as_posix()
                     except Exception:
-                        target_cmd = candidate.as_posix()
+                        target_cmd = candidate_file.as_posix()
 
-            formatted_frontier.append(target_cmd)
+            on_disk_status = ""
+            if candidate_file and candidate_file.is_file():
+                try:
+                    on_disk_status = v._extract_ticket_status_from_text(candidate_file.read_text(encoding="utf-8"))
+                except Exception:
+                    on_disk_status = ""
+            if not on_disk_status and target_issues_dir.is_dir():
+                on_disk_status = v._lookup_ticket_status_in_tracker(target_issues_dir, clean_id)
+            if not on_disk_status and clean_id in scanned_status_map:
+                on_disk_status = scanned_status_map[clean_id]
 
-        next_commands = "\n".join(f"  /implement {tid}" for tid in formatted_frontier)
-        return (
-            "\n\nNext Steps:\n"
-            "Execute the next unblocked ticket at your discretion:\n"
-            f"{next_commands}"
+            tg_status = tg_status_map.get(clean_id, "")
+            scanned_status = scanned_status_map.get(clean_id, "")
+
+            if (
+                v._is_status_resolved(on_disk_status)
+                or v._is_status_resolved(tg_status)
+                or v._is_status_resolved(scanned_status)
+            ):
+                continue
+
+            if (
+                v._is_status_in_progress(on_disk_status)
+                or v._is_status_in_progress(tg_status)
+                or v._is_status_in_progress(scanned_status)
+            ):
+                item_status = "in-progress"
+            else:
+                item_status = on_disk_status or tg_status or scanned_status or "ready-for-agent"
+
+            enriched_frontier.append({
+                "id": clean_id,
+                "path": target_cmd,
+                "status": item_status,
+            })
+
+        return v.format_chat_handoff(
+            enriched_frontier,
+            tracker_dir=target_issues_dir,
+            prefer_paths=prefer_paths,
+            lean_summary=True,
+            task_graph_path=tg_file,
         )
+
+    if frontier:
+        executable_commands: list[str] = []
+        in_progress_count = 0
+        for raw_id in frontier:
+            clean_id = str(raw_id).strip().lstrip("#")
+            if clean_id.lower().startswith("ticket-"):
+                clean_id = clean_id[7:].strip()
+            if clean_id.isdigit():
+                clean_id = f"{int(clean_id):02d}"
+
+            target_cmd = clean_id
+            candidate_file: Path | None = None
+            if target_issues_dir.is_dir():
+                matches = sorted(target_issues_dir.glob(f"{clean_id}-*.md")) or sorted(target_issues_dir.glob(f"{clean_id}.md"))
+                if matches:
+                    candidate_file = matches[0]
+                    try:
+                        target_cmd = candidate_file.resolve().relative_to(Path.cwd().resolve()).as_posix()
+                    except Exception:
+                        target_cmd = candidate_file.as_posix()
+
+            on_disk_status = ""
+            if candidate_file and candidate_file.is_file():
+                try:
+                    on_disk_status = v._extract_ticket_status_from_text(candidate_file.read_text(encoding="utf-8"))
+                except Exception:
+                    on_disk_status = ""
+            if not on_disk_status and target_issues_dir.is_dir():
+                on_disk_status = v._lookup_ticket_status_in_tracker(target_issues_dir, clean_id)
+            if not on_disk_status and clean_id in scanned_status_map:
+                on_disk_status = scanned_status_map[clean_id]
+
+            tg_status = tg_status_map.get(clean_id, "")
+            scanned_status = scanned_status_map.get(clean_id, "")
+
+            if (
+                v._is_status_resolved(on_disk_status)
+                or v._is_status_resolved(tg_status)
+                or v._is_status_resolved(scanned_status)
+            ):
+                continue
+
+            # [CLAIM-02] Filter out tickets in-progress in other sessions to prevent duplicate dispatch.
+            if (
+                v._is_status_in_progress(on_disk_status)
+                or v._is_status_in_progress(tg_status)
+                or v._is_status_in_progress(scanned_status)
+            ):
+                in_progress_count += 1
+                continue
+
+            # [CLAIM-02] Emit /implement commands exclusively for unworked tickets (Status: ready-for-agent)
+            effective_status = on_disk_status or tg_status or scanned_status
+            ready_check = getattr(v, "_is_status_ready_for_agent", is_status_ready_for_agent)
+            if not ready_check(effective_status):
+                continue
+
+            executable_commands.append(target_cmd)
+
+        if executable_commands:
+            next_commands = "\n".join(f"  /implement {tid}" for tid in executable_commands)
+            return (
+                "\n\nNext Steps:\n"
+                "Execute the next unblocked ticket at your discretion:\n"
+                f"{next_commands}"
+            )
+
+        if in_progress_count > 0:
+            return "\n\n> ⏳ Standby: All active frontier tickets are currently in-progress in other sessions."
 
     return ""
 

@@ -5505,6 +5505,17 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         return bool(tokens & resolved_tokens)
 
     @staticmethod
+    def _is_status_ready_for_agent(status: str) -> bool:
+        s = status.lower().strip("`* \t")
+        if s.startswith("⚪"):
+            s = s[1:].strip("`* \t")
+        if any(neg in s for neg in ("human", "wontfix", "won't fix", "triage", "info", "blocked", "in-progress", "in_progress", "resolved", "closed", "done")):
+            return False
+        tokens = set(re.findall(r"[a-z0-9_-]+", s))
+        ready_tokens = {"ready-for-agent", "ready_for_agent", "ready"}
+        return bool((tokens & ready_tokens) or not s)
+
+    @staticmethod
     def _parse_blocker_ids(raw_blockers: str | list | tuple | set | None) -> list[str]:
         if raw_blockers is None:
             return []
@@ -5913,6 +5924,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     continue
                 if self._is_status_resolved(status):
                     continue
+                if not self._is_status_ready_for_agent(status):
+                    continue
                 executable_targets.append(target)
 
             if not executable_targets:
@@ -5928,6 +5941,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if self._is_status_in_progress(status):
                 cmd = standby_msg
             elif self._is_status_resolved(status):
+                cmd = ""
+            elif not self._is_status_ready_for_agent(status):
                 cmd = ""
             else:
                 executable_targets.append(target)

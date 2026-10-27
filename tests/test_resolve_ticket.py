@@ -3054,6 +3054,137 @@ class TestOperatorHandoff(unittest.TestCase):
         self.assertIn("/implement 01", handoff)
         self.assertIn("discretion", handoff.lower())
 
+    def test_claim_02_format_operator_handoff_filters_in_progress_and_emits_ready_for_agent_only(self):
+        """[CLAIM-02] format_operator_handoff filters out in-progress tickets and emits only ready-for-agent tickets."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        self._create_ticket("01-core.md", "01: Architecture Core", status="resolved")
+        self._create_ticket("02-worker.md", "02: Worker Engine", status="in-progress", blocked_by="01")
+        self._create_ticket("03-cli.md", "03: CLI Interface", status="ready-for-agent", blocked_by="01")
+        self._create_task_graph()
+
+        handoff = format_operator_handoff(self.issues_dir)
+        self.assertIn("03-cli.md", handoff)
+        self.assertNotIn("02-worker.md", handoff)
+        self.assertIn("/implement", handoff)
+
+    def test_claim_02_format_operator_handoff_all_active_frontier_in_progress_emits_standby(self):
+        """[CLAIM-02] format_operator_handoff emits standby message when all active frontier tickets are in-progress."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        self._create_ticket("01-core.md", "01: Architecture Core", status="resolved")
+        self._create_ticket("02-worker.md", "02: Worker Engine", status="in-progress", blocked_by="01")
+        self._create_ticket("03-cli.md", "03: CLI Interface", status="in-progress", blocked_by="01")
+        self._create_task_graph()
+
+        handoff = format_operator_handoff(self.issues_dir)
+        self.assertIn("> ⏳ Standby: All active frontier tickets are currently in-progress in other sessions.", handoff)
+        self.assertNotIn("/implement", handoff)
+
+    def test_claim_02_resolve_ticket_cli_with_in_progress_frontier_emits_standby(self):
+        """[CLAIM-02] resolve-ticket.sh emits standby message when all downstream frontier tickets are in-progress."""
+        ticket1 = self._create_ticket("01-core.md", "01: Architecture Core", status="in-progress")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Engine", status="in-progress", blocked_by="01")
+        tg = self._create_task_graph()
+        session_file = self._create_session()
+
+        commit_sha = "c0ffee998877"
+        res = subprocess.run(
+            [
+                str(self.script_path),
+                "01",
+                commit_sha,
+                "--root",
+                str(self.test_root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"Expected 0, got {res.returncode}: {res.stderr}")
+        self.assertIn("> ⏳ Standby: All active frontier tickets are currently in-progress in other sessions.", res.stdout)
+        self.assertNotIn("/implement", res.stdout)
+
+    def test_claim_02_format_operator_handoff_with_task_graph_in_progress_emits_standby(self):
+        """[CLAIM-02] format_operator_handoff emits standby message when task-graph frontier is in-progress."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "## Progress & Status Table\n\n"
+            "| Ticket | Title | Blockers | Status |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| **01** | Architecture Core | None (Frontier) | `resolved` |\n"
+            "| **02** | Worker Engine | 01 | `🟡 in-progress` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(content, encoding="utf-8")
+
+        handoff = format_operator_handoff(tg_path)
+        self.assertIn("> ⏳ Standby: All active frontier tickets are currently in-progress in other sessions.", handoff)
+        self.assertNotIn("/implement", handoff)
+
+    def test_claim_02_format_operator_handoff_filters_non_agent_roles_strictly(self):
+        """[CLAIM-02] format_operator_handoff filters non-agent roles (ready-for-human, wontfix, blocked) strictly."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        self._create_ticket("01-core.md", "01: Architecture Core", status="resolved")
+        self._create_ticket("02-worker.md", "02: Worker Engine", status="in-progress", blocked_by="01")
+        self._create_ticket("03-human.md", "03: Human Cloud Cutover", status="ready-for-human", blocked_by="01")
+        self._create_ticket("04-wontfix.md", "04: Obsolete Prototype", status="wontfix", blocked_by="01")
+        self._create_ticket("05-cli.md", "05: CLI Interface", status="ready-for-agent", blocked_by="01")
+        self._create_task_graph()
+
+        handoff = format_operator_handoff(self.issues_dir)
+        self.assertIn("05-cli.md", handoff)
+        self.assertNotIn("02-worker.md", handoff)
+        self.assertNotIn("03-human.md", handoff)
+        self.assertNotIn("04-wontfix.md", handoff)
+        self.assertIn("/implement", handoff)
+
+    def test_claim_02_format_operator_handoff_with_task_graph_file_finds_on_disk_in_progress(self):
+        """[CLAIM-02] format_operator_handoff(tg_path) inspects on-disk issues/ directory for in-progress status."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        self._create_ticket("01-core.md", "01: Architecture Core", status="resolved")
+        self._create_ticket("02-worker.md", "02: Worker Engine", status="in-progress", blocked_by="01")
+
+        content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "## Progress & Status Table\n\n"
+            "| Ticket | Title | Blockers | Status |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| **01** | Architecture Core | None (Frontier) | `resolved` |\n"
+            "| **02** | Worker Engine | 01 | `ready-for-agent` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(content, encoding="utf-8")
+
+        handoff = format_operator_handoff(tg_path)
+        self.assertIn("> ⏳ Standby: All active frontier tickets are currently in-progress in other sessions.", handoff)
+        self.assertNotIn("/implement", handoff)
+
+    def test_claim_02_format_operator_handoff_lean_summary_with_task_graph_in_progress_emits_standby(self):
+        """[CLAIM-02] format_operator_handoff with lean_summary=True emits Standby when task-graph is in-progress."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        self._create_ticket("01-core.md", "01: Architecture Core", status="resolved")
+        self._create_ticket("02-worker.md", "02: Worker Engine", status="ready-for-agent", blocked_by="01")
+
+        content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "## Progress & Status Table\n\n"
+            "| Ticket | Title | Blockers | Status |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| **01** | Architecture Core | None (Frontier) | `resolved` |\n"
+            "| **02** | Worker Engine | 01 | `🟡 in-progress` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(content, encoding="utf-8")
+
+        handoff = format_operator_handoff(tg_path, lean_summary=True)
+        self.assertIn("⏳ Standby (active tickets in-progress)", handoff)
+        self.assertNotIn("/implement 02", handoff)
+
 
 class TestScanTicketsAndErrorBoundaries(unittest.TestCase):
     """
