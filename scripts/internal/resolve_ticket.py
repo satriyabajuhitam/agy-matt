@@ -807,6 +807,10 @@ def resolve_ticket_atomic(
     seen_tg_paths: set[Path] = set()
 
     if is_commit_recorded:
+        try:
+            validator.update_ticket_status(ticket_path, "resolved")
+        except Exception:
+            pass
         dag_complete = is_dag_completed(issues_dir, validator=validator)
         for tg_candidate in task_graph_candidates:
             if tg_candidate.is_file():
