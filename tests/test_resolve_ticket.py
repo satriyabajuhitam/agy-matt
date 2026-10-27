@@ -3055,6 +3055,175 @@ class TestOperatorHandoff(unittest.TestCase):
         self.assertIn("discretion", handoff.lower())
 
 
+class TestScanTicketsAndErrorBoundaries(unittest.TestCase):
+    """
+    [ERR-API-01] [EDGE-API-01] Tests resilient ticket scanning, error boundary protection,
+    and frontmatter error handling in scan_tickets_from_tracker and related helpers.
+    """
+
+    def setUp(self):
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "test-scan-boundaries"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.validator = ManifestValidator()
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_scan_err_api_01_malformed_frontmatter_unclosed_delimiter_skips_and_warns(self):
+        """
+        [ERR-API-01] GIVEN an issue ticket with missing closing --- delimiters,
+        WHEN scan_tickets_from_tracker parses the directory,
+        THEN FrontmatterParseError is caught, a diagnostic warning is logged,
+        and the corrupt ticket is skipped without crashing the scan.
+        """
+        t1 = self.issues_dir / "01-valid.md"
+        t1.write_text(
+            "---\ntitle: Architecture Core\nstatus: ready-for-agent\n---\n# 01: Architecture Core\n",
+            encoding="utf-8",
+        )
+        t2_unclosed = self.issues_dir / "02-unclosed.md"
+        t2_unclosed.write_text(
+            "---\ntitle: Corrupted Ticket\nstatus: ready-for-agent\n# Missing closing delimiter\n",
+            encoding="utf-8",
+        )
+        t3 = self.issues_dir / "03-valid.md"
+        t3.write_text(
+            "---\ntitle: Integration Engine\nstatus: ready-for-agent\n---\n# 03: Integration Engine\n",
+            encoding="utf-8",
+        )
+
+        with self.assertLogs("scripts.internal.verify_integrity", level="WARNING") as log_cm:
+            tickets = self.validator.scan_tickets_from_tracker(self.issues_dir)
+
+        ticket_ids = [t["id"] for t in tickets]
+        self.assertEqual(ticket_ids, ["01", "03"])
+        self.assertNotIn("02", ticket_ids)
+        self.assertTrue(any("02-unclosed.md" in msg and "frontmatter" in msg.lower() for msg in log_cm.output))
+
+    def test_scan_err_api_01_malformed_frontmatter_invalid_yaml_syntax_skips_and_warns(self):
+        """
+        [ERR-API-01] GIVEN an issue ticket with invalid YAML syntax in frontmatter,
+        WHEN scan_tickets_from_tracker parses the directory,
+        THEN FrontmatterParseError is caught, a diagnostic warning is logged,
+        and the corrupt ticket is skipped without crashing the scan.
+        """
+        t1 = self.issues_dir / "01-valid.md"
+        t1.write_text(
+            "---\ntitle: Architecture Core\nstatus: ready-for-agent\n---\n# 01: Architecture Core\n",
+            encoding="utf-8",
+        )
+        t2_bad_yaml = self.issues_dir / "02-bad-yaml.md"
+        t2_bad_yaml.write_text(
+            "---\ntitle: Corrupted Ticket\n[invalid yaml syntax without mapping delimiter\nstatus: ready-for-agent\n---\n# 02: Corrupted\n",
+            encoding="utf-8",
+        )
+
+        with self.assertLogs("scripts.internal.verify_integrity", level="WARNING") as log_cm:
+            tickets = self.validator.scan_tickets_from_tracker(self.issues_dir)
+
+        ticket_ids = [t["id"] for t in tickets]
+        self.assertEqual(ticket_ids, ["01"])
+        self.assertTrue(any("02-bad-yaml.md" in msg for msg in log_cm.output))
+
+    def test_scan_err_api_01_rescan_and_refresh_dashboard_skips_corrupt_ticket(self):
+        """
+        [ERR-API-01] GIVEN an issues directory containing both valid and corrupt tickets,
+        WHEN rescan_and_refresh_dashboard executes,
+        THEN it skips the corrupt ticket, updates on-disk task-graph.md with valid tickets,
+        and returns updated frontier without crashing.
+        """
+        t1 = self.issues_dir / "01-valid.md"
+        t1.write_text(
+            "---\ntitle: Core Engine\nstatus: ready-for-agent\n---\n# 01: Core Engine\n",
+            encoding="utf-8",
+        )
+        t2_corrupt = self.issues_dir / "02-corrupt.md"
+        t2_corrupt.write_text(
+            "---\ntitle: Corrupt Ticket\nmissing_colon_line\nstatus: ready-for-agent\n---\n",
+            encoding="utf-8",
+        )
+
+        dash, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(self.feature_dir)
+        self.assertEqual(frontier, ["01"])
+        self.assertFalse(all_resolved)
+        disk_tg = self.feature_dir / "task-graph.md"
+        self.assertTrue(disk_tg.is_file())
+        tg_content = disk_tg.read_text(encoding="utf-8")
+        self.assertIn("Core Engine", tg_content)
+        self.assertNotIn("Corrupt Ticket", tg_content)
+
+    def test_scan_edge_api_01_resolve_feature_dir_non_existent_raises_filenotfound(self):
+        """
+        [EDGE-API-01] GIVEN non-existent directory or broken ticket reference,
+        WHEN _resolve_feature_dir is invoked with check_exists=True,
+        THEN it raises a descriptive FileNotFoundError.
+        """
+        non_existent_dir = self.test_root / ".scratch" / "non-existent-feature"
+        broken_ticket_ref = self.test_root / ".scratch" / "non-existent-feature" / "issues" / "99-broken.md"
+
+        with self.assertRaises(FileNotFoundError) as ctx1:
+            self.validator._resolve_feature_dir(non_existent_dir, check_exists=True)
+        self.assertIn("not found", str(ctx1.exception).lower())
+
+        with self.assertRaises(FileNotFoundError) as ctx2:
+            self.validator._resolve_feature_dir(broken_ticket_ref, check_exists=True)
+        self.assertIn("not found", str(ctx2.exception).lower())
+
+    def test_scan_edge_api_01_rescan_and_refresh_dashboard_non_existent_safe_defaults_or_raises(self):
+        """
+        [EDGE-API-01] GIVEN non-existent directory or broken ticket reference,
+        WHEN rescan_and_refresh_dashboard executes,
+        THEN it returns safe default values ("", [], False) or raises FileNotFoundError if check_exists=True.
+        """
+        non_existent_dir = self.test_root / ".scratch" / "non-existent-feature"
+        broken_ticket_ref = self.test_root / ".scratch" / "non-existent-feature" / "issues" / "99-broken.md"
+
+        dash1, frontier1, resolved1 = self.validator.rescan_and_refresh_dashboard(non_existent_dir)
+        self.assertEqual(dash1, "")
+        self.assertEqual(frontier1, [])
+        self.assertFalse(resolved1)
+
+        dash2, frontier2, resolved2 = self.validator.rescan_and_refresh_dashboard(broken_ticket_ref)
+        self.assertEqual(dash2, "")
+        self.assertEqual(frontier2, [])
+        self.assertFalse(resolved2)
+
+        with self.assertRaises(FileNotFoundError):
+            self.validator.rescan_and_refresh_dashboard(non_existent_dir, check_exists=True)
+
+        with self.assertRaises(FileNotFoundError):
+            self.validator.rescan_and_refresh_dashboard(broken_ticket_ref, check_exists=True)
+
+    def test_scan_edge_api_01_prevents_orphaned_files_and_writes_outside_scratch(self):
+        """
+        [EDGE-API-01] GIVEN non-existent path or path outside .scratch/ boundary,
+        WHEN rescan_and_refresh_dashboard executes,
+        THEN zero orphaned files or directories are created on disk.
+        """
+        non_existent_dir = self.test_root / ".scratch" / "ghost-feature"
+        self.assertFalse(non_existent_dir.exists())
+
+        res = self.validator.rescan_and_refresh_dashboard(non_existent_dir)
+        self.assertEqual(res, ("", [], False))
+        self.assertFalse(non_existent_dir.exists(), "Engine must not create orphaned directory for non-existent target")
+
+        external_dir = self.test_root / "external-untrusted-dir"
+        external_dir.mkdir(parents=True, exist_ok=True)
+        res_ext = self.validator.rescan_and_refresh_dashboard(external_dir)
+        self.assertEqual(res_ext, ("", [], False))
+        self.assertFalse(
+            (external_dir / "task-graph.md").exists(),
+            "Engine must prevent writing task-graph.md outside .scratch/ boundary",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
+
 

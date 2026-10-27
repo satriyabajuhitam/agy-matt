@@ -2171,6 +2171,126 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             is_valid, errors = validator.validate_chat_handoff_content(chat)
             self.assertTrue(is_valid, f"Expected mixed status reaction to pass validation, got: {errors}")
 
+    def test_dash_03_edge_summ_02_format_chat_handoff_mixed_status(self):
+        """[EDGE-SUMM-02] GIVEN a task graph with 3 unblocked frontier tickets where 1 ticket has Status: in-progress and 2 tickets have Status: ready-for-agent,
+        WHEN the agent formats the Active Frontier section of the lean summary,
+        THEN the in-progress ticket is filtered out from executable handoff commands per Dynamic Frontier Filtering,
+        AND Line 2 lists copy-pasteable 1-line /implement commands exclusively for the 2 remaining unassigned tickets,
+        AND the total resolved count in Line 1 accurately excludes in-progress tickets."""
+        validator = ManifestValidator()
+        frontier_tickets = [
+            {"id": "01", "path": ".scratch/demo/issues/01-core.md", "status": "in-progress"},
+            {"id": "02", "path": ".scratch/demo/issues/02-api.md", "status": "ready-for-agent"},
+            {"id": "03", "path": ".scratch/demo/issues/03-ui.md", "status": "ready-for-agent"},
+        ]
+        handoff = validator.format_chat_handoff(frontier_tickets, lean_summary=True)
+        self.assertIn("📊 **Progress**: `0/3 resolved`", handoff)
+        self.assertIn("🎯 **Active Frontier**:", handoff)
+        self.assertNotIn("01-core.md", handoff)
+        self.assertIn("- /implement .scratch/demo/issues/02-api.md", handoff)
+        self.assertIn("- /implement .scratch/demo/issues/03-ui.md", handoff)
+        is_valid, errors = validator.validate_chat_handoff_content(handoff)
+        self.assertTrue(is_valid, f"Expected lean handoff to pass validation, got: {errors}")
+
+        mixed_all = [
+            {"id": "01", "path": ".scratch/demo/issues/01-core.md", "status": "resolved"},
+            {"id": "02", "path": ".scratch/demo/issues/02-api.md", "status": "in-progress"},
+            {"id": "03", "path": ".scratch/demo/issues/03-ui.md", "status": "ready-for-agent"},
+            {"id": "04", "path": ".scratch/demo/issues/04-worker.md", "status": "ready-for-agent"},
+        ]
+        handoff_mixed = validator.format_chat_handoff(mixed_all, lean_summary=True)
+        self.assertIn("📊 **Progress**: `1/4 resolved`", handoff_mixed)
+        self.assertNotIn("01-core.md", handoff_mixed)
+        self.assertNotIn("02-api.md", handoff_mixed)
+        self.assertIn("- /implement .scratch/demo/issues/03-ui.md", handoff_mixed)
+        self.assertIn("- /implement .scratch/demo/issues/04-worker.md", handoff_mixed)
+        is_valid2, errors2 = validator.validate_chat_handoff_content(handoff_mixed)
+        self.assertTrue(is_valid2, f"Expected lean handoff to pass validation, got: {errors2}")
+
+    def test_dash_03_edge_refresh_02_missing_session_anchor_fallback(self):
+        """[EDGE-REFRESH-02] GIVEN a feature directory where session.json is missing,
+        WHEN rescan_and_refresh_dashboard or format_command_center_reaction evaluates the feature state,
+        THEN the engine derives the accurate macro phase directly from ticket status counts in issues/,
+        AND the engine re-synthesizes a valid default session anchor on disk without raising unhandled exceptions."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feat_dir = Path(tmp_dir) / ".scratch" / "missing-anchor"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            (issues_dir / "01-core.md").write_text("# 01: Core\n\n**Status:** ready-for-agent\n**Blocked by:** None\n", encoding="utf-8")
+            (issues_dir / "02-api.md").write_text("# 02: API\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+            session_file = feat_dir / "session.json"
+            self.assertFalse(session_file.exists(), "Precondition: session.json must be missing")
+
+            # WHEN rescan_and_refresh_dashboard evaluates feature state
+            dashboard, frontier, all_resolved = validator.rescan_and_refresh_dashboard(feat_dir)
+            self.assertFalse(all_resolved)
+            self.assertTrue(session_file.is_file(), "Engine must re-synthesize session.json on disk")
+
+            anchor_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertEqual(anchor_data.get("activePhase"), "implementation")
+            self.assertEqual(anchor_data.get("feature"), "missing-anchor")
+            is_valid, errors = validator.validate_session_anchor_schema(session_file)
+            self.assertTrue(is_valid, f"Synthesized session.json must satisfy schema: {errors}")
+
+    def test_dash_03_edge_refresh_02_unparseable_session_anchor_fallback(self):
+        """[EDGE-REFRESH-02] GIVEN a feature directory where session.json is unparseable (malformed JSON),
+        WHEN rescan_and_refresh_dashboard or format_command_center_reaction evaluates the feature state,
+        THEN the engine derives the accurate macro phase directly from ticket status counts in issues/,
+        AND the engine re-synthesizes a valid default session anchor on disk without raising unhandled exceptions."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feat_dir = Path(tmp_dir) / ".scratch" / "corrupted-anchor"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            (issues_dir / "01-done.md").write_text("# 01: Done\n\n**Status:** resolved\n**Blocked by:** None\n", encoding="utf-8")
+
+            session_file = feat_dir / "session.json"
+            session_file.write_text("{malformed json corrupt!@#$", encoding="utf-8")
+
+            # WHEN format_command_center_reaction evaluates feature state
+            chat, dashboard = validator.format_command_center_reaction(feat_dir, lean_summary=True)
+            self.assertIn("📊 **Progress**: `1/1 resolved`", chat)
+            self.assertTrue(session_file.is_file())
+
+            anchor_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertEqual(anchor_data.get("activePhase"), "code-review")
+            is_valid, errors = validator.validate_session_anchor_schema(session_file)
+            self.assertTrue(is_valid, f"Re-synthesized session.json must satisfy schema: {errors}")
+
+    def test_dash_03_edge_refresh_02_stale_active_phase_fallback(self):
+        """[EDGE-REFRESH-02] GIVEN a feature directory where session.json contains a stale activePhase,
+        WHEN rescan_and_refresh_dashboard evaluates the feature state,
+        THEN the engine derives the accurate macro phase directly from ticket status counts in issues/,
+        AND the engine re-synthesizes a valid default session anchor on disk without raising unhandled exceptions."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feat_dir = Path(tmp_dir) / ".scratch" / "stale-anchor"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            (issues_dir / "01-task.md").write_text("# 01: Task\n\n**Status:** ready-for-agent\n**Blocked by:** None\n", encoding="utf-8")
+            (issues_dir / "02-task.md").write_text("# 02: Task\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+            session_file = feat_dir / "session.json"
+            stale_data = {
+                "feature": "stale-anchor",
+                "createdAt": "2026-10-27T00:00:00+00:00",
+                "activePhase": "code-review",
+                "fixLoopCount": 0,
+                "reviewedCommits": [],
+            }
+            session_file.write_text(json.dumps(stale_data, indent=2) + "\n", encoding="utf-8")
+
+            # WHEN rescan_and_refresh_dashboard evaluates feature state
+            dashboard, frontier, all_resolved = validator.rescan_and_refresh_dashboard(feat_dir)
+            self.assertFalse(all_resolved)
+
+            anchor_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertEqual(anchor_data.get("activePhase"), "implementation", "Stale phase must be derived as implementation")
+            is_valid, errors = validator.validate_session_anchor_schema(session_file)
+            self.assertTrue(is_valid, f"Re-synthesized session.json must satisfy schema: {errors}")
+
     def test_track_14_invariants_verification_dash_and_auto(self):
         """[DASH-01, DASH-02, AUTO-01, AUTO-02, AUTO-03] validate_track_14_invariants scans 7 invariants and passes cleanly on repo."""
         validator = ManifestValidator()

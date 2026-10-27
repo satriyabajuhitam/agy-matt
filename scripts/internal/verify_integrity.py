@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import logging
 import os
 import re
 import subprocess
@@ -21,6 +22,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 from urllib.parse import unquote
+
+logger = logging.getLogger(__name__)
+
 
 try:
     from scripts.internal import verify_routing
@@ -145,7 +149,14 @@ def parse_frontmatter(content: str) -> dict[str, Any]:
         if ":" in line:
             parts = line.split(":", 1)
             key = parts[0].strip()
+            if not key:
+                raise FrontmatterParseError(f"Invalid YAML syntax: missing key before ':' on line: '{line}'")
             val = parts[1].strip()
+
+            if (val.startswith('"') and not val.endswith('"')) or (val.startswith("'") and not val.endswith("'")):
+                raise FrontmatterParseError(f"Invalid YAML syntax: unclosed quote in value on line: '{line}'")
+            if (val.startswith("[") and not val.endswith("]")) or (val.startswith("{") and not val.endswith("}")):
+                raise FrontmatterParseError(f"Invalid YAML syntax: unclosed bracket in value on line: '{line}'")
 
             if val in (">-", ">", "|", "|-"):
                 current_key = key
@@ -169,6 +180,8 @@ def parse_frontmatter(content: str) -> dict[str, Any]:
                 else:
                     data[key] = val
                 current_key = None
+        else:
+            raise FrontmatterParseError(f"Invalid YAML syntax: missing ':' mapping delimiter on line: '{line}'")
 
     flush_multiline()
     flush_list()
@@ -2698,6 +2711,8 @@ class ManifestValidator:
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return target_file
 
+    write_session_anchor = persist_session_anchor
+
     def _resolve_session_anchor_path(
         self,
         tracker_dir_or_feature_dir: Path | str | None,
@@ -2748,13 +2763,15 @@ class ManifestValidator:
         return (curr.parent / "session.json") if curr.name == "issues" else (curr / "session.json")
 
     @staticmethod
-    def _resolve_feature_dir(target: Path | str) -> Path:
+    def _resolve_feature_dir(target: Path | str, check_exists: bool = False) -> Path:
         if not target or not str(target).strip():
             raise ValueError("Target path must be a non-empty string or Path.")
         target_raw = str(target).strip()
         if ".." in Path(target_raw).parts:
             raise ValueError(f"Path traversal detected in target path: {target}")
         raw = Path(target_raw)
+        if check_exists and not raw.exists():
+            raise FileNotFoundError(f"Feature directory or ticket path not found: {target}")
         curr = raw.parent if (raw.is_file() or raw.suffix in (".json", ".md")) else raw
         if curr.name == "issues":
             return curr.parent
@@ -5481,7 +5498,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         s = status.lower().strip("`* \t")
         if s.startswith("✅"):
             s = s[1:].strip("`* \t")
-        if any(neg in s for neg in ("unresolved", "not resolved", "incomplete", "not complete", "wontfix", "won't fix")):
+        if any(neg in s for neg in ("unresolved", "not resolved", "incomplete", "not complete", "wontfix", "won't fix", "in-progress", "in_progress")):
             return False
         tokens = set(re.findall(r"[a-z0-9_-]+", s))
         resolved_tokens = {"resolved", "closed", "complete", "completed", "done"}
@@ -5847,7 +5864,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             else:
                 total_count = 1
         if resolved_count is None:
-            resolved_count = 0
+            if isinstance(frontier_ticket, (list, tuple)):
+                resolved_count = sum(
+                    1 for item in frontier_ticket
+                    if isinstance(item, dict) and self._is_status_resolved(str(item.get("status", "")))
+                )
+            else:
+                resolved_count = 0
 
         is_resolved_milestone = bool(
             lean_summary
@@ -5925,9 +5948,25 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     if anchor and anchor.get("activePhase"):
                         anchor_phase = str(anchor["activePhase"]).strip()
                 except Exception:
-                    pass
+                    try:
+                        feat_d = resolved_tracker.parent if resolved_tracker.name == "issues" else resolved_tracker
+                        sf = feat_d / "session.json"
+                        if sf.is_file():
+                            raw_a = json.loads(sf.read_text(encoding="utf-8"))
+                            if isinstance(raw_a, dict) and raw_a.get("activePhase"):
+                                anchor_phase = str(raw_a["activePhase"]).strip()
+                    except Exception:
+                        pass
             if anchor_phase:
-                phase_name = anchor_phase.replace("-", " ").title()
+                ap_lower = anchor_phase.lower()
+                if total_count > 0 and resolved_count < total_count and ap_lower in ("code-review", "code_review", "security-audit", "security_audit", "pr"):
+                    phase_name = "Implementation"
+                elif total_count > 0 and resolved_count >= total_count and ap_lower in ("implementation", "implement", "inception", ""):
+                    phase_name = "Code Review"
+                elif total_count == 0 and ap_lower not in ("inception", "grilling", "inception & grilling"):
+                    phase_name = "Inception & Grilling"
+                else:
+                    phase_name = anchor_phase.replace("-", " ").title()
             elif total_count == 0 and resolved_count == 0:
                 phase_name = "Inception & Grilling"
             elif total_count > 0 and resolved_count >= total_count:
@@ -6151,6 +6190,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             except Exception:
                 pass
 
+        if not is_complete:
+            if raw_content and raw_content.strip().startswith("---"):
+                parse_frontmatter(raw_content.strip())
+
         if cache_key in self._preceding_ticket_cache:
             return self._preceding_ticket_cache[cache_key]
 
@@ -6208,11 +6251,18 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def scan_tickets_from_tracker(self, tracker_dir_or_feature_dir: Path | str) -> list[dict]:
         """
-        [REACT-01] [ERR-REFRESH-01] [EDGE-REFRESH-01] Scans ticket markdown files from tracker directory or feature directory on disk.
+        [REACT-01] [ERR-REFRESH-01] [EDGE-REFRESH-01] [ERR-API-01] Scans ticket markdown files from tracker directory or feature directory on disk.
         Returns parsed ticket metadata dictionaries sorted by ticket identifier.
         """
+        if not tracker_dir_or_feature_dir or not str(tracker_dir_or_feature_dir).strip():
+            return []
         base_path = Path(tracker_dir_or_feature_dir)
         feature_dir = self._resolve_feature_dir(base_path)
+        if base_path.name.lower() in ("task-graph.md", "task-graph.markdown"):
+            if not feature_dir.is_dir():
+                return []
+        elif not base_path.exists():
+            return []
 
         if base_path.is_file():
             if base_path.parent.name == "issues":
@@ -6246,9 +6296,22 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         tickets: list[dict] = []
         for p in ticket_files:
-            t_dict = self._read_ticket_with_retry_and_fallback(p, feature_dir=feature_dir)
-            if t_dict is not None:
-                tickets.append(t_dict)
+            try:
+                t_dict = self._read_ticket_with_retry_and_fallback(p, feature_dir=feature_dir)
+                if t_dict is not None:
+                    tickets.append(t_dict)
+            except FrontmatterParseError as fpe:
+                logger.warning(
+                    "Skipping corrupt ticket '%s' due to frontmatter parse error: %s",
+                    p.name,
+                    fpe,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Skipping unreadable ticket '%s': %s",
+                    p.name,
+                    exc,
+                )
 
         return tickets
 
@@ -6263,9 +6326,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 norm_tickets.append(dict(t))
             elif isinstance(t, (Path, str)):
                 p = Path(t)
-                t_dict = self._read_ticket_with_retry_and_fallback(p)
-                if t_dict:
-                    norm_tickets.append(t_dict)
+                try:
+                    t_dict = self._read_ticket_with_retry_and_fallback(p)
+                    if t_dict:
+                        norm_tickets.append(t_dict)
+                except FrontmatterParseError as fpe:
+                    logger.warning("Skipping corrupt ticket '%s' in frontier calculation: %s", p.name, fpe)
+                except Exception:
+                    pass
 
         resolved_ids: set[str] = set()
         for t in norm_tickets:
@@ -6352,31 +6420,128 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         self,
         tracker_dir_or_feature_dir: Path | str,
         artifact_path: Path | str | None = None,
+        check_exists: bool = False,
     ) -> tuple[str, list[str], bool]:
         """
-        [REACT-01] [REFRESH-01] [BAN-01] [DISK-01] [REFRESH-02] [ERR-REFRESH-01] [EDGE-REFRESH-01] Re-scans on-disk ticket frontmatter
+        [REACT-01] [REFRESH-01] [BAN-01] [DISK-01] [REFRESH-02] [ERR-REFRESH-01] [EDGE-REFRESH-01] [EDGE-API-01] Re-scans on-disk ticket frontmatter
         in tracker/feature directory, updates canonical on-disk task graph (.scratch/<feature-slug>/task-graph.md)
         directly and exclusively on the workspace filesystem without creating or updating files in
         conversation brain artifact directories, and recalculates active unblocked frontier tickets.
         Returns (dashboard_markdown, active_frontier, all_resolved).
         """
-        feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir)
+        if not tracker_dir_or_feature_dir or not str(tracker_dir_or_feature_dir).strip():
+            if check_exists:
+                raise FileNotFoundError("Feature directory or ticket path cannot be empty.")
+            return "", [], False
+
+        raw_path = Path(str(tracker_dir_or_feature_dir).strip())
+        if ".." in raw_path.parts:
+            raise ValueError(f"Path traversal detected in target path: {tracker_dir_or_feature_dir}")
+
+        feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir, check_exists=False)
         if "brain" in feature_dir.parts:
             raise ValueError(
                 f"Task graph refresh is prohibited in brain artifact directories ({feature_dir}); "
                 "task graph state must reside exclusively on disk under .scratch/<feature-slug>/task-graph.md."
             )
+        has_scratch = ".scratch" in feature_dir.parts
+        has_issues = (feature_dir / "issues").is_dir() or (raw_path.is_file() and raw_path.parent.name == "issues")
+        if not has_scratch and not has_issues:
+            if check_exists:
+                raise FileNotFoundError(
+                    f"Feature directory must reside within workspace .scratch/ boundary: {feature_dir}"
+                )
+            return "", [], False
+
+        is_tg_target = raw_path.name.lower() in ("task-graph.md", "task-graph.markdown")
+        if is_tg_target:
+            if not feature_dir.is_dir():
+                if check_exists:
+                    raise FileNotFoundError(
+                        f"Feature directory not found for task graph: {feature_dir}"
+                    )
+                return "", [], False
+        else:
+            if not raw_path.exists():
+                if check_exists:
+                    raise FileNotFoundError(
+                        f"Feature directory or ticket path not found: {tracker_dir_or_feature_dir}"
+                    )
+                return "", [], False
         feature_slug = feature_dir.name
-        anchor = None
-        try:
-            anchor = self.read_session_anchor(feature_dir)
-        except Exception:
-            pass
         tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
         frontier = self.calculate_unblocked_frontier(tickets)
-        all_resolved = len(tickets) > 0 and all(
-            self._is_status_resolved(t.get("status", "")) for t in tickets
+        total_tickets = len(tickets)
+        resolved_count = sum(
+            1 for t in tickets if self._is_status_resolved(t.get("status", ""))
         )
+        all_resolved = total_tickets > 0 and resolved_count >= total_tickets
+
+        if total_tickets == 0:
+            derived_phase = "inception & grilling"
+        elif all_resolved:
+            derived_phase = "code-review"
+        else:
+            derived_phase = "implementation"
+
+        session_file = feature_dir / "session.json"
+        is_missing = not session_file.is_file()
+        is_unparseable = False
+        is_stale_phase = False
+        anchor = None
+
+        if not is_missing:
+            try:
+                anchor = self.read_session_anchor(feature_dir)
+            except Exception:
+                try:
+                    raw_data = json.loads(session_file.read_text(encoding="utf-8"))
+                    if isinstance(raw_data, dict) and "feature" in raw_data and "createdAt" in raw_data and "activePhase" in raw_data:
+                        anchor = raw_data
+                    else:
+                        is_unparseable = True
+                except Exception:
+                    is_unparseable = True
+
+        if anchor is not None:
+            raw_active_phase = str(anchor.get("activePhase") or "").strip().lower()
+            if total_tickets == 0:
+                if raw_active_phase not in ("inception", "grilling", "inception & grilling"):
+                    is_stale_phase = True
+            elif all_resolved:
+                if raw_active_phase in ("implementation", "implement", "inception", ""):
+                    is_stale_phase = True
+            else:
+                if raw_active_phase in ("code-review", "code_review", "security-audit", "security_audit", "pr"):
+                    is_stale_phase = True
+
+        if is_missing or is_unparseable or is_stale_phase:
+            if is_missing or is_unparseable or not anchor:
+                target_anchor: dict[str, Any] = {
+                    "feature": feature_slug,
+                    "createdAt": datetime.now(timezone.utc).isoformat(),
+                    "activePhase": derived_phase,
+                    "fixLoopCount": 0,
+                    "reviewedCommits": [],
+                }
+            else:
+                target_anchor = dict(anchor)
+                target_anchor["feature"] = feature_slug
+                if "createdAt" not in target_anchor or not target_anchor["createdAt"]:
+                    target_anchor["createdAt"] = datetime.now(timezone.utc).isoformat()
+                target_anchor["activePhase"] = derived_phase
+                if "fixLoopCount" not in target_anchor or not isinstance(target_anchor["fixLoopCount"], int):
+                    target_anchor["fixLoopCount"] = 0
+                if "reviewedCommits" not in target_anchor or not isinstance(target_anchor["reviewedCommits"], list):
+                    target_anchor["reviewedCommits"] = []
+
+            try:
+                feature_dir.mkdir(parents=True, exist_ok=True)
+                session_file.write_text(json.dumps(target_anchor, indent=2) + "\n", encoding="utf-8")
+                anchor = target_anchor
+            except Exception:
+                pass
+
         dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
 
         feature_dir.mkdir(parents=True, exist_ok=True)
@@ -6421,7 +6586,17 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         if all_resolved:
             tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
-            anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
+            anchor = None
+            try:
+                anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
+            except Exception:
+                try:
+                    feat_p = self._resolve_feature_dir(tracker_dir_or_feature_dir)
+                    sf = feat_p / "session.json"
+                    if sf.is_file():
+                        anchor = json.loads(sf.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
             cid = ""
             reviewed_commits: list[str] = []
             active_phase = "code-review"
@@ -6441,7 +6616,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     if cs and cs not in reviewed_commits:
                         reviewed_commits.append(cs)
 
-            if active_phase in ("implementation", ""):
+            if active_phase in ("implementation", "") or (commits and active_phase == "code-review"):
                 try:
                     self.update_session_anchor(
                         tracker_dir_or_feature_dir,
