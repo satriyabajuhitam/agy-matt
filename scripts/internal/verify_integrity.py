@@ -8750,7 +8750,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         """
         root_dir = Path(root_dir)
         errors: list[ValidationError] = []
-        invariants_scanned = 6
 
         to_spec_skill = root_dir / "skills" / "to-spec" / "SKILL.md"
         if not to_spec_skill.is_file():

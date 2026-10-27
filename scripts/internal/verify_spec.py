@@ -693,18 +693,9 @@ class SpecBaselineDiffChecker:
                         if base_tag == delta_tag:
                             matched = True
                             break
-                    elif not base_tag and not delta_tag:
-                        if base_name == delta_name:
-                            matched = True
-                            break
-                    elif not base_tag and delta_tag:
-                        if base_name == delta_name:
-                            matched = True
-                            break
-                    elif base_tag and not delta_tag:
-                        if base_name == delta_name:
-                            matched = True
-                            break
+                    elif not (base_tag and delta_tag) and base_name == delta_name:
+                        matched = True
+                        break
                 if not matched:
                     omitted_scenarios.append(base_sc)
                 else:
@@ -1009,13 +1000,10 @@ class SpecSeamVerifier:
 
     @staticmethod
     def _clean_seam_path(raw_path: str) -> str:
-        # Strip wrapping delimiters and protocol prefixes
         p = raw_path.strip().strip("`'\"")
         if p.startswith("http://") or p.startswith("https://") or p.startswith("#"):
             return ""
-        # Strip #symbol fragments (e.g., file.py#method -> file.py)
         p = p.split("#")[0].strip().strip("`'\"")
-        # Strip :symbol or :line fragments after known file extensions (e.g., file.ts:login or file.py:42)
         p = re.sub(r"(\.[a-zA-Z0-9]+):.*$", r"\1", p).strip().strip("`'\"")
         return p
 
@@ -1532,7 +1520,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                         print(f"  - Requirement '{om['requirement']}': Scenario {tag_str}{om['name']}", file=sys.stderr)
             return 0 if report["valid"] or (restore and report.get("restored")) else 1
         except Exception as exc:
-            print(f"Error during baseline diff check: {exc}", file=sys.stderr)
+            if args.get("json"):
+                print(json.dumps({"valid": False, "errors": [str(exc)]}, indent=2))
+            else:
+                print(f"Error during baseline diff check: {exc}", file=sys.stderr)
             return 1
 
     elif command == "verify-seams":
