@@ -3223,6 +3223,375 @@ class TestScanTicketsAndErrorBoundaries(unittest.TestCase):
         )
 
 
+class TestAtomicTicketClaiming(unittest.TestCase):
+    """
+    [CLAIM-01] [ERR-CLAIM-01] Behavioral tests for Atomic Ticket Claiming.
+    Validates on-disk ticket claiming:
+    - Atomically updates ticket frontmatter to '**Status:** in-progress'
+    - Updates .scratch/<feature-slug>/task-graph.md (table row '🟡 in-progress', Mermaid node '(In Progress)')
+    - Safely falls back when task-graph.md does not yet exist ([ERR-CLAIM-01])
+    - Supports CLI helpers: scripts/claim-ticket.sh and scripts/resolve-ticket.sh --claim
+    """
+
+    def setUp(self):
+        self.claim_script = REPO_ROOT / "scripts" / "claim-ticket.sh"
+        self.resolve_script = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.py_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "atomic-claim-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blocked_by: str = "None (Frontier - can start immediately)",
+        context: str = "spec.md#L10-L20",
+    ) -> Path:
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blocked_by}\n"
+            f"**Context:** {context}\n"
+            f"**Seam:** seam.py\n"
+            f"**Verification:** pytest tests/test_claim.py -k claim\n"
+            f"**Guardrails:** strict\n\n"
+            f"## Description\nTicket description goes here.\n"
+        )
+        p = self.issues_dir / filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self) -> Path:
+        content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "## Dependency Graph (DAG)\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '    T01["01: Core Architecture (Frontier)"] --> T02["02: Worker Service"]\n'
+            "```\n\n"
+            "## Progress & Status Table\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| **01** | Core Architecture | None (Frontier) | `ready-for-agent` | - |\n"
+            "| **02** | Worker Service | 01 | `ready-for-agent` | - |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(content, encoding="utf-8")
+        return tg_path
+
+    def test_claim_01_atomic_ticket_claiming_and_task_graph_sync(self):
+        """
+        [CLAIM-01] GIVEN an agent starting work on a ticket via /implement <ticket-ref>,
+        WHEN the agent claims the ticket on Turn 1 before dispatching background subagents,
+        THEN the engine updates ticket frontmatter to '**Status:** in-progress',
+        AND updates task-graph.md on disk (table row '🟡 in-progress', Mermaid node '(In Progress)'),
+        AND concurrent sessions reading task-graph.md or the tracker observe that ticket is in-progress.
+        """
+        from scripts.internal.resolve_ticket import claim_ticket
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        ticket_path = self._create_ticket("01-core-architecture.md", "01: Core Architecture", status="ready-for-agent")
+        tg_path = self._create_task_graph()
+
+        res = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0, f"claim_ticket failed with message: {res.message}")
+        self.assertIn("claimed on disk", res.message)
+
+        ticket_content = ticket_path.read_text(encoding="utf-8")
+        self.assertIn("**Status:** in-progress", ticket_content)
+        self.assertNotIn("ready-for-agent", ticket_content)
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertIn("🟡 in-progress", tg_content)
+        self.assertIn('T01["01: Core Architecture (In Progress)"]', tg_content)
+        self.assertNotIn('T01["01: Core Architecture (Frontier)"]', tg_content)
+
+        validator = ManifestValidator()
+        scanned = validator.scan_tickets_from_tracker(self.issues_dir)
+        self.assertEqual(len(scanned), 1)
+        self.assertEqual(scanned[0]["status"], "in-progress")
+
+    def test_err_claim_01_safe_fallback_when_task_graph_missing(self):
+        """
+        [ERR-CLAIM-01] GIVEN a worker session claiming a ticket where task-graph.md does not yet exist,
+        WHEN executing the ticket claim procedure,
+        THEN the engine successfully updates the ticket markdown file to '**Status:** in-progress',
+        AND the engine safely skips task-graph.md update without unhandled exceptions.
+        """
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        ticket_path = self._create_ticket("01-core-architecture.md", "01: Core Architecture", status="ready-for-agent")
+        tg_path = self.feature_dir / "task-graph.md"
+        self.assertFalse(tg_path.exists())
+
+        res = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0, f"claim_ticket failed: {res.message}")
+        self.assertIn("claimed on disk", res.message)
+
+        ticket_content = ticket_path.read_text(encoding="utf-8")
+        self.assertIn("**Status:** in-progress", ticket_content)
+        self.assertFalse(tg_path.exists())
+
+    def test_claim_via_cli_claim_ticket_sh(self):
+        """Validates that scripts/claim-ticket.sh updates ticket and task graph via CLI."""
+        ticket_path = self._create_ticket("01-core-architecture.md", "01: Core Architecture", status="ready-for-agent")
+        tg_path = self._create_task_graph()
+
+        proc = subprocess.run(
+            [str(self.claim_script), "01", "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("claimed on disk", proc.stdout)
+
+        ticket_content = ticket_path.read_text(encoding="utf-8")
+        self.assertIn("**Status:** in-progress", ticket_content)
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertIn("🟡 in-progress", tg_content)
+        self.assertIn("(In Progress)", tg_content)
+
+    def test_claim_via_cli_resolve_ticket_sh_claim_flag(self):
+        """Validates that scripts/resolve-ticket.sh --claim updates ticket and task graph via CLI."""
+        ticket_path = self._create_ticket("01-core-architecture.md", "01: Core Architecture", status="ready-for-agent")
+        tg_path = self._create_task_graph()
+
+        proc = subprocess.run(
+            [str(self.resolve_script), "--claim", "01", "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("claimed on disk", proc.stdout)
+
+        ticket_content = ticket_path.read_text(encoding="utf-8")
+        self.assertIn("**Status:** in-progress", ticket_content)
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertIn("🟡 in-progress", tg_content)
+        self.assertIn("(In Progress)", tg_content)
+
+    def test_claim_ticket_sh_script_integrity(self):
+        """Tests scripts/claim-ticket.sh file presence, permissions, shebang, and --help."""
+        self.assertTrue(self.claim_script.exists(), f"{self.claim_script} must exist")
+        self.assertTrue(
+            os.access(self.claim_script, os.X_OK),
+            f"{self.claim_script} must be executable (+x)",
+        )
+        mode = self.claim_script.stat().st_mode & 0o777
+        self.assertEqual(mode, 0o755, f"{self.claim_script} must have 0755 permissions, got {oct(mode)}")
+
+        content = self.claim_script.read_text(encoding="utf-8")
+        lines = content.splitlines()
+        self.assertGreater(len(lines), 0)
+        self.assertEqual(lines[0].strip(), "#!/usr/bin/env bash")
+        self.assertTrue(
+            any("set -euo pipefail" in line for line in lines),
+            "scripts/claim-ticket.sh must declare strict mode 'set -euo pipefail'",
+        )
+
+        proc = subprocess.run(
+            [str(self.claim_script), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("Usage:", proc.stdout)
+
+    def test_claim_ticket_validation_errors(self):
+        """Validates error handling for missing/non-existent tickets during claim."""
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        res_empty = claim_ticket("", root_dir=self.test_root)
+        self.assertEqual(res_empty.exit_code, 1)
+        self.assertIn("non-empty", res_empty.message)
+
+        res_missing = claim_ticket("99", root_dir=self.test_root)
+        self.assertEqual(res_missing.exit_code, 1)
+        self.assertIn("not found", res_missing.message.lower())
+
+        res_bad_root = claim_ticket("01", root_dir=self.test_root / "nonexistent")
+        self.assertEqual(res_bad_root.exit_code, 1)
+        self.assertIn("does not exist", res_bad_root.message.lower())
+
+    def test_claim_replaces_existing_resolved_or_ready_mermaid_node_label(self):
+        """
+        Validates that claiming transitions (Resolved), [Resolved], (Ready), and (Blocked)
+        Mermaid node labels cleanly to (In Progress) without concatenating multiple suffixes.
+        """
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(
+            """# Task Graph: Test Feature
+
+## Dependency DAG
+```mermaid
+graph TD
+  T01["01: Core Architecture (Resolved)"]
+```
+
+## Status Progress Table
+| Ticket | Title | Status |
+| :--- | :--- | :--- |
+| 01 | Core Architecture | ✅ resolved |
+""",
+            encoding="utf-8",
+        )
+
+        res = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0)
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertIn('T01["01: Core Architecture (In Progress)"]', tg_content)
+        self.assertNotIn("(Resolved)", tg_content)
+        self.assertIn("🟡 in-progress", tg_content)
+
+    def test_claim_reopens_completed_task_graph_and_resets_lifecycle(self):
+        """
+        Validates that claiming a ticket in a completed dashboard strips '(100% complete)'
+        from the header and resets Phase 5 (Code Review) to pending while Phase 4 is in-progress.
+        """
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(
+            """# Task Graph: Test Feature (100% complete)
+
+## 🧭 Main Flow Lifecycle
+| # | Phase | Status | Command | Deliverable |
+| :-: | :--- | :---: | :--- | :--- |
+| 4 | Implementation Swarm | ✅ completed (1/1 resolved) | `/implement <NN>` | Verified Commits on HEAD |
+| 5 | Two-Axis Code Review | 🟡 in-progress | `/code-review` | `.scratch/test-feature/code-review.md` |
+
+## Dependency DAG
+```mermaid
+graph TD
+  T01["01: Core Architecture (Resolved)"]
+```
+
+## Status Progress Table
+| Ticket | Title | Status |
+| :--- | :--- | :--- |
+| 01 | Core Architecture | ✅ resolved |
+""",
+            encoding="utf-8",
+        )
+
+        res = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0)
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertNotIn("(100% complete)", tg_content)
+        self.assertIn("🟡 in-progress", tg_content)
+        self.assertIn("⬜ pending", tg_content)
+        self.assertIn('T01["01: Core Architecture (In Progress)"]', tg_content)
+
+    def test_claim_idempotency_preserves_single_status_suffix(self):
+        """
+        Validates that repeatedly claiming the same ticket leaves the Mermaid node
+        with a single (In Progress) suffix and does not duplicate status tokens.
+        """
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        tg_path = self._create_task_graph()
+
+        res1 = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res1.exit_code, 0)
+        res2 = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res2.exit_code, 0)
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertEqual(tg_content.count("(In Progress)"), 1)
+        self.assertNotIn("(In Progress) (In Progress)", tg_content)
+
+    def test_claim_ticket_sh_with_equals_root_flag(self):
+        """Validates that scripts/claim-ticket.sh correctly parses --root=<path> syntax."""
+        ticket_path = self._create_ticket("01-core-architecture.md", "01: Core Architecture", status="ready-for-agent")
+        tg_path = self._create_task_graph()
+
+        proc = subprocess.run(
+            [str(self.claim_script), "01", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("claimed on disk", proc.stdout)
+
+        ticket_content = ticket_path.read_text(encoding="utf-8")
+        self.assertIn("**Status:** in-progress", ticket_content)
+
+    def test_claim_non_numeric_ticket_identifier(self):
+        """Validates claiming a ticket with non-numeric identifier (e.g. fix-cr-01)."""
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        ticket_path = self._create_ticket("fix-cr-01.md", "fix-cr-01: Remediate Findings", status="ready-for-agent")
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(
+            """# Task Graph: Fixes
+
+## Dependency DAG
+```mermaid
+graph TD
+  fix-cr-01["fix-cr-01: Remediate Findings (Ready)"]
+```
+
+## Status Progress Table
+| Ticket | Title | Status |
+| :--- | :--- | :--- |
+| fix-cr-01 | Remediate Findings | ready-for-agent |
+""",
+            encoding="utf-8",
+        )
+
+        res = claim_ticket("fix-cr-01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0, f"claim_ticket failed: {res.message}")
+
+        ticket_content = ticket_path.read_text(encoding="utf-8")
+        self.assertIn("**Status:** in-progress", ticket_content)
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertIn('fix-cr-01["fix-cr-01: Remediate Findings (In Progress)"]', tg_content)
+        self.assertIn("🟡 in-progress", tg_content)
+
+    def test_claim_ticket_resilient_to_corrupted_task_graph(self):
+        """
+        [ERR-CLAIM-01] Validates that when task-graph.md cannot be read or parsed,
+        ticket frontmatter is still updated and claim_ticket succeeds without crashing.
+        """
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        ticket_path = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.touch(mode=0o000)
+
+        try:
+            res = claim_ticket("01", root_dir=self.test_root)
+            self.assertEqual(res.exit_code, 0)
+            self.assertIn("claimed on disk", res.message)
+
+            ticket_content = ticket_path.read_text(encoding="utf-8")
+            self.assertIn("**Status:** in-progress", ticket_content)
+        finally:
+            tg_path.chmod(0o644)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -50,6 +50,7 @@ Options:
   --branch <name>             Active git branch name (default: auto-detected)
   --root <path>               Repository or workspace root directory (default: auto-detected)
   --tracker-dir <path>        Explicit path to issues tracker directory
+  --claim                     Claim a ticket atomically (mark in-progress on disk)
   --check-dag-only            Inspect DAG completion status without resolving
   -h, --help                  Show this usage guide and exit
 USAGE_EOF
@@ -81,7 +82,7 @@ main() {
     FORWARD_ARGS=("$@")
     HAS_ROOT=false
     for arg in "$@"; do
-        if [[ "$arg" == "--root" ]]; then
+        if [[ "$arg" == "--root" || "$arg" == --root=* ]]; then
             HAS_ROOT=true
             break
         fi
@@ -95,6 +96,9 @@ main() {
         if [[ "$arg" == "--check-dag-only" ]]; then
             check_dag_completion "${FORWARD_ARGS[@]}"
             exit $?
+        fi
+        if [[ "$arg" == "--claim" ]]; then
+            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
         fi
     done
 

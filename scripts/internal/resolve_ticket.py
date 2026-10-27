@@ -481,6 +481,7 @@ def update_task_graph_progress(
         except Exception:
             scanned_tickets = []
 
+    is_in_progress = "in-progress" in new_status.lower()
     if scanned_tickets:
         total_tickets = len(scanned_tickets)
         resolved_count = sum(1 for t in scanned_tickets if v._is_status_resolved(t.get("status", "")))
@@ -490,12 +491,12 @@ def update_task_graph_progress(
         resolved_count = 0
         for t in tg_tickets:
             t_id = t.get("id", "")
-            if t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}"):
+            if not is_in_progress and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}")):
                 resolved_count += 1
             elif v._is_status_resolved(t.get("status", "")):
                 resolved_count += 1
 
-    all_resolved = dag_complete or (total_tickets > 0 and resolved_count >= total_tickets)
+    all_resolved = not is_in_progress and (dag_complete or (total_tickets > 0 and resolved_count >= total_tickets))
 
     try:
         content = path.read_text(encoding="utf-8")
@@ -577,6 +578,12 @@ def update_task_graph_progress(
                             cols[3] = " 🟡 in-progress "
                             line = "|".join(cols)
                             lifecycle_updated = True
+                    elif is_in_progress:
+                        curr_phase_5_status = cols[3].strip()
+                        if "in-progress" in curr_phase_5_status.lower():
+                            cols[3] = " ⬜ pending "
+                            line = "|".join(cols)
+                            lifecycle_updated = True
                 updated_lines.append(line)
                 continue
 
@@ -605,6 +612,8 @@ def update_task_graph_progress(
                         clean_new = re.sub(r"[\r\n|]", "", new_status).strip().strip("`")
                         if not clean_new.startswith("✅") and "resolved" in clean_new.lower():
                             clean_new = f"✅ {clean_new}"
+                        elif not clean_new.startswith("🟡") and "in-progress" in clean_new.lower():
+                            clean_new = f"🟡 {clean_new}"
                         if has_backticks:
                             cols[effective_status_idx] = f" `{clean_new}` "
                         else:
@@ -619,8 +628,14 @@ def update_task_graph_progress(
                 updated_lines.append(line)
                 continue
 
-        if num_val is not None and not stripped.startswith("|"):
-            node_pattern = re.compile(rf'\b(T0*{num_val}\s*\[)(["\']?)(.*?)\2(\])')
+        if not stripped.startswith("|"):
+            target_ids: list[str] = []
+            if num_val is not None:
+                target_ids.append(rf"T0*{num_val}")
+                target_ids.append(rf"ticket-0*{num_val}")
+            target_ids.append(rf"{re.escape(canonical_id)}")
+            combined_prefix = "|".join(target_ids)
+            node_pattern = re.compile(rf'\b((?:{combined_prefix})\s*\[)(["\']?)(.*?)\2(\])', re.IGNORECASE)
 
             def _replace_node_label(match: re.Match[str]) -> str:
                 nonlocal graph_updated
@@ -628,14 +643,15 @@ def update_task_graph_progress(
                 quote = match.group(2)
                 label = match.group(3)
                 close_bracket = match.group(4)
-                if "[Frontier]" in label:
-                    label = label.replace("[Frontier]", "[Resolved]")
-                    graph_updated = True
-                elif "(Frontier)" in label:
-                    label = label.replace("(Frontier)", "(Resolved)")
-                    graph_updated = True
-                elif "(Resolved)" not in label and "[Resolved]" not in label:
-                    label = f"{label.strip()} (Resolved)"
+                clean_label = re.sub(
+                    r"\s*[\(\[](?:Frontier|Ready|In[- ]Progress|Resolved|Blocked)[\)\]]\s*$",
+                    "",
+                    label,
+                    flags=re.IGNORECASE,
+                ).strip()
+                new_label = f"{clean_label} (In Progress)" if is_in_progress else f"{clean_label} (Resolved)"
+                if new_label != label:
+                    label = new_label
                     graph_updated = True
                 return f"{open_bracket}{quote}{label}{quote}{close_bracket}"
 
@@ -654,8 +670,15 @@ def update_task_graph_progress(
             count=1,
             flags=re.MULTILINE,
         )
+    elif is_in_progress and "(100% complete)" in joined_text:
+        joined_text = re.sub(
+            r"^(#\s+Task\s+(?:Dashboard|Graph)[^\r\n]*?)\s*\(100%\s+complete\)",
+            r"\1",
+            joined_text,
+            flags=re.MULTILINE,
+        )
 
-    if table_updated or graph_updated or lifecycle_updated or all_resolved:
+    if joined_text != content:
         temp_path = path.parent / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
         try:
             temp_path.write_text(joined_text, encoding="utf-8")
@@ -734,6 +757,87 @@ def format_manual_report_banner(ticket_id: str, commit_sha: str) -> str:
         f"Ticket {ticket_id} completed (commit: {commit_sha})\n"
         f"{border}"
     )
+
+
+def claim_ticket(
+    ticket_ref: str,
+    root_dir: Path | str | None = None,
+    tracker_dir: Path | str | None = None,
+    branch: str = "",
+) -> ResolutionResult:
+    """
+    [CLAIM-01] [ERR-CLAIM-01] Atomically claims a ticket on disk.
+    Updates ticket markdown frontmatter to '**Status:** in-progress' and
+    synchronizes .scratch/<feature-slug>/task-graph.md (row marked '🟡 in-progress',
+    Mermaid node marked '(In Progress)'), with safe fallback when task-graph.md is missing.
+    """
+    if not ticket_ref or not str(ticket_ref).strip():
+        return ResolutionResult(1, "Error: ticket-id must be a non-empty string.")
+
+    clean_ref = str(ticket_ref).strip()
+    validator = ManifestValidator()
+
+    if tracker_dir and str(tracker_dir).strip():
+        search_dir = Path(tracker_dir).resolve()
+    elif root_dir and str(root_dir).strip():
+        search_dir = Path(root_dir).resolve()
+    else:
+        cwd = Path.cwd().resolve()
+        if (cwd / ".scratch").is_dir() or (cwd / "issues").is_dir() or cwd.name == "issues":
+            search_dir = cwd
+        elif (REPO_ROOT / ".scratch").is_dir() or (REPO_ROOT / "issues").is_dir():
+            search_dir = REPO_ROOT
+        else:
+            search_dir = cwd
+
+    if not search_dir.exists():
+        return ResolutionResult(1, f"Error: Search directory does not exist: {search_dir}")
+
+    try:
+        ticket_path = validator.resolve_ticket_shorthand(search_dir, clean_ref)
+    except FileNotFoundError as fnf_err:
+        return ResolutionResult(1, f"Error: Ticket '{clean_ref}' not found in {search_dir}: {fnf_err}")
+    except Exception as exc:
+        return ResolutionResult(1, f"Error resolving ticket shorthand '{clean_ref}': {exc}")
+
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", ticket_path.stem)
+    canonical_id = f"{int(m.group(1)):02d}" if m else ticket_path.stem
+
+    issues_dir = ticket_path.parent
+    feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    try:
+        validator.update_ticket_status(ticket_path, "in-progress")
+    except Exception as exc:
+        return ResolutionResult(1, f"Error updating ticket status on disk for '{ticket_path}': {exc}")
+
+    task_graph_candidates = [
+        feature_dir / "task-graph.md",
+        issues_dir / "task-graph.md",
+        search_dir / "task-graph.md",
+        search_dir / ".scratch" / feature_dir.name / "task-graph.md",
+        REPO_ROOT / ".scratch" / feature_dir.name / "task-graph.md",
+    ]
+
+    seen_tg_paths: set[Path] = set()
+    for tg_candidate in task_graph_candidates:
+        try:
+            if tg_candidate.is_file():
+                resolved_tg = tg_candidate.resolve()
+                if resolved_tg not in seen_tg_paths:
+                    seen_tg_paths.add(resolved_tg)
+                    update_task_graph_progress(
+                        resolved_tg,
+                        canonical_id,
+                        "🟡 in-progress",
+                        dag_complete=False,
+                        validator=validator,
+                    )
+        except Exception:
+            pass
+
+    confirm_msg = f"✅ Ticket '{canonical_id}' claimed on disk (status: 'in-progress')."
+    return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
 
 
 def resolve_ticket_atomic(
@@ -958,6 +1062,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--lean", "--lean-summary", dest="lean_summary", action="store_true", help="Format handoff under Lean 3-Line Summary Protocol")
     parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
+    parser.add_argument("--claim", action="store_true", help="Claim a ticket atomically (mark in-progress on disk)")
     parser.add_argument("--client-path", default="", help=argparse.SUPPRESS)
     parser.add_argument("--timeout", type=float, default=15.0, help=argparse.SUPPRESS)
     parser.add_argument("--current-conversation-id", default=None, help=argparse.SUPPRESS)
@@ -979,6 +1084,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         except Exception as exc:
             sys.stderr.write(f"Error checking DAG completion: {exc}\n")
             return 2
+
+    if args.claim:
+        if not args.ticket_id:
+            parser.print_usage(sys.stderr)
+            sys.stderr.write("Error: <ticket-id> is required for --claim.\n")
+            return 1
+        res = claim_ticket(
+            ticket_ref=args.ticket_id,
+            root_dir=root_arg,
+            tracker_dir=tracker_arg,
+            branch=args.branch,
+        )
+        if res.exit_code == 0:
+            sys.stdout.write(res.message + "\n")
+        else:
+            sys.stderr.write(res.message + "\n")
+        return res.exit_code
 
     if not args.ticket_id or not args.commit_sha:
         parser.print_usage(sys.stderr)
