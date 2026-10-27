@@ -225,8 +225,8 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/0 resolved) |", content)
         self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", content)
 
-    def test_disk_02_brain_ui_artifact_mirrored_projection(self):
-        """[DISK-02] Mirrors exact content of .scratch/<feature-slug>/task-graph.md into conversation artifact directory, treating on-disk file as authoritative."""
+    def test_disk_02_brain_ui_artifact_mirroring_deprecated_and_prohibited(self):
+        """[DISK-02] GIVEN an on-disk canonical file created at .scratch/<feature-slug>/task-graph.md, WHEN the Command Center renders or refreshes the task dashboard, THEN the mirrored projection into <appDataDir>/brain/<conversation-id>/task-graph.md is permanently deprecated and prohibited, AND zero files are written to the conversation brain artifact directory."""
         feature_slug = "auth-pipeline"
         feature_dir = self.root / ".scratch" / feature_slug
         issues_dir = feature_dir / "issues"
@@ -245,17 +245,17 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
             artifact_path=artifact_file,
         )
 
-        self.assertTrue(canonical_path.exists())
-        self.assertTrue(artifact_file.exists())
-        mirrored_content = artifact_file.read_text(encoding="utf-8")
-        self.assertEqual(disk_content, mirrored_content)
+        self.assertTrue(canonical_path.is_file())
+        self.assertEqual(canonical_path.read_text(encoding="utf-8"), disk_content)
+        self.assertFalse(artifact_file.exists())
+        self.assertFalse(brain_artifact_dir.exists())
 
         repo_root = Path(__file__).resolve().parent.parent
         count, errors = self.validator.validate_ticket_deconstruction_invariants(repo_root)
         self.assertEqual(errors, [], f"Integrity errors found: {errors}")
 
-    def test_disk_02_write_canonical_task_dashboard_accepts_directory_artifact_path(self):
-        """[DISK-02] Automatically resolves target artifact filename when artifact_path is a directory without filename."""
+    def test_disk_02_edge_disk_02_legacy_brain_artifact_write_suppressed(self):
+        """[EDGE-DISK-02] GIVEN a legacy test suite or execution harness expecting <appDataDir>/brain/<conversation-id>/task-graph.md, WHEN ticket deconstruction executes, THEN the engine refuses to create or update files in the conversation brain artifact directory, AND zero brain artifact files are written to disk."""
         feature_slug = "auth-pipeline"
         feature_dir = self.root / ".scratch" / feature_slug
         issues_dir = feature_dir / "issues"
@@ -268,15 +268,16 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
 
         brain_artifact_dir = self.root / "appDataDir" / "brain" / "conv-456"
         brain_artifact_dir.mkdir(parents=True, exist_ok=True)
+        mirrored_file = brain_artifact_dir / "task-graph.md"
 
         canonical_path, disk_content = self.validator.write_canonical_task_dashboard(
             feature_dir,
             artifact_path=brain_artifact_dir,
         )
 
-        mirrored_file = brain_artifact_dir / "task-graph.md"
-        self.assertTrue(mirrored_file.is_file())
-        self.assertEqual(disk_content, mirrored_file.read_text(encoding="utf-8"))
+        self.assertTrue(canonical_path.is_file())
+        self.assertEqual(canonical_path.read_text(encoding="utf-8"), disk_content)
+        self.assertFalse(mirrored_file.exists())
 
     def test_disk_02_simulated_worker_session_reads_canonical_on_disk_task_graph(self):
         """[DISK-02] Worker sessions in separate conversation tabs treat .scratch/<feature-slug>/task-graph.md as the authoritative persistence target."""

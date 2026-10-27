@@ -5865,9 +5865,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         artifact_path: Path | str | None = None,
     ) -> tuple[Path, str]:
         """
-        [DISK-01] [DISK-02] Persists the canonical Dual-Layer Task Graph Cockpit directly to
-        .scratch/<feature-slug>/task-graph.md on the workspace filesystem, and optionally
-        mirrors it into the conversation artifact directory (<appDataDir>/brain/<conversation-id>/task-graph.md).
+        [DISK-01] [DISK-02] [EDGE-DISK-02] Persists the canonical Dual-Layer Task Graph Cockpit directly to
+        .scratch/<feature-slug>/task-graph.md on the workspace filesystem, permanently
+        refusing to create or mirror files into conversation brain artifact directories.
         Returns (canonical_path, dashboard_content).
         """
         feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir)
@@ -5884,11 +5884,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         feature_dir.mkdir(parents=True, exist_ok=True)
         canonical_path = feature_dir / "task-graph.md"
         canonical_path.write_text(dashboard, encoding="utf-8")
-
-        art_target = self._resolve_artifact_file(artifact_path)
-        if art_target is not None:
-            art_target.parent.mkdir(parents=True, exist_ok=True)
-            art_target.write_text(dashboard, encoding="utf-8")
 
         return canonical_path, dashboard
 
