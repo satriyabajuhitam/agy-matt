@@ -687,12 +687,13 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - **Bounded Output & Preview Server Integration**: Keeps codebase AST scans inside worker contexts while rendering visual HTML candidate cards via `scripts/serve-report.sh`.
 
 #### Track 36: Adversarial Red-Team Spec Auditor & Seam Verification (Boost Adaptation for `/to-spec`) 🔥
-- **Status**: 🚀 In Progress (Ticket 01 resolved: Two-Stage Ephemeral Spec Swarm Orchestration; Ticket 02 resolved: Mandatory Physical Testing Seam Verification; Ticket 03 resolved: Adversarial Scenario Quota & Anti-Happy-Path Enforcement; Ticket 04 resolved: Mechanical Baseline Diff Check for Brownfield Delta Specifications [DIFF-01], [DIFF-02] via commit `ef088e3`; Ticket 05 resolved: Double-Verification Gate, Bounded Output & Task Graph Cockpit Sync [GATE-01], [GATE-02] via commit `05a19b3`).
+- **Status**: 🏁 Completed (6/6 Tickets Resolved — Ready for Two-Axis Code Review `/code-review`). Ticket 01 resolved: Two-Stage Ephemeral Spec Swarm Orchestration (`67ef5b0`); Ticket 02 resolved: Mandatory Physical Testing Seam Verification (`7e585d0`); Ticket 03 resolved: Adversarial Scenario Quota & Anti-Happy-Path Enforcement (`1589ea2`); Ticket 04 resolved: Mechanical Baseline Diff Check for Brownfield Delta Specifications (`ef088e3`); Ticket 05 resolved: Double-Verification Gate, Bounded Output & Task Graph Cockpit Sync (`05a19b3`); Ticket 06 resolved: Orchestration Rules & Mechanical Integrity Validator (`3c1aa95`). All 27 spec swarm tests passing with 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`.
 - **Goal**: Eliminate happy-path bias, hallucinated testing seams, and scenario loss during technical specification authoring.
 - **Key Deliverables**:
   - **Stage 1 (Spec Drafter Worker)**: Synthesizes initial specification draft (Greenfield or Brownfield Delta) based on conversation decisions and `GLOSSARY.md`.
   - **Stage 2 (Adversarial Spec Red-Teamer)**: Ephemeral active auditor inspecting physical code with `read_file` to confirm proposed seams exist, injecting failure scenarios (`[ERR-01]`, `[EDGE-01]`), enforcing the Anti-Scenario-Loss Invariant against living specifications, and mechanically restoring omitted baseline scenarios in-place ([DIFF-01], [DIFF-02]).
   - **Double-Verification Gate**: Coordinator validates specification grammar mechanically via `./scripts/verify-spec.sh --validate <spec> --strict`.
+  - **Mechanical Integrity & Orchestration Rules**: ManifestValidator enforces Track 36 spec swarm invariants across `skills/to-spec/SKILL.md`, `rules/subagent-orchestration.md`, `rules/AGENTS.md`, and `rules/operational-invariants.md`.
 
 #### Track 37: Thesis-Antithesis Fact Verification & Bounded Citation Engine (Boost Adaptation for `/research`) 💡
 - **Status**: 📋 Queued — Tier 2 Priority.
@@ -702,21 +703,15 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - **Stage 2 (Adversarial Fact-Checker / Devil's Advocate)**: Attacks findings for deprecated APIs, version incompatibilities, performance caveats, and uncompiled snippets.
   - **Bounded Citation Note**: Emits structured Markdown notes to `.scratch/research/<slug>.md` with an inline citation table and concise 3-bullet summary in chat.
 
-#### Track 38: Autonomous Greenfield Decision Navigator & Cognitive Boost Swarm (Maturity & Boost Adaptation for `/wayfinder`) 🧭
-- **Status**: 📋 Queued — Tier 2 Priority.
-- **Goal**: Elevate `/wayfinder` from a passive suggestion to an autonomous greenfield navigation engine powered by a multi-perspective cognitive swarm, standardized decision ticket contracts, on-disk map synchronization, and automatic hand-off to `/to-spec`.
+#### Track 39: Lean On-Disk Task Graph Protocol & Brain Mirroring Deprecation (Filesystem-as-Truth & Transcript Token Hygiene) 🔥
+- **Status**: 🚀 In Progress (Phase 1 Inception & Grilling completed; Phase 2 Living / Delta Spec completed at `.scratch/lean-task-graph/spec.md`; Phase 3 Ticket Decomposition completed into 12 tracer-bullet tickets under `.scratch/lean-task-graph/issues/`; Active Frontier: Ticket 01 `01-prune-brain-mirroring.md`).
+- **Goal**: Permanently deprecate Antigravity Brain UI artifact mirroring for task graphs (`brain/<conv-id>/task-graph.md`), eliminate dual-state synchronization drift across multi-session workflows, prohibit full Markdown table / Mermaid DAG transcript dumps, and enforce the Lean Filesystem-as-Truth Task Graph Protocol with a standardized 3-line summary and clickable `file://` link.
 - **Key Deliverables**:
-  - **Multi-Perspective Cognitive Charting Swarm**: Replaces manual `/boost` text suggestions with an orchestrated Mode A swarm:
-    - *Navigator A (Domain & Business Explorer)*: Ephemeral subagent investigating actor models, business invariants, regulatory constraints, and user journeys.
-    - *Navigator B (Technical & Architecture Explorer)*: Ephemeral subagent investigating storage choices, network topology, third-party APIs, and legacy migration risks.
-    - *Fog Synthesizer & Topology Arbiter*: Consolidates Navigator A & B findings into a cycle-free Mermaid Fog DAG (`wayfinder:map`) with explicit Destination, Notes, Settled Decisions, Active Frontier, and Fog of War nodes.
-  - **Standardized Decision Ticket Contracts**: Structures `wayfinder:<type>` tickets (`grilling`, `research`, `prototype`, `task`) with line-anchored execution metadata (`**Context:**`, `**Question/Hypothesis:**`, `**Verification Criteria:**`, `**Guardrails:**`).
-  - **Subagent-Driven Resolution Loop**:
-    - Dispatches `primary-researcher` for `research` tickets via the Three-Tag Contract.
-    - Dispatches `prototype-builder` with `Workspace: "branch"` for `prototype` spikes.
-    - Launches interactive decision rounds via `ask_question` for `grilling` tickets.
-  - **Dual-Layer Map Cockpit & Canonical On-Disk Persistence (ADR 0033 Alignment)**: Persists `.scratch/<effort-slug>/map.md` on disk as the canonical source of truth with real-time UI artifact mirroring, dynamic frontier filtering, and fog graduation.
-  - **Automated Specification Hand-Off Protocol**: When all frontier tickets settle and fog is empty, compiles the decision ledger into a Structured Session Brief for `/to-spec`.
+  - **Single Source of Truth on Disk**: `.scratch/<feature-slug>/task-graph.md` maintained exclusively on the workspace filesystem with zero writes to `<appDataDir>/brain/`.
+  - **Lean 3-Line Summary Protocol**: Chat notifications formatted strictly as `📊 **Progress**`, `🎯 **Active Frontier**`, and `📁 **Task Graph**` with clickable `file://` links across `/to-tickets`, `/implement`, and `resolve-ticket.sh`.
+  - **API Backward Compatibility**: Deprecate `artifact_path` parameter in `verify_integrity.py` helpers as safe no-ops.
+  - **Mechanical Integrity Rules**: Update `validate_ticket_deconstruction_invariants` and `validate_command_center_refresh_invariants` to assert zero brain mirroring and enforce 3-line summary formatting.
+
 
 
 
