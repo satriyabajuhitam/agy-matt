@@ -687,7 +687,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - **Bounded Output & Preview Server Integration**: Keeps codebase AST scans inside worker contexts while rendering visual HTML candidate cards via `scripts/serve-report.sh`.
 
 #### Track 36: Adversarial Red-Team Spec Auditor & Seam Verification (Boost Adaptation for `/to-spec`) 🔥
-- **Status**: 🚀 In Progress (Ticket 01 resolved: Two-Stage Ephemeral Spec Swarm Orchestration; Ticket 02 resolved: Mandatory Physical Testing Seam Verification; Ticket 03 resolved: Adversarial Scenario Quota & Anti-Happy-Path Enforcement; Ticket 04 resolved: Mechanical Baseline Diff Check for Brownfield Delta Specifications [DIFF-01], [DIFF-02] via commit `ef088e3`).
+- **Status**: 🚀 In Progress (Ticket 01 resolved: Two-Stage Ephemeral Spec Swarm Orchestration; Ticket 02 resolved: Mandatory Physical Testing Seam Verification; Ticket 03 resolved: Adversarial Scenario Quota & Anti-Happy-Path Enforcement; Ticket 04 resolved: Mechanical Baseline Diff Check for Brownfield Delta Specifications [DIFF-01], [DIFF-02] via commit `ef088e3`; Ticket 05 resolved: Double-Verification Gate, Bounded Output & Task Graph Cockpit Sync [GATE-01], [GATE-02] via commit `05a19b3`).
 - **Goal**: Eliminate happy-path bias, hallucinated testing seams, and scenario loss during technical specification authoring.
 - **Key Deliverables**:
   - **Stage 1 (Spec Drafter Worker)**: Synthesizes initial specification draft (Greenfield or Brownfield Delta) based on conversation decisions and `GLOSSARY.md`.
