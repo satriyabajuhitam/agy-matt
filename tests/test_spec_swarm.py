@@ -673,8 +673,149 @@ class TestDIFFBaselineDiffCheck(unittest.TestCase):
             self.assertTrue(val_res["valid"], f"Restored spec validation failed: {val_res.get('errors')}")
 
 
+class TestGATEDoubleVerificationAndCockpitSync(unittest.TestCase):
+    """Verifies Requirement: Double-Verification Gate, Bounded Output & Task Graph Cockpit Sync ([GATE-01], [GATE-02])."""
+
+    def setUp(self):
+        self.to_spec_path = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        self.assertTrue(self.to_spec_path.is_file(), "skills/to-spec/SKILL.md must exist")
+        self.to_spec_content = self.to_spec_path.read_text(encoding="utf-8")
+
+    def test_gate_01_mechanical_validation_and_task_graph_cockpit_sync(self):
+        """[GATE-01] Mechanical strict grammar validation and Task Graph Cockpit sync."""
+        content = self.to_spec_content
+
+        self.assertIn(
+            "[GATE-01]",
+            content,
+            "skills/to-spec/SKILL.md must explicitly reference scenario tag [GATE-01] in Step 4",
+        )
+        self.assertRegex(
+            content,
+            r"\./scripts/verify-spec\.sh\s+--validate\s+(\.scratch/<feature-slug>/spec\.md|<path[_-]to[_-]spec>)\s+--strict",
+            "skills/to-spec/SKILL.md must execute ./scripts/verify-spec.sh --validate <path> --strict",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)exit code 0",
+            "skills/to-spec/SKILL.md must assert exit code 0 for the Double-Verification Gate",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Layer 1 Phase 2\s*\((?:Living\s*/\s*Delta Spec|Living Spec|Delta Spec)\)",
+            "skills/to-spec/SKILL.md must reference updating Layer 1 Phase 2 (Living / Delta Spec)",
+        )
+        self.assertRegex(
+            content,
+            r"\.scratch/<feature-slug>/task-graph\.md",
+            "skills/to-spec/SKILL.md must specify target task graph file at .scratch/<feature-slug>/task-graph.md",
+        )
+        self.assertIn(
+            "✅ completed",
+            content,
+            "skills/to-spec/SKILL.md must specify updating Phase 2 status to '✅ completed'",
+        )
+
+    def test_gate_02_bounded_chat_transcript_output_and_recommend_and_stop_handoff(self):
+        """[GATE-02] Bounded chat transcript output and Recommend-and-Stop handoff."""
+        content = self.to_spec_content
+
+        self.assertIn(
+            "[GATE-02]",
+            content,
+            "skills/to-spec/SKILL.md must explicitly reference scenario tag [GATE-02] in Step 5",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)MUST NOT dump the raw specification content",
+            "skills/to-spec/SKILL.md must prohibit dumping raw specification content into chat transcript",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)15 lines or fewer|<=\s*15 lines",
+            "skills/to-spec/SKILL.md must strictly bound chat output to 15 lines or fewer",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)requirements count",
+            "skills/to-spec/SKILL.md chat summary must display requirements count",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)happy vs adversarial scenario metrics",
+            "skills/to-spec/SKILL.md chat summary must display happy vs adversarial scenario metrics",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)verified physical seams",
+            "skills/to-spec/SKILL.md chat summary must display verified physical seams",
+        )
+        self.assertRegex(
+            content,
+            r"/to-tickets\s+\.scratch/<feature-slug>/spec\.md",
+            "skills/to-spec/SKILL.md must output exact execution command: /to-tickets .scratch/<feature-slug>/spec.md",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Recommend-and-Stop|concludes? its turn without making further tool calls",
+            "skills/to-spec/SKILL.md must enforce Recommend-and-Stop discipline",
+        )
+
+    def test_gate_01_functional_double_verification_gate_exit_codes(self):
+        """[GATE-01] Functional verification of verify-spec.sh --validate --strict."""
+        verify_script = REPO_ROOT / "scripts" / "verify-spec.sh"
+        self.assertTrue(verify_script.is_file(), "scripts/verify-spec.sh must exist")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            valid_spec_file = Path(tmpdir) / "valid_spec.md"
+            valid_spec_file.write_text(
+                "# Spec: Gate Test\n\n"
+                "Domain: test\n"
+                "Status: ready-for-agent\n\n"
+                "## Requirements\n\n"
+                "### Requirement: Sample Verification\n"
+                "Sample description.\n\n"
+                "#### Scenario: [GATE-01] Strict validation\n"
+                "- GIVEN valid syntax\n"
+                "- WHEN gate runs\n"
+                "- THEN exit code 0\n\n"
+                "#### Scenario: [ERR-01] Adversarial validation failure\n"
+                "- GIVEN invalid syntax\n"
+                "- WHEN gate runs\n"
+                "- THEN exit code non-zero\n",
+                encoding="utf-8",
+            )
+            res_valid = subprocess.run(
+                [str(verify_script), "--validate", str(valid_spec_file), "--strict"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_valid.returncode, 0, f"Expected 0 but got {res_valid.returncode}: {res_valid.stderr}")
+
+            invalid_spec_file = Path(tmpdir) / "invalid_spec.md"
+            invalid_spec_file.write_text(
+                "# Spec: Gate Test Invalid\n\n"
+                "Domain: test\n"
+                "Status: ready-for-agent\n\n"
+                "## Requirements\n\n"
+                "### Requirement: Broken Verification\n"
+                "Missing THEN step.\n\n"
+                "#### Scenario: [GATE-02] Broken scenario\n"
+                "- GIVEN broken syntax\n"
+                "- WHEN gate runs\n",
+                encoding="utf-8",
+            )
+            res_invalid = subprocess.run(
+                [str(verify_script), "--validate", str(invalid_spec_file), "--strict"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_invalid.returncode, 0, "Invalid spec should fail strict validation")
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

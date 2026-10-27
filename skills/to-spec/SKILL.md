@@ -202,25 +202,32 @@ Follow [Delta Spec Template](./resources/delta-spec-template.md):
 - **Prohibition on Omission**: Never silently delete existing scenarios. Deletions must occur explicitly via `## REMOVED Requirements`.
 - **Mechanical Baseline Diff Check & In-Place Restoration ([DIFF-01], [DIFF-02])**: The Stage 2 Adversarial Spec Auditor mechanically compares delta drafts against `docs/specs/<domain>/spec.md` (`./scripts/verify-spec.sh --diff-check`). All baseline scenarios not declared in `## REMOVED Requirements` must remain intact under Additive Scenario Discipline ([DIFF-01]). Silently omitted baseline scenarios are restored in-place with an advisory notice ([DIFF-02]).
 
-### Step 4: Double-Verification Gate & Specification Grammar Validation
+### Step 4: Double-Verification Gate & Specification Grammar Validation ([GATE-01])
 Once the Stage 2 Adversarial Spec Auditor reports completion (or directly under `--direct`), the Pipeline Coordinator executes the physical **Double-Verification Gate** in the primary terminal:
 
 1. **Physical Seam Existence & Interface Contract Check ([SEAM-01], [SEAM-02])**:
    - The coordinator physically verifies that existing source files declared in target testing seams exist on disk using `read_file`.
    - For greenfield modules, verifies that a public interface contract is declared and routed for vertical slice scaffolding in Ticket 01.
-2. **Grammar Validation via Spec Engine**:
-   - Validates the specification mechanically using the zero-dependency spec engine before publishing:
+
+2. **Mechanical Strict Grammar Validation via Spec Engine ([GATE-01])**:
+   - Validates the finalized specification mechanically using the zero-dependency spec engine before publishing, asserting exit code 0:
      ```bash
-     ./scripts/verify-spec.sh --validate <path_to_spec> --strict
+     ./scripts/verify-spec.sh --validate .scratch/<feature-slug>/spec.md --strict
      ```
-   - The validator confirms:
+   - The validator strictly confirms:
      1. Valid title and metadata headers (`Domain` or `Target Domain`).
      2. Correct section headings (`ADDED`, `MODIFIED`, `REMOVED`, or `Requirements`).
      3. Strict scenario grammar (valid scenario tag `[TAG-ID]`, ordered `GIVEN`, `WHEN`, and `THEN` steps).
      4. No empty descriptions or missing scenarios.
-3. **Bounded Output Constraint**: Emits a concise confirmation (<= 15 lines in chat) upon clean exit code 0.
 
-### Step 5: Publish to the Issue Tracker
+3. **Task Graph Cockpit Synchronization ([GATE-01])**:
+   - Upon asserting exit code 0 from `./scripts/verify-spec.sh`, the coordinator updates Layer 1 Phase 2 (Living / Delta Spec) in `.scratch/<feature-slug>/task-graph.md` to `✅ completed`:
+     ```markdown
+     | 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/<feature-slug>/spec.md` |
+     ```
+   - Preserves canonical on-disk synchronization across all workspace sessions before ticket decomposition.
+
+### Step 5: Publish to Issue Tracker, Bounded Output & Handoff ([GATE-02])
 Retrieve the configured issue tracker from [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md):
 
 1. **GitHub Issues**:
@@ -228,10 +235,35 @@ Retrieve the configured issue tracker from [`docs/agents/issue-tracker.md`](../.
      ```bash
      gh issue create --title "Spec: <Feature Name>" --body-file <spec-file> --label "ready-for-agent"
      ```
+
 2. **Local Markdown Tracker (`.scratch/`)**:
    - Ensure `.scratch/<feature-slug>/` exists.
    - Save the specification to `.scratch/<feature-slug>/spec.md`.
    - Set metadata header: `Status: ready-for-agent`.
 
-3. **Hand-Off**:
-   - Direct the user to the immediate next step in the Main Flow: **`/to-tickets`** (deconstructing the spec or delta spec into tracer-bullet tickets, routing `## REMOVED Requirements` to Ticket 01 `[PRUNE]`).
+3. **Bounded Chat Transcript Output Invariant ([GATE-02])**:
+   - The chat summary **MUST NOT dump the raw specification content** into the transcript.
+   - Strictly bounds chat output to 15 lines or fewer displaying:
+     1. **Requirements count**: Total modular requirements defined.
+     2. **Happy vs adversarial scenario metrics**: Ratio of baseline/happy-path scenarios vs error (`[ERR-xx]`) and boundary (`[EDGE-xx]`) scenarios.
+     3. **Verified physical seams**: List of concrete file paths and exports verified on disk.
+   - Example bounded chat output:
+     ```markdown
+     ✅ Double-Verification Gate Passed: `.scratch/<feature-slug>/spec.md`
+     - Domain: `<domain>` | Status: `ready-for-agent`
+     - Requirements: 4 requirements verified
+     - Scenarios: 10 total (6 happy-path, 4 adversarial: 2 [ERR], 2 [EDGE])
+     - Physical Seams Verified: `src/domain/auth.ts`, `tests/auth.test.ts`
+     - Task Graph Cockpit: Layer 1 Phase 2 marked ✅ completed
+
+     Next Step: Deconstruct into tracer-bullet tickets:
+     `/to-tickets .scratch/<feature-slug>/spec.md`
+     ```
+
+4. **Recommend-and-Stop Handoff ([GATE-02])**:
+   - The coordinator outputs the exact copy-pasteable execution command:
+     ```bash
+     /to-tickets .scratch/<feature-slug>/spec.md
+     ```
+   - Concludes its turn without making further tool calls or initiating implementation (Recommend-and-Stop discipline).
+
