@@ -688,7 +688,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 
 #### Track 36: Adversarial Red-Team Spec Auditor & Seam Verification (Boost Adaptation for `/to-spec`) 🔥
 - **Status**: 🏁 Completed & PR Prepared (6/6 Tickets Resolved & Remediated — Two-Axis Code Review PASS in `029ef1d`, Semantic Security Audit PASS in `.scratch/security/audit-feat-track-36-boost-swarm-to-spec.md`, Living Spec Reconciled in `docs/specs/to-spec/spec.md`). Ticket 01 resolved: Two-Stage Ephemeral Spec Swarm Orchestration (`67ef5b0`); Ticket 02 resolved: Mandatory Physical Testing Seam Verification (`7e585d0`); Ticket 03 resolved: Adversarial Scenario Quota & Anti-Happy-Path Enforcement (`1589ea2`); Ticket 04 resolved: Mechanical Baseline Diff Check for Brownfield Delta Specifications (`ef088e3`); Ticket 05 resolved: Double-Verification Gate, Bounded Output & Task Graph Cockpit Sync (`05a19b3`); Ticket 06 resolved: Orchestration Rules & Mechanical Integrity Validator (`3c1aa95`); Remediation resolved: Standards & Spec Review Violations (`029ef1d`). All 31 spec swarm tests and 140 prompt/swarm UX tests passing with 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`.
-  - **Pull Request**: [feat/track-36-boost-swarm-to-spec](https://github.com/satriyabajuhitam/agy-matt/pull/new/feat/track-36-boost-swarm-to-spec)
+  - **Pull Request**: [PR #36 (`feat/track-36-boost-swarm-to-spec`)](https://github.com/satriyabajuhitam/agy-matt/pull/36)
 - **Goal**: Eliminate happy-path bias, hallucinated testing seams, and scenario loss during technical specification authoring.
 - **Key Deliverables**:
   - **Stage 1 (Spec Drafter Worker)**: Synthesizes initial specification draft (Greenfield or Brownfield Delta) based on conversation decisions and `GLOSSARY.md`.
@@ -705,13 +705,16 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - **Bounded Citation Note**: Emits structured Markdown notes to `.scratch/research/<slug>.md` with an inline citation table and concise 3-bullet summary in chat.
 
 #### Track 39: Universal Lean On-Disk Lifecycle Protocol & Brain Mirroring Deprecation (Filesystem-as-Truth & Transcript Token Hygiene) 🔥
-- **Status**: 🚀 In Progress (Phase 1 Inception & Grilling completed; Phase 2 Living / Delta Spec completed at `.scratch/lean-task-graph/spec.md`; Phase 3 Ticket Decomposition completed into 15 tracer-bullet tickets under `.scratch/lean-task-graph/issues/`; Active Frontier: Ticket 01 `01-prune-brain-mirroring.md`).
-- **Goal**: Permanently deprecate Antigravity Brain UI artifact mirroring and card generation across all SDLC phases (`brain/<conv-id>/`), eliminate dual-state synchronization drift across multi-session workflows, prohibit full Markdown table / Mermaid DAG / multi-page report transcript dumps, and enforce the Universal Lean On-Disk Lifecycle Protocol (Task Graph, Two-Axis Code Review, and Semantic Security Audit) with standardized token-bounded summaries and clickable `file://` links.
+- **Status**: 🚀 In Progress (Phase 1 Inception & Grilling completed; Phase 2 Living / Delta Spec completed at `.scratch/lean-task-graph/spec.md`; Phase 3 Ticket Decomposition completed into 17 tracer-bullet tickets under `.scratch/lean-task-graph/issues/`; Active Frontier: Ticket 01 `01-prune-brain-mirroring.md`).
+- **Goal**: Permanently deprecate Antigravity Brain UI artifact mirroring and card generation across all SDLC phases (`brain/<conv-id>/`), eliminate dual-state synchronization drift across multi-session workflows, prohibit full Markdown table / Mermaid DAG / multi-page report transcript dumps, enforce the Universal Lean On-Disk Lifecycle Protocol (Task Graph, Two-Axis Code Review, and Semantic Security Audit), and implement atomic on-disk ticket claiming with anti-duplicate-dispatch frontier filtering across concurrent sessions.
 - **Key Deliverables**:
   - **Single Source of Truth on Disk**: `.scratch/<feature-slug>/task-graph.md`, `code-review.md`, and `security-audit.md` maintained exclusively on the workspace filesystem with zero writes to `<appDataDir>/brain/`.
   - **Lean Chat Notification Protocol**: Chat notifications formatted strictly as concise summaries with clickable `file://` links across `/to-tickets`, `/implement`, `resolve-ticket.sh`, `/code-review`, and `/security-audit`.
+  - **Atomic Ticket Claiming on Disk**: `/implement` Step 1 claims tickets to `🟡 in-progress` directly in `task-graph.md` and ticket frontmatter before spawning subagents, giving instant cross-session visibility.
+  - **Anti-Duplicate-Dispatch Frontier Filtering**: `resolve-ticket.sh` / `format_operator_handoff` strictly filters out in-progress tickets, ensuring completed workers only prompt unworked tickets.
   - **API Backward Compatibility**: Deprecate `artifact_path` parameter in `verify_integrity.py` helpers as safe no-ops.
   - **Mechanical Integrity Rules**: Update `validate_ticket_deconstruction_invariants`, `validate_command_center_refresh_invariants`, and `validate_evaluation_phase_invariants` to assert zero brain artifacts and enforce lean chat formatting.
+
 
 
 
