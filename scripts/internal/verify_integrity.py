@@ -5910,32 +5910,33 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         artifact_path: Path | str | None = None,
     ) -> tuple[str, list[str], bool]:
         """
-        [REACT-01] Re-scans on-disk ticket frontmatter in tracker/feature directory,
-        updates Task Dashboard artifact (task-graph.md) in place with resolved progress
-        and interactive Mermaid DAG, and recalculates active unblocked frontier tickets.
+        [REACT-01] [REFRESH-01] [BAN-01] [DISK-01] [REFRESH-02] Re-scans on-disk ticket frontmatter
+        in tracker/feature directory, updates canonical on-disk task graph (.scratch/<feature-slug>/task-graph.md)
+        directly and exclusively on the workspace filesystem without creating or updating files in
+        conversation brain artifact directories, and recalculates active unblocked frontier tickets.
         Returns (dashboard_markdown, active_frontier, all_resolved).
         """
-        tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
-        frontier = self.calculate_unblocked_frontier(tickets)
-        all_resolved = len(tickets) > 0 and all(
-            self._is_status_resolved(t.get("status", "")) for t in tickets
-        )
         feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir)
+        if "brain" in feature_dir.parts:
+            raise ValueError(
+                f"Task graph refresh is prohibited in brain artifact directories ({feature_dir}); "
+                "task graph state must reside exclusively on disk under .scratch/<feature-slug>/task-graph.md."
+            )
         feature_slug = feature_dir.name
         anchor = None
         try:
             anchor = self.read_session_anchor(feature_dir)
         except Exception:
             pass
+        tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+        frontier = self.calculate_unblocked_frontier(tickets)
+        all_resolved = len(tickets) > 0 and all(
+            self._is_status_resolved(t.get("status", "")) for t in tickets
+        )
         dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
 
-        if feature_dir.is_dir():
-            (feature_dir / "task-graph.md").write_text(dashboard, encoding="utf-8")
-
-        art_target = self._resolve_artifact_file(artifact_path)
-        if art_target is not None:
-            art_target.parent.mkdir(parents=True, exist_ok=True)
-            art_target.write_text(dashboard, encoding="utf-8")
+        feature_dir.mkdir(parents=True, exist_ok=True)
+        (feature_dir / "task-graph.md").write_text(dashboard, encoding="utf-8")
 
         return dashboard, frontier, all_resolved
 

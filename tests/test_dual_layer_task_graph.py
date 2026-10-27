@@ -980,15 +980,13 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         canonical_path, content = self.validator.write_canonical_task_dashboard(feature_dir)
 
         brain_dir = self.root / "appDataDir" / "brain" / "conv-cc-1"
-        brain_dir.mkdir(parents=True, exist_ok=True)
         artifact_file = brain_dir / "task-graph.md"
-        artifact_file.write_text(content, encoding="utf-8")
 
         return feature_dir, issues_dir, artifact_file
 
-    def test_refresh_01_autonomous_rescan_and_inplace_ui_artifact_refresh(self):
-        """[REFRESH-01] GIVEN an operator returning to the Command Center session tab after executing a ticket in a worker session, WHEN the operator sends an update message or prompt, THEN the Command Center agent immediately re-scans .scratch/<feature-slug>/task-graph.md and issues/ on disk, AND immediately updates <appDataDir>/brain/<conversation-id>/task-graph.md in-place with the fresh on-disk state reflecting resolved tickets, updated Mermaid graph, and updated frontier."""
-        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-ui-flow")
+    def test_refresh_01_autonomous_rescan_and_inplace_task_graph_refresh(self):
+        """[REFRESH-01] GIVEN an operator returning to the Command Center session tab after executing a ticket in a worker session, WHEN the operator sends an update message or prompt, THEN the Command Center agent immediately re-scans .scratch/<feature-slug>/task-graph.md and issues/ on disk via rescan_and_refresh_dashboard, AND writes the updated state directly to .scratch/<feature-slug>/task-graph.md on the workspace filesystem, AND zero files are created or updated in the conversation brain artifact directory."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-disk-flow")
 
         t2 = issues_dir / "02-api.md"
         t2.write_text("# 02: API Integration\n\n**Status:** resolved\n**Commit:** c222222\n**Blocked by:** 01\n", encoding="utf-8")
@@ -999,18 +997,44 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
             prefer_paths=True,
         )
 
-        self.assertTrue(artifact_file.is_file())
-        art_content = artifact_file.read_text(encoding="utf-8")
-        self.assertEqual(art_content, refreshed_dash)
-
-        self.assertIn("| 02 | API Integration | 01 | ✅ resolved | c222222 |", art_content)
-        self.assertIn("02: API Integration (Resolved)", art_content)
-        self.assertIn("03: UI Polish (Frontier)", art_content)
-        self.assertIn("🟡 in-progress (2/3 resolved)", art_content)
+        # Brain artifact file and directory must NOT exist (zero files created or updated in brain/)
+        self.assertFalse(artifact_file.exists())
+        self.assertFalse(artifact_file.parent.exists())
 
         disk_tg = feature_dir / "task-graph.md"
         self.assertTrue(disk_tg.is_file())
-        self.assertEqual(disk_tg.read_text(encoding="utf-8"), refreshed_dash)
+        disk_content = disk_tg.read_text(encoding="utf-8")
+        self.assertEqual(disk_content, refreshed_dash)
+
+        self.assertIn("| 02 | API Integration | 01 | ✅ resolved | c222222 |", disk_content)
+        self.assertIn("02: API Integration (Resolved)", disk_content)
+        self.assertIn("03: UI Polish (Frontier)", disk_content)
+        self.assertIn("🟡 in-progress (2/3 resolved)", disk_content)
+
+        # Attempting to refresh targeting a brain directory directly raises ValueError
+        brain_dir = self.root / "appDataDir" / "brain" / "conv-bad"
+        with self.assertRaises(ValueError) as ctx:
+            self.validator.rescan_and_refresh_dashboard(brain_dir)
+        self.assertIn("brain", str(ctx.exception).lower())
+
+    def test_refresh_01_rescan_and_refresh_dashboard_direct_api(self):
+        """[REFRESH-01] rescan_and_refresh_dashboard directly re-scans tracker, updates on-disk task-graph.md, ignores artifact_path, and returns (dashboard, frontier, all_resolved)."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-direct-flow")
+
+        t2 = issues_dir / "02-api.md"
+        t2.write_text("# 02: API Integration\n\n**Status:** resolved\n**Commit:** c222222\n**Blocked by:** 01\n", encoding="utf-8")
+
+        dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+        )
+
+        self.assertFalse(artifact_file.exists())
+        disk_tg = feature_dir / "task-graph.md"
+        self.assertTrue(disk_tg.is_file())
+        self.assertEqual(disk_tg.read_text(encoding="utf-8"), dashboard)
+        self.assertEqual(frontier, ["03"])
+        self.assertFalse(all_resolved)
 
     def test_refresh_02_dynamic_frontier_recalculation_and_execution_commands(self):
         """[REFRESH-02] Recalculates unblocked active frontier tickets from refreshed on-disk state and emits copy-pasteable 1-line execution commands (/implement <ticket-path>) for all unblocked frontier tickets simultaneously."""
@@ -1082,9 +1106,12 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         self.assertIn("CODE_REVIEW_RESULT", chat_resp)
         self.assertIn("Downstream Phase Handoff: Code Review", chat_resp)
 
-        art_content = artifact_file.read_text(encoding="utf-8")
-        self.assertEqual(art_content, dash)
-        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", art_content)
+        disk_tg = feature_dir / "task-graph.md"
+        self.assertTrue(disk_tg.is_file())
+        disk_content = disk_tg.read_text(encoding="utf-8")
+        self.assertEqual(disk_content, dash)
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", disk_content)
+        self.assertFalse(artifact_file.exists())
 
     def test_refresh_invariants_validator_and_repo_conformance(self):
         """[REFRESH-01][REFRESH-02] Validates repository conformance for in-place dashboard refresh and lifecycle integration invariants."""
