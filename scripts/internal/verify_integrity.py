@@ -9149,11 +9149,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_evaluation_phase_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        Validates Track 32 Ephemeral Reviewer Prompting and Bounded Output invariants ([EVLP-01], [EVLP-02], ADR 0032):
+        Validates Track 32/35/36 Ephemeral Reviewer Prompting, Bounded Output, and On-Disk Persistence invariants ([EVLP-01], [EVLP-02], [ERR-REV-01], [ERR-SEC-01], ADR 0032, ADR 0035):
         1. skills/code-review/SKILL.md Step 4 encloses reviewer prompts with Three-Tag Contract ([EVLP-01])
-        2. skills/code-review/SKILL.md Step 5 mandates bounded chat output (<= 15 lines) and artifact disk persistence ([EVLP-02])
+        2. skills/code-review/SKILL.md Step 5 mandates bounded chat output (<= 15 lines), fallback persistence (.scratch/reports/code-review-<timestamp>.md), and zero references to Brain UI Artifacts or ArtifactMetadata ([EVLP-02], [ERR-REV-01])
         3. skills/security-audit/SKILL.md Step 2 encloses security-auditor prompt with Three-Tag Contract ([EVLP-01])
-        4. skills/security-audit/SKILL.md Step 3 mandates bounded chat output (<= 15 lines) and .scratch/security disk persistence ([EVLP-02])
+        4. skills/security-audit/SKILL.md Step 4 mandates bounded chat output (<= 15 lines), fallback persistence (.scratch/security/security-audit-<sha>.md), and zero references to Brain UI Artifacts or ArtifactMetadata ([EVLP-02], [ERR-SEC-01])
         """
         errors: list[ValidationError] = []
         invariants_scanned = 4
@@ -9178,6 +9178,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must persist authoritative report to code-review-<id>.md"))
                 if not re.search(r"(?i)15\s+lines\s+or\s+fewer", cr_content):
                     errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must bound chat transcript summary to 15 lines or fewer"))
+                if "[ERR-REV-01]" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must reference scenario [ERR-REV-01]"))
+                if ".scratch/reports/code-review-<timestamp>.md" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must persist fallback report to .scratch/reports/code-review-<timestamp>.md"))
+                if self._has_active_evaluation_brain_artifacts(cr_content):
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must contain zero references directing Brain UI Artifacts or ArtifactMetadata (deprecated per ADR 0035)"))
             except (OSError, UnicodeDecodeError) as exc:
                 errors.append(ValidationError(code_review_skill, "FILE_READ_ERROR", f"Could not read {code_review_skill.name}: {exc}"))
 
@@ -9193,12 +9199,36 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", f"skills/security-audit/SKILL.md must define tag '{tag}'"))
                 if "[EVLP-02]" not in sec_content:
                     errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [EVLP-02]"))
-                if ".scratch/security/audit-<sha>.md" not in sec_content:
+                if not re.search(r"\.scratch/security/(?:audit|security-audit)-<sha>\.md", sec_content):
                     errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must persist authoritative report to .scratch/security/audit-<sha>.md"))
                 if not re.search(r"(?i)15\s+lines\s+or\s+fewer", sec_content):
                     errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must bound chat transcript summary to 15 lines or fewer"))
+                if "[ERR-SEC-01]" not in sec_content:
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [ERR-SEC-01]"))
+                if ".scratch/security/security-audit-<sha>.md" not in sec_content:
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must persist fallback report to .scratch/security/security-audit-<sha>.md"))
+                if self._has_active_evaluation_brain_artifacts(sec_content):
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must contain zero references directing Brain UI Artifacts or ArtifactMetadata (deprecated per ADR 0035)"))
             except (OSError, UnicodeDecodeError) as exc:
                 errors.append(ValidationError(security_audit_skill, "FILE_READ_ERROR", f"Could not read {security_audit_skill.name}: {exc}"))
+
+        cr_template = root / "skills" / "code-review" / "resources" / "review-artifact-template.md"
+        if cr_template.is_file():
+            try:
+                cr_t_content = cr_template.read_text(encoding="utf-8")
+                if self._has_active_evaluation_brain_artifacts(cr_t_content):
+                    errors.append(ValidationError(cr_template, "EVALUATION_PHASE_VIOLATION", "skills/code-review/resources/review-artifact-template.md must contain zero references directing Brain UI Artifacts or ArtifactMetadata (deprecated per ADR 0035)"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(cr_template, "FILE_READ_ERROR", f"Could not read {cr_template.name}: {exc}"))
+
+        sec_template = root / "skills" / "security-audit" / "resources" / "audit-report-template.md"
+        if sec_template.is_file():
+            try:
+                sec_t_content = sec_template.read_text(encoding="utf-8")
+                if self._has_active_evaluation_brain_artifacts(sec_t_content):
+                    errors.append(ValidationError(sec_template, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/resources/audit-report-template.md must contain zero references directing Brain UI Artifacts or ArtifactMetadata (deprecated per ADR 0035)"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(sec_template, "FILE_READ_ERROR", f"Could not read {sec_template.name}: {exc}"))
 
         return invariants_scanned, errors
 
@@ -9348,6 +9378,104 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 errors.append(ValidationError(security_audit_skill, "TRACK32_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must preserve PR airgap under --fix"))
 
         return invariants_scanned, errors
+
+    @staticmethod
+    def _has_active_evaluation_brain_artifacts(text: str) -> bool:
+        """
+        [ERR-REV-01] [ERR-SEC-01] Helper asserting zero references directing Brain UI Artifacts
+        or ArtifactMetadata across evaluation phase runbooks, while permitting explicit
+        prohibition/deprecation statements.
+        """
+        cleaned = re.sub(r"\[[A-Z0-9_-]+\]", "", text)
+
+        # 1. Check ArtifactMetadata usage:
+        for m in re.finditer(r"ArtifactMetadata", cleaned):
+            start, end = m.start(), m.end()
+            clause_start = max(
+                cleaned.rfind("\n\n", 0, start),
+                cleaned.rfind("\n#", 0, start),
+                cleaned.rfind("\n-", 0, start),
+                cleaned.rfind("\n*", 0, start),
+                cleaned.rfind(".\n", 0, start),
+                cleaned.rfind(". ", 0, start),
+                cleaned.rfind(";\n", 0, start),
+            )
+            clause_start = 0 if clause_start == -1 else clause_start + 1
+
+            clause_end_candidates = [
+                cleaned.find("\n\n", end),
+                cleaned.find("\n#", end),
+                cleaned.find("\n-", end),
+                cleaned.find("\n*", end),
+                cleaned.find(".\n", end),
+                cleaned.find(". ", end),
+                cleaned.find(";\n", end),
+            ]
+            valid_candidates = [c for c in clause_end_candidates if c != -1]
+            clause_end = min(valid_candidates) if valid_candidates else len(cleaned)
+
+            clause = cleaned[clause_start:clause_end]
+            negated = (
+                re.search(r"\bwithout\s+[`\"]?ArtifactMetadata[`\"]?", clause, re.IGNORECASE)
+                or re.search(
+                    r"\b(?:deprecat(?:ed|ion|e|es|ing)?|prohibit(?:ed|ion|s|ing)?|bar(?:red|ring|s)?|ban(?:ned|ning|s)?|zero)\b.*ArtifactMetadata",
+                    clause,
+                    re.IGNORECASE | re.DOTALL,
+                )
+                or re.search(
+                    r"ArtifactMetadata.*\b(?:deprecat(?:ed|ion|e|es|ing)?|prohibit(?:ed|ion|s|ing)?|bar(?:red|ring|s)?|ban(?:ned|ning|s)?)\b",
+                    clause,
+                    re.IGNORECASE | re.DOTALL,
+                )
+            )
+            if not negated:
+                return True
+
+        # 2. Check Brain UI Artifact / brain directory active directives
+        target_pattern = re.compile(
+            r"(?:mirror(?:ing)?\s+(?:.*?\s+)?to\s+(?:the\s+)?(?:brain|ui\s+artifact)|"
+            r"(?:create|render|persist|write|save)\s+(?:.*?\s+)?(?:an?\s+)?(?:antigravity\s+)?brain\s+ui\s+artifact|"
+            r"(?:create|render|persist|write|save)\s+(?:.*?to\s+)?(?:the\s+)?<appdatadir>/brain|"
+            r"with\s+artifactmetadata|"
+            r"provide\s+artifactmetadata)",
+            re.IGNORECASE,
+        )
+
+        for m in target_pattern.finditer(cleaned):
+            start, end = m.start(), m.end()
+            clause_start = max(
+                cleaned.rfind("\n\n", 0, start),
+                cleaned.rfind("\n#", 0, start),
+                cleaned.rfind("\n-", 0, start),
+                cleaned.rfind("\n*", 0, start),
+                cleaned.rfind(".\n", 0, start),
+                cleaned.rfind(". ", 0, start),
+                cleaned.rfind(";\n", 0, start),
+            )
+            clause_start = 0 if clause_start == -1 else clause_start + 1
+
+            clause_end_candidates = [
+                cleaned.find("\n\n", end),
+                cleaned.find("\n#", end),
+                cleaned.find("\n-", end),
+                cleaned.find("\n*", end),
+                cleaned.find(".\n", end),
+                cleaned.find(". ", end),
+                cleaned.find(";\n", end),
+            ]
+            valid_candidates = [c for c in clause_end_candidates if c != -1]
+            clause_end = min(valid_candidates) if valid_candidates else len(cleaned)
+
+            clause = cleaned[clause_start:clause_end]
+            negated = re.search(
+                r"\b(?:without|zero|prohibit(?:ed|ion|s|ing)?|ban(?:ned|ning|s)?|bar(?:red|ring|s)?|deprecat(?:ed|ion|e|es|ing)?)\b",
+                clause,
+                re.IGNORECASE,
+            )
+            if not negated:
+                return True
+
+        return False
 
     @staticmethod
     def _has_active_brain_mirroring(text: str) -> bool:

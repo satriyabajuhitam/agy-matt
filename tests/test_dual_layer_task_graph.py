@@ -2095,8 +2095,108 @@ class TestSECDualLayerTaskGraph(unittest.TestCase):
         )
 
 
+class TestEvaluationFallbackAndIntegrityRules(unittest.TestCase):
+    """
+    Covers Ticket 15: Evaluation Fallback Resilience & Integrity Rules:
+    - [ERR-REV-01]: Code review fallback directory resolution to .scratch/reports/code-review-<timestamp>.md and prohibition of brain writes.
+    - [ERR-SEC-01]: Security audit fallback directory resolution to .scratch/security/security-audit-<sha>.md and prohibition of brain writes.
+    - ManifestValidator.validate_evaluation_phase_invariants enforcement of fallback paths and zero references to Brain UI Artifacts or ArtifactMetadata across evaluation phase runbooks.
+    """
+
+    def setUp(self):
+        self.repo_root = Path(__file__).resolve().parent.parent
+        self.validator = ManifestValidator()
+        self.code_review_skill = self.repo_root / "skills" / "code-review" / "SKILL.md"
+        self.security_audit_skill = self.repo_root / "skills" / "security-audit" / "SKILL.md"
+
+    def test_err_rev_01_code_review_fallback_and_integrity_invariants(self):
+        """[ERR-REV-01] validate_evaluation_phase_invariants verifies code review fallback path and zero brain artifact references."""
+        count, errors = self.validator.validate_evaluation_phase_invariants(self.repo_root)
+        self.assertEqual(count, 4)
+        self.assertEqual(errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tmp_cr_dir = tmp_root / "skills" / "code-review"
+            tmp_cr_dir.mkdir(parents=True, exist_ok=True)
+            tmp_sec_dir = tmp_root / "skills" / "security-audit"
+            tmp_sec_dir.mkdir(parents=True, exist_ok=True)
+
+            cr_text = self.code_review_skill.read_text(encoding="utf-8")
+            sec_text = self.security_audit_skill.read_text(encoding="utf-8")
+
+            # Missing [ERR-REV-01]
+            (tmp_cr_dir / "SKILL.md").write_text(cr_text.replace("[ERR-REV-01]", "[MUTATED_TAG]"), encoding="utf-8")
+            (tmp_sec_dir / "SKILL.md").write_text(sec_text, encoding="utf-8")
+            _, errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(any("[ERR-REV-01]" in e.message for e in errs), f"Expected [ERR-REV-01] violation, got: {errs}")
+
+            # Missing fallback path
+            (tmp_cr_dir / "SKILL.md").write_text(
+                cr_text.replace(".scratch/reports/code-review-<timestamp>.md", ".scratch/reports/mutated.md"),
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(
+                any(".scratch/reports/code-review-<timestamp>.md" in e.message for e in errs),
+                f"Expected fallback path violation, got: {errs}",
+            )
+
+            # Active ArtifactMetadata usage
+            (tmp_cr_dir / "SKILL.md").write_text(
+                cr_text.replace("without `ArtifactMetadata`", "with `ArtifactMetadata`"),
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(
+                any("ArtifactMetadata" in e.message or "Brain UI Artifact" in e.message for e in errs),
+                f"Expected ArtifactMetadata violation, got: {errs}",
+            )
+
+    def test_err_sec_01_security_audit_fallback_and_integrity_invariants(self):
+        """[ERR-SEC-01] validate_evaluation_phase_invariants verifies security audit fallback path and zero brain artifact references."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tmp_cr_dir = tmp_root / "skills" / "code-review"
+            tmp_cr_dir.mkdir(parents=True, exist_ok=True)
+            tmp_sec_dir = tmp_root / "skills" / "security-audit"
+            tmp_sec_dir.mkdir(parents=True, exist_ok=True)
+
+            cr_text = self.code_review_skill.read_text(encoding="utf-8")
+            sec_text = self.security_audit_skill.read_text(encoding="utf-8")
+
+            # Missing [ERR-SEC-01]
+            (tmp_cr_dir / "SKILL.md").write_text(cr_text, encoding="utf-8")
+            (tmp_sec_dir / "SKILL.md").write_text(sec_text.replace("[ERR-SEC-01]", "[MUTATED_TAG]"), encoding="utf-8")
+            _, errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(any("[ERR-SEC-01]" in e.message for e in errs), f"Expected [ERR-SEC-01] violation, got: {errs}")
+
+            # Missing fallback path
+            (tmp_sec_dir / "SKILL.md").write_text(
+                sec_text.replace(".scratch/security/security-audit-<sha>.md", ".scratch/security/mutated.md"),
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(
+                any(".scratch/security/security-audit-<sha>.md" in e.message for e in errs),
+                f"Expected fallback path violation, got: {errs}",
+            )
+
+            # Active Brain UI Artifact creation
+            (tmp_sec_dir / "SKILL.md").write_text(
+                sec_text + "\n- create an Antigravity Brain UI Artifact card in <appDataDir>/brain/.\n",
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(
+                any("Brain UI Artifact" in e.message or "ArtifactMetadata" in e.message for e in errs),
+                f"Expected Brain UI Artifact violation, got: {errs}",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
