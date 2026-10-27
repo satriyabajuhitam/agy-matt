@@ -86,7 +86,7 @@ Prompts dispatched to `code-reviewer` MUST enforce the standardized Three-Tag Co
 
 *Note*: If no spec was located, dispatch only the Standards reviewer.
 
-### Step 5: Aggregate into Antigravity Review Artifact & Bounded Output ([EVLP-02], [BND-01], [BND-02])
+### Step 5: Completion & Reporting — Aggregate into On-Disk Review Report & Bounded Output ([REV-01], [REV-02], [ERR-REV-01], [EVLP-02], [BND-01], [BND-02])
 Synthesize the subagent reports side-by-side using the [Review Artifact Template](./resources/review-artifact-template.md):
 - Present `## Standards Review` and `## Spec Review` under distinct headers.
 - For Axis B (Spec Review), report the tripartite audit findings explicitly:
@@ -95,12 +95,33 @@ Synthesize the subagent reports side-by-side using the [Review Artifact Template
   3. **REMOVED Requirements**: Confirmed that deprecated requirements are completely excised with zero lingering call sites or dead code.
 - Quote affected code hunks and specific requirements/scenario tags.
 - Conclude with the worst issue *within each axis*.
-- **Authoritative Storage & Bounded Verification Output Invariant ([EVLP-02], [BND-01], [BND-02])**:
-  1. **Disk Persistence**: Render the authoritative detailed review report to disk in the session artifact directory (`<conversation-artifacts>/code-review-<id>.md` or `<artifact-dir>/code-review-<id>.md`). Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
-  2. **Bounded Chat Transcript**: In the conversational chat transcript, present only a bounded verdict summary table of 15 lines or fewer. Do NOT dump raw diff hunks, verbose traces, or extensive findings into the main chat window. The primary coordinator context window remains protected from raw hunk flooding.
+- **Authoritative On-Disk Persistence & Brain Artifact Deprecation ([REV-01], [ERR-REV-01], [EVLP-02], [BND-01], [BND-02])**:
+  1. **Exclusive Workspace Disk Persistence ([REV-01])**:
+     - Render the authoritative detailed review report directly and exclusively to `.scratch/<feature-slug>/code-review.md` on the workspace filesystem using `write_file` without `ArtifactMetadata`.
+     - The agent is **strictly prohibited** from writing or mirroring the report into the Antigravity Brain UI Artifact directory (`<appDataDir>/brain/<conversation-id>/`).
+     - Zero Antigravity Brain UI Artifact cards are created for code review reports. Legacy `<conversation-artifacts>/code-review-<id>.md` or `<artifact-dir>/code-review-<id>.md` Brain UI cards are permanently deprecated. Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
+  2. **Resilient Fallback Resolution for Standalone Reviews ([ERR-REV-01])**:
+     - When a review is executed outside of an active feature branch or where `.scratch/<feature-slug>/` cannot be resolved, the engine writes the report to `.scratch/reports/code-review-<timestamp>.md` on the workspace filesystem using `write_file` without `ArtifactMetadata`.
+     - The agent emits a valid clickable `file://` link to the fallback report path without writing to `<appDataDir>/brain/`.
+  3. **Lean Chat Transcript Summary with Direct File Link ([REV-02], [EVLP-02], [BND-01], [BND-02])**:
+     - In the conversational chat transcript, emit a concise, token-bounded summary displaying the axis verdicts, summary of findings, and a clickable `file://` link pointing directly to `.scratch/<feature-slug>/code-review.md` (or the fallback path).
+     - Bound the chat summary strictly to 15 lines or fewer.
+     - The agent is **strictly prohibited** from dumping the full multi-page code review report, raw diff hunks, or verbose traces into the conversational chat transcript. The primary coordinator context window remains protected from raw hunk flooding.
+
+Example Lean Chat Summary:
+```markdown
+## Two-Axis Code Review Complete
+
+| Review Axis | Verdict | Findings |
+| :--- | :--- | :--- |
+| **Standards** | PASS | 0 hard violations, 0 smell concerns |
+| **Spec** | PASS | Tripartite audit clean: ADDED (verified), MODIFIED (preserved), REMOVED (excised) |
+
+📁 **Review Report**: [`.scratch/<feature-slug>/code-review.md`](file:///path/to/.scratch/<feature-slug>/code-review.md)
+```
 
 ### Step 6: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01], [CASC-02])
-Upon synthesizing the review artifact and rendering verdicts across both axes:
+Upon synthesizing the on-disk review report and rendering verdicts across both axes:
 
 1. **Opt-In Active Remediation Mode (`--fix`) ([REMD-01], [REMD-02])**:
    - By default, `/code-review` is a pure read-only evaluation gate concluding with Recommend-and-Stop.
@@ -171,7 +192,7 @@ Reviewing models often rationalize blending findings or skipping verification. E
 
 ## Red Flags
 
-Reject review artifacts and re-dispatch subagents if any of these conditions occur:
+Reject review reports and re-dispatch subagents if any of these conditions occur:
 
 - Blending Standards and Spec findings into a unified score or single combined verdict.
 - Concluding a review without quoting exact line numbers and code hunks from `git diff`.

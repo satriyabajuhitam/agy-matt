@@ -13,7 +13,7 @@
 - **Three-Tag Handoff Contract ([TAG-01], [TAG-02])**: Encloses state in `<original_task>`, `<prior_attempt>`, `<instructions>`.
 - **Fail-Safe Escalation Degradation ([ESC-01])**: On timeout, logs `ESCALATION_BYPASSED_TIMEOUT`, skips to Double-Verification Gate.
 - **Pipeline Coordinator Exclusivity & Stage-Gated Single-Dispatch Invariant ([GATE-01])**: Subagents report stage completion; `Status: resolved` barred; Coordinator runs Double-Verification and Step 5 `resolve-ticket.sh`.
-- **Sub-Trigger A4 Two-Stage Ephemeral Spec Swarm (`/to-spec`) ([SWARM-01], [SWARM-02])**: Stage 1 Drafter & Stage 2 Auditor swarm; physical seam checks ([SEAM-01], [SEAM-02]), quota ([QUOTA-01], [QUOTA-02]), diffs ([DIFF-01], [DIFF-02]), Double-Verification Gate ([GATE-01]), bounded output ([GATE-02]).
+- **Sub-Trigger A4 Two-Stage Ephemeral Spec Swarm (`/to-spec`)**: Stage 1 Drafter & Stage 2 Auditor swarm; physical seam checks, quota, diffs, Double-Verification Gate, bounded output.
 - **Milestone Notification Stream**: Emits 1-line updates.
 
 ## 3. Skeptical Reporting Protocol & Double-Verification Gate
@@ -24,7 +24,7 @@
 ## 4. Ticket Ingestion & Command Center Ergonomics
 - **Ticket Ingestion & Metadata Extraction Protocol**: Explicit path or `/implement <NN>` extracts `Context`, `Seam`, `Verification`, `Guardrails`.
 - **Command Center Session [DASH-01] [DASH-02] [DASH-03]**: Mermaid DAGs ban prompt blocks (`[DASH-01]`); multi-frontier emits 1-line (`[DASH-02]`); in-progress filtering & standby notification (`[DASH-03]`).
-- **Autonomous Report-Back & Dashboard Refresh Loop ([REACT-01], [REACT-02], [REFRESH-01], [REFRESH-02])**: Rescans disk, updates `.scratch/<feature-slug>/task-graph.md` in-place on the workspace filesystem with zero Brain UI Artifact mirroring ([BAN-01]), emits the Lean 3-Line Summary handoff with prohibition of transcript diagram dumps ([SUMM-01], [SUMM-02]), and routes to `/code-review` or `/pr`.
+- **Autonomous Report-Back & Dashboard Refresh Loop ([REACT-01], [REACT-02], [REFRESH-01], [REFRESH-02])**: Rescans disk, updates `.scratch/<feature-slug>/task-graph.md` in-place with zero Brain UI Artifact mirroring ([BAN-01]), emits Lean 3-Line Summary with prohibition of transcript diagram dumps ([SUMM-01], [SUMM-02]), routes to `/code-review` or `/pr`.
 
 ## 5. Phase Boundaries & Settled Decisions
 - **Recommend-and-Stop Invariant**: Concludes turns without code edits.

@@ -1961,6 +1961,73 @@ class TestSecurityHardeningsDualLayerTaskGraph(unittest.TestCase):
         self.assertIn("c222", data["reviewedCommits"])
 
 
+class TestREVDualLayerTaskGraph(unittest.TestCase):
+    """
+    Covers Two-Axis Code Review On-Disk Reporting & Brain Artifact Deprecation:
+    - [REV-01]: Direct and exclusive on-disk report persistence to .scratch/<feature-slug>/code-review.md without ArtifactMetadata or brain UI cards.
+    - [REV-02]: Lean chat summary bounded to <= 15 lines with axis verdicts and clickable file:// link.
+    - [ERR-REV-01]: Resilient fallback directory resolution to .scratch/reports/code-review-<timestamp>.md when outside feature branch.
+    """
+
+    def setUp(self):
+        self.repo_root = Path(__file__).resolve().parent.parent
+        self.code_review_skill = self.repo_root / "skills" / "code-review" / "SKILL.md"
+        self.template_file = self.repo_root / "skills" / "code-review" / "resources" / "review-artifact-template.md"
+
+    def test_rev_01_code_review_skill_mandates_exclusive_on_disk_persistence(self):
+        """[REV-01] skills/code-review/SKILL.md and template mandate exclusive on-disk persistence to .scratch/<feature-slug>/code-review.md and prohibit brain artifacts."""
+        self.assertTrue(self.code_review_skill.is_file(), "skills/code-review/SKILL.md must exist")
+        skill_text = self.code_review_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[REV-01]", skill_text, "skills/code-review/SKILL.md must reference scenario [REV-01]")
+        self.assertIn(".scratch/<feature-slug>/code-review.md", skill_text, "skills/code-review/SKILL.md must mandate persistence to .scratch/<feature-slug>/code-review.md")
+        self.assertIn("without `ArtifactMetadata`", skill_text, "skills/code-review/SKILL.md must mandate write_file without ArtifactMetadata")
+        self.assertRegex(
+            skill_text,
+            r"(?i)prohibit(?:ed|ion)?.*?(?:brain|<appDataDir>/brain)",
+            "skills/code-review/SKILL.md must prohibit writing or mirroring into brain directory",
+        )
+
+        self.assertTrue(self.template_file.is_file(), "review-artifact-template.md must exist")
+        template_text = self.template_file.read_text(encoding="utf-8")
+        self.assertIn(".scratch/<feature-slug>/code-review.md", template_text, "Template must document .scratch/<feature-slug>/code-review.md target")
+        self.assertRegex(
+            template_text,
+            r"(?i)deprecat(?:ed|ion)?.*?(?:brain|ArtifactMetadata)",
+            "Template must document permanent deprecation of Brain UI Artifact cards",
+        )
+
+    def test_rev_02_code_review_skill_mandates_lean_chat_summary_and_file_link(self):
+        """[REV-02] skills/code-review/SKILL.md mandates token-bounded chat summary (<= 15 lines) with file:// link and prohibits dumping full report."""
+        self.assertTrue(self.code_review_skill.is_file())
+        skill_text = self.code_review_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[REV-02]", skill_text, "skills/code-review/SKILL.md must reference scenario [REV-02]")
+        self.assertRegex(
+            skill_text,
+            r"(?i)15\s+lines\s+or\s+fewer",
+            "skills/code-review/SKILL.md must bound chat transcript summary to 15 lines or fewer",
+        )
+        self.assertIn("file://", skill_text, "skills/code-review/SKILL.md must mandate clickable file:// scheme link")
+        self.assertRegex(
+            skill_text,
+            r"(?i)prohibit(?:ed|ion)?.*?(?:dumping|dump).*?(?:multi-page|report)",
+            "skills/code-review/SKILL.md must prohibit dumping full review report into chat transcript",
+        )
+
+    def test_err_rev_01_code_review_fallback_directory_resolution(self):
+        """[ERR-REV-01] skills/code-review/SKILL.md mandates fallback persistence to .scratch/reports/code-review-<timestamp>.md when outside feature branch."""
+        self.assertTrue(self.code_review_skill.is_file())
+        skill_text = self.code_review_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[ERR-REV-01]", skill_text, "skills/code-review/SKILL.md must reference scenario [ERR-REV-01]")
+        self.assertIn(
+            ".scratch/reports/code-review-<timestamp>.md",
+            skill_text,
+            "skills/code-review/SKILL.md must mandate fallback persistence to .scratch/reports/code-review-<timestamp>.md",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 
