@@ -437,6 +437,152 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         self.assertEqual(canonical_nested, nested_feature_dir / "task-graph.md")
         self.assertTrue(nested_feature_dir.is_dir())
 
+    def test_disk_api_01_safe_noop_deprecation_of_artifact_path_parameter(self):
+        """[API-01] GIVEN callers invoking write_canonical_task_dashboard, rescan_and_refresh_dashboard, or format_command_center_reaction with an explicit artifact_path argument, WHEN these functions execute, THEN they persist or refresh .scratch/<feature-slug>/task-graph.md on disk, AND they safely ignore artifact_path without throwing exceptions or writing any files to <appDataDir>/brain/."""
+        feature_slug = "api-noop-test"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        (issues_dir / "01-core.md").write_text(
+            "# 01: Core Architecture\n\n**Status:** ready-for-agent\n**Blocked by:** none\n",
+            encoding="utf-8",
+        )
+
+        brain_dir = self.root / "appDataDir" / "brain" / "conv-api-01"
+        brain_artifact = brain_dir / "task-graph.md"
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(
+            feature_dir,
+            artifact_path=brain_artifact,
+        )
+        self.assertTrue(canonical_path.is_file())
+        self.assertEqual(canonical_path, feature_dir / "task-graph.md")
+        self.assertFalse(brain_artifact.exists())
+        self.assertFalse(brain_dir.exists())
+
+        dash, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+            feature_dir,
+            artifact_path=brain_artifact,
+        )
+        self.assertEqual(frontier, ["01"])
+        self.assertFalse(all_resolved)
+        self.assertTrue(canonical_path.is_file())
+        self.assertFalse(brain_artifact.exists())
+        self.assertFalse(brain_dir.exists())
+
+        chat_resp, refreshed_dash = self.validator.format_command_center_reaction(
+            feature_dir,
+            artifact_path=brain_artifact,
+            prefer_paths=True,
+        )
+        self.assertIn("/implement", chat_resp)
+        self.assertFalse(brain_artifact.exists())
+        self.assertFalse(brain_dir.exists())
+
+    def test_disk_api_02_formatting_engine_lean_summary_compliance(self):
+        """[API-02] GIVEN format_chat_handoff, format_command_center_reaction, or format_operator_handoff generating chat output, WHEN formatting completion or handoff strings, THEN the output conforms to the Lean 3-Line Summary Protocol containing progress metrics, active frontier commands, and absolute file:// links to .scratch/<feature-slug>/task-graph.md, AND the output contains zero raw Markdown status tables or Mermaid graph code blocks."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        feature_slug = "api-summary-test"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        t1_file = issues_dir / "01-core.md"
+        t1_file.write_text(
+            "# 01: Core Architecture\n\n**Status:** resolved\n**Blocked by:** none\n",
+            encoding="utf-8",
+        )
+        t2_file = issues_dir / "02-worker.md"
+        t2_file.write_text(
+            "# 02: Worker Engine\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n",
+            encoding="utf-8",
+        )
+
+        canonical_path, _ = self.validator.write_canonical_task_dashboard(feature_dir)
+        abs_uri = canonical_path.resolve().as_uri()
+
+        chat_handoff = self.validator.format_chat_handoff(
+            ["02"],
+            tracker_dir=issues_dir,
+            prefer_paths=True,
+            lean_summary=True,
+        )
+        lines = chat_handoff.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith("📊 **Progress**: `1/2 resolved`"))
+        self.assertTrue(lines[1].startswith("🎯 **Active Frontier**: /implement "))
+        self.assertIn("02-worker.md", lines[1])
+        self.assertTrue(lines[2].startswith("📁 **Task Graph**: [`.scratch/api-summary-test/task-graph.md`]("))
+        self.assertIn(abs_uri, lines[2])
+        valid, errors = self.validator.validate_chat_handoff_content(chat_handoff)
+        self.assertTrue(valid, f"format_chat_handoff validation failed: {errors}")
+
+        reaction_resp, _ = self.validator.format_command_center_reaction(
+            feature_dir,
+            prefer_paths=True,
+            lean_summary=True,
+        )
+        r_lines = reaction_resp.splitlines()
+        self.assertEqual(len(r_lines), 3)
+        self.assertTrue(r_lines[0].startswith("📊 **Progress**: `1/2 resolved`"))
+        self.assertTrue(r_lines[1].startswith("🎯 **Active Frontier**: /implement "))
+        self.assertIn("02-worker.md", r_lines[1])
+        self.assertTrue(r_lines[2].startswith("📁 **Task Graph**: [`.scratch/api-summary-test/task-graph.md`]("))
+        self.assertIn(abs_uri, r_lines[2])
+        valid_r, errors_r = self.validator.validate_chat_handoff_content(reaction_resp)
+        self.assertTrue(valid_r, f"format_command_center_reaction validation failed: {errors_r}")
+
+        op_handoff = format_operator_handoff(
+            feature_dir,
+            validator=self.validator,
+            lean_summary=True,
+        )
+        op_lines = op_handoff.splitlines()
+        self.assertEqual(len(op_lines), 3)
+        self.assertTrue(op_lines[0].startswith("📊 **Progress**: `1/2 resolved`"))
+        self.assertTrue(op_lines[1].startswith("🎯 **Active Frontier**: /implement "))
+        self.assertIn("02-worker.md", op_lines[1])
+        self.assertTrue(op_lines[2].startswith("📁 **Task Graph**: [`.scratch/api-summary-test/task-graph.md`]("))
+        self.assertIn(abs_uri, op_lines[2])
+        valid_op, errors_op = self.validator.validate_chat_handoff_content(op_handoff)
+        self.assertTrue(valid_op, f"format_operator_handoff validation failed: {errors_op}")
+
+        t2_file.write_text(
+            "# 02: Worker Engine\n\n**Status:** resolved\n**Blocked by:** 01\n",
+            encoding="utf-8",
+        )
+        self.validator.rescan_and_refresh_dashboard(feature_dir)
+
+        complete_reaction, _ = self.validator.format_command_center_reaction(
+            feature_dir,
+            prefer_paths=True,
+            lean_summary=True,
+        )
+        cr_lines = complete_reaction.splitlines()
+        self.assertEqual(len(cr_lines), 3)
+        self.assertTrue(cr_lines[0].startswith("📊 **Progress**: `2/2 resolved`"))
+        self.assertIn(cr_lines[1], ("🎯 **Next Phase**: /code-review", "🎯 **Active Frontier**: /code-review"))
+        self.assertTrue(cr_lines[2].startswith("📁 **Task Graph**: [`.scratch/api-summary-test/task-graph.md`]("))
+        self.assertIn(abs_uri, cr_lines[2])
+        valid_cr, errors_cr = self.validator.validate_chat_handoff_content(complete_reaction)
+        self.assertTrue(valid_cr, f"format_command_center_reaction complete validation failed: {errors_cr}")
+
+        complete_op = format_operator_handoff(
+            feature_dir,
+            validator=self.validator,
+            lean_summary=True,
+        )
+        cop_lines = complete_op.splitlines()
+        self.assertEqual(len(cop_lines), 3)
+        self.assertTrue(cop_lines[0].startswith("📊 **Progress**: `2/2 resolved`"))
+        self.assertIn(cop_lines[1], ("🎯 **Next Phase**: /code-review", "🎯 **Active Frontier**: /code-review"))
+        self.assertTrue(cop_lines[2].startswith("📁 **Task Graph**: [`.scratch/api-summary-test/task-graph.md`]("))
+        self.assertIn(abs_uri, cop_lines[2])
+        valid_cop, errors_cop = self.validator.validate_chat_handoff_content(complete_op)
+        self.assertTrue(valid_cop, f"format_operator_handoff complete validation failed: {errors_cop}")
+
 
 class TestRESDualLayerTaskGraph(unittest.TestCase):
     """

@@ -300,14 +300,19 @@ def format_operator_handoff(
     validator: ManifestValidator | None = None,
     dag_complete: bool | None = None,
     task_graph_path: Path | str | None = None,
+    prefer_paths: bool = True,
+    lean_summary: bool = False,
+    artifact_path: Path | str | None = None,
 ) -> str:
     """
-    [HAND-01] [HAND-02] Formats operator hand-off and terminal execution recommendations:
+    [HAND-01] [HAND-02] [API-01] [API-02] Formats operator hand-off and terminal execution recommendations:
+    - If lean_summary is True, strictly outputs the standardized Lean 3-Line Summary Protocol ([API-02], [SUMM-01]).
     - If uncompleted downstream tickets exist, inspects the feature DAG and prints
       a clean copy-pasteable '/implement <NN>' command for the next unblocked frontier ticket,
       directing the operator to execute it at their discretion ([HAND-01]).
     - When 100% of tickets in the DAG are resolved, prints a milestone completion banner
       directing the operator to proceed to '/code-review' ([HAND-02]).
+    The artifact_path parameter is deprecated as a safe no-op for backward compatibility ([API-01]).
     """
     v = validator or ManifestValidator()
     base_path = Path(tracker_dir_or_feature_dir).resolve()
@@ -339,7 +344,21 @@ def format_operator_handoff(
         else:
             dag_complete = is_dag_completed(base_path, validator=v)
 
+    target_issues_dir = (
+        base_path.parent if base_path.is_file()
+        else ((base_path / "issues") if (base_path / "issues").is_dir() else base_path)
+    )
+
     if dag_complete:
+        if lean_summary:
+            return v.format_chat_handoff(
+                [],
+                tracker_dir=target_issues_dir,
+                prefer_paths=prefer_paths,
+                lean_summary=True,
+                task_graph_path=tg_file,
+                phase="Code Review",
+            )
         return format_dag_completion_notice(True)
 
     frontier: list[str] = []
@@ -364,12 +383,17 @@ def format_operator_handoff(
                 if all(b in resolved_ids for b in t["blockers"]):
                     frontier.append(t["id"])
 
+    if lean_summary:
+        return v.format_chat_handoff(
+            frontier or [],
+            tracker_dir=target_issues_dir,
+            prefer_paths=prefer_paths,
+            lean_summary=True,
+            task_graph_path=tg_file,
+        )
+
     if frontier:
         formatted_frontier: list[str] = []
-        target_issues_dir = (
-            base_path.parent if base_path.is_file()
-            else ((base_path / "issues") if (base_path / "issues").is_dir() else base_path)
-        )
         for raw_id in frontier:
             clean_id = str(raw_id).strip().lstrip("#")
             if clean_id.lower().startswith("ticket-"):
@@ -403,12 +427,20 @@ def format_next_step_guidance(
     issues_dir: Path,
     validator: ManifestValidator,
     dag_complete: bool,
+    lean_summary: bool = False,
+    artifact_path: Path | str | None = None,
 ) -> str:
     """
-    [RES-01] Formats next-step execution commands.
+    [RES-01] [API-01] [API-02] Formats next-step execution commands.
     Delegates to format_operator_handoff for backward compatibility.
     """
-    return format_operator_handoff(issues_dir, validator=validator, dag_complete=dag_complete)
+    return format_operator_handoff(
+        issues_dir,
+        validator=validator,
+        dag_complete=dag_complete,
+        lean_summary=lean_summary,
+        artifact_path=artifact_path,
+    )
 
 
 
@@ -710,11 +742,14 @@ def resolve_ticket_atomic(
     branch: str = "",
     current_conversation_id: str | None = None,
     app_data_dir: Path | str | None = None,
+    lean_summary: bool = False,
+    artifact_path: Path | str | None = None,
 ) -> ResolutionResult:
     """
-    [RES-01] [RES-02] [IDEMP-01] [RUN-02] [PRUNE-01] Atomically updates ticket status to resolved on disk.
+    [RES-01] [RES-02] [IDEMP-01] [RUN-02] [PRUNE-01] [API-01] [API-02] Atomically updates ticket status to resolved on disk.
     Executes without referencing socket ports or network timeouts; ConnectRPC signal dispatch
     is decommissioned in favor of localized on-disk state updates and terminal output guidance.
+    The artifact_path parameter is deprecated as a safe no-op for backward compatibility ([API-01]).
     """
     if not ticket_ref or not str(ticket_ref).strip():
         return ResolutionResult(1, "Error: ticket-id must be a non-empty string.")
@@ -844,10 +879,17 @@ def resolve_ticket_atomic(
             clean_sha,
             active_phase="code-review" if dag_complete else None,
         )
-        completion_extra = format_operator_handoff(issues_dir, validator=validator, dag_complete=dag_complete)
+        completion_extra = format_operator_handoff(
+            issues_dir,
+            validator=validator,
+            dag_complete=dag_complete,
+            lean_summary=lean_summary,
+            artifact_path=artifact_path,
+        )
+        sep = "\n\n" if lean_summary else ""
         idemp_msg = (
             f"ℹ️ Commit '{clean_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
-            f"Ticket resolution skipped (idempotent).{completion_extra}"
+            f"Ticket resolution skipped (idempotent).{sep}{completion_extra}"
         )
         _mark_execution_state_completed(state_dir)
         return ResolutionResult(0, idemp_msg, dispatched=False, suppressed=True)
@@ -882,9 +924,16 @@ def resolve_ticket_atomic(
     # Structural discovery validation hook: discover_command_center availability check on validator
     _ = getattr(validator, "discover_command_center", None)
 
-    completion_extra = format_operator_handoff(issues_dir, validator=validator, dag_complete=dag_complete)
+    completion_extra = format_operator_handoff(
+        issues_dir,
+        validator=validator,
+        dag_complete=dag_complete,
+        lean_summary=lean_summary,
+        artifact_path=artifact_path,
+    )
+    sep = "\n\n" if lean_summary else ""
     confirm_msg = (
-        f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').{completion_extra}"
+        f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').{sep}{completion_extra}"
     )
     _mark_execution_state_completed(state_dir)
     return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
@@ -901,6 +950,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--branch", default="", help="Active git branch (auto-detected if omitted)")
     parser.add_argument("--root", default="", help="Repository or workspace root directory")
     parser.add_argument("--tracker-dir", default="", help="Explicit path to issues tracker directory")
+    parser.add_argument("--lean", "--lean-summary", dest="lean_summary", action="store_true", help="Format handoff under Lean 3-Line Summary Protocol")
+    parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
     parser.add_argument("--client-path", default="", help=argparse.SUPPRESS)
     parser.add_argument("--timeout", type=float, default=15.0, help=argparse.SUPPRESS)
@@ -936,6 +987,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         tracker_dir=tracker_arg,
         summary=args.summary,
         branch=args.branch,
+        lean_summary=args.lean_summary,
+        artifact_path=args.artifact_path,
     )
 
     if exit_code == 0:

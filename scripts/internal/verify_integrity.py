@@ -5696,6 +5696,54 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return target, status
 
+    def strip_diagrams_and_tables(self, content: str) -> str:
+        """
+        [ERR-SUMM-01] Strips accidental raw Mermaid graphs and Markdown tables from chat responses,
+        bounding the output strictly to the standardized 3-line summary when present.
+        """
+        if not content:
+            return ""
+
+        def _strip_block(match: re.Match) -> str:
+            body = match.group(0)
+            if any(term in body.lower() for term in ("graph td", "graph lr", "flowchart", "mermaid")):
+                return ""
+            return body
+
+        stripped = re.sub(r"(?s)(?:`{3,}|~{3,}).*?(?:`{3,}|~{3,})", _strip_block, content)
+        stripped = re.sub(
+            r"(?m)^\s*(?:graph|flowchart)\s+(?:TD|LR|TB|RL)\b.*?(?=\n\s*\n|\n(?=[#📊🎯📁])|\Z)",
+            "",
+            stripped,
+            flags=re.DOTALL,
+        )
+
+        cleaned_lines: list[str] = []
+        for line in stripped.splitlines():
+            if re.match(r"^\s*\|.*\|\s*$", line):
+                continue
+            cleaned_lines.append(line)
+        stripped = "\n".join(cleaned_lines).strip()
+        stripped = re.sub(r"\n{3,}", "\n\n", stripped)
+
+        if "📊 **Progress**:" in stripped and "📁 **Task Graph**:" in stripped:
+            raw_lines = [l.strip() for l in stripped.splitlines() if l.strip()]
+            line1_idx = next((i for i, l in enumerate(raw_lines) if l.startswith("📊 **Progress**:")), -1)
+            line3_idx = next((i for i, l in enumerate(raw_lines) if l.startswith("📁 **Task Graph**:")), -1)
+            if line1_idx != -1 and line3_idx != -1 and line1_idx < line3_idx:
+                selected_lines = [raw_lines[line1_idx]]
+                for l in raw_lines[line1_idx + 1:line3_idx]:
+                    if l.startswith("🎯 ") or l.startswith("- /implement") or l.startswith("/implement"):
+                        selected_lines.append(l)
+                selected_lines.append(raw_lines[line3_idx])
+                return "\n".join(selected_lines)
+
+        return stripped
+
+    def clean_chat_handoff_content(self, content: str) -> str:
+        """[ERR-SUMM-01] Convenience alias for strip_diagrams_and_tables."""
+        return self.strip_diagrams_and_tables(content)
+
     def format_chat_handoff(
         self,
         frontier_ticket: str | int | dict | Path | list | tuple | None,
@@ -5708,6 +5756,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         phase: str | None = None,
         task_graph_path: Path | str | None = None,
         feature_slug: str | None = None,
+        multi_frontier_style: str = "bullet",
     ) -> str:
         """
         [DASH-02] [DASH-03] [SUMM-01] [SUMM-02] [REFRESH-02] Formats minimal, copy-pasteable execution command
@@ -5724,17 +5773,118 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             "Awaiting worker completion before calculating downstream unblocked tickets."
         )
 
-        if frontier_ticket is None:
-            raise ValueError("Frontier ticket identifier cannot be None")
+        resolved_tracker: Path | None = None
+        detected_slug = feature_slug
+        if tracker_dir:
+            resolved_tracker = Path(tracker_dir)
+        else:
+            candidates: list[Path] = []
+            if isinstance(frontier_ticket, (str, Path)):
+                candidates.append(Path(frontier_ticket))
+            elif isinstance(frontier_ticket, (list, tuple)):
+                for item in frontier_ticket:
+                    if isinstance(item, (str, Path)):
+                        candidates.append(Path(item))
+                    elif isinstance(item, dict) and item.get("path"):
+                        candidates.append(Path(item["path"]))
 
-        if isinstance(frontier_ticket, (list, tuple)):
+            for cand_p in candidates:
+                if cand_p.parent.name == "issues" and cand_p.parent.is_dir():
+                    resolved_tracker = cand_p.parent
+                if ".scratch" in cand_p.parts:
+                    idx = cand_p.parts.index(".scratch")
+                    if len(cand_p.parts) > idx + 1:
+                        slug_candidate = cand_p.parts[idx + 1]
+                        if not detected_slug:
+                            detected_slug = slug_candidate
+                        issues_cand = Path(*cand_p.parts[:idx + 2]) / "issues"
+                        if issues_cand.is_dir():
+                            resolved_tracker = issues_cand
+                if resolved_tracker:
+                    break
+
+            if not resolved_tracker and detected_slug:
+                slug_issues = Path(".scratch") / detected_slug / "issues"
+                if slug_issues.is_dir():
+                    resolved_tracker = slug_issues
+
+        scanned = None
+        is_empty_tracker_state = False
+        if resolved_tracker and resolved_tracker.is_dir():
+            scanned = self.scan_tickets_from_tracker(resolved_tracker)
+            if len(scanned) == 0:
+                is_empty_tracker_state = True
+        elif resolved_tracker and not resolved_tracker.exists():
+            is_empty_tracker_state = True
+        elif total_tickets == 0:
+            is_empty_tracker_state = True
+        elif (
+            lean_summary
+            and (frontier_ticket is None or (isinstance(frontier_ticket, (list, tuple)) and len(frontier_ticket) == 0))
+            and total_tickets is None
+            and resolved_tickets is None
+        ):
+            is_empty_tracker_state = True
+
+        total_count = total_tickets
+        resolved_count = resolved_tickets
+
+        if is_empty_tracker_state:
+            total_count = 0
+            resolved_count = 0
+        elif resolved_tracker and (total_count is None or resolved_count is None):
+            if scanned is None:
+                scanned = self.scan_tickets_from_tracker(resolved_tracker)
+            if scanned:
+                if total_count is None:
+                    total_count = len(scanned)
+                if resolved_count is None:
+                    resolved_count = sum(1 for t in scanned if self._is_status_resolved(t.get("status", "")))
+
+        if total_count is None:
+            if isinstance(frontier_ticket, (list, tuple)):
+                total_count = len(frontier_ticket)
+            else:
+                total_count = 1
+        if resolved_count is None:
+            resolved_count = 0
+
+        is_resolved_milestone = bool(
+            lean_summary
+            and total_count is not None
+            and resolved_count is not None
+            and total_count > 0
+            and resolved_count >= total_count
+        )
+
+        executable_targets: list[str] = []
+        if is_empty_tracker_state or is_resolved_milestone:
+            cmd = ""
+        elif frontier_ticket is None:
+            if lean_summary and resolved_tracker:
+                if scanned and any(self._is_status_in_progress(t.get("status", "")) for t in scanned):
+                    cmd = standby_msg
+                else:
+                    cmd = ""
+            elif lean_summary:
+                cmd = ""
+            else:
+                raise ValueError("Frontier ticket identifier cannot be None")
+        elif isinstance(frontier_ticket, (list, tuple)):
             if not frontier_ticket:
-                raise ValueError("Frontier ticket collection cannot be empty")
+                if lean_summary and resolved_tracker:
+                    if scanned and any(self._is_status_in_progress(t.get("status", "")) for t in scanned):
+                        cmd = standby_msg
+                    else:
+                        cmd = ""
+                elif lean_summary:
+                    cmd = ""
+                else:
+                    raise ValueError("Frontier ticket collection cannot be empty")
 
-            executable_targets: list[str] = []
             has_in_progress = False
             for item in frontier_ticket:
-                target, status = self._resolve_ticket_target_and_status(item, tracker_dir, prefer_paths=prefer_paths)
+                target, status = self._resolve_ticket_target_and_status(item, resolved_tracker or tracker_dir, prefer_paths=prefer_paths)
                 if self._is_status_in_progress(status):
                     has_in_progress = True
                     continue
@@ -5751,52 +5901,19 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 commands = [f"/implement {target}" for target in executable_targets]
                 cmd = "\n\n".join(commands)
         else:
-            target, status = self._resolve_ticket_target_and_status(frontier_ticket, tracker_dir, prefer_paths=prefer_paths)
+            target, status = self._resolve_ticket_target_and_status(frontier_ticket, resolved_tracker or tracker_dir, prefer_paths=prefer_paths)
             if self._is_status_in_progress(status):
                 cmd = standby_msg
             elif self._is_status_resolved(status):
                 cmd = ""
             else:
+                executable_targets.append(target)
                 cmd = f"/implement {target}"
 
         if not lean_summary:
             return cmd
 
         # --- Lean 3-Line Summary Engine ([SUMM-01], [SUMM-02]) ---
-        total_count = total_tickets
-        resolved_count = resolved_tickets
-        detected_slug = feature_slug
-
-        resolved_tracker: Path | None = None
-        if tracker_dir:
-            resolved_tracker = Path(tracker_dir)
-        elif isinstance(frontier_ticket, (str, Path)):
-            cand_p = Path(frontier_ticket)
-            if ".scratch" in cand_p.parts:
-                idx = cand_p.parts.index(".scratch")
-                if len(cand_p.parts) > idx + 1:
-                    slug_candidate = cand_p.parts[idx + 1]
-                    if not detected_slug:
-                        detected_slug = slug_candidate
-                    issues_cand = Path(*cand_p.parts[:idx + 2]) / "issues"
-                    if issues_cand.is_dir():
-                        resolved_tracker = issues_cand
-
-        if resolved_tracker and (total_count is None or resolved_count is None):
-            scanned = self.scan_tickets_from_tracker(resolved_tracker)
-            if scanned:
-                if total_count is None:
-                    total_count = len(scanned)
-                if resolved_count is None:
-                    resolved_count = sum(1 for t in scanned if self._is_status_resolved(t.get("status", "")))
-
-        if total_count is None:
-            if isinstance(frontier_ticket, (list, tuple)):
-                total_count = len(frontier_ticket)
-            else:
-                total_count = 1
-        if resolved_count is None:
-            resolved_count = 0
 
         if phase and str(phase).strip():
             phase_name = str(phase).strip()
@@ -5820,10 +5937,40 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         line1 = f"📊 **Progress**: `{resolved_count}/{total_count} resolved` *(Phase: {phase_name})*"
 
-        if cmd == standby_msg:
+        if total_count == 0:
+            line2 = "🎯 **Active Frontier**: ⚠️ No executable tickets found in task graph"
+        elif total_count > 0 and resolved_count >= total_count:
+            if phase_name.lower() in ("security audit", "security-audit", "security", "audit"):
+                line2 = "🎯 **Next Phase**: /security-audit"
+            elif phase_name.lower() in ("pull request", "pr"):
+                line2 = "🎯 **Next Phase**: /pr"
+            elif phase_name.lower() == "fix":
+                line2 = "🎯 **Active Frontier**: /implement fix"
+            elif phase_name.lower() == "escalation":
+                line2 = "🎯 **Active Frontier**: ⚠️ Escalation: Circuit breaker tripped"
+            else:
+                line2 = "🎯 **Next Phase**: /code-review"
+        elif cmd == standby_msg:
             line2 = "🎯 **Active Frontier**: ⏳ Standby (active tickets in-progress)"
+        elif executable_targets:
+            if len(executable_targets) > 1:
+                if multi_frontier_style == "pipe":
+                    line2 = "🎯 **Active Frontier**: " + " | ".join(f"/implement {t}" for t in executable_targets)
+                else:
+                    bullets = "\n".join(f"- /implement {t}" for t in executable_targets)
+                    line2 = f"🎯 **Active Frontier**:\n{bullets}"
+            else:
+                line2 = f"🎯 **Active Frontier**: /implement {executable_targets[0]}"
         elif not cmd:
-            line2 = "🎯 **Active Frontier**: /code-review"
+            if total_count > 0 and resolved_count < total_count:
+                line2 = "🎯 **Active Frontier**: ⚠️ No unblocked frontier tickets available in task graph"
+            else:
+                if phase_name.lower() in ("security audit", "security-audit", "security", "audit"):
+                    line2 = "🎯 **Next Phase**: /security-audit"
+                elif phase_name.lower() in ("pull request", "pr"):
+                    line2 = "🎯 **Next Phase**: /pr"
+                else:
+                    line2 = "🎯 **Next Phase**: /code-review"
         else:
             line2 = f"🎯 **Active Frontier**: {cmd}"
 
@@ -5855,7 +6002,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     rel_label = abs_tg.name
 
         line3 = f"📁 **Task Graph**: [`{rel_label}`]({abs_uri})"
-        return f"{line1}\n{line2}\n{line3}"
+        return self.strip_diagrams_and_tables(f"{line1}\n{line2}\n{line3}")
 
     def format_lean_chat_summary(
         self,
@@ -5868,6 +6015,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         phase: str | None = None,
         task_graph_path: Path | str | None = None,
         feature_slug: str | None = None,
+        multi_frontier_style: str = "bullet",
     ) -> str:
         """
         [SUMM-01] Convenience helper formatting standardized 3-line chat notification under the Lean 3-Line Summary Protocol.
@@ -5886,6 +6034,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             phase=phase,
             task_graph_path=task_graph_path,
             feature_slug=feature_slug,
+            multi_frontier_style=multi_frontier_style,
         )
 
     def format_multi_chat_handoff(
@@ -6419,6 +6568,20 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 conversation_id=cid,
             )
 
+            if lean_summary:
+                base_p = Path(tracker_dir_or_feature_dir)
+                tr_dir = base_p if base_p.name == "issues" else ((base_p / "issues") if (base_p / "issues").is_dir() else base_p)
+                chat_response = self.format_chat_handoff(
+                    [],
+                    tracker_dir=tr_dir,
+                    prefer_paths=prefer_paths or lean_summary,
+                    lean_summary=True,
+                    total_tickets=len(tickets),
+                    resolved_tickets=len(tickets),
+                    phase="Code Review",
+                )
+                return chat_response, dashboard
+
             chat_response = (
                 "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
                 "### Downstream Phase Handoff: Code Review\n\n"
@@ -6429,7 +6592,17 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if not frontier:
             tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
             if not tickets:
-                chat_response = "> ℹ️ No tickets found in the task graph."
+                if lean_summary:
+                    base_p = Path(tracker_dir_or_feature_dir)
+                    tr_dir = base_p if base_p.name == "issues" else ((base_p / "issues") if (base_p / "issues").is_dir() else base_p)
+                    chat_response = self.format_chat_handoff(
+                        [],
+                        tracker_dir=tr_dir,
+                        prefer_paths=prefer_paths or lean_summary,
+                        lean_summary=True,
+                    )
+                else:
+                    chat_response = "> ℹ️ No tickets found in the task graph."
             elif any(self._is_status_in_progress(t.get("status", "")) for t in tickets):
                 if lean_summary:
                     base_p = Path(tracker_dir_or_feature_dir)
@@ -6437,7 +6610,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     chat_response = self.format_chat_handoff(
                         [],
                         tracker_dir=tr_dir,
-                        prefer_paths=prefer_paths,
+                        prefer_paths=prefer_paths or lean_summary,
                         lean_summary=True,
                     )
                 else:
@@ -6446,7 +6619,17 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         "Awaiting worker completion before calculating downstream unblocked tickets."
                     )
             else:
-                chat_response = "> ⚠️ No unblocked frontier tickets available in the task graph. Awaiting dependency resolution."
+                if lean_summary:
+                    base_p = Path(tracker_dir_or_feature_dir)
+                    tr_dir = base_p.parent if base_p.is_file() else ((base_p / "issues") if (base_p / "issues").is_dir() else base_p)
+                    chat_response = self.format_chat_handoff(
+                        [],
+                        tracker_dir=tr_dir,
+                        prefer_paths=prefer_paths or lean_summary,
+                        lean_summary=True,
+                    )
+                else:
+                    chat_response = "> ⚠️ No unblocked frontier tickets available in the task graph. Awaiting dependency resolution."
             return chat_response, dashboard
 
         base_path = Path(tracker_dir_or_feature_dir)
@@ -6459,7 +6642,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         chat_response = self.format_chat_handoff(
             frontier,
             tracker_dir=tracker_dir,
-            prefer_paths=prefer_paths,
+            prefer_paths=prefer_paths or lean_summary,
             lean_summary=lean_summary,
         )
         return chat_response, dashboard
@@ -6502,12 +6685,15 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             or ("standby" in content.lower() and "in-progress" in content.lower())
         )
         is_completion = bool(
-            re.search(r"(?:/code-review|/pr)", content)
-            and any(term in content.lower() for term in ("100%", "complete", "completed", "resolved"))
+            re.search(r"(?:/code-review|/security-audit|/pr)", content)
+            and any(term in content.lower() for term in ("100%", "complete", "completed", "resolved", "next phase"))
         )
 
         is_empty_or_blocked = bool(
             re.search(r">\s*(?:⚠️|ℹ️)?\s*(?:No unblocked|No tickets)", content, re.IGNORECASE)
+            or re.search(r"🎯\s*\*\*Active Frontier\*\*\s*:\s*⚠️?\s*No (?:unblocked|executable|tickets)", content, re.IGNORECASE)
+            or ("0/0 resolved" in content and "no executable tickets found" in content.lower())
+            or ("no unblocked frontier tickets" in content.lower())
         )
 
         if not is_standby and not is_completion and not is_empty_or_blocked and not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
