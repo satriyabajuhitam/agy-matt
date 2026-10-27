@@ -24,7 +24,7 @@
 ## 4. Ticket Ingestion & Command Center Ergonomics
 - **Ticket Ingestion & Metadata Extraction Protocol**: Explicit path or `/implement <NN>` extracts `Context`, `Seam`, `Verification`, `Guardrails`.
 - **Command Center Session [DASH-01] [DASH-02] [DASH-03]**: Mermaid DAGs ban prompt blocks (`[DASH-01]`); multi-frontier emits 1-line (`[DASH-02]`); in-progress filtering & standby notification (`[DASH-03]`).
-- **Autonomous Report-Back & Dashboard Refresh Loop ([REACT-01], [REACT-02], [REFRESH-01], [REFRESH-02])**: Rescans disk, updates UI artifact and `task-graph.md` in-place, routes to `/code-review or /pr`.
+- **Autonomous Report-Back & Dashboard Refresh Loop ([REACT-01], [REACT-02], [REFRESH-01], [REFRESH-02])**: Rescans disk, updates `.scratch/<feature-slug>/task-graph.md` in-place on the workspace filesystem with zero Brain UI Artifact mirroring ([BAN-01]), emits the Lean 3-Line Summary handoff with prohibition of transcript diagram dumps ([SUMM-01], [SUMM-02]), and routes to `/code-review` or `/pr`.
 
 ## 5. Phase Boundaries & Settled Decisions
 - **Recommend-and-Stop Invariant**: Concludes turns without code edits.

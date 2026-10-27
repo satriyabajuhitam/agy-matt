@@ -1342,6 +1342,248 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         self.assertTrue(any("REFRESH-01" in e.message for e in errors))
         self.assertTrue(any("REFRESH-02" in e.message for e in errors))
 
+    def test_api_03_validate_ticket_deconstruction_invariants_rejects_brain_mirroring(self):
+        """[API-03] validate_ticket_deconstruction_invariants reports an error when skills/to-tickets/SKILL.md directs Brain UI Artifact mirroring."""
+        fake_root = self.root / "fake_repo_api03_deconstruct"
+        fake_skill = fake_root / "skills" / "to-tickets" / "SKILL.md"
+        fake_doc = fake_root / "docs" / "agents" / "issue-tracker.md"
+        fake_skill.parent.mkdir(parents=True, exist_ok=True)
+        fake_doc.parent.mkdir(parents=True, exist_ok=True)
+
+        fake_skill.write_text(
+            "[DISK-01] [DISK-02] [BAN-01] Phase 1 Phase 2 Phase 3 ✅ completed 0/N resolved review phases ⬜ pending "
+            "authoritative persistence target exclusively .scratch/<feature-slug>/task-graph.md "
+            "before mirroring it to the Antigravity Brain UI Artifact directory",
+            encoding="utf-8",
+        )
+        fake_doc.write_text("task-graph.md persistent physical single source of truth", encoding="utf-8")
+
+        count, errors = self.validator.validate_ticket_deconstruction_invariants(fake_root)
+        self.assertTrue(
+            any("brain" in e.message.lower() for e in errors),
+            f"Expected brain mirroring violation error, got: {errors}",
+        )
+
+    def test_api_03_validate_command_center_refresh_invariants_rejects_brain_mirroring_and_enforces_lean_summary(self):
+        """[API-03] validate_command_center_refresh_invariants asserts zero brain mirroring and enforces Lean 3-Line Summary format."""
+        fake_root = self.root / "fake_repo_api03_refresh"
+        fake_skill = fake_root / "skills" / "to-tickets" / "SKILL.md"
+        fake_rules = fake_root / "rules" / "operational-invariants.md"
+        fake_imp = fake_root / "skills" / "implement" / "SKILL.md"
+        fake_skill.parent.mkdir(parents=True, exist_ok=True)
+        fake_rules.parent.mkdir(parents=True, exist_ok=True)
+        fake_imp.parent.mkdir(parents=True, exist_ok=True)
+
+        # 1. Test failure when to-tickets Step 5 directs brain artifact update
+        fake_skill.write_text(
+            "[REFRESH-01] [REFRESH-02]\n### Step 5: Handoff\n"
+            "rescan disk\nupdate task-graph.md in-place\n"
+            "update the local Antigravity Brain UI Artifact (<appDataDir>/brain/<conversation-id>/task-graph.md)\n"
+            "standby\n/code-review\nLean 3-Line Summary\nprohibit diagram dump in chat transcript\n",
+            encoding="utf-8",
+        )
+        fake_rules.write_text(
+            "## 4. Ticket Ingestion & Command Center Ergonomics\n[REFRESH-01] [REFRESH-02]\n"
+            "Lean 3-Line Summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        fake_imp.write_text(
+            "update task-graph.md on disk\nconcise completion summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(
+            any("brain" in e.message.lower() for e in errors),
+            f"Expected brain violation in Step 5, got: {errors}",
+        )
+
+        # 2. Test failure when to-tickets Step 5 omits Lean 3-Line Summary
+        fake_skill.write_text(
+            "[REFRESH-01] [REFRESH-02]\n### Step 5: Handoff\n"
+            "rescan disk\nupdate task-graph.md in-place on workspace filesystem\n"
+            "standby\n/code-review\nprohibit diagram dump in chat transcript\n",
+            encoding="utf-8",
+        )
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(
+            any("lean 3-line summary" in e.message.lower() or "3-line summary" in e.message.lower() for e in errors),
+            f"Expected lean 3-line summary error, got: {errors}",
+        )
+
+        # 3. Test failure when to-tickets Step 5 omits diagram dump prohibition
+        fake_skill.write_text(
+            "[REFRESH-01] [REFRESH-02]\n### Step 5: Handoff\n"
+            "rescan disk\nupdate task-graph.md in-place on workspace filesystem\n"
+            "standby\n/code-review\nLean 3-Line Summary\n",
+            encoding="utf-8",
+        )
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(
+            any("prohibit" in e.message.lower() and ("diagram" in e.message.lower() or "transcript" in e.message.lower()) for e in errors),
+            f"Expected diagram dump prohibition error, got: {errors}",
+        )
+
+    def test_api_03_validate_implement_skill_and_rules_sync(self):
+        """[API-03] validate_command_center_refresh_invariants detects violations in skills/implement/SKILL.md and rules/operational-invariants.md."""
+        fake_root = self.root / "fake_repo_api03_sync"
+        fake_skill = fake_root / "skills" / "to-tickets" / "SKILL.md"
+        fake_rules = fake_root / "rules" / "operational-invariants.md"
+        fake_imp = fake_root / "skills" / "implement" / "SKILL.md"
+        fake_skill.parent.mkdir(parents=True, exist_ok=True)
+        fake_rules.parent.mkdir(parents=True, exist_ok=True)
+        fake_imp.parent.mkdir(parents=True, exist_ok=True)
+
+        fake_skill.write_text(
+            "[REFRESH-01] [REFRESH-02]\n### Step 5: Handoff\n"
+            "rescan disk\nupdate task-graph.md in-place on workspace filesystem\n"
+            "standby\n/code-review\nLean 3-Line Summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        # Case A: operational-invariants.md mentions UI artifact mirroring
+        fake_rules.write_text(
+            "## 4. Ticket Ingestion & Command Center Ergonomics\n[REFRESH-01] [REFRESH-02]\n"
+            "Rescans disk, updates UI artifact and task-graph.md in-place\nLean 3-Line Summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        fake_imp.write_text(
+            "update task-graph.md on disk\nconcise completion summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(
+            any(e.file_path == fake_rules and ("ui artifact" in e.message.lower() or "brain" in e.message.lower()) for e in errors),
+            f"Expected UI artifact error on fake_rules, got: {errors}",
+        )
+
+        # Case B: implement/SKILL.md mentions brain mirroring
+        fake_rules.write_text(
+            "## 4. Ticket Ingestion & Command Center Ergonomics\n[REFRESH-01] [REFRESH-02]\n"
+            "Rescans disk, updates task-graph.md on disk\nLean 3-Line Summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        fake_imp.write_text(
+            "update task-graph.md on disk\nmirroring to brain UI artifact\nconcise completion summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(
+            any(e.file_path == fake_imp and "brain" in e.message.lower() for e in errors),
+            f"Expected brain error on fake_imp, got: {errors}",
+        )
+
+    def test_api_03_has_active_brain_mirroring_multiline_and_edge_cases(self):
+        """[API-03] _has_active_brain_mirroring correctly disambiguates multiline negations, lists, and unrelated clause negations."""
+        multiline_ban = "- Absolute ban on\n  Brain UI Artifact mirroring across all sessions."
+        self.assertFalse(
+            self.validator._has_active_brain_mirroring(multiline_ban),
+            "Expected multiline ban to be recognized as negative",
+        )
+
+        header_ban = "Prohibited actions:\n- Brain UI Artifact mirroring\n- Direct edits"
+        self.assertFalse(
+            self.validator._has_active_brain_mirroring(header_ban),
+            "Expected bullet under prohibited header to be recognized as negative",
+        )
+
+        unrelated_no = "Ensure no tickets are blocked, then update the local Antigravity Brain UI Artifact (<appDataDir>/brain/<conversation-id>/task-graph.md)."
+        self.assertTrue(
+            self.validator._has_active_brain_mirroring(unrelated_no),
+            "Expected active brain update to be detected despite unrelated 'no'",
+        )
+
+        no_delay = "Perform git pull with no delay; mirror to brain."
+        self.assertTrue(
+            self.validator._has_active_brain_mirroring(no_delay),
+            "Expected active mirror to brain to be detected despite 'no delay'",
+        )
+
+        clause_prohibit = "Strictly prohibit transcript dumps; mirror to brain UI artifact."
+        self.assertTrue(
+            self.validator._has_active_brain_mirroring(clause_prohibit),
+            "Expected active mirror to brain to be detected across semicolon clause boundary",
+        )
+
+        post_dep = "mirroring task graphs into conversation brain artifact directories (`<appDataDir>/brain/<conversation-id>/task-graph.md`) is permanently deprecated and prohibited."
+        self.assertFalse(
+            self.validator._has_active_brain_mirroring(post_dep),
+            "Expected post-phrase deprecation to be recognized as negative",
+        )
+
+    def test_api_03_validate_issue_tracker_and_helper_scripts_sync(self):
+        """[API-03] Invariant validators reject Brain UI Artifact mirroring in issue-tracker.md, rules/AGENTS.md, and resolve_ticket.py."""
+        fake_root = self.root / "fake_repo_api03_helpers"
+        fake_skill = fake_root / "skills" / "to-tickets" / "SKILL.md"
+        fake_doc = fake_root / "docs" / "agents" / "issue-tracker.md"
+        fake_rules = fake_root / "rules" / "operational-invariants.md"
+        fake_agents = fake_root / "rules" / "AGENTS.md"
+        fake_imp = fake_root / "skills" / "implement" / "SKILL.md"
+        fake_helper = fake_root / "scripts" / "internal" / "resolve_ticket.py"
+
+        for p in (fake_skill, fake_doc, fake_rules, fake_agents, fake_imp, fake_helper):
+            p.parent.mkdir(parents=True, exist_ok=True)
+
+        fake_skill.write_text(
+            "[DISK-01] [DISK-02] [BAN-01] [REFRESH-01] [REFRESH-02] Phase 1 Phase 2 Phase 3 ✅ completed 0/N resolved review phases ⬜ pending "
+            "authoritative persistence target exclusively .scratch/<feature-slug>/task-graph.md\n"
+            "### Step 5: Handoff\nrescan disk\nupdate task-graph.md in-place on workspace filesystem\n"
+            "standby\n/code-review\nLean 3-Line Summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        fake_rules.write_text(
+            "## 4. Ticket Ingestion & Command Center Ergonomics\n[REFRESH-01] [REFRESH-02]\n"
+            "Rescans disk, updates task-graph.md on disk\nLean 3-Line Summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        fake_agents.write_text(
+            "[BAN-01] [SUMM-01] [SUMM-02]\nLean 3-Line Summary\nprohibit transcript diagram dumps\nzero Brain UI Artifact mirroring\n",
+            encoding="utf-8",
+        )
+        fake_imp.write_text(
+            "update task-graph.md on disk\nconcise completion summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        fake_helper.write_text(
+            "def format_operator_handoff():\n    # Supports Lean 3-Line Summary Protocol\n    return ''\n",
+            encoding="utf-8",
+        )
+
+        fake_doc.write_text(
+            "task-graph.md persistent physical single source of truth for the Dual-Layer Task Graph Cockpit, mirrored into Antigravity Brain UI artifacts\n",
+            encoding="utf-8",
+        )
+        _, errs_deconstruct = self.validator.validate_ticket_deconstruction_invariants(fake_root)
+        self.assertTrue(
+            any(e.file_path == fake_doc and "brain" in e.message.lower() for e in errs_deconstruct),
+            f"Expected brain error on fake_doc, got: {errs_deconstruct}",
+        )
+
+        fake_doc.write_text(
+            "task-graph.md persistent physical single source of truth for the Dual-Layer Task Graph Cockpit, zero Brain UI Artifact mirroring\n",
+            encoding="utf-8",
+        )
+        _, errs_deconstruct_fixed = self.validator.validate_ticket_deconstruction_invariants(fake_root)
+        self.assertEqual(errs_deconstruct_fixed, [])
+
+        fake_helper.write_text(
+            "def sync():\n    mirror it to the brain ui artifact\n    # lean_summary\n",
+            encoding="utf-8",
+        )
+        _, errs_refresh = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(
+            any(e.file_path == fake_helper and "brain" in e.message.lower() for e in errs_refresh),
+            f"Expected brain error on fake_helper, got: {errs_refresh}",
+        )
+
+    def test_api_03_repo_conformance_passes_cleanly(self):
+        """[API-03] Full repository conformance passes validate_ticket_deconstruction_invariants and validate_command_center_refresh_invariants cleanly with 0 errors."""
+        count1, errors1 = self.validator.validate_ticket_deconstruction_invariants(self.repo_root)
+        self.assertEqual(errors1, [], f"Expected 0 deconstruction errors on repo, got: {errors1}")
+
+        count2, errors2 = self.validator.validate_command_center_refresh_invariants(self.repo_root)
+        self.assertEqual(errors2, [], f"Expected 0 refresh errors on repo, got: {errors2}")
+
     def test_rescan_err_refresh_01_regenerates_corrupt_or_missing_task_graph(self):
         """[ERR-REFRESH-01] GIVEN an active Command Center session triggered to refresh its dashboard upon operator input, WHEN .scratch/<feature-slug>/task-graph.md is deleted, empty, or contains corrupted non-markdown content, THEN rescan_and_refresh_dashboard reconstructs the entire Dual-Layer Task Graph Cockpit directly from valid ticket markdown files in .scratch/<feature-slug>/issues/, AND the engine safely regenerates and rewrites .scratch/<feature-slug>/task-graph.md in-place on the workspace filesystem, AND the Command Center emits the refreshed Lean 3-Line Summary without crashing the session."""
         feature_dir, issues_dir, artifact_file = self._setup_feature_env("rescan-err-flow")

@@ -9349,11 +9349,88 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    @staticmethod
+    def _has_active_brain_mirroring(text: str) -> bool:
+        """
+        [API-03] Helper detecting active instructions or documentation directing
+        Brain UI Artifact mirroring, while ignoring explicit deprecation/prohibition statements
+        across soft line wraps, multi-line bullet lists, and clause boundaries.
+        """
+        cleaned = re.sub(r"\[[A-Z0-9_-]+\]", "", text)
+
+        target_pattern = re.compile(
+            r"(?:mirror(?:ing)?\s+(?:it\s+)?to\s+(?:the\s+)?(?:brain|ui\s+artifact)|"
+            r"(?:brain\s+)?ui\s+artifact(?:\s+mirroring)?|"
+            r"updates?\s+(?:the\s+)?(?:local\s+)?(?:brain\s+)?ui\s+artifact|"
+            r"project(?:ing|ion)?\s+into\s+(?:the\s+)?(?:brain\s+)?ui\s+artifact|"
+            r"<appdatadir>/brain/[^\s\)]*task-graph|"
+            r"ui\s+artifact\s+and\s+task-graph|"
+            r"brain\s+artifact\s+directories)",
+            re.IGNORECASE,
+        )
+
+        neg_post = re.compile(
+            r"^\s*(?:\.[a-z0-9_`]+\s*)?(?:\([^\)]*\)\s*|\)\s*)?(?:is\s+|are\s+)?(?:strictly\s+|permanently\s+)?(?:prohibit(?:s|ed|ing|ion)?|ban(?:s|ned|ning)?|deprecat(?:e|ed|es|ing|ion)?|bar(?:s|red|ring)?|eliminat(?:e|es|ed|ing))\b",
+            re.IGNORECASE,
+        )
+
+        neg_header = re.compile(
+            r"\b(?:prohibit(?:s|ed|ing|ion)?|ban(?:s|ned|ning)?|bar(?:s|red|ring)?|forbidden)\b",
+            re.IGNORECASE,
+        )
+
+        for m in target_pattern.finditer(cleaned):
+            start, end = m.start(), m.end()
+
+            clause_start = max(
+                cleaned.rfind("\n\n", 0, start),
+                cleaned.rfind(". ", 0, start),
+                cleaned.rfind(";\n", 0, start),
+                cleaned.rfind("; ", 0, start),
+            )
+            clause_start = 0 if clause_start == -1 else (clause_start + 2 if cleaned[clause_start:clause_start+2] in (". ", "; ") else clause_start + 2)
+
+            clause_end_candidates = [
+                cleaned.find("\n\n", end),
+                cleaned.find(". ", end),
+                cleaned.find("; ", end),
+                cleaned.find("\n#", end),
+            ]
+            valid_candidates = [c for c in clause_end_candidates if c != -1]
+            clause_end = min(valid_candidates) if valid_candidates else len(cleaned)
+
+            pre_text = cleaned[clause_start:start]
+            post_text = cleaned[end:clause_end]
+
+            pre_normalized = " ".join(pre_text.split())
+            post_normalized = " ".join(post_text.split())
+
+            if re.search(r"\b(?:zero(?:\s+references?\s+to)?|prohibit(?:s|ed|ing|ion)?(?:\s+(?:of|on|from|any|the|in))?|ban(?:s|ned|ning)?(?:\s+on)?|bar(?:s|red|ring)?(?:\s+from)?|deprecat(?:e|ed|es|ing|ion)?|eliminat(?:e|es|ed|ing)?|without(?:\s+(?:any|active))?|no(?:\s+(?:longer|more|active))?)\b\s*$", pre_normalized, re.IGNORECASE):
+                continue
+            if re.search(r"\b(?:zero(?:\s+references?\s+to)?|prohibit(?:s|ed|ing|ion)?(?:\s+(?:of|on|from|any|the|in))?|ban(?:s|ned|ning)?(?:\s+on)?|bar(?:s|red|ring)?(?:\s+from)?|deprecat(?:e|ed|es|ing|ion)?|eliminat(?:e|es|ed|ing)?|without|no\s+(?:longer|more|active))\b[^\w]*\w{0,30}[^\w]*$", pre_normalized, re.IGNORECASE):
+                continue
+
+            if neg_post.search(post_normalized) or re.search(r"^\s*(?:\)\s*)?\([^\)]*(?:deprecat|prohibit|ban|bar|eliminat)[^\)]*\)", post_normalized, re.IGNORECASE):
+                continue
+
+            line_start = cleaned.rfind("\n", 0, start)
+            line_start = 0 if line_start == -1 else line_start + 1
+            curr_line = cleaned[line_start:start].lstrip()
+            if curr_line.startswith(("-", "*", "1.", "2.", "3.", "4.", "5.")):
+                prev_nl = cleaned.rfind("\n", 0, line_start - 1)
+                prev_line = cleaned[0 if prev_nl == -1 else prev_nl + 1 : line_start - 1]
+                if neg_header.search(prev_line):
+                    continue
+
+            return True
+
+        return False
+
     def validate_ticket_deconstruction_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        Validates Track 33 Ticket Deconstruction & Canonical On-Disk Persistence Invariants (ADR 0033):
+        Validates Track 33/35 Ticket Deconstruction & Canonical On-Disk Persistence Invariants ([DISK-01], [DISK-02], [BAN-01], [API-03], ADR 0033, ADR 0035):
         1. Mandatory creation of on-disk canonical task-graph.md on ticket deconstruction ([DISK-01]).
-        2. Mirrored Brain UI Artifact projection from canonical on-disk state ([DISK-02]).
+        2. Absolute ban on Brain UI Artifact mirroring; persistence exclusively to .scratch/<feature-slug>/task-graph.md ([DISK-02], [BAN-01], [API-03]).
         """
         errors: list[ValidationError] = []
         invariants_scanned = 2
@@ -9392,32 +9469,44 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if not re.search(r"(?is)(?:downstream.*?phases|review phases).*?⬜\s*pending", tt_content):
                 errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document downstream review phases marked as '⬜ pending' in initial cockpit"))
 
-            if "[DISK-02]" not in tt_content:
-                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DISK-02]"))
-            if "brain" not in tt_content.lower() or "artifact" not in tt_content.lower():
-                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document mirroring to Brain UI Artifact directory"))
+            if "[DISK-02]" not in tt_content and "[BAN-01]" not in tt_content:
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DISK-02] or [BAN-01]"))
+
+            if self._has_active_brain_mirroring(tt_content):
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must contain zero references to Brain UI Artifact mirroring (deprecated per ADR 0035)"))
+
             if not re.search(r"(?is)authoritative.*?persistence target", tt_content):
                 errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must designate .scratch/<feature-slug>/task-graph.md as authoritative persistence target for worker sessions"))
 
         if it_content is not None:
             if "task-graph.md" not in it_content or "single source of truth" not in it_content.lower():
                 errors.append(ValidationError(issue_tracker_doc, "TICKET_DECONSTRUCTION_VIOLATION", "docs/agents/issue-tracker.md must document task-graph.md as persistent physical single source of truth in directory conventions"))
+            if self._has_active_brain_mirroring(it_content):
+                errors.append(ValidationError(issue_tracker_doc, "TICKET_DECONSTRUCTION_VIOLATION", "docs/agents/issue-tracker.md must contain zero references to Brain UI Artifact mirroring (deprecated per ADR 0035)"))
 
         return invariants_scanned, errors
 
     def validate_command_center_refresh_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        Validates Track 33 In-Place Command Center Dashboard Refresh Invariants ([REFRESH-01], [REFRESH-02], ADR 0033):
+        Validates Track 33/35 In-Place Command Center Dashboard Refresh & Lean Runbook Invariants ([REFRESH-01], [REFRESH-02], [SUMM-01], [SUMM-02], [API-03], ADR 0033, ADR 0035):
         1. skills/to-tickets/SKILL.md:
            - Declares scenario tags [REFRESH-01] and [REFRESH-02].
            - Step 5 documents autonomous on-disk re-scan of .scratch/<feature-slug>/task-graph.md and issues/ via rescan_and_refresh_dashboard upon operator input ([REFRESH-01]).
-           - Step 5 documents in-place rewriting of Antigravity Brain UI Artifact (<appDataDir>/brain/<conversation-id>/task-graph.md) via edit_file or write_file ([REFRESH-01]).
+           - Step 5 documents in-place update of .scratch/<feature-slug>/task-graph.md on workspace filesystem with zero Brain UI Artifact mirroring ([REFRESH-01], [API-03]).
            - Step 5 documents dynamic frontier recalculation emitting 1-line execution commands (/implement <ticket-path>) for all unblocked frontier tickets simultaneously ([REFRESH-02]).
            - Step 5 documents standby notification when all active frontier tickets are in-progress ([REFRESH-02]).
            - Step 5 documents transitioning Phase 4 to completed, Phase 5 to in-progress, and emitting Structured Session Brief for /code-review when all tickets are resolved ([REFRESH-02]).
-        2. rules/operational-invariants.md:
+           - Step 5 documents Lean 3-Line Summary format and prohibition of transcript diagram dumps ([SUMM-01], [SUMM-02], [API-03]).
+        2. skills/implement/SKILL.md:
+           - Documents on-disk update of .scratch/<feature-slug>/task-graph.md with zero Brain UI Artifact mirroring ([API-03]).
+           - Documents Lean 3-Line Summary or concise completion summary format ([API-03]).
+           - Documents prohibition of transcript diagram dumps ([API-03]).
+        3. rules/operational-invariants.md & rules/AGENTS.md:
            - Section 4 documents [REFRESH-01] and [REFRESH-02].
-           - Section 4 documents in-place UI artifact refresh and dynamic frontier recalculation.
+           - Section 4 documents on-disk task graph refresh with zero UI artifact mirroring and Lean 3-Line Summary format.
+        4. Helper scripts (scripts/internal/resolve_ticket.py):
+           - Documents zero active Brain UI Artifact mirroring.
+           - Implements or documents Lean 3-Line Summary format.
         """
         root_dir = Path(root_dir)
         errors: list[ValidationError] = []
@@ -9441,14 +9530,39 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     s5 = step5_match.group(0)
                     if not re.search(r"(?:re-scan|rescan).*?disk", s5, re.IGNORECASE):
                         errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document autonomous on-disk re-scanning"))
-                    if "brain" not in s5.lower() or "artifact" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document in-place UI artifact refresh in brain directory"))
+
+                    if self._has_active_brain_mirroring(s5):
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must contain zero references to Brain UI Artifact mirroring or brain directory writes"))
+
+                    if not re.search(r"(?:in-place|update).*?task-graph\.md", s5, re.IGNORECASE):
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document in-place on-disk task graph refresh"))
+
                     if "standby" not in s5.lower():
                         errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document standby notification when active frontier is in-progress"))
                     if "/code-review" not in s5:
                         errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document /code-review handoff when all tickets resolved"))
+
+                    if "lean 3-line summary" not in s5.lower() and "3-line summary" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Lean 3-Line Summary protocol"))
+                    if not re.search(r"(?:prohibit|ban|eliminate).*?(?:diagram|mermaid|table).*?(?:dump|chat|transcript)", s5, re.IGNORECASE):
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must prohibit transcript diagram dumps in chat"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if implement_skill.is_file():
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "task-graph.md" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "REFRESH_INVARIANT_VIOLATION", "skills/implement/SKILL.md must document on-disk update of task-graph.md"))
+                if self._has_active_brain_mirroring(imp_content):
+                    errors.append(ValidationError(implement_skill, "REFRESH_INVARIANT_VIOLATION", "skills/implement/SKILL.md must contain zero references to Brain UI Artifact mirroring"))
+                if not re.search(r"(?:lean\s+3-line\s+summary|3-line\s+summary|concise\s+completion\s+summary)", imp_content, re.IGNORECASE):
+                    errors.append(ValidationError(implement_skill, "REFRESH_INVARIANT_VIOLATION", "skills/implement/SKILL.md must document Lean 3-Line Summary or concise completion summary format"))
+                if not re.search(r"(?:prohibit|ban|eliminate|zero).*?(?:transcript|diagram|mermaid|table).*?(?:dump|chat)", imp_content, re.IGNORECASE):
+                    errors.append(ValidationError(implement_skill, "REFRESH_INVARIANT_VIOLATION", "skills/implement/SKILL.md must document prohibition of transcript diagram dumps"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
 
         op_rules = root_dir / "rules" / "operational-invariants.md"
         if op_rules.is_file():
@@ -9461,8 +9575,38 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [REFRESH-01]"))
                     if "[REFRESH-02]" not in s4 and "[REFRESH-02]" not in op_content:
                         errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [REFRESH-02]"))
+                    if self._has_active_brain_mirroring(s4):
+                        errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must not reference UI artifact mirroring (deprecated per ADR 0035)"))
+                    if "lean 3-line summary" not in s4.lower() and "3-line summary" not in s4.lower():
+                        errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference Lean 3-Line Summary protocol"))
+                    if not re.search(r"(?:prohibit|ban|eliminate).*?(?:diagram|transcript)", s4, re.IGNORECASE):
+                        errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must document prohibition of transcript diagram dumps"))
             except Exception as exc:
                 errors.append(ValidationError(op_rules, "FILE_READ_ERROR", f"Could not read {op_rules.name}: {exc}"))
+
+        agents_rules = root_dir / "rules" / "AGENTS.md"
+        if agents_rules.is_file():
+            try:
+                agents_content = agents_rules.read_text(encoding="utf-8")
+                if self._has_active_brain_mirroring(agents_content):
+                    errors.append(ValidationError(agents_rules, "REFRESH_INVARIANT_VIOLATION", "rules/AGENTS.md must not reference UI artifact mirroring (deprecated per ADR 0035)"))
+                if "[BAN-01]" not in agents_content:
+                    errors.append(ValidationError(agents_rules, "REFRESH_INVARIANT_VIOLATION", "rules/AGENTS.md must reference scenario [BAN-01]"))
+                if "[SUMM-01]" not in agents_content or "[SUMM-02]" not in agents_content:
+                    errors.append(ValidationError(agents_rules, "REFRESH_INVARIANT_VIOLATION", "rules/AGENTS.md must reference scenarios [SUMM-01] and [SUMM-02]"))
+            except Exception as exc:
+                errors.append(ValidationError(agents_rules, "FILE_READ_ERROR", f"Could not read {agents_rules.name}: {exc}"))
+
+        resolve_ticket_helper = root_dir / "scripts" / "internal" / "resolve_ticket.py"
+        if resolve_ticket_helper.is_file():
+            try:
+                helper_content = resolve_ticket_helper.read_text(encoding="utf-8")
+                if self._has_active_brain_mirroring(helper_content):
+                    errors.append(ValidationError(resolve_ticket_helper, "REFRESH_INVARIANT_VIOLATION", "scripts/internal/resolve_ticket.py must contain zero references directing Brain UI Artifact mirroring"))
+                if not re.search(r"(?:lean\s+3-line\s+summary|lean_summary|3-line\s+summary)", helper_content, re.IGNORECASE):
+                    errors.append(ValidationError(resolve_ticket_helper, "REFRESH_INVARIANT_VIOLATION", "scripts/internal/resolve_ticket.py must implement or document Lean 3-Line Summary Protocol"))
+            except Exception as exc:
+                errors.append(ValidationError(resolve_ticket_helper, "FILE_READ_ERROR", f"Could not read {resolve_ticket_helper.name}: {exc}"))
 
         return invariants_scanned, errors
 
