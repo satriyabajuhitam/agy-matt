@@ -193,24 +193,46 @@ Prompts dispatched to `security-auditor` MUST enforce the standardized Three-Tag
 
 *Note*: The subagent executes in an isolated read-only workspace context (`Workspace: "inherit"`), preserving the primary orchestrator's context window.
 
-### Step 3: Parse Findings, Synthesize Report & Bounded Output ([EVLP-02], [BND-01], [BND-02])
-Synthesize the subagent's evaluation into the [Audit Report Template](./resources/audit-report-template.md):
-1. Compute the overall verdict:
+### Step 3: Enforce Severity Gate & Parse Subagent Findings
+1. Compute the overall verdict from the `security-auditor` subagent evaluation:
    - `PASSED`: Zero Critical or High findings.
    - `ACTION_REQUIRED`: One or more Critical or High findings detected.
-2. Render the full threat matrix table, code evidence hunks, and copy-paste remediation diffs.
-3. **Storage & Bounded Verification Output Invariant ([EVLP-02], [BND-01], [BND-02])**:
-   - **Disk Persistence**: Write the authoritative detailed report to `.scratch/security/audit-<sha>.md` (where `<sha>` is the target commit hash, branch name, or `head`). Note that `.scratch/` is git-ignored and never committed to the repository.
-   - **Bounded Chat Transcript**: In the conversational chat transcript, present only a bounded verdict summary table of 15 lines or fewer. Do NOT dump raw diff hunks, verbose traces, or extensive findings into the main chat window. The primary coordinator context window remains protected from raw hunk flooding.
+2. Severity gate enforcement:
+   - **If findings include Critical or High vulnerabilities**:
+     - The gate status is **BLOCKED**.
+     - In automated pre-PR pipelines ([Trigger H in `/pr`](../pr/SKILL.md)), pull request generation is immediately halted.
+     - Present the exact remediation patch hunks to the user (or dispatch the remediation worker if `--fix` is passed).
+   - **If findings are exclusively Medium or Low (or Clean)**:
+     - The gate status is **PASSED (Advisory)**.
+     - Advisory findings are logged in the audit report and propagated into the PR's `## Merge Danger (Blast Radius)` section.
 
-### Step 4: Enforce Severity Gate
-- **If findings include Critical or High vulnerabilities**:
-  - The gate status is **BLOCKED**.
-  - In automated pre-PR pipelines ([Trigger H in `/pr`](../pr/SKILL.md)), pull request generation is immediately halted.
-  - Present the exact remediation patch hunks to the user.
-- **If findings are exclusively Medium or Low (or Clean)**:
-  - The gate status is **PASSED (Advisory)**.
-  - Advisory findings are logged in the audit report and propagated into the PR's `## Merge Danger (Blast Radius)` section.
+### Step 4: Report Synthesis & Remediation Routing — Authoritative On-Disk Persistence & Brain Artifact Deprecation ([SEC-01], [SEC-02], [ERR-SEC-01], [EVLP-02], [BND-01], [BND-02])
+Synthesize the subagent's evaluation into the [Audit Report Template](./resources/audit-report-template.md):
+- Render the full threat matrix table, code evidence hunks, and copy-paste remediation diffs.
+- **Authoritative On-Disk Persistence & Brain Artifact Deprecation ([SEC-01], [ERR-SEC-01], [EVLP-02], [BND-01], [BND-02])**:
+  1. **Exclusive Workspace Disk Persistence ([SEC-01])**:
+     - Render the authoritative detailed security audit report directly and exclusively to `.scratch/<feature-slug>/security-audit.md` on the workspace filesystem using `write_file` without `ArtifactMetadata`.
+     - The agent is **strictly prohibited** from writing or mirroring the report into the Antigravity Brain UI Artifact directory (`<appDataDir>/brain/<conversation-id>/`).
+     - Zero Antigravity Brain UI Artifact cards are created for security audit reports. Legacy `<conversation-artifacts>/security-audit.md` or `.scratch/security/audit-<sha>.md` Brain UI cards / paths are permanently deprecated in favor of exclusive workspace persistence to `.scratch/<feature-slug>/security-audit.md`. Note that `.scratch/` is intentionally git-ignored for ephemeral workspace working state; never attempt to stage `.scratch/` via `git add`.
+  2. **Resilient Fallback Resolution for Standalone Audit Runs ([ERR-SEC-01])**:
+     - When a security audit is executed outside of an active feature branch or where `.scratch/<feature-slug>/` cannot be resolved, the engine writes the report to `.scratch/security/security-audit-<sha>.md` (or `.scratch/security/audit-<sha>.md`) on the workspace filesystem using `write_file` without `ArtifactMetadata`.
+     - The agent emits a valid clickable `file://` link to the fallback report path without writing to `<appDataDir>/brain/`.
+  3. **Lean Chat Transcript Summary with Direct File Link ([SEC-02], [EVLP-02], [BND-01], [BND-02])**:
+     - In the conversational chat transcript, emit a concise, token-bounded summary displaying the overall gate verdict, critical/high findings count, and a clickable `file://` link pointing directly to `.scratch/<feature-slug>/security-audit.md` (or the fallback path).
+     - Bound the chat transcript summary strictly to 15 lines or fewer.
+     - The agent is **strictly prohibited** from dumping the full multi-page security report, raw diff hunks, or verbose traces into the conversational chat transcript. The primary coordinator context window remains protected from raw hunk flooding.
+
+Example Lean Chat Summary:
+```markdown
+## Semantic Security Audit Complete
+
+| Status Indicator | Critical | High | Medium | Low | Total Findings |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **PASSED** | 0 | 0 | 0 | 0 | 0 |
+
+📁 **Audit Report**: [`.scratch/<feature-slug>/security-audit.md`](file:///path/to/.scratch/<feature-slug>/security-audit.md)
+🎯 **Next Phase**: `/pr`
+```
 
 ### Step 5: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01])
 After presenting the audit report and remediation diffs:

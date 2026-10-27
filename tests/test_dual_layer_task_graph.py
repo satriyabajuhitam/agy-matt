@@ -2028,6 +2028,73 @@ class TestREVDualLayerTaskGraph(unittest.TestCase):
         )
 
 
+class TestSECDualLayerTaskGraph(unittest.TestCase):
+    """
+    Covers Semantic Security Audit On-Disk Reporting & Brain Artifact Deprecation:
+    - [SEC-01]: Direct and exclusive on-disk report persistence to .scratch/<feature-slug>/security-audit.md without ArtifactMetadata or brain UI cards.
+    - [SEC-02]: Lean chat summary bounded to <= 15 lines with overall gate verdict, critical/high count, and clickable file:// link.
+    - [ERR-SEC-01]: Resilient fallback directory resolution to .scratch/security/security-audit-<sha>.md when outside feature branch.
+    """
+
+    def setUp(self):
+        self.repo_root = Path(__file__).resolve().parent.parent
+        self.security_audit_skill = self.repo_root / "skills" / "security-audit" / "SKILL.md"
+        self.template_file = self.repo_root / "skills" / "security-audit" / "resources" / "audit-report-template.md"
+
+    def test_sec_01_security_audit_skill_mandates_exclusive_on_disk_persistence(self):
+        """[SEC-01] skills/security-audit/SKILL.md and template mandate exclusive on-disk persistence to .scratch/<feature-slug>/security-audit.md and prohibit brain artifacts."""
+        self.assertTrue(self.security_audit_skill.is_file(), "skills/security-audit/SKILL.md must exist")
+        skill_text = self.security_audit_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[SEC-01]", skill_text, "skills/security-audit/SKILL.md must reference scenario [SEC-01]")
+        self.assertIn(".scratch/<feature-slug>/security-audit.md", skill_text, "skills/security-audit/SKILL.md must mandate persistence to .scratch/<feature-slug>/security-audit.md")
+        self.assertIn("without `ArtifactMetadata`", skill_text, "skills/security-audit/SKILL.md must mandate write_file without ArtifactMetadata")
+        self.assertRegex(
+            skill_text,
+            r"(?i)prohibit(?:ed|ion)?.*?(?:brain|<appDataDir>/brain)",
+            "skills/security-audit/SKILL.md must prohibit writing or mirroring into brain directory",
+        )
+
+        self.assertTrue(self.template_file.is_file(), "audit-report-template.md must exist")
+        template_text = self.template_file.read_text(encoding="utf-8")
+        self.assertIn(".scratch/<feature-slug>/security-audit.md", template_text, "Template must document .scratch/<feature-slug>/security-audit.md target")
+        self.assertRegex(
+            template_text,
+            r"(?i)deprecat(?:ed|ion)?.*?(?:brain|ArtifactMetadata)",
+            "Template must document permanent deprecation of Brain UI Artifact cards",
+        )
+
+    def test_sec_02_security_audit_skill_mandates_lean_chat_summary_and_file_link(self):
+        """[SEC-02] skills/security-audit/SKILL.md mandates token-bounded chat summary (<= 15 lines) with file:// link and prohibits dumping full report."""
+        self.assertTrue(self.security_audit_skill.is_file())
+        skill_text = self.security_audit_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[SEC-02]", skill_text, "skills/security-audit/SKILL.md must reference scenario [SEC-02]")
+        self.assertRegex(
+            skill_text,
+            r"(?i)15\s+lines\s+or\s+fewer",
+            "skills/security-audit/SKILL.md must bound chat transcript summary to 15 lines or fewer",
+        )
+        self.assertIn("file://", skill_text, "skills/security-audit/SKILL.md must mandate clickable file:// scheme link")
+        self.assertRegex(
+            skill_text,
+            r"(?i)prohibit(?:ed|ion)?.*?(?:dumping|dump).*?(?:multi-page|report)",
+            "skills/security-audit/SKILL.md must prohibit dumping full security report into chat transcript",
+        )
+
+    def test_err_sec_01_security_audit_fallback_directory_resolution(self):
+        """[ERR-SEC-01] skills/security-audit/SKILL.md mandates fallback persistence to .scratch/security/security-audit-<sha>.md when outside feature branch."""
+        self.assertTrue(self.security_audit_skill.is_file())
+        skill_text = self.security_audit_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[ERR-SEC-01]", skill_text, "skills/security-audit/SKILL.md must reference scenario [ERR-SEC-01]")
+        self.assertIn(
+            ".scratch/security/security-audit-<sha>.md",
+            skill_text,
+            "skills/security-audit/SKILL.md must mandate fallback persistence to .scratch/security/security-audit-<sha>.md",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 
