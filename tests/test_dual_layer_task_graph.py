@@ -480,6 +480,43 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         self.assertFalse(brain_artifact.exists())
         self.assertFalse(brain_dir.exists())
 
+        # Test positional invocation of deprecated artifact_path parameter across seams
+        pos_path, _ = self.validator.write_canonical_task_dashboard(feature_dir, brain_artifact)
+        self.assertEqual(pos_path, feature_dir / "task-graph.md")
+        self.assertFalse(brain_artifact.exists())
+
+        _, pos_frontier, _ = self.validator.rescan_and_refresh_dashboard(feature_dir, brain_artifact)
+        self.assertEqual(pos_frontier, ["01"])
+        self.assertFalse(brain_artifact.exists())
+
+        pos_chat, _ = self.validator.format_command_center_reaction(feature_dir, brain_artifact)
+        self.assertIn("/implement", pos_chat)
+        self.assertFalse(brain_artifact.exists())
+
+        from scripts.internal.resolve_ticket import (
+            format_operator_handoff,
+            format_next_step_guidance,
+            resolve_ticket_atomic,
+        )
+
+        op_msg = format_operator_handoff(
+            feature_dir,
+            validator=self.validator,
+            artifact_path=brain_artifact,
+        )
+        self.assertIn("/implement", op_msg)
+        self.assertFalse(brain_artifact.exists())
+
+        next_msg = format_next_step_guidance(
+            issues_dir,
+            validator=self.validator,
+            dag_complete=False,
+            artifact_path=brain_artifact,
+        )
+        self.assertIn("/implement", next_msg)
+        self.assertFalse(brain_artifact.exists())
+        self.assertFalse(brain_dir.exists())
+
     def test_disk_api_02_formatting_engine_lean_summary_compliance(self):
         """[API-02] GIVEN format_chat_handoff, format_command_center_reaction, or format_operator_handoff generating chat output, WHEN formatting completion or handoff strings, THEN the output conforms to the Lean 3-Line Summary Protocol containing progress metrics, active frontier commands, and absolute file:// links to .scratch/<feature-slug>/task-graph.md, AND the output contains zero raw Markdown status tables or Mermaid graph code blocks."""
         from scripts.internal.resolve_ticket import format_operator_handoff
@@ -582,6 +619,30 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         self.assertIn(abs_uri, cop_lines[2])
         valid_cop, errors_cop = self.validator.validate_chat_handoff_content(complete_op)
         self.assertTrue(valid_cop, f"format_operator_handoff complete validation failed: {errors_cop}")
+
+        # Verify lean summary protocol compliance across all SDLC reaction phases
+        self.validator.persist_session_anchor(feature_dir, conversation_id="conv-api-02")
+        phase_expectations = {
+            "fix": "🎯 **Active Frontier**: /implement fix",
+            "escalation": "🎯 **Active Frontier**: ⚠️ Escalation: Circuit breaker tripped",
+            "security-audit": "🎯 **Next Phase**: /security-audit",
+            "pr": "🎯 **Next Phase**: /pr",
+        }
+        for phase, expected_line2 in phase_expectations.items():
+            self.validator.update_session_anchor(
+                feature_dir,
+                active_phase=phase,
+                fix_loop_count=3 if phase == "escalation" else 1,
+            )
+            phase_chat, _ = self.validator.format_command_center_reaction(
+                feature_dir,
+                lean_summary=True,
+            )
+            p_lines = phase_chat.splitlines()
+            self.assertEqual(len(p_lines), 3)
+            self.assertEqual(p_lines[1], expected_line2)
+            is_valid, errs = self.validator.validate_chat_handoff_content(phase_chat)
+            self.assertTrue(is_valid, f"Phase {phase} lean summary failed validation: {errs}")
 
 
 class TestRESDualLayerTaskGraph(unittest.TestCase):

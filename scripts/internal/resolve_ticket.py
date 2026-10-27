@@ -334,6 +334,7 @@ def format_operator_handoff(
                 tg_file = cand
                 break
 
+    tg_tickets: list[dict] | None = None
     if dag_complete is None:
         if base_path.is_file() and base_path.name.lower() == "task-graph.md":
             tg_tickets = parse_task_graph_tickets(base_path)
@@ -351,11 +352,15 @@ def format_operator_handoff(
 
     if dag_complete:
         if lean_summary:
+            total_t = len(tg_tickets) if tg_tickets else None
+            resolved_t = len(tg_tickets) if tg_tickets else None
             return v.format_chat_handoff(
                 [],
                 tracker_dir=target_issues_dir,
                 prefer_paths=prefer_paths,
                 lean_summary=True,
+                total_tickets=total_t,
+                resolved_tickets=resolved_t,
                 task_graph_path=tg_file,
                 phase="Code Review",
             )
