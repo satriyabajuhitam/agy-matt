@@ -610,6 +610,251 @@ class SpecReconciler:
         return "\n".join(out_lines).strip() + "\n"
 
 
+class SpecBaselineDiffChecker:
+    """
+    Compares a brownfield delta specification against a living system specification.
+    Verifies that all baseline scenarios not explicitly declared under '## REMOVED Requirements'
+    remain intact, enforcing Additive Scenario Discipline ([DIFF-01], [DIFF-02]).
+    Detects silently omitted baseline scenarios and can restore them in-place with advisory notices.
+    """
+
+    def __init__(self) -> None:
+        self.parser = SpecASTParser()
+
+    def diff_check(self, delta_content: str, living_content: str) -> Dict[str, Any]:
+        delta_ast = self.parser.parse_string(delta_content)
+        living_ast = self.parser.parse_string(living_content)
+
+        removed_req_names: Set[str] = set()
+        removed_sc_tags: Set[str] = set()
+        removed_sc_names: Set[str] = set()
+
+        for r in delta_ast.removed_requirements:
+            r_norm = r.name.strip().lower()
+            if not r.scenarios:
+                removed_req_names.add(r_norm)
+            else:
+                for sc in r.scenarios:
+                    if sc.tag:
+                        removed_sc_tags.add(sc.tag.strip().lower())
+                    if sc.name:
+                        removed_sc_names.add(sc.name.strip().lower())
+
+        baseline_scenarios: List[Dict[str, Any]] = []
+        for l_req in living_ast.requirements:
+            if l_req.name.strip().lower() in removed_req_names:
+                continue
+            for sc in l_req.scenarios:
+                sc_tag_norm = sc.tag.strip().lower() if sc.tag else ""
+                sc_name_norm = sc.name.strip().lower()
+                if sc_tag_norm and sc_tag_norm in removed_sc_tags:
+                    continue
+                if not sc_tag_norm and sc_name_norm in removed_sc_names:
+                    continue
+                baseline_scenarios.append({
+                    "requirement": l_req.name.strip(),
+                    "tag": sc.tag or "",
+                    "name": sc.name.strip(),
+                    "raw_title": sc.raw_title,
+                    "steps": list(sc.steps),
+                    "raw_text": sc.raw_text,
+                })
+
+        omitted_scenarios: List[Dict[str, Any]] = []
+        intact_scenarios: List[Dict[str, Any]] = []
+
+        candidate_reqs = (
+            delta_ast.modified_requirements
+            + delta_ast.added_requirements
+            + delta_ast.requirements
+        )
+
+        for base_sc in baseline_scenarios:
+            req_name = base_sc["requirement"]
+            base_tag = base_sc["tag"].lower() if base_sc["tag"] else ""
+            base_name = base_sc["name"].lower()
+
+            mod_req = next(
+                (r for r in candidate_reqs if r.name.strip().lower() == req_name.lower()),
+                None,
+            )
+            if mod_req is None and base_tag:
+                mod_req = next(
+                    (r for r in candidate_reqs if any(sc.tag and sc.tag.lower() == base_tag for sc in r.scenarios)),
+                    None,
+                )
+
+            if mod_req is not None:
+                matched = False
+                for delta_sc in mod_req.scenarios:
+                    delta_tag = delta_sc.tag.lower() if delta_sc.tag else ""
+                    delta_name = delta_sc.name.lower()
+                    if base_tag and delta_tag:
+                        if base_tag == delta_tag:
+                            matched = True
+                            break
+                    elif not (base_tag and delta_tag) and base_name == delta_name:
+                        matched = True
+                        break
+                if not matched:
+                    omitted_scenarios.append(base_sc)
+                else:
+                    intact_scenarios.append(base_sc)
+            else:
+                intact_scenarios.append(base_sc)
+
+        valid = len(omitted_scenarios) == 0
+        return {
+            "valid": valid,
+            "omitted_scenarios": omitted_scenarios,
+            "intact_scenarios": intact_scenarios,
+            "total_baseline": len(baseline_scenarios),
+            "removed_requirements": list(removed_req_names),
+        }
+
+    def restore_omitted_scenarios(
+        self, delta_content: str, living_content: str
+    ) -> Tuple[str, List[str]]:
+        diff_res = self.diff_check(delta_content, living_content)
+        omitted = diff_res["omitted_scenarios"]
+        if not omitted:
+            return delta_content, []
+
+        advisory_notices: List[str] = []
+        lines = delta_content.splitlines()
+
+        for om in omitted:
+            req_name = om["requirement"]
+            tag_desc = f"[{om['tag']}] {om['name']}" if om["tag"] else om["name"]
+
+            req_idx = -1
+            in_modified = False
+            for idx, line in enumerate(lines):
+                line_s = line.strip()
+                if re.match(r"^##\s+MODIFIED\s+Requirements", line_s, re.IGNORECASE):
+                    in_modified = True
+                elif in_modified and re.match(r"^##\s+", line_s):
+                    in_modified = False
+                elif in_modified:
+                    m_req = SpecASTParser.REQUIREMENT_HEADING_RE.match(line_s)
+                    if m_req and m_req.group(1).strip().lower() == req_name.lower():
+                        req_idx = idx
+                        break
+
+            if req_idx < 0:
+                for idx, line in enumerate(lines):
+                    m_req = SpecASTParser.REQUIREMENT_HEADING_RE.match(line.strip())
+                    if m_req and m_req.group(1).strip().lower() == req_name.lower():
+                        req_idx = idx
+                        break
+
+            if req_idx < 0:
+                mod_sec_idx = -1
+                for idx, line in enumerate(lines):
+                    if re.match(r"^##\s+MODIFIED\s+Requirements", line.strip(), re.IGNORECASE):
+                        mod_sec_idx = idx
+                        break
+
+                if mod_sec_idx >= 0:
+                    lines.insert(mod_sec_idx + 1, "")
+                    lines.insert(mod_sec_idx + 2, f"### Requirement: {req_name}")
+                    req_idx = mod_sec_idx + 2
+                else:
+                    rem_sec_idx = -1
+                    for idx, line in enumerate(lines):
+                        if re.match(r"^##\s+REMOVED\s+Requirements", line.strip(), re.IGNORECASE):
+                            rem_sec_idx = idx
+                            break
+                    new_sec = [
+                        "",
+                        "## MODIFIED Requirements",
+                        "",
+                        f"### Requirement: {req_name}",
+                    ]
+                    if rem_sec_idx >= 0:
+                        lines[rem_sec_idx:rem_sec_idx] = new_sec
+                        req_idx = rem_sec_idx + 3
+                    else:
+                        req_idx = len(lines) + 3
+                        lines.extend(new_sec)
+
+            end_idx = len(lines)
+            for idx in range(req_idx + 1, len(lines)):
+                l_s = lines[idx].strip()
+                if SpecASTParser.REQUIREMENT_HEADING_RE.match(l_s) or re.match(r"^##\s+", l_s):
+                    end_idx = idx
+                    break
+
+            sc_lines: List[str] = [
+                "",
+                f"#### Scenario: {tag_desc}",
+            ]
+            for st in om["steps"]:
+                sc_lines.append(f"- {st}")
+            sc_lines.append("")
+
+            lines[end_idx:end_idx] = sc_lines
+
+            notice = f"[ADVISORY] Restored omitted baseline scenario '{tag_desc}' to requirement '{req_name}' in-place."
+            advisory_notices.append(notice)
+
+        restored_content = "\n".join(lines).rstrip() + "\n"
+        return restored_content, advisory_notices
+
+    def diff_check_files(
+        self,
+        delta_path: Path | str,
+        target_path: Optional[Path | str] = None,
+        restore: bool = False,
+    ) -> Dict[str, Any]:
+        d_path = Path(delta_path)
+        if d_path.is_dir() and (d_path / "spec.md").is_file():
+            d_path = d_path / "spec.md"
+        if not d_path.exists():
+            raise FileNotFoundError(f"Delta specification file not found: {d_path}")
+
+        delta_content = d_path.read_text(encoding="utf-8")
+        delta_ast = self.parser.parse_string(delta_content)
+
+        t_path: Optional[Path] = None
+        if target_path:
+            t_path = Path(target_path)
+            if t_path.is_dir() and (t_path / "spec.md").is_file():
+                t_path = t_path / "spec.md"
+        else:
+            spec_target_header = delta_ast.headers.get("Target Spec")
+            if spec_target_header:
+                t_path = Path(spec_target_header)
+            else:
+                domain = delta_ast.headers.get("Target Domain") or delta_ast.headers.get("Domain")
+                if domain:
+                    t_path = Path(f"docs/specs/{domain}/spec.md")
+
+        if not t_path or not t_path.exists():
+            raise FileNotFoundError(
+                f"Target living specification not found: {t_path or 'unspecified domain'}"
+            )
+
+        living_content = t_path.read_text(encoding="utf-8")
+
+        result = self.diff_check(delta_content, living_content)
+        result["delta_file"] = str(d_path)
+        result["target_file"] = str(t_path)
+        result["restored"] = False
+
+        if restore and not result["valid"] and result["omitted_scenarios"]:
+            restored_content, notices = self.restore_omitted_scenarios(delta_content, living_content)
+            d_path.write_text(restored_content, encoding="utf-8")
+            recheck = self.diff_check(restored_content, living_content)
+            result["restored"] = len(notices) > 0 and recheck["valid"]
+            result["advisory_notices"] = notices
+            result["valid"] = recheck["valid"]
+            result["omitted_scenarios"] = recheck["omitted_scenarios"]
+            result["intact_scenarios"] = recheck["intact_scenarios"]
+
+        return result
+
+
 class SpecCoverageChecker:
     """Verifies that all Delta Specification requirements and scenarios are mapped to issues."""
 
@@ -745,6 +990,100 @@ class SpecCoverageChecker:
                 "requirements": req_mapping,
                 "scenarios": scenario_mapping,
             },
+        }
+class SpecSeamVerifier:
+    """
+    Physically verifies testing seams declared in specifications exist on disk.
+    Detects referenced source files and tests, verifies physical existence,
+    and handles greenfield interface contract declarations.
+    """
+
+    @staticmethod
+    def _clean_seam_path(raw_path: str) -> str:
+        p = raw_path.strip().strip("`'\"")
+        if p.startswith("http://") or p.startswith("https://") or p.startswith("#"):
+            return ""
+        p = p.split("#")[0].strip().strip("`'\"")
+        p = re.sub(r"(\.[a-zA-Z0-9]+):.*$", r"\1", p).strip().strip("`'\"")
+        return p
+
+    def verify_seams_file(self, spec_path: Path | str, repo_root: Path | str = ".") -> Dict[str, Any]:
+        s_path = Path(spec_path)
+        if s_path.is_dir() and (s_path / "spec.md").is_file():
+            s_path = s_path / "spec.md"
+        if not s_path.exists():
+            raise FileNotFoundError(f"Specification file not found: {s_path}")
+        content = s_path.read_text(encoding="utf-8")
+        return self.verify_seams_string(content, repo_root=repo_root, spec_file=str(s_path))
+
+    def verify_seams_string(self, spec_content: str, repo_root: Path | str = ".", spec_file: str = "") -> Dict[str, Any]:
+        root = Path(repo_root)
+        errors: List[str] = []
+        verified_seams: List[str] = []
+        greenfield_contracts: List[str] = []
+
+        if not spec_content.strip():
+            return {
+                "valid": False,
+                "spec_file": spec_file,
+                "verified_seams": [],
+                "greenfield_contracts": [],
+                "errors": ["Specification content is empty"],
+            }
+
+        found_paths: Set[str] = set()
+
+        seams_section_match = re.search(r"(?is)##\s*(?:User Stories\s*&\s*)?Testing Seams.*?(?=\n##|\Z)", spec_content)
+        if seams_section_match:
+            section_text = seams_section_match.group(0)
+            for m in re.finditer(r"[`'\"]([a-zA-Z0-9_\-./]+\.[a-zA-Z0-9]+(?:[#:].*?)?)[`'\"]", section_text):
+                cleaned = self._clean_seam_path(m.group(1))
+                if cleaned and "." in cleaned:
+                    found_paths.add(cleaned)
+
+        seam_patterns = [
+            r"(?i)(?:Primary|Target|Testing)?\s*Seam(?:s)?\s*:\s*[`'\"]([^`'\"]+)[`'\"]",
+            r"(?i)(?:Primary|Target|Testing)?\s*Seam(?:s)?\s*:\s*([^\s\n,;]+)",
+            r"(?i)\b(?:seam\s+file|testing\s+seam)\s+[`'\"]([^`'\"]+)[`'\"]",
+        ]
+        for pattern in seam_patterns:
+            for match in re.finditer(pattern, spec_content):
+                cleaned = self._clean_seam_path(match.group(1))
+                if cleaned and "." in cleaned:
+                    found_paths.add(cleaned)
+
+        lines = spec_content.splitlines()
+        for path_str in sorted(found_paths):
+            target_path = root / path_str
+            if target_path.exists():
+                verified_seams.append(path_str)
+                continue
+
+            # Localize greenfield contract inspection to the seam declaration context (+/- 2 lines)
+            is_greenfield = False
+            for i, line in enumerate(lines):
+                if path_str in line:
+                    context_window = "\n".join(lines[max(0, i - 2) : min(len(lines), i + 3)])
+                    if re.search(
+                        r"(?i)\b(?:greenfield|new\s+(?:public\s+)?interface\s+contract|vertical\s+slice\s+scaffolding|to\s+be\s+created|scaffold(?:ed)?\s+in\s+ticket)\b",
+                        context_window,
+                    ):
+                        is_greenfield = True
+                        break
+
+            if is_greenfield:
+                greenfield_contracts.append(path_str)
+            else:
+                errors.append(f"Referenced testing seam does not exist on disk: '{path_str}'")
+
+        valid = len(errors) == 0
+
+        return {
+            "valid": valid,
+            "spec_file": spec_file,
+            "verified_seams": verified_seams,
+            "greenfield_contracts": greenfield_contracts,
+            "errors": errors,
         }
 
 
@@ -980,6 +1319,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
     dag_parser.add_argument("--context", help="Optional feature scratch context directory")
     dag_parser.add_argument("--json", action="store_true", help="Output structured JSON DAG report")
 
+    # Mode 5: --diff-check <delta_file> [--target <living_spec>] [--restore] [--json]
+    diff_parser = subparsers.add_parser("diff-check", help="Mechanical baseline diff check between delta spec and living spec")
+    diff_parser.add_argument("delta_file", nargs="?", default=None, help="Path to delta specification file")
+    diff_parser.add_argument("--target", help="Explicit target living specification (default: inferred from Target Spec header)")
+    diff_parser.add_argument("--restore", action="store_true", help="Restore omitted baseline scenarios in-place into delta specification")
+    diff_parser.add_argument("--json", action="store_true", help="Output structured JSON diff report")
+
+    # Mode 6: --verify-seams <spec_file> [--repo-root <dir>] [--json] [--strict]
+    seam_parser = subparsers.add_parser("verify-seams", help="Physically verify testing seams declared in specification exist on disk")
+    seam_parser.add_argument("spec_file", nargs="?", default=None, help="Path to specification file")
+    seam_parser.add_argument("--repo-root", default=".", help="Root directory of repository")
+    seam_parser.add_argument("--json", action="store_true", help="Output structured JSON report")
+    seam_parser.add_argument("--strict", action="store_true", help="Fail if zero testing seams are declared or verified")
+
     return parser
 
 
@@ -997,6 +1350,10 @@ def parse_cli_args(argv: List[str]) -> Tuple[str, Dict[str, Any]]:
             normalized.append("check-coverage")
         elif arg == "--check-dag":
             normalized.append("check-dag")
+        elif arg == "--diff-check":
+            normalized.append("diff-check")
+        elif arg == "--verify-seams":
+            normalized.append("verify-seams")
         else:
             normalized.append(arg)
         i += 1
@@ -1132,6 +1489,83 @@ def main(argv: Optional[List[str]] = None) -> int:
                 for missing in result.get("missing_artifacts", []):
                     print(f"  - Missing prerequisite artifact: {missing}", file=sys.stderr)
         return 0 if (result["valid"] and result["satisfied"]) else 1
+
+    elif command == "diff-check":
+        checker = SpecBaselineDiffChecker()
+        delta_arg = args.get("delta_file")
+        if not delta_arg:
+            discovered_spec, _ = auto_discover_spec_and_issues(None, None)
+            if not discovered_spec:
+                print("Error: Delta spec not provided and auto-discovery found no .scratch/*/spec.md", file=sys.stderr)
+                return 1
+            delta_arg = str(discovered_spec)
+
+        target_arg = args.get("target")
+        restore = args.get("restore", False)
+        try:
+            report = checker.diff_check_files(delta_arg, target_path=target_arg, restore=restore)
+            if args.get("json"):
+                print(json.dumps(report, indent=2))
+            else:
+                if report.get("restored"):
+                    print(f"✓ Baseline Diff Check: Restored {len(report.get('advisory_notices', []))} omitted baseline scenario(s) in-place.")
+                    for notice in report.get("advisory_notices", []):
+                        print(f"  {notice}")
+                elif report["valid"]:
+                    print(f"✓ Baseline Diff Check passed: All {report['total_baseline']} baseline scenarios intact.")
+                else:
+                    print(f"✗ Baseline Diff Check failed: {len(report['omitted_scenarios'])} baseline scenario(s) silently omitted:", file=sys.stderr)
+                    for om in report["omitted_scenarios"]:
+                        tag_str = f"[{om['tag']}] " if om.get("tag") else ""
+                        print(f"  - Requirement '{om['requirement']}': Scenario {tag_str}{om['name']}", file=sys.stderr)
+            return 0 if report["valid"] or (restore and report.get("restored")) else 1
+        except Exception as exc:
+            if args.get("json"):
+                print(json.dumps({"valid": False, "errors": [str(exc)]}, indent=2))
+            else:
+                print(f"Error during baseline diff check: {exc}", file=sys.stderr)
+            return 1
+
+    elif command == "verify-seams":
+        verifier = SpecSeamVerifier()
+        spec_arg = args.get("spec_file")
+        if not spec_arg:
+            discovered_spec, _ = auto_discover_spec_and_issues(None, None)
+            if not discovered_spec:
+                err_msg = "Spec file not provided and auto-discovery found no .scratch/*/spec.md"
+                if args.get("json"):
+                    print(json.dumps({"valid": False, "errors": [err_msg]}, indent=2))
+                else:
+                    print(f"Error: {err_msg}", file=sys.stderr)
+                return 1
+            spec_arg = str(discovered_spec)
+        repo_root = args.get("repo_root", ".")
+        try:
+            report = verifier.verify_seams_file(spec_arg, repo_root=repo_root)
+            strict_mode = bool(args.get("strict"))
+            if strict_mode and not report["verified_seams"] and not report.get("greenfield_contracts"):
+                report["valid"] = False
+                report["errors"].append("Strict mode: No testing seams or greenfield contracts verified in specification")
+
+            if args.get("json"):
+                print(json.dumps(report, indent=2))
+            else:
+                if report["valid"]:
+                    seams_str = ", ".join(report["verified_seams"]) if report["verified_seams"] else "none detected"
+                    print(f"✓ Physical Seams Verified: {spec_arg} ({len(report['verified_seams'])} physical seams: {seams_str})")
+                    for gf in report.get("greenfield_contracts", []):
+                        print(f"  [GREENFIELD CONTRACT] {gf}")
+                else:
+                    print(f"✗ Physical Seam Verification failed: {spec_arg}", file=sys.stderr)
+                    for err in report["errors"]:
+                        print(f"  - {err}", file=sys.stderr)
+            return 0 if report["valid"] else 1
+        except Exception as exc:
+            if args.get("json"):
+                print(json.dumps({"valid": False, "spec_file": spec_arg, "errors": [str(exc)]}, indent=2))
+            else:
+                print(f"Error during seam verification: {exc}", file=sys.stderr)
+            return 1
 
     else:
         print(f"Unknown command: {command}", file=sys.stderr)

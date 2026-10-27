@@ -11,8 +11,13 @@ description: >-
 
 Condense the current conversation, architectural decisions, and codebase context into an unambiguous technical specification ready for multi-session execution.
 
+Instead of synthesizing and auditing complex specifications monolithically within a single, degrading chat session, `/to-spec` transitions the primary session into a **Pipeline Coordinator** (Two-Stage Ephemeral Spec Swarm): dispatching an isolated Stage 1 Spec Drafter Worker (`TypeName: "self"`, `Role: "Spec Drafter"`, `Workspace: "inherit"`) to write the draft directly to disk at `.scratch/<feature-slug>/spec.md`, dispatching a Stage 2 Adversarial Spec Auditor with a pristine context window (0 prior tokens) using the Three-Tag Contract (`<original_task>`, `<prior_attempt>`, `<instructions>`) to stress-test seams and inject adversarial scenarios in-place, and executing a physical Double-Verification Gate before handoff to `/to-tickets`.
+
 > **Operational Invariant: No Interview, Just Synthesis**
 > When `/to-spec` is invoked, the questioning phase is finished. Do not initiate new rounds of interviewing. Synthesize decisions already established in the conversation, `GLOSSARY.md`, `docs/adr/`, existing living specifications (`docs/specs/<domain>/spec.md`), and codebase structure.
+
+> **Operational Invariant: Pipeline Coordinator Exclusivity & Context Hygiene**
+> In standard multi-requirement specification mode, the primary orchestrator operates exclusively as the **Pipeline Coordinator**. Monolithic in-session drafting of full specifications is prohibited (**Anti-Monolithic Invariant**). All synthesis and auditing are encapsulated in ephemeral subagents, keeping the primary chat session context window lean (< 15,000 tokens) and preventing Antigravity auto-compaction.
 
 ---
 
@@ -24,6 +29,27 @@ Condense the current conversation, architectural decisions, and codebase context
 | Decided, but implementation fits a single session | Skip `/to-spec`, proceed directly to `/implement` |
 | **Decided, and implementation spans multiple sessions** | **Run `/to-spec`, then proceed to `/to-tickets`** |
 | A `/wayfinder` decision map has cleared | Run `/to-spec #<map_issue>` |
+
+---
+
+## The Two-Stage Ephemeral Spec Swarm Topology
+
+```mermaid
+flowchart TD
+    Coord["Pipeline Coordinator (Primary Session)<br/>- Zero Monolithic Authoring Invariant<br/>- Preserves Lean Context Window (< 15,000 tokens)"]
+
+    Coord -->|Stage 1: invoke_subagent| Drafter["Stage 1: Spec Drafter Worker (TypeName: 'self')<br/>- Workspace: 'inherit'<br/>- Synthesizes initial draft directly to disk (.scratch/<feature-slug>/spec.md)<br/>- Aligned with GLOSSARY.md & ADRs"]
+
+    Drafter -->|Draft Spec on Disk & Handoff Summary| Coord
+
+    Coord -->|Stage 2: invoke_subagent (NEW CONTEXT)| Auditor["Stage 2: Adversarial Spec Auditor (TypeName: 'self')<br/>- Pristine Context Window (Three-Tag Contract)<br/>- Mandatory Physical Seam Inspection via read_file<br/>- In-Place Injection of Adversarial Scenario Quota<br/>- Mechanical Baseline Diff Check (--delta)"]
+
+    Auditor -->|Enriched Spec on Disk & Audit Report| Coord
+
+    Coord --> Gate["Double-Verification Gate<br/>- verify-spec.sh --validate <spec> --strict<br/>- Seam File Existence Check<br/>- Bounded Output (<= 15 lines in chat)"]
+
+    Gate --> Sync["Task Graph Cockpit Sync<br/>- Mark Phase 2 as completed in task-graph.md<br/>- Recommend /to-tickets & Stop"]
+```
 
 ---
 
@@ -49,24 +75,111 @@ Before drafting the specification, `/to-spec` inspects the repository to automat
 
 ## Execution Runbook
 
-### Step 1: Pre-Flight Context Verification & Dual-Mode Detection
+### Step 1: Pre-Flight Context Verification, Dual-Mode Detection & Invocation Routing
 1. Verify that issue tracker conventions exist in [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md). If missing, advise running `/setup-matt-pocock-skills`.
 2. Inspect existing domain vocabulary (`GLOSSARY.md`) and relevant ADRs (`docs/adr/`). Strictly use canonical domain terms and respect architectural constraints.
 3. **Execute Dual-Mode Detection**:
    - Check if `docs/specs/<domain>/spec.md` exists for the target domain.
    - If missing $\to$ Proceed in **Greenfield Mode** using [Living System Spec Template](./resources/living-spec-template.md).
    - If present $\to$ Proceed in **Brownfield Delta Mode** using [Delta Spec Template](./resources/delta-spec-template.md).
+4. **Invocation Routing & Single-Turn Direct Escape Hatch (`--direct`) ([SWARM-02])**:
+   - For trivial single-requirement spec updates, minor docstring corrections, or single-scenario amendments, the operator may supply `--direct` (`/to-spec --direct` or `/to-spec --delta <domain> --direct`).
+   - Under `--direct`, the coordinator synthesizes the specification directly in the primary session without spawning background subagents, bypassing the two-stage swarm, and advances directly to the Double-Verification Gate (Step 4).
+   - Otherwise, without `--direct`, `/to-spec` proceeds as the Two-Stage Ephemeral Spec Swarm.
 
-### Step 2: Establish the Testing Seams
-Before drafting the specification, identify the **seams** at which the feature will be verified:
+### Step 2: Establish & Verify Testing Seams (Mandatory Physical Testing Seam Verification Protocol) ([SEAM-01], [SEAM-02])
+Before finalizing the specification, identify and physically verify the **seams** at which the feature will be verified:
 - **Prefer Existing Seams**: Utilize established architectural boundaries rather than creating artificial ones.
-- **Highest Seam Possible**: Test external behavior at the highest boundary (e.g., public API, service boundary, end-to-end integration) rather than private internals.
+- **Highest Seam Possible**: Test external behavior at the highest boundary (e.g., public API, service boundary, CLI entrypoint, end-to-end integration) rather than private internals.
 - **Minimal Seams**: The fewer seams across the codebase, the cleaner the architecture—ideally **one primary seam** for the feature.
 - *Verify with the user that the proposed seam matches architectural expectations.*
 
-### Step 3: Draft the Specification
+#### Mandatory Physical Testing Seam Verification Protocol
+During specification auditing, the Stage 2 Adversarial Spec Auditor MUST physically inspect target codebase source files, module exports, CLI entrypoints, and test runner configurations using `read_file` to verify that declared testing seams physically exist:
 
-#### Mode A: Greenfield Mode (New Domain Baseline)
+1. **Physical Source File Inspection & Export Validation ([SEAM-01])**:
+   - The Stage 2 Adversarial Spec Auditor physically inspects referenced source files and test suites using `read_file`.
+   - The auditor confirms that target public functions, API routes, or CLI flags exist in the physical codebase.
+   - If a draft references non-existent files or unexported symbols, the auditor refactors the testing seam in-place in `.scratch/<feature-slug>/spec.md` to target the actual public module boundary.
+
+2. **Greenfield Module Contracts & Private Mocking Rejection ([SEAM-02])**:
+   - **Greenfield Module Interface Contract**: If proposing a brand-new module without existing source files, the auditor verifies parent package boundaries and explicitly declares the seam as a new public interface contract requiring vertical slice scaffolding in Ticket 01.
+   - **Prohibition on Private Helper Mocking**: If the draft attempts to anchor a testing seam to a private internal helper or mock internal implementation details, the auditor rejects the seam as a violation and rewrites the scenario in-place to exercise the highest public boundary.
+
+### Step 3: Two-Stage Ephemeral Spec Swarm Execution
+
+#### 1. Transition to Pipeline Coordinator Persona ([SWARM-01])
+When invoked without flags, the primary orchestrator transitions to the **Pipeline Coordinator** persona. Inline specification authoring in the primary chat session is strictly prohibited. The primary context window remains lean (< 15,000 tokens), preventing Antigravity auto-compaction and memory loss during subsequent ticket decomposition.
+
+#### 2. Stage 1: Spec Drafter Worker Dispatch ([SWARM-01])
+1. Dispatch Stage 1 Spec Drafter Worker via `invoke_subagent`:
+   - **TypeName**: `"self"`
+   - **Role**: `"Spec Drafter"`
+   - **Workspace**: `"inherit"`
+   - **Prompt**: Enclose the design decisions, target domain, active glossary, ADR constraints, and canonical template (Greenfield vs Brownfield Delta).
+2. The worker synthesizes the initial specification draft directly to disk at `.scratch/<feature-slug>/spec.md`.
+3. The worker reports stage completion via `send_message` with a concise summary (feature slug, mode, requirement count, proposed seams, scenario count).
+4. Emits milestone notification:
+   `> 📝 **Stage 1 (Spec Drafter)**: Synthesizing initial specification draft in background...`
+
+#### 3. Stage 2: Adversarial Spec Auditor Dispatch ([SWARM-01])
+1. Upon receiving Stage 1 completion, the coordinator dispatches Stage 2 Adversarial Spec Auditor as a distinct subagent via `invoke_subagent`:
+   - **TypeName**: `"self"`
+   - **Role**: `"Adversarial Spec Auditor"`
+   - **Workspace**: `"inherit"`
+   - **Pristine Context Window**: Spawns as a brand-new subagent with a pristine context window (0 prior tokens), completely insulated from conversational history and Stage 1 tool traces.
+   - **Three-Tag Worker Handoff Contract**: State is encapsulated strictly using three tags:
+     - `<original_task>`: Feature title, target domain, and core requirements from `/grill-with-docs`.
+     - `<prior_attempt>`: Spec file pointer (`.scratch/<feature-slug>/spec.md`) and Stage 1 summary.
+     - `<instructions>`: Adversarial red-teaming directives:
+       1. Physically inspect referenced source files and test suites using `read_file`, confirming public functions, API routes, or CLI flags exist in the physical codebase; if a draft references non-existent files or unexported symbols, refactor the testing seam in-place in `.scratch/<feature-slug>/spec.md` to target the actual public module boundary ([SEAM-01]).
+       2. For greenfield modules without existing source files, verify parent package boundaries and declare the seam as a new public interface contract requiring vertical slice scaffolding in Ticket 01; reject private internal helper seams or mocking internal implementation details and rewrite the scenario in-place to exercise the highest public boundary ([SEAM-02]).
+       3. Enforce Adversarial Scenario Quota ([QUOTA-01], [QUOTA-02]): verify every requirement contains at least one negative (`[ERR-xx]`) or boundary (`[EDGE-xx]`) scenario, probe across the 3 mandatory failure categories (Boundary & Schema Validation Failure, External Dependency & IO/Network Failure, State Conflicts & Concurrency/Idempotency), and if any category is missing or a requirement contains only happy-path scenarios, actively synthesize missing scenarios and inject the Given/When/Then steps directly into `.scratch/<feature-slug>/spec.md` in-place.
+        4. Enforce Mechanical Baseline Diff Check ([DIFF-01], [DIFF-02]): for brownfield delta specifications (`--delta`), execute the mechanical baseline diff check against `docs/specs/<domain>/spec.md` (`./scripts/verify-spec.sh --diff-check .scratch/<feature-slug>/spec.md`). Verify that all baseline scenarios not declared in `## REMOVED Requirements` remain intact, preserving Additive Scenario Discipline ([DIFF-01]). If the delta specification draft silently omits or alters an unmentioned baseline scenario, restore the omitted baseline scenario in-place into the delta specification (`.scratch/<feature-slug>/spec.md`) and append an advisory notice in the audit report confirming mechanical restoration ([DIFF-02]).
+2. The auditor refines and enriches `.scratch/<feature-slug>/spec.md` directly on disk and reports audit completion via `send_message`.
+3. Emits milestone notification:
+   `> 🔍 **Stage 2 (Adversarial Auditor)**: Stress-testing physical seams and injecting negative scenarios...`
+
+#### 4. Adversarial Scenario Quota & Anti-Happy-Path Enforcement ([QUOTA-01], [QUOTA-02])
+The Stage 2 Adversarial Spec Auditor MUST enforce the **Adversarial Scenario Quota** across all requirements in the specification, combating model happy-path bias:
+
+1. **Mandatory Error or Boundary Scenario per Requirement ([QUOTA-01])**:
+   - GIVEN a completed specification reviewed by the Stage 2 Auditor, when evaluating each requirement group, every requirement MUST contain at least one negative scenario (`[ERR-xx]`) or boundary scenario (`[EDGE-xx]`).
+   - Requirements lacking negative scenarios are rejected by the auditor for in-place enrichment. The auditor actively synthesizes explicit negative/boundary scenarios directly into the specification draft.
+
+2. **Three-Category Failure Coverage & In-Place Injection ([QUOTA-02])**:
+   - GIVEN the aggregate scenarios across the specification, when auditing failure mode distribution, the specification MUST probe at least three risk categories:
+     1. **Boundary & Schema Validation Failure**: Malformed payloads, out-of-range parameters, missing required fields, type mismatches.
+     2. **External Dependency & IO/Network Failure**: Timeouts, connection drops, filesystem or disk write errors, downstream service failures.
+     3. **State Conflicts & Concurrency/Idempotency**: Race conditions, duplicate submissions, expired tokens/leases, concurrent mutations.
+   - If any category is missing or a requirement contains only happy-path scenarios, the auditor actively synthesizes missing scenarios and injects the Given/When/Then steps directly into `.scratch/<feature-slug>/spec.md` in-place.
+
+#### 5. Mechanical Baseline Diff Check for Brownfield Delta Specifications ([DIFF-01], [DIFF-02])
+For brownfield delta specifications (`--delta`), the Stage 2 Adversarial Spec Auditor and spec engine MUST mechanically verify that all baseline scenarios from `docs/specs/<domain>/spec.md` are preserved unless explicitly declared under `## REMOVED Requirements`:
+
+1. **Baseline Scenario Preservation on Delta Specification ([DIFF-01])**:
+   - GIVEN a brownfield delta specification modifying an existing domain, when the Stage 2 auditor executes the Mechanical Baseline Diff Check against `docs/specs/<domain>/spec.md`:
+   - The auditor verifies that all baseline scenarios not declared in `## REMOVED Requirements` remain intact.
+   - The auditor verifies that Additive Scenario Discipline is preserved, ensuring no existing behaviors are accidentally dropped or orphaned.
+
+2. **Detection & In-Place Restoration of Silently Dropped Scenarios ([DIFF-02])**:
+   - GIVEN a delta specification draft that silently omits or alters an unmentioned baseline scenario:
+   - When the Stage 2 auditor detects the scenario omission during the baseline diff check:
+   - The auditor restores the omitted baseline scenario in-place into the delta specification (`.scratch/<feature-slug>/spec.md`).
+   - The auditor appends an advisory notice in the audit report confirming mechanical restoration (e.g., `> [!NOTE] Mechanical Baseline Diff: Restored omitted baseline scenario '[TAG]' to requirement '...' in-place`).
+
+#### 6. Failure Circuit Breaker & Lineage Alert ([SWARM-02])
+If any subagent stage encounters unrecoverable syntax errors, timeout, or empty file generation:
+- The coordinator trips the **circuit breaker** immediately, halting retries and avoiding runaway loops.
+- Emits a high-priority diagnostic alert in chat with structured **failure lineage**:
+  - `Input`: Specification parameters and draft path.
+  - `Expected`: Valid specification draft conforming to grammar on disk.
+  - `Actual`: Error condition (e.g., timeout, syntax error, or empty file).
+  - `Root Cause`: Identified failure reason.
+
+#### Specification Content Requirements (Worker Reference)
+
+##### Mode A: Greenfield Mode (New Domain Baseline)
 Follow [Living System Spec Template](./resources/living-spec-template.md) or legacy [Spec Template](./resources/spec-template.md):
 - `# Spec: {Domain or System Name}`
 - Metadata headers: `Domain: {domain-slug}`, `Status: ready-for-agent`.
@@ -77,7 +190,7 @@ Follow [Living System Spec Template](./resources/living-spec-template.md) or leg
   - Step-by-step BDD steps: `- GIVEN ...`, `- WHEN ...`, `- THEN ...`.
 - User stories and testing decisions establishing public seams and prior test art.
 
-#### Mode B: Brownfield Delta Mode (Existing Domain Modification)
+##### Mode B: Brownfield Delta Mode (Existing Domain Modification)
 Follow [Delta Spec Template](./resources/delta-spec-template.md):
 - `# Spec Delta: {Feature Title}`
 - Metadata headers: `Target Domain: {domain-slug}`, `Target Spec: docs/specs/{domain-slug}/spec.md`, `Status: ready-for-agent`.
@@ -87,21 +200,34 @@ Follow [Delta Spec Template](./resources/delta-spec-template.md):
   - `## MODIFIED Requirements`: Requirements whose guarantees or scenarios are changing. Under **Additive Scenario Merging**, unmentioned baseline scenarios are automatically preserved.
   - `## REMOVED Requirements`: Requirements deprecated or removed by this feature. Provides deprecation rationale and triggers downstream Ticket 01 `[PRUNE]`.
 - **Prohibition on Omission**: Never silently delete existing scenarios. Deletions must occur explicitly via `## REMOVED Requirements`.
+- **Mechanical Baseline Diff Check & In-Place Restoration ([DIFF-01], [DIFF-02])**: The Stage 2 Adversarial Spec Auditor mechanically compares delta drafts against `docs/specs/<domain>/spec.md` (`./scripts/verify-spec.sh --diff-check`). All baseline scenarios not declared in `## REMOVED Requirements` must remain intact under Additive Scenario Discipline ([DIFF-01]). Silently omitted baseline scenarios are restored in-place with an advisory notice ([DIFF-02]).
 
-### Step 4: Validate Specification Grammar
-Validate the specification mechanically using the zero-dependency spec engine before publishing:
+### Step 4: Double-Verification Gate & Specification Grammar Validation ([GATE-01])
+Once the Stage 2 Adversarial Spec Auditor reports completion (or directly under `--direct`), the Pipeline Coordinator executes the physical **Double-Verification Gate** in the primary terminal:
 
-```bash
-./scripts/verify-spec.sh --validate <path_to_spec> --strict
-```
+1. **Physical Seam Existence & Interface Contract Check ([SEAM-01], [SEAM-02])**:
+   - The coordinator physically verifies that existing source files declared in target testing seams exist on disk using `read_file`.
+   - For greenfield modules, verifies that a public interface contract is declared and routed for vertical slice scaffolding in Ticket 01.
 
-The validator confirms:
-1. Valid title and metadata headers (`Domain` or `Target Domain`).
-2. Correct section headings (`ADDED`, `MODIFIED`, `REMOVED`, or `Requirements`).
-3. Strict scenario grammar (valid scenario tag `[TAG-ID]`, ordered `GIVEN`, `WHEN`, and `THEN` steps).
-4. No empty descriptions or missing scenarios.
+2. **Mechanical Strict Grammar Validation via Spec Engine ([GATE-01])**:
+   - Validates the finalized specification mechanically using the zero-dependency spec engine before publishing, asserting exit code 0:
+     ```bash
+     ./scripts/verify-spec.sh --validate .scratch/<feature-slug>/spec.md --strict
+     ```
+   - The validator strictly confirms:
+     1. Valid title and metadata headers (`Domain` or `Target Domain`).
+     2. Correct section headings (`ADDED`, `MODIFIED`, `REMOVED`, or `Requirements`).
+     3. Strict scenario grammar (valid scenario tag `[TAG-ID]`, ordered `GIVEN`, `WHEN`, and `THEN` steps).
+     4. No empty descriptions or missing scenarios.
 
-### Step 5: Publish to the Issue Tracker
+3. **Task Graph Cockpit Synchronization ([GATE-01])**:
+   - Upon asserting exit code 0 from `./scripts/verify-spec.sh`, the coordinator updates Layer 1 Phase 2 (Living / Delta Spec) in `.scratch/<feature-slug>/task-graph.md` to `✅ completed`:
+     ```markdown
+     | 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/<feature-slug>/spec.md` |
+     ```
+   - Preserves canonical on-disk synchronization across all workspace sessions before ticket decomposition.
+
+### Step 5: Publish to Issue Tracker, Bounded Output & Handoff ([GATE-02])
 Retrieve the configured issue tracker from [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md):
 
 1. **GitHub Issues**:
@@ -109,10 +235,35 @@ Retrieve the configured issue tracker from [`docs/agents/issue-tracker.md`](../.
      ```bash
      gh issue create --title "Spec: <Feature Name>" --body-file <spec-file> --label "ready-for-agent"
      ```
+
 2. **Local Markdown Tracker (`.scratch/`)**:
    - Ensure `.scratch/<feature-slug>/` exists.
    - Save the specification to `.scratch/<feature-slug>/spec.md`.
    - Set metadata header: `Status: ready-for-agent`.
 
-3. **Hand-Off**:
-   - Direct the user to the immediate next step in the Main Flow: **`/to-tickets`** (deconstructing the spec or delta spec into tracer-bullet tickets, routing `## REMOVED Requirements` to Ticket 01 `[PRUNE]`).
+3. **Bounded Chat Transcript Output Invariant ([GATE-02])**:
+   - The chat summary **MUST NOT dump the raw specification content** into the transcript.
+   - Strictly bounds chat output to 15 lines or fewer displaying:
+     1. **Requirements count**: Total modular requirements defined.
+     2. **Happy vs adversarial scenario metrics**: Ratio of baseline/happy-path scenarios vs error (`[ERR-xx]`) and boundary (`[EDGE-xx]`) scenarios.
+     3. **Verified physical seams**: List of concrete file paths and exports verified on disk.
+   - Example bounded chat output:
+     ```markdown
+     ✅ Double-Verification Gate Passed: `.scratch/<feature-slug>/spec.md`
+     - Domain: `<domain>` | Status: `ready-for-agent`
+     - Requirements: 4 requirements verified
+     - Scenarios: 10 total (6 happy-path, 4 adversarial: 2 [ERR], 2 [EDGE])
+     - Physical Seams Verified: `src/domain/auth.ts`, `tests/auth.test.ts`
+     - Task Graph Cockpit: Layer 1 Phase 2 marked ✅ completed
+
+     Next Step: Deconstruct into tracer-bullet tickets:
+     `/to-tickets .scratch/<feature-slug>/spec.md`
+     ```
+
+4. **Recommend-and-Stop Handoff ([GATE-02])**:
+   - The coordinator outputs the exact copy-pasteable execution command:
+     ```bash
+     /to-tickets .scratch/<feature-slug>/spec.md
+     ```
+   - Concludes its turn without making further tool calls or initiating implementation (Recommend-and-Stop discipline).
+

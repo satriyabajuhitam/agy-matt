@@ -493,16 +493,28 @@ A unified visual and operational dashboard structure in `task-graph.md` comprisi
 _Avoid_: Ticket-only graph, isolated DAG, flat task list
 
 **Canonical On-Disk Task Graph**:
-The persistent physical markdown file `.scratch/<feature-slug>/task-graph.md` stored directly on the workspace filesystem as the authoritative single source of truth across all independent session tabs (Command Center and Worker Sessions), from which ephemeral Antigravity Brain UI artifacts are rendered and projected.
-_Avoid_: Ephemeral brain-only artifact, session-bound task graph, transient in-memory state
+The persistent physical markdown file `.scratch/<feature-slug>/task-graph.md` stored directly on the workspace filesystem as the authoritative single source of truth across all independent session tabs (Command Center and Worker Sessions), operating without Antigravity Brain UI artifact mirroring and accessed via direct `file://` links.
+_Avoid_: Ephemeral brain artifact, mirrored UI projection, session-bound task graph, transient in-memory state
+
+**Universal Lean On-Disk Lifecycle Protocol**:
+The comprehensive engineering operating model where all primary SDLC deliverables (Task Graphs, Two-Axis Code Review reports, and Semantic Security Audit reports) persist exclusively to the physical workspace filesystem under `.scratch/<feature-slug>/`, permanently barring Antigravity Brain UI artifact mirroring (`write_file` with `ArtifactMetadata` to `<appDataDir>/brain/`) and full transcript content dumps in favor of token-bounded chat summaries with clickable `file://` links.
+_Avoid_: Brain artifact cards, mirrored UI projection, session-bound reports, transcript markdown dumps
+
+**Lean On-Disk Task Graph Protocol**:
+The architectural operating model where `.scratch/<feature-slug>/task-graph.md` is strictly the sole physical source of truth on disk, permanently prohibiting Antigravity Brain UI artifact mirroring (`brain/<conv-id>/task-graph.md`) and prohibiting full markdown progress tables or Mermaid DAG dumps in chat transcripts.
+_Avoid_: Brain artifact mirroring, dual-state synchronization, transcript diagram dumps
+
+**Lean 3-Line Summary Protocol**:
+The standardized, token-bounded chat notification protocol strictly emitting 3 concise lines (`📊 **Progress**`, `🎯 **Active Frontier**`, `📁 **Task Graph**` with a clickable `file://` link) across Command Center, Worker Sessions, and CLI resolution helpers, eliminating transcript token bloat and LLM reasoning degradation.
+_Avoid_: Full markdown table dump in chat, Mermaid transcript dump, verbose status chatter
 
 **Main Flow Lifecycle Tracker**:
 The structured tabular section within the Dual-Layer Task Graph Cockpit monitoring macro feature progression across all 8 SDLC phases (Inception, Spec, Tickets, Implementation Swarm, Code Review, Security Audit, PR, Retro), displaying phase numbers, status indicators, executing commands, and linked primary deliverables.
 _Avoid_: Micro-only tracker, hidden lifecycle phases, unobserved phase status
 
 **In-Place Dashboard Refresh**:
-The autonomous procedure wherein the Command Center agent, upon receiving user input or ticket completion notices, re-scans `.scratch/<feature-slug>/` on disk, recalculates the active frontier, and immediately rewrites the local Antigravity UI Artifact in-place via `edit_file` or `write_file` before outputting execution handoffs, preventing stale visual state.
-_Avoid_: Stale dashboard view, passive command center, frozen UI artifact
+The autonomous procedure wherein the Command Center agent, upon receiving user input or ticket completion notices, re-scans `.scratch/<feature-slug>/` on disk, recalculates the active frontier, updates `.scratch/<feature-slug>/task-graph.md` directly on the workspace filesystem, and outputs a lean 3-line chat summary with a clickable `file://` link, preventing stale visual state without writing to `<appDataDir>/brain/`.
+_Avoid_: Brain UI artifact write, stale dashboard view, passive command center, transcript table dump
 
 **Evaluation Feedback Loop**:
 The iterative remediation cycle occurring when post-implementation evaluation gates (`/code-review` or `/security-audit`) detect defects or vulnerabilities, prompting either an in-place remediation via `--fix` or a Command Center-mediated `/implement fix` turn with re-auditing bounded by a 2-cycle circuit breaker (`fixLoopCount <= 2`).
@@ -511,3 +523,27 @@ _Avoid_: Naive linear waterfall, infinite review loops, undocumented audit retri
 **Dynamic Phase Status**:
 The adaptive state indicators in the Main Flow Lifecycle Tracker reflecting real-world conditional execution (`✅ completed`, `🟡 in-progress`, `🔄 fix-loop (attempt N/2)`, `⏭️ bypassed (0 attack surface)`, `⚠️ escalated-to-human`), capturing non-linear feedback loops and skipped evaluation stages directly in the task dashboard.
 _Avoid_: Binary pass/fail column, static checklist, inflexible phase progress
+
+**Two-Stage Spec Swarm**:
+The ephemeral swarm orchestration architecture in `/to-spec` where specification synthesis is decomposed into Stage 1 (Spec Drafter Worker synthesizing the initial draft to disk) and Stage 2 (Adversarial Spec Auditor operating with a pristine context window to physically inspect seams, inject failure scenarios, and patch the specification in-place), coordinated by the primary session without primary context window pollution.
+_Avoid_: Single-session spec drafting, monolithic specification authoring, unverified spec generation
+
+**Physical Seam Verification**:
+The pre-specification grounding process where the adversarial auditor actively inspects target codebase files, module exports, and test runners via `read_file` to confirm that declared testing boundaries physically exist in the repository, flagging or correcting hallucinated interfaces before tickets are generated.
+_Avoid_: Passive seam assumption, speculative interface drafting, ungrounded testing seam
+
+**Adversarial Scenario Quota**:
+The specification completeness constraint mandating that every behavioral requirement in a specification must include at least one negative or boundary scenario (`[ERR-xx]` or `[EDGE-xx]`) covering invalid boundary inputs, dependency/network failures, or state/concurrency conflicts, counteracting natural model happy-path bias.
+_Avoid_: Happy-path only specification, optional error scenarios, unconstrained positive bias
+
+**Mechanical Baseline Diff Check**:
+The verification protocol ensuring that a brownfield delta specification (`--delta`) preserves all existing baseline scenarios from the living system specification (`docs/specs/<domain>/spec.md`) without silent omission, enforcing Additive Scenario Discipline unless explicitly declared under `## REMOVED Requirements`.
+_Avoid_: Silent scenario loss, unverified baseline omission, accidental spec truncation
+
+**Spec Drafter Worker**:
+The Stage 1 ephemeral subagent (`TypeName: "self"`, `Role: "Spec Drafter"`, `Workspace: "inherit"`) responsible for synthesizing the initial greenfield or brownfield delta specification draft to disk based on settled architectural decisions and domain vocabulary.
+_Avoid_: Monolithic coordinator drafting, unisolated context spec generation
+
+**Adversarial Spec Auditor**:
+The Stage 2 ephemeral subagent (`TypeName: "self"`, `Role: "Adversarial Spec Auditor"`, `Workspace: "inherit"`) dispatched with pristine context to physically inspect codebase seams via `read_file`, verify against baseline living specs, and inject required negative (`[ERR-xx]`) and boundary (`[EDGE-xx]`) scenarios in-place.
+_Avoid_: Passive spec reviewer, rubber-stamp spec validation, ungrounded auditor

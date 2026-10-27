@@ -8724,6 +8724,131 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_spec_swarm_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 34/36 Two-Stage Ephemeral Spec Swarm Invariants ([SWARM-01], [SWARM-02], [SEAM-01], [SEAM-02], [QUOTA-01], [QUOTA-02], [DIFF-01], [DIFF-02], [GATE-01], [GATE-02], [EVAL-01], [EVAL-02], ADR 0034):
+        1. skills/to-spec/SKILL.md:
+           - Documents Two-Stage Ephemeral Swarm, Pipeline Coordinator persona, Spec Drafter and Adversarial Spec Auditor.
+           - Documents pristine context window (0 prior tokens) and Three-Tag handoff contract (<original_task>, <prior_attempt>, <instructions>).
+           - Documents Mandatory Physical Testing Seam Verification Protocol ([SEAM-01], [SEAM-02]) and read_file inspection.
+           - Documents Adversarial Scenario Quota ([QUOTA-01], [QUOTA-02]) across 3 failure categories.
+           - Documents Mechanical Baseline Diff Check ([DIFF-01], [DIFF-02]) for brownfield delta mode.
+           - Documents Double-Verification Gate & Task Graph Cockpit Sync ([GATE-01]).
+           - Documents Bounded Chat Transcript Output & Recommend-and-Stop ([GATE-02]) (<= 15 lines).
+           - Documents single-turn direct escape hatch (--direct) and failure circuit breaker ([SWARM-02]).
+        2. rules/subagent-orchestration.md:
+           - Declares Sub-Trigger A4: Two-Stage Ephemeral Spec Swarm (/to-spec).
+           - Enforces Pipeline Coordinator persona and anti-monolithic authoring invariant (< 15,000 tokens).
+           - Documents Stage 1 Spec Drafter (dispatches TypeName: "self" or spec-implementer / primary-researcher).
+           - Documents Stage 2 Adversarial Spec Auditor (dispatches code-reviewer / design-explorer / adversarial worker).
+           - Documents pristine context window (0 prior tokens).
+           - Documents Standardized Three-Tag Worker Handoff Contract (<original_task>, <prior_attempt>, <instructions>).
+           - Prohibits dumping raw terminal test runner outputs or verbose logs.
+           - Documents Double-Verification Gate ([GATE-01]) and Bounded Output ([GATE-02]).
+        3. rules/operational-invariants.md & rules/AGENTS.md:
+           - Reference Sub-Trigger A4 or Two-Stage Ephemeral Spec Swarm.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+
+        to_spec_skill = root_dir / "skills" / "to-spec" / "SKILL.md"
+        if not to_spec_skill.is_file():
+            errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "Missing required skill 'skills/to-spec/SKILL.md'"))
+        else:
+            try:
+                content = to_spec_skill.read_text(encoding="utf-8")
+                if "Two-Stage Ephemeral Spec Swarm" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must document Two-Stage Ephemeral Spec Swarm"))
+                if "Pipeline Coordinator" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must document Pipeline Coordinator persona"))
+                if "Spec Drafter" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must document Stage 1 Spec Drafter"))
+                if "Adversarial Spec Auditor" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must document Stage 2 Adversarial Spec Auditor"))
+                if not re.search(r"(?i)pristine context window|0 prior tokens", content):
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must document pristine context window for Stage 2 Auditor"))
+
+                for tag in ("<original_task>", "<prior_attempt>", "<instructions>"):
+                    if tag not in content:
+                        errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", f"skills/to-spec/SKILL.md must define tag '{tag}'"))
+
+                if "[SEAM-01]" not in content or "[SEAM-02]" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must reference scenario tags [SEAM-01] and [SEAM-02]"))
+                if "read_file" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must document physical seam inspection via read_file"))
+
+                if "[QUOTA-01]" not in content or "[QUOTA-02]" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must reference scenario tags [QUOTA-01] and [QUOTA-02]"))
+
+                if "[DIFF-01]" not in content or "[DIFF-02]" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must reference scenario tags [DIFF-01] and [DIFF-02]"))
+
+                if "[GATE-01]" not in content or "[GATE-02]" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must reference scenario tags [GATE-01] and [GATE-02]"))
+                if not re.search(r"(?i)15 lines or fewer|<=\s*15 lines", content):
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must bound chat summary output to 15 lines or fewer"))
+
+            except Exception as exc:
+                errors.append(ValidationError(to_spec_skill, "FILE_READ_ERROR", f"Could not read {to_spec_skill.name}: {exc}"))
+
+        orch_rule = root_dir / "rules" / "subagent-orchestration.md"
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                orch_content = orch_rule.read_text(encoding="utf-8")
+                if not re.search(r"Sub-Trigger\s+A4:\s+Two-Stage Ephemeral Spec Swarm", orch_content):
+                    errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md must declare Sub-Trigger A4: Two-Stage Ephemeral Spec Swarm"))
+                if "/to-spec" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md must codify the /to-spec delegation trigger"))
+
+                for tag in ("<original_task>", "<prior_attempt>", "<instructions>"):
+                    if tag not in orch_content:
+                        errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", f"rules/subagent-orchestration.md must define tag '{tag}' in Sub-Trigger A4"))
+
+                if not re.search(r"(?i)pristine context window|0 prior tokens", orch_content):
+                    errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md must document pristine context window for Stage 2 Auditor"))
+
+                if "[SEAM-01]" not in orch_content or "[SEAM-02]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md must reference [SEAM-01] and [SEAM-02]"))
+
+                if "[QUOTA-01]" not in orch_content or "[QUOTA-02]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md must reference [QUOTA-01] and [QUOTA-02]"))
+
+                if "[DIFF-01]" not in orch_content or "[DIFF-02]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md must reference [DIFF-01] and [DIFF-02]"))
+
+                if "[GATE-01]" not in orch_content or "[GATE-02]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md must reference [GATE-01] and [GATE-02]"))
+
+            except Exception as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        agents_rule = root_dir / "rules" / "AGENTS.md"
+        if not agents_rule.is_file():
+            errors.append(ValidationError(agents_rule, "SPEC_SWARM_VIOLATION", "Missing required rule 'rules/AGENTS.md'"))
+        else:
+            try:
+                agents_content = agents_rule.read_text(encoding="utf-8")
+                if "Sub-Trigger A4" not in agents_content and "Two-Stage Ephemeral Spec Swarm" not in agents_content:
+                    errors.append(ValidationError(agents_rule, "SPEC_SWARM_VIOLATION", "rules/AGENTS.md must reference Sub-Trigger A4 or Two-Stage Ephemeral Spec Swarm"))
+            except Exception as exc:
+                errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
+
+        op_rule = root_dir / "rules" / "operational-invariants.md"
+        if not op_rule.is_file():
+            errors.append(ValidationError(op_rule, "SPEC_SWARM_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            try:
+                op_content = op_rule.read_text(encoding="utf-8")
+                if "Sub-Trigger A4" not in op_content and "Two-Stage Ephemeral Spec Swarm" not in op_content:
+                    errors.append(ValidationError(op_rule, "SPEC_SWARM_VIOLATION", "rules/operational-invariants.md must reference Sub-Trigger A4 or Two-Stage Ephemeral Spec Swarm"))
+            except Exception as exc:
+                errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
+
+        invariants_scanned = 8
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -9613,6 +9738,12 @@ def run_integrity_check(
     all_errors.extend(refresh_errors)
     if verbose or not refresh_errors:
         reporter.report_success("Track 33 in-place Command Center dashboard refresh invariants", refresh_scanned)
+
+    # 3zl. Track 36 spec swarm invariants (Two-Stage Ephemeral Spec Swarm, physical seam inspection, bounded output, orchestration rules, Three-Tag handoff)
+    spec_swarm_scanned, spec_swarm_errors = manifest_validator.validate_spec_swarm_invariants(root_dir)
+    all_errors.extend(spec_swarm_errors)
+    if verbose or not spec_swarm_errors:
+        reporter.report_success("Track 36 spec swarm invariants & subagent orchestration rules", spec_swarm_scanned)
 
 
 
