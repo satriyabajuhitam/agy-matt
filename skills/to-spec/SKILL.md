@@ -87,12 +87,24 @@ Before drafting the specification, `/to-spec` inspects the repository to automat
    - Under `--direct`, the coordinator synthesizes the specification directly in the primary session without spawning background subagents, bypassing the two-stage swarm, and advances directly to the Double-Verification Gate (Step 4).
    - Otherwise, without `--direct`, `/to-spec` proceeds as the Two-Stage Ephemeral Spec Swarm.
 
-### Step 2: Establish the Testing Seams
-Before drafting the specification, identify the **seams** at which the feature will be verified:
+### Step 2: Establish & Verify Testing Seams (Mandatory Physical Testing Seam Verification Protocol) ([SEAM-01], [SEAM-02])
+Before finalizing the specification, identify and physically verify the **seams** at which the feature will be verified:
 - **Prefer Existing Seams**: Utilize established architectural boundaries rather than creating artificial ones.
-- **Highest Seam Possible**: Test external behavior at the highest boundary (e.g., public API, service boundary, end-to-end integration) rather than private internals.
+- **Highest Seam Possible**: Test external behavior at the highest boundary (e.g., public API, service boundary, CLI entrypoint, end-to-end integration) rather than private internals.
 - **Minimal Seams**: The fewer seams across the codebase, the cleaner the architecture—ideally **one primary seam** for the feature.
 - *Verify with the user that the proposed seam matches architectural expectations.*
+
+#### Mandatory Physical Testing Seam Verification Protocol
+During specification auditing, the Stage 2 Adversarial Spec Auditor MUST physically inspect target codebase source files, module exports, CLI entrypoints, and test runner configurations using `read_file` to verify that declared testing seams physically exist:
+
+1. **Physical Source File Inspection & Export Validation ([SEAM-01])**:
+   - The Stage 2 Adversarial Spec Auditor physically inspects referenced source files and test suites using `read_file`.
+   - The auditor confirms that target public functions, API routes, or CLI flags exist in the physical codebase.
+   - If a draft references non-existent files or unexported symbols, the auditor refactors the testing seam in-place in `.scratch/<feature-slug>/spec.md` to target the actual public module boundary.
+
+2. **Greenfield Module Contracts & Private Mocking Rejection ([SEAM-02])**:
+   - **Greenfield Module Interface Contract**: If proposing a brand-new module without existing source files, the auditor verifies parent package boundaries and explicitly declares the seam as a new public interface contract requiring vertical slice scaffolding in Ticket 01.
+   - **Prohibition on Private Helper Mocking**: If the draft attempts to anchor a testing seam to a private internal helper or mock internal implementation details, the auditor rejects the seam as a violation and rewrites the scenario in-place to exercise the highest public boundary.
 
 ### Step 3: Two-Stage Ephemeral Spec Swarm Execution
 
@@ -119,7 +131,10 @@ When invoked without flags, the primary orchestrator transitions to the **Pipeli
    - **Three-Tag Worker Handoff Contract**: State is encapsulated strictly using three tags:
      - `<original_task>`: Feature title, target domain, and core requirements from `/grill-with-docs`.
      - `<prior_attempt>`: Spec file pointer (`.scratch/<feature-slug>/spec.md`) and Stage 1 summary.
-     - `<instructions>`: Adversarial red-teaming directives—verify physical seams via `read_file`, inject adversarial scenario quota in-place, and execute mechanical baseline diff check for delta specs.
+     - `<instructions>`: Adversarial red-teaming directives:
+       1. Physically inspect referenced source files and test suites using `read_file`, confirming public functions, API routes, or CLI flags exist in the physical codebase; if a draft references non-existent files or unexported symbols, refactor the testing seam in-place in `.scratch/<feature-slug>/spec.md` to target the actual public module boundary ([SEAM-01]).
+       2. For greenfield modules without existing source files, verify parent package boundaries and declare the seam as a new public interface contract requiring vertical slice scaffolding in Ticket 01; reject private internal helper seams or mocking internal implementation details and rewrite the scenario in-place to exercise the highest public boundary ([SEAM-02]).
+       3. Enforce adversarial scenario quota in-place and execute mechanical baseline diff check for brownfield delta specs.
 2. The auditor refines and enriches `.scratch/<feature-slug>/spec.md` directly on disk and reports audit completion via `send_message`.
 3. Emits milestone notification:
    `> 🔍 **Stage 2 (Adversarial Auditor)**: Stress-testing physical seams and injecting negative scenarios...`
@@ -157,18 +172,23 @@ Follow [Delta Spec Template](./resources/delta-spec-template.md):
   - `## REMOVED Requirements`: Requirements deprecated or removed by this feature. Provides deprecation rationale and triggers downstream Ticket 01 `[PRUNE]`.
 - **Prohibition on Omission**: Never silently delete existing scenarios. Deletions must occur explicitly via `## REMOVED Requirements`.
 
-### Step 4: Validate Specification Grammar
-Validate the specification mechanically using the zero-dependency spec engine before publishing:
+### Step 4: Double-Verification Gate & Specification Grammar Validation
+Once the Stage 2 Adversarial Spec Auditor reports completion (or directly under `--direct`), the Pipeline Coordinator executes the physical **Double-Verification Gate** in the primary terminal:
 
-```bash
-./scripts/verify-spec.sh --validate <path_to_spec> --strict
-```
-
-The validator confirms:
-1. Valid title and metadata headers (`Domain` or `Target Domain`).
-2. Correct section headings (`ADDED`, `MODIFIED`, `REMOVED`, or `Requirements`).
-3. Strict scenario grammar (valid scenario tag `[TAG-ID]`, ordered `GIVEN`, `WHEN`, and `THEN` steps).
-4. No empty descriptions or missing scenarios.
+1. **Physical Seam Existence & Interface Contract Check ([SEAM-01], [SEAM-02])**:
+   - The coordinator physically verifies that existing source files declared in target testing seams exist on disk using `read_file`.
+   - For greenfield modules, verifies that a public interface contract is declared and routed for vertical slice scaffolding in Ticket 01.
+2. **Grammar Validation via Spec Engine**:
+   - Validates the specification mechanically using the zero-dependency spec engine before publishing:
+     ```bash
+     ./scripts/verify-spec.sh --validate <path_to_spec> --strict
+     ```
+   - The validator confirms:
+     1. Valid title and metadata headers (`Domain` or `Target Domain`).
+     2. Correct section headings (`ADDED`, `MODIFIED`, `REMOVED`, or `Requirements`).
+     3. Strict scenario grammar (valid scenario tag `[TAG-ID]`, ordered `GIVEN`, `WHEN`, and `THEN` steps).
+     4. No empty descriptions or missing scenarios.
+3. **Bounded Output Constraint**: Emits a concise confirmation (<= 15 lines in chat) upon clean exit code 0.
 
 ### Step 5: Publish to the Issue Tracker
 Retrieve the configured issue tracker from [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md):

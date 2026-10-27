@@ -687,7 +687,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - **Bounded Output & Preview Server Integration**: Keeps codebase AST scans inside worker contexts while rendering visual HTML candidate cards via `scripts/serve-report.sh`.
 
 #### Track 36: Adversarial Red-Team Spec Auditor & Seam Verification (Boost Adaptation for `/to-spec`) 🔥
-- **Status**: 🚀 In Progress (Ticket 01 resolved: Two-Stage Ephemeral Spec Swarm Orchestration with Spec Drafter and Adversarial Spec Auditor, Three-Tag contract, `--direct` escape hatch, and failure circuit breaker).
+- **Status**: 🚀 In Progress (Ticket 01 resolved: Two-Stage Ephemeral Spec Swarm Orchestration; Ticket 02 implemented: Mandatory Physical Testing Seam Verification in `/to-spec` Step 2 with `read_file` inspection, greenfield interface contracts, and private helper mocking rejection [SEAM-01], [SEAM-02]).
 - **Goal**: Eliminate happy-path bias, hallucinated testing seams, and scenario loss during technical specification authoring.
 - **Key Deliverables**:
   - **Stage 1 (Spec Drafter Worker)**: Synthesizes initial specification draft (Greenfield or Brownfield Delta) based on conversation decisions and `GLOSSARY.md`.
