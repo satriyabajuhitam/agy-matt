@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -294,19 +295,40 @@ def parse_task_graph_tickets(task_graph_path: Path | str) -> list[dict[str, Any]
     return tickets
 
 
+def is_status_ready_for_agent(status: str) -> bool:
+    """
+    [CLAIM-02] Evaluates whether ticket status represents an unworked ready-for-agent ticket.
+    Filters out non-agent roles (ready-for-human, wontfix, needs-info, needs-triage),
+    in-progress states, and resolved states.
+    """
+    s = status.lower().strip("`* \t")
+    if s.startswith("⚪"):
+        s = s[1:].strip("`* \t")
+    if any(neg in s for neg in ("human", "wontfix", "won't fix", "triage", "info", "blocked", "in-progress", "in_progress", "resolved", "closed", "done")):
+        return False
+    tokens = set(re.findall(r"[a-z0-9_-]+", s))
+    ready_tokens = {"ready-for-agent", "ready_for_agent", "ready"}
+    return bool((tokens & ready_tokens) or not s)
+
+
 def format_operator_handoff(
     tracker_dir_or_feature_dir: Path | str,
     validator: ManifestValidator | None = None,
     dag_complete: bool | None = None,
     task_graph_path: Path | str | None = None,
+    prefer_paths: bool = True,
+    lean_summary: bool = False,
+    artifact_path: Path | str | None = None,
 ) -> str:
     """
-    [HAND-01] [HAND-02] Formats operator hand-off and terminal execution recommendations:
+    [HAND-01] [HAND-02] [API-01] [API-02] Formats operator hand-off and terminal execution recommendations:
+    - If lean_summary is True, strictly outputs the standardized Lean 3-Line Summary Protocol ([API-02], [SUMM-01]).
     - If uncompleted downstream tickets exist, inspects the feature DAG and prints
       a clean copy-pasteable '/implement <NN>' command for the next unblocked frontier ticket,
       directing the operator to execute it at their discretion ([HAND-01]).
     - When 100% of tickets in the DAG are resolved, prints a milestone completion banner
       directing the operator to proceed to '/code-review' ([HAND-02]).
+    The artifact_path parameter is deprecated as a safe no-op for backward compatibility ([API-01]).
     """
     v = validator or ManifestValidator()
     base_path = Path(tracker_dir_or_feature_dir).resolve()
@@ -328,6 +350,7 @@ def format_operator_handoff(
                 tg_file = cand
                 break
 
+    tg_tickets: list[dict] | None = None
     if dag_complete is None:
         if base_path.is_file() and base_path.name.lower() == "task-graph.md":
             tg_tickets = parse_task_graph_tickets(base_path)
@@ -338,37 +361,69 @@ def format_operator_handoff(
         else:
             dag_complete = is_dag_completed(base_path, validator=v)
 
+    if base_path.is_file():
+        if (base_path.parent / "issues").is_dir():
+            target_issues_dir = base_path.parent / "issues"
+        else:
+            target_issues_dir = base_path.parent
+    else:
+        if (base_path / "issues").is_dir():
+            target_issues_dir = base_path / "issues"
+        else:
+            target_issues_dir = base_path
+
     if dag_complete:
+        if lean_summary:
+            total_t = len(tg_tickets) if tg_tickets else None
+            resolved_t = len(tg_tickets) if tg_tickets else None
+            return v.format_chat_handoff(
+                [],
+                tracker_dir=target_issues_dir,
+                prefer_paths=prefer_paths,
+                lean_summary=True,
+                total_tickets=total_t,
+                resolved_tickets=resolved_t,
+                task_graph_path=tg_file,
+                phase="Code Review",
+            )
         return format_dag_completion_notice(True)
 
+    scanned_status_map: dict[str, str] = {}
     frontier: list[str] = []
-    if base_path.is_dir() or (base_path.is_file() and base_path.name.lower() != "task-graph.md"):
+    scan_source = target_issues_dir if target_issues_dir.is_dir() else (base_path if base_path.is_dir() else None)
+    if scan_source:
         try:
-            tickets = v.scan_tickets_from_tracker(base_path)
+            tickets = v.scan_tickets_from_tracker(scan_source)
             if tickets:
+                scanned_status_map = {
+                    str(t.get("id", "")).strip().lstrip("#").zfill(2): str(t.get("status", ""))
+                    for t in tickets
+                }
                 frontier = v.calculate_unblocked_frontier(tickets)
         except Exception:
             frontier = []
 
-    if not frontier and tg_file and tg_file.is_file():
+    tg_status_map: dict[str, str] = {}
+    if tg_file and tg_file.is_file():
         tg_tickets = parse_task_graph_tickets(tg_file)
         if tg_tickets:
-            resolved_ids = {
-                t["id"] for t in tg_tickets
-                if "resolved" in t["status"].lower() or "✅" in t["status"]
+            tg_status_map = {
+                str(t.get("id", "")).strip().lstrip("#").zfill(2): str(t.get("status", ""))
+                for t in tg_tickets
             }
-            for t in tg_tickets:
-                if t["id"] in resolved_ids:
-                    continue
-                if all(b in resolved_ids for b in t["blockers"]):
-                    frontier.append(t["id"])
+            if not frontier:
+                resolved_ids = {
+                    t["id"] for t in tg_tickets
+                    if ("resolved" in t["status"].lower() or "✅" in t["status"])
+                }
+                for t in tg_tickets:
+                    if t["id"] in resolved_ids:
+                        continue
+                    if all(b in resolved_ids for b in t["blockers"]):
+                        frontier.append(t["id"])
 
-    if frontier:
-        formatted_frontier: list[str] = []
-        target_issues_dir = (
-            base_path.parent if base_path.is_file()
-            else ((base_path / "issues") if (base_path / "issues").is_dir() else base_path)
-        )
+    if lean_summary:
+        enriched_frontier: list[dict[str, Any]] = []
         for raw_id in frontier:
             clean_id = str(raw_id).strip().lstrip("#")
             if clean_id.lower().startswith("ticket-"):
@@ -377,23 +432,129 @@ def format_operator_handoff(
                 clean_id = f"{int(clean_id):02d}"
 
             target_cmd = clean_id
+            candidate_file: Path | None = None
             if target_issues_dir.is_dir():
                 matches = sorted(target_issues_dir.glob(f"{clean_id}-*.md")) or sorted(target_issues_dir.glob(f"{clean_id}.md"))
                 if matches:
-                    candidate = matches[0]
+                    candidate_file = matches[0]
                     try:
-                        target_cmd = candidate.resolve().relative_to(Path.cwd().resolve()).as_posix()
+                        target_cmd = candidate_file.resolve().relative_to(Path.cwd().resolve()).as_posix()
                     except Exception:
-                        target_cmd = candidate.as_posix()
+                        target_cmd = candidate_file.as_posix()
 
-            formatted_frontier.append(target_cmd)
+            on_disk_status = ""
+            if candidate_file and candidate_file.is_file():
+                try:
+                    on_disk_status = v._extract_ticket_status_from_text(candidate_file.read_text(encoding="utf-8"))
+                except Exception:
+                    on_disk_status = ""
+            if not on_disk_status and target_issues_dir.is_dir():
+                on_disk_status = v._lookup_ticket_status_in_tracker(target_issues_dir, clean_id)
+            if not on_disk_status and clean_id in scanned_status_map:
+                on_disk_status = scanned_status_map[clean_id]
 
-        next_commands = "\n".join(f"  /implement {tid}" for tid in formatted_frontier)
-        return (
-            "\n\nNext Steps:\n"
-            "Execute the next unblocked ticket at your discretion:\n"
-            f"{next_commands}"
+            tg_status = tg_status_map.get(clean_id, "")
+            scanned_status = scanned_status_map.get(clean_id, "")
+
+            if (
+                v._is_status_resolved(on_disk_status)
+                or v._is_status_resolved(tg_status)
+                or v._is_status_resolved(scanned_status)
+            ):
+                continue
+
+            if (
+                v._is_status_in_progress(on_disk_status)
+                or v._is_status_in_progress(tg_status)
+                or v._is_status_in_progress(scanned_status)
+            ):
+                item_status = "in-progress"
+            else:
+                item_status = on_disk_status or tg_status or scanned_status or "ready-for-agent"
+
+            enriched_frontier.append({
+                "id": clean_id,
+                "path": target_cmd,
+                "status": item_status,
+            })
+
+        return v.format_chat_handoff(
+            enriched_frontier,
+            tracker_dir=target_issues_dir,
+            prefer_paths=prefer_paths,
+            lean_summary=True,
+            task_graph_path=tg_file,
         )
+
+    if frontier:
+        executable_commands: list[str] = []
+        in_progress_count = 0
+        for raw_id in frontier:
+            clean_id = str(raw_id).strip().lstrip("#")
+            if clean_id.lower().startswith("ticket-"):
+                clean_id = clean_id[7:].strip()
+            if clean_id.isdigit():
+                clean_id = f"{int(clean_id):02d}"
+
+            target_cmd = clean_id
+            candidate_file: Path | None = None
+            if target_issues_dir.is_dir():
+                matches = sorted(target_issues_dir.glob(f"{clean_id}-*.md")) or sorted(target_issues_dir.glob(f"{clean_id}.md"))
+                if matches:
+                    candidate_file = matches[0]
+                    try:
+                        target_cmd = candidate_file.resolve().relative_to(Path.cwd().resolve()).as_posix()
+                    except Exception:
+                        target_cmd = candidate_file.as_posix()
+
+            on_disk_status = ""
+            if candidate_file and candidate_file.is_file():
+                try:
+                    on_disk_status = v._extract_ticket_status_from_text(candidate_file.read_text(encoding="utf-8"))
+                except Exception:
+                    on_disk_status = ""
+            if not on_disk_status and target_issues_dir.is_dir():
+                on_disk_status = v._lookup_ticket_status_in_tracker(target_issues_dir, clean_id)
+            if not on_disk_status and clean_id in scanned_status_map:
+                on_disk_status = scanned_status_map[clean_id]
+
+            tg_status = tg_status_map.get(clean_id, "")
+            scanned_status = scanned_status_map.get(clean_id, "")
+
+            if (
+                v._is_status_resolved(on_disk_status)
+                or v._is_status_resolved(tg_status)
+                or v._is_status_resolved(scanned_status)
+            ):
+                continue
+
+            # [CLAIM-02] Filter out tickets in-progress in other sessions to prevent duplicate dispatch.
+            if (
+                v._is_status_in_progress(on_disk_status)
+                or v._is_status_in_progress(tg_status)
+                or v._is_status_in_progress(scanned_status)
+            ):
+                in_progress_count += 1
+                continue
+
+            # [CLAIM-02] Emit /implement commands exclusively for unworked tickets (Status: ready-for-agent)
+            effective_status = on_disk_status or tg_status or scanned_status
+            ready_check = getattr(v, "_is_status_ready_for_agent", is_status_ready_for_agent)
+            if not ready_check(effective_status):
+                continue
+
+            executable_commands.append(target_cmd)
+
+        if executable_commands:
+            next_commands = "\n".join(f"  /implement {tid}" for tid in executable_commands)
+            return (
+                "\n\nNext Steps:\n"
+                "Execute the next unblocked ticket at your discretion:\n"
+                f"{next_commands}"
+            )
+
+        if in_progress_count > 0:
+            return "\n\n> ⏳ Standby: All active frontier tickets are currently in-progress in other sessions."
 
     return ""
 
@@ -402,12 +563,20 @@ def format_next_step_guidance(
     issues_dir: Path,
     validator: ManifestValidator,
     dag_complete: bool,
+    lean_summary: bool = False,
+    artifact_path: Path | str | None = None,
 ) -> str:
     """
-    [RES-01] Formats next-step execution commands.
+    [RES-01] [API-01] [API-02] Formats next-step execution commands.
     Delegates to format_operator_handoff for backward compatibility.
     """
-    return format_operator_handoff(issues_dir, validator=validator, dag_complete=dag_complete)
+    return format_operator_handoff(
+        issues_dir,
+        validator=validator,
+        dag_complete=dag_complete,
+        lean_summary=lean_summary,
+        artifact_path=artifact_path,
+    )
 
 
 
@@ -443,6 +612,7 @@ def update_task_graph_progress(
         except Exception:
             scanned_tickets = []
 
+    is_in_progress = "in-progress" in new_status.lower()
     if scanned_tickets:
         total_tickets = len(scanned_tickets)
         resolved_count = sum(1 for t in scanned_tickets if v._is_status_resolved(t.get("status", "")))
@@ -452,12 +622,12 @@ def update_task_graph_progress(
         resolved_count = 0
         for t in tg_tickets:
             t_id = t.get("id", "")
-            if t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}"):
+            if not is_in_progress and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}")):
                 resolved_count += 1
             elif v._is_status_resolved(t.get("status", "")):
                 resolved_count += 1
 
-    all_resolved = dag_complete or (total_tickets > 0 and resolved_count >= total_tickets)
+    all_resolved = not is_in_progress and (dag_complete or (total_tickets > 0 and resolved_count >= total_tickets))
 
     try:
         content = path.read_text(encoding="utf-8")
@@ -539,6 +709,12 @@ def update_task_graph_progress(
                             cols[3] = " 🟡 in-progress "
                             line = "|".join(cols)
                             lifecycle_updated = True
+                    elif is_in_progress:
+                        curr_phase_5_status = cols[3].strip()
+                        if "in-progress" in curr_phase_5_status.lower():
+                            cols[3] = " ⬜ pending "
+                            line = "|".join(cols)
+                            lifecycle_updated = True
                 updated_lines.append(line)
                 continue
 
@@ -567,6 +743,8 @@ def update_task_graph_progress(
                         clean_new = re.sub(r"[\r\n|]", "", new_status).strip().strip("`")
                         if not clean_new.startswith("✅") and "resolved" in clean_new.lower():
                             clean_new = f"✅ {clean_new}"
+                        elif not clean_new.startswith("🟡") and "in-progress" in clean_new.lower():
+                            clean_new = f"🟡 {clean_new}"
                         if has_backticks:
                             cols[effective_status_idx] = f" `{clean_new}` "
                         else:
@@ -581,8 +759,14 @@ def update_task_graph_progress(
                 updated_lines.append(line)
                 continue
 
-        if num_val is not None and not stripped.startswith("|"):
-            node_pattern = re.compile(rf'\b(T0*{num_val}\s*\[)(["\']?)(.*?)\2(\])')
+        if not stripped.startswith("|"):
+            target_ids: list[str] = []
+            if num_val is not None:
+                target_ids.append(rf"T0*{num_val}")
+                target_ids.append(rf"ticket-0*{num_val}")
+            target_ids.append(rf"{re.escape(canonical_id)}")
+            combined_prefix = "|".join(target_ids)
+            node_pattern = re.compile(rf'\b((?:{combined_prefix})\s*\[)(["\']?)(.*?)\2(\])', re.IGNORECASE)
 
             def _replace_node_label(match: re.Match[str]) -> str:
                 nonlocal graph_updated
@@ -590,14 +774,15 @@ def update_task_graph_progress(
                 quote = match.group(2)
                 label = match.group(3)
                 close_bracket = match.group(4)
-                if "[Frontier]" in label:
-                    label = label.replace("[Frontier]", "[Resolved]")
-                    graph_updated = True
-                elif "(Frontier)" in label:
-                    label = label.replace("(Frontier)", "(Resolved)")
-                    graph_updated = True
-                elif "(Resolved)" not in label and "[Resolved]" not in label:
-                    label = f"{label.strip()} (Resolved)"
+                clean_label = re.sub(
+                    r"\s*[\(\[](?:Frontier|Ready|In[- ]Progress|Resolved|Blocked)[\)\]]\s*$",
+                    "",
+                    label,
+                    flags=re.IGNORECASE,
+                ).strip()
+                new_label = f"{clean_label} (In Progress)" if is_in_progress else f"{clean_label} (Resolved)"
+                if new_label != label:
+                    label = new_label
                     graph_updated = True
                 return f"{open_bracket}{quote}{label}{quote}{close_bracket}"
 
@@ -616,13 +801,32 @@ def update_task_graph_progress(
             count=1,
             flags=re.MULTILINE,
         )
+    elif is_in_progress and "(100% complete)" in joined_text:
+        joined_text = re.sub(
+            r"^(#\s+Task\s+(?:Dashboard|Graph)[^\r\n]*?)\s*\(100%\s+complete\)",
+            r"\1",
+            joined_text,
+            flags=re.MULTILINE,
+        )
 
-    if table_updated or graph_updated or lifecycle_updated or all_resolved:
+    if joined_text != content:
+        temp_path = path.parent / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
         try:
-            path.write_text(joined_text, encoding="utf-8")
+            temp_path.write_text(joined_text, encoding="utf-8")
+            temp_path.replace(path)
             return True
         except OSError:
-            return False
+            try:
+                path.write_text(joined_text, encoding="utf-8")
+                return True
+            except OSError:
+                return False
+        finally:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
 
     return False
 
@@ -686,6 +890,87 @@ def format_manual_report_banner(ticket_id: str, commit_sha: str) -> str:
     )
 
 
+def claim_ticket(
+    ticket_ref: str,
+    root_dir: Path | str | None = None,
+    tracker_dir: Path | str | None = None,
+    branch: str = "",
+) -> ResolutionResult:
+    """
+    [CLAIM-01] [ERR-CLAIM-01] Atomically claims a ticket on disk.
+    Updates ticket markdown frontmatter to '**Status:** in-progress' and
+    synchronizes .scratch/<feature-slug>/task-graph.md (row marked '🟡 in-progress',
+    Mermaid node marked '(In Progress)'), with safe fallback when task-graph.md is missing.
+    """
+    if not ticket_ref or not str(ticket_ref).strip():
+        return ResolutionResult(1, "Error: ticket-id must be a non-empty string.")
+
+    clean_ref = str(ticket_ref).strip()
+    validator = ManifestValidator()
+
+    if tracker_dir and str(tracker_dir).strip():
+        search_dir = Path(tracker_dir).resolve()
+    elif root_dir and str(root_dir).strip():
+        search_dir = Path(root_dir).resolve()
+    else:
+        cwd = Path.cwd().resolve()
+        if (cwd / ".scratch").is_dir() or (cwd / "issues").is_dir() or cwd.name == "issues":
+            search_dir = cwd
+        elif (REPO_ROOT / ".scratch").is_dir() or (REPO_ROOT / "issues").is_dir():
+            search_dir = REPO_ROOT
+        else:
+            search_dir = cwd
+
+    if not search_dir.exists():
+        return ResolutionResult(1, f"Error: Search directory does not exist: {search_dir}")
+
+    try:
+        ticket_path = validator.resolve_ticket_shorthand(search_dir, clean_ref)
+    except FileNotFoundError as fnf_err:
+        return ResolutionResult(1, f"Error: Ticket '{clean_ref}' not found in {search_dir}: {fnf_err}")
+    except Exception as exc:
+        return ResolutionResult(1, f"Error resolving ticket shorthand '{clean_ref}': {exc}")
+
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", ticket_path.stem)
+    canonical_id = f"{int(m.group(1)):02d}" if m else ticket_path.stem
+
+    issues_dir = ticket_path.parent
+    feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    try:
+        validator.update_ticket_status(ticket_path, "in-progress")
+    except Exception as exc:
+        return ResolutionResult(1, f"Error updating ticket status on disk for '{ticket_path}': {exc}")
+
+    task_graph_candidates = [
+        feature_dir / "task-graph.md",
+        issues_dir / "task-graph.md",
+        search_dir / "task-graph.md",
+        search_dir / ".scratch" / feature_dir.name / "task-graph.md",
+        REPO_ROOT / ".scratch" / feature_dir.name / "task-graph.md",
+    ]
+
+    seen_tg_paths: set[Path] = set()
+    for tg_candidate in task_graph_candidates:
+        try:
+            if tg_candidate.is_file():
+                resolved_tg = tg_candidate.resolve()
+                if resolved_tg not in seen_tg_paths:
+                    seen_tg_paths.add(resolved_tg)
+                    update_task_graph_progress(
+                        resolved_tg,
+                        canonical_id,
+                        "🟡 in-progress",
+                        dag_complete=False,
+                        validator=validator,
+                    )
+        except Exception:
+            pass
+
+    confirm_msg = f"✅ Ticket '{canonical_id}' claimed on disk (status: 'in-progress')."
+    return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
+
+
 def resolve_ticket_atomic(
     ticket_ref: str,
     commit_sha: str,
@@ -697,11 +982,14 @@ def resolve_ticket_atomic(
     branch: str = "",
     current_conversation_id: str | None = None,
     app_data_dir: Path | str | None = None,
+    lean_summary: bool = False,
+    artifact_path: Path | str | None = None,
 ) -> ResolutionResult:
     """
-    [RES-01] [RES-02] [IDEMP-01] [RUN-02] [PRUNE-01] Atomically updates ticket status to resolved on disk.
+    [RES-01] [RES-02] [IDEMP-01] [RUN-02] [PRUNE-01] [API-01] [API-02] Atomically updates ticket status to resolved on disk.
     Executes without referencing socket ports or network timeouts; ConnectRPC signal dispatch
     is decommissioned in favor of localized on-disk state updates and terminal output guidance.
+    The artifact_path parameter is deprecated as a safe no-op for backward compatibility ([API-01]).
     """
     if not ticket_ref or not str(ticket_ref).strip():
         return ResolutionResult(1, "Error: ticket-id must be a non-empty string.")
@@ -807,6 +1095,10 @@ def resolve_ticket_atomic(
     seen_tg_paths: set[Path] = set()
 
     if is_commit_recorded:
+        try:
+            validator.update_ticket_status(ticket_path, "resolved")
+        except Exception:
+            pass
         dag_complete = is_dag_completed(issues_dir, validator=validator)
         for tg_candidate in task_graph_candidates:
             if tg_candidate.is_file():
@@ -827,10 +1119,17 @@ def resolve_ticket_atomic(
             clean_sha,
             active_phase="code-review" if dag_complete else None,
         )
-        completion_extra = format_operator_handoff(issues_dir, validator=validator, dag_complete=dag_complete)
+        completion_extra = format_operator_handoff(
+            issues_dir,
+            validator=validator,
+            dag_complete=dag_complete,
+            lean_summary=lean_summary,
+            artifact_path=artifact_path,
+        )
+        sep = "\n\n" if lean_summary else ""
         idemp_msg = (
             f"ℹ️ Commit '{clean_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
-            f"Ticket resolution skipped (idempotent).{completion_extra}"
+            f"Ticket resolution skipped (idempotent).{sep}{completion_extra}"
         )
         _mark_execution_state_completed(state_dir)
         return ResolutionResult(0, idemp_msg, dispatched=False, suppressed=True)
@@ -865,9 +1164,16 @@ def resolve_ticket_atomic(
     # Structural discovery validation hook: discover_command_center availability check on validator
     _ = getattr(validator, "discover_command_center", None)
 
-    completion_extra = format_operator_handoff(issues_dir, validator=validator, dag_complete=dag_complete)
+    completion_extra = format_operator_handoff(
+        issues_dir,
+        validator=validator,
+        dag_complete=dag_complete,
+        lean_summary=lean_summary,
+        artifact_path=artifact_path,
+    )
+    sep = "\n\n" if lean_summary else ""
     confirm_msg = (
-        f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').{completion_extra}"
+        f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').{sep}{completion_extra}"
     )
     _mark_execution_state_completed(state_dir)
     return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
@@ -884,7 +1190,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--branch", default="", help="Active git branch (auto-detected if omitted)")
     parser.add_argument("--root", default="", help="Repository or workspace root directory")
     parser.add_argument("--tracker-dir", default="", help="Explicit path to issues tracker directory")
+    parser.add_argument("--lean", "--lean-summary", dest="lean_summary", action="store_true", help="Format handoff under Lean 3-Line Summary Protocol")
+    parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
+    parser.add_argument("--claim", action="store_true", help="Claim a ticket atomically (mark in-progress on disk)")
     parser.add_argument("--client-path", default="", help=argparse.SUPPRESS)
     parser.add_argument("--timeout", type=float, default=15.0, help=argparse.SUPPRESS)
     parser.add_argument("--current-conversation-id", default=None, help=argparse.SUPPRESS)
@@ -907,6 +1216,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write(f"Error checking DAG completion: {exc}\n")
             return 2
 
+    if args.claim:
+        if not args.ticket_id:
+            parser.print_usage(sys.stderr)
+            sys.stderr.write("Error: <ticket-id> is required for --claim.\n")
+            return 1
+        res = claim_ticket(
+            ticket_ref=args.ticket_id,
+            root_dir=root_arg,
+            tracker_dir=tracker_arg,
+            branch=args.branch,
+        )
+        if res.exit_code == 0:
+            sys.stdout.write(res.message + "\n")
+        else:
+            sys.stderr.write(res.message + "\n")
+        return res.exit_code
+
     if not args.ticket_id or not args.commit_sha:
         parser.print_usage(sys.stderr)
         sys.stderr.write("Error: Both <ticket-id> and <commit-sha> are required arguments.\n")
@@ -919,6 +1245,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         tracker_dir=tracker_arg,
         summary=args.summary,
         branch=args.branch,
+        lean_summary=args.lean_summary,
+        artifact_path=args.artifact_path,
     )
 
     if exit_code == 0:

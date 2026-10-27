@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from scripts.internal.verify_integrity import ManifestValidator
@@ -192,6 +193,9 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         self.assertIn('T01["01: Crypto Primitives (Frontier)"]', content)
         self.assertIn('T02["02: Token Service"]', content)
 
+        brain_dir = self.root / "appDataDir" / "brain"
+        self.assertFalse(brain_dir.exists())
+
         repo_root = Path(__file__).resolve().parent.parent
         count, errors = self.validator.validate_ticket_deconstruction_invariants(repo_root)
         self.assertEqual(errors, [], f"Integrity errors found: {errors}")
@@ -225,8 +229,39 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/0 resolved) |", content)
         self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", content)
 
-    def test_disk_02_brain_ui_artifact_mirrored_projection(self):
-        """[DISK-02] Mirrors exact content of .scratch/<feature-slug>/task-graph.md into conversation artifact directory, treating on-disk file as authoritative."""
+    def test_disk_01_ban_01_absolute_ban_on_brain_task_graph_mirroring(self):
+        """[BAN-01] [DISK-01] Absolute ban on brain task graph mirroring; persists directly and exclusively to .scratch/<feature-slug>/task-graph.md."""
+        feature_slug = "auth-pipeline"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        (issues_dir / "01-crypto.md").write_text(
+            "# 01: Crypto\n\n**Status:** ready-for-agent\n",
+            encoding="utf-8",
+        )
+
+        brain_conv_dir = self.root / "appDataDir" / "brain" / "conv-ban-01"
+        brain_conv_dir.mkdir(parents=True, exist_ok=True)
+        brain_task_graph = brain_conv_dir / "task-graph.md"
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(
+            feature_dir,
+            artifact_path=brain_task_graph,
+        )
+
+        self.assertTrue(canonical_path.is_file())
+        self.assertEqual(canonical_path, feature_dir / "task-graph.md")
+        self.assertFalse(brain_task_graph.exists())
+
+        # Attempting to target a brain directory directly as the feature directory is barred
+        with self.assertRaises(ValueError) as ctx:
+            self.validator.write_canonical_task_dashboard(brain_conv_dir)
+        self.assertIn("brain", str(ctx.exception).lower())
+
+
+    def test_disk_02_brain_ui_artifact_mirroring_deprecated_and_prohibited(self):
+        """[DISK-02] GIVEN an on-disk canonical file created at .scratch/<feature-slug>/task-graph.md, WHEN the Command Center renders or refreshes the task dashboard, THEN the mirrored projection into <appDataDir>/brain/<conversation-id>/task-graph.md is permanently deprecated and prohibited, AND zero files are written to the conversation brain artifact directory."""
         feature_slug = "auth-pipeline"
         feature_dir = self.root / ".scratch" / feature_slug
         issues_dir = feature_dir / "issues"
@@ -245,17 +280,17 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
             artifact_path=artifact_file,
         )
 
-        self.assertTrue(canonical_path.exists())
-        self.assertTrue(artifact_file.exists())
-        mirrored_content = artifact_file.read_text(encoding="utf-8")
-        self.assertEqual(disk_content, mirrored_content)
+        self.assertTrue(canonical_path.is_file())
+        self.assertEqual(canonical_path.read_text(encoding="utf-8"), disk_content)
+        self.assertFalse(artifact_file.exists())
+        self.assertFalse(brain_artifact_dir.exists())
 
         repo_root = Path(__file__).resolve().parent.parent
         count, errors = self.validator.validate_ticket_deconstruction_invariants(repo_root)
         self.assertEqual(errors, [], f"Integrity errors found: {errors}")
 
-    def test_disk_02_write_canonical_task_dashboard_accepts_directory_artifact_path(self):
-        """[DISK-02] Automatically resolves target artifact filename when artifact_path is a directory without filename."""
+    def test_disk_02_edge_disk_02_legacy_brain_artifact_write_suppressed(self):
+        """[EDGE-DISK-02] GIVEN a legacy test suite or execution harness expecting <appDataDir>/brain/<conversation-id>/task-graph.md, WHEN ticket deconstruction executes, THEN the engine refuses to create or update files in the conversation brain artifact directory, AND zero brain artifact files are written to disk."""
         feature_slug = "auth-pipeline"
         feature_dir = self.root / ".scratch" / feature_slug
         issues_dir = feature_dir / "issues"
@@ -268,15 +303,16 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
 
         brain_artifact_dir = self.root / "appDataDir" / "brain" / "conv-456"
         brain_artifact_dir.mkdir(parents=True, exist_ok=True)
+        mirrored_file = brain_artifact_dir / "task-graph.md"
 
         canonical_path, disk_content = self.validator.write_canonical_task_dashboard(
             feature_dir,
             artifact_path=brain_artifact_dir,
         )
 
-        mirrored_file = brain_artifact_dir / "task-graph.md"
-        self.assertTrue(mirrored_file.is_file())
-        self.assertEqual(disk_content, mirrored_file.read_text(encoding="utf-8"))
+        self.assertTrue(canonical_path.is_file())
+        self.assertEqual(canonical_path.read_text(encoding="utf-8"), disk_content)
+        self.assertFalse(mirrored_file.exists())
 
     def test_disk_02_simulated_worker_session_reads_canonical_on_disk_task_graph(self):
         """[DISK-02] Worker sessions in separate conversation tabs treat .scratch/<feature-slug>/task-graph.md as the authoritative persistence target."""
@@ -336,6 +372,277 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
 
         count, errors = self.validator.validate_ticket_deconstruction_invariants(fake_root)
         self.assertTrue(any("⬜ pending" in e.message for e in errors))
+
+    def test_disk_03_err_disk_01_read_only_filesystem_raises_actionable_error(self):
+        """[ERR-DISK-01] GIVEN a feature directory .scratch/<feature-slug>/ on a read-only filesystem or with restricted write permissions, WHEN /to-tickets or write_canonical_task_dashboard attempts to persist task-graph.md, THEN the engine raises a deterministic IOError or PermissionError with an actionable failure message specifying the unwriteable file path, AND the engine strictly refuses to silently fall back to conversation brain UI artifacts or in-memory volatile storage."""
+        feature_slug = "read-only-feature"
+        feature_dir = self.root / ".scratch" / feature_slug
+        feature_dir.mkdir(parents=True, exist_ok=True)
+        canonical_target = feature_dir / "task-graph.md"
+
+        brain_conv_dir = self.root / "appDataDir" / "brain" / "conv-err-disk-01"
+        brain_conv_dir.mkdir(parents=True, exist_ok=True)
+        brain_task_graph = brain_conv_dir / "task-graph.md"
+
+        feature_dir.chmod(0o555)
+        try:
+            with self.assertRaises((PermissionError, IOError)) as ctx:
+                self.validator.write_canonical_task_dashboard(
+                    feature_dir,
+                    artifact_path=brain_task_graph,
+                )
+
+            err_msg = str(ctx.exception)
+            self.assertIn(str(canonical_target), err_msg)
+            self.assertIn("destination path", err_msg.lower())
+            self.assertFalse(brain_task_graph.exists(), "Engine must strictly refuse to fall back to brain UI artifacts")
+        finally:
+            feature_dir.chmod(0o755)
+
+        scratch_dir = self.root / ".scratch_ro"
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+        blocked_feature_dir = scratch_dir / "blocked-slug"
+        blocked_canonical_target = blocked_feature_dir / "task-graph.md"
+        scratch_dir.chmod(0o555)
+        try:
+            with self.assertRaises((PermissionError, IOError)) as ctx2:
+                self.validator.write_canonical_task_dashboard(blocked_feature_dir)
+            err_msg2 = str(ctx2.exception)
+            self.assertIn(str(blocked_canonical_target), err_msg2)
+            self.assertIn("destination path", err_msg2.lower())
+        finally:
+            scratch_dir.chmod(0o755)
+
+    def test_disk_03_edge_disk_01_automated_parent_directory_creation(self):
+        """[EDGE-DISK-01] GIVEN a feature slug where .scratch/<feature-slug>/ or its parent directory does not yet exist, WHEN write_canonical_task_dashboard is invoked with the target path, THEN the persistence engine automatically creates all necessary parent directories using parents=True, exist_ok=True, AND the canonical on-disk task-graph.md is successfully written without directory traversal or existence errors."""
+        feature_slug = "brand-new-slug"
+        feature_dir = self.root / "uninitialized_scratch" / feature_slug
+        self.assertFalse(feature_dir.parent.exists())
+        self.assertFalse(feature_dir.exists())
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(feature_dir)
+
+        self.assertTrue(canonical_path.is_file())
+        self.assertEqual(canonical_path, feature_dir / "task-graph.md")
+        self.assertTrue(feature_dir.is_dir())
+        self.assertTrue(feature_dir.parent.is_dir())
+        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/0 resolved) |", content)
+
+        nested_feature_dir = self.root / "nested_scratch" / "deep_feature"
+        ticket_path = nested_feature_dir / "issues" / "01-ticket.md"
+        self.assertFalse(nested_feature_dir.exists())
+
+        canonical_nested, nested_content = self.validator.write_canonical_task_dashboard(ticket_path)
+        self.assertTrue(canonical_nested.is_file())
+        self.assertEqual(canonical_nested, nested_feature_dir / "task-graph.md")
+        self.assertTrue(nested_feature_dir.is_dir())
+
+    def test_disk_api_01_safe_noop_deprecation_of_artifact_path_parameter(self):
+        """[API-01] GIVEN callers invoking write_canonical_task_dashboard, rescan_and_refresh_dashboard, or format_command_center_reaction with an explicit artifact_path argument, WHEN these functions execute, THEN they persist or refresh .scratch/<feature-slug>/task-graph.md on disk, AND they safely ignore artifact_path without throwing exceptions or writing any files to <appDataDir>/brain/."""
+        feature_slug = "api-noop-test"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        (issues_dir / "01-core.md").write_text(
+            "# 01: Core Architecture\n\n**Status:** ready-for-agent\n**Blocked by:** none\n",
+            encoding="utf-8",
+        )
+
+        brain_dir = self.root / "appDataDir" / "brain" / "conv-api-01"
+        brain_artifact = brain_dir / "task-graph.md"
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(
+            feature_dir,
+            artifact_path=brain_artifact,
+        )
+        self.assertTrue(canonical_path.is_file())
+        self.assertEqual(canonical_path, feature_dir / "task-graph.md")
+        self.assertFalse(brain_artifact.exists())
+        self.assertFalse(brain_dir.exists())
+
+        dash, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+            feature_dir,
+            artifact_path=brain_artifact,
+        )
+        self.assertEqual(frontier, ["01"])
+        self.assertFalse(all_resolved)
+        self.assertTrue(canonical_path.is_file())
+        self.assertFalse(brain_artifact.exists())
+        self.assertFalse(brain_dir.exists())
+
+        chat_resp, refreshed_dash = self.validator.format_command_center_reaction(
+            feature_dir,
+            artifact_path=brain_artifact,
+            prefer_paths=True,
+        )
+        self.assertIn("/implement", chat_resp)
+        self.assertFalse(brain_artifact.exists())
+        self.assertFalse(brain_dir.exists())
+
+        # Test positional invocation of deprecated artifact_path parameter across seams
+        pos_path, _ = self.validator.write_canonical_task_dashboard(feature_dir, brain_artifact)
+        self.assertEqual(pos_path, feature_dir / "task-graph.md")
+        self.assertFalse(brain_artifact.exists())
+
+        _, pos_frontier, _ = self.validator.rescan_and_refresh_dashboard(feature_dir, brain_artifact)
+        self.assertEqual(pos_frontier, ["01"])
+        self.assertFalse(brain_artifact.exists())
+
+        pos_chat, _ = self.validator.format_command_center_reaction(feature_dir, brain_artifact)
+        self.assertIn("/implement", pos_chat)
+        self.assertFalse(brain_artifact.exists())
+
+        from scripts.internal.resolve_ticket import (
+            format_operator_handoff,
+            format_next_step_guidance,
+            resolve_ticket_atomic,
+        )
+
+        op_msg = format_operator_handoff(
+            feature_dir,
+            validator=self.validator,
+            artifact_path=brain_artifact,
+        )
+        self.assertIn("/implement", op_msg)
+        self.assertFalse(brain_artifact.exists())
+
+        next_msg = format_next_step_guidance(
+            issues_dir,
+            validator=self.validator,
+            dag_complete=False,
+            artifact_path=brain_artifact,
+        )
+        self.assertIn("/implement", next_msg)
+        self.assertFalse(brain_artifact.exists())
+        self.assertFalse(brain_dir.exists())
+
+    def test_disk_api_02_formatting_engine_lean_summary_compliance(self):
+        """[API-02] GIVEN format_chat_handoff, format_command_center_reaction, or format_operator_handoff generating chat output, WHEN formatting completion or handoff strings, THEN the output conforms to the Lean 3-Line Summary Protocol containing progress metrics, active frontier commands, and absolute file:// links to .scratch/<feature-slug>/task-graph.md, AND the output contains zero raw Markdown status tables or Mermaid graph code blocks."""
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        feature_slug = "api-summary-test"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        t1_file = issues_dir / "01-core.md"
+        t1_file.write_text(
+            "# 01: Core Architecture\n\n**Status:** resolved\n**Blocked by:** none\n",
+            encoding="utf-8",
+        )
+        t2_file = issues_dir / "02-worker.md"
+        t2_file.write_text(
+            "# 02: Worker Engine\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n",
+            encoding="utf-8",
+        )
+
+        canonical_path, _ = self.validator.write_canonical_task_dashboard(feature_dir)
+        abs_uri = canonical_path.resolve().as_uri()
+
+        chat_handoff = self.validator.format_chat_handoff(
+            ["02"],
+            tracker_dir=issues_dir,
+            prefer_paths=True,
+            lean_summary=True,
+        )
+        lines = chat_handoff.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith("📊 **Progress**: `1/2 resolved`"))
+        self.assertTrue(lines[1].startswith("🎯 **Active Frontier**: /implement "))
+        self.assertIn("02-worker.md", lines[1])
+        self.assertTrue(lines[2].startswith("📁 **Task Graph**: [`.scratch/api-summary-test/task-graph.md`]("))
+        self.assertIn(abs_uri, lines[2])
+        valid, errors = self.validator.validate_chat_handoff_content(chat_handoff)
+        self.assertTrue(valid, f"format_chat_handoff validation failed: {errors}")
+
+        reaction_resp, _ = self.validator.format_command_center_reaction(
+            feature_dir,
+            prefer_paths=True,
+            lean_summary=True,
+        )
+        r_lines = reaction_resp.splitlines()
+        self.assertEqual(len(r_lines), 3)
+        self.assertTrue(r_lines[0].startswith("📊 **Progress**: `1/2 resolved`"))
+        self.assertTrue(r_lines[1].startswith("🎯 **Active Frontier**: /implement "))
+        self.assertIn("02-worker.md", r_lines[1])
+        self.assertTrue(r_lines[2].startswith("📁 **Task Graph**: [`.scratch/api-summary-test/task-graph.md`]("))
+        self.assertIn(abs_uri, r_lines[2])
+        valid_r, errors_r = self.validator.validate_chat_handoff_content(reaction_resp)
+        self.assertTrue(valid_r, f"format_command_center_reaction validation failed: {errors_r}")
+
+        op_handoff = format_operator_handoff(
+            feature_dir,
+            validator=self.validator,
+            lean_summary=True,
+        )
+        op_lines = op_handoff.splitlines()
+        self.assertEqual(len(op_lines), 3)
+        self.assertTrue(op_lines[0].startswith("📊 **Progress**: `1/2 resolved`"))
+        self.assertTrue(op_lines[1].startswith("🎯 **Active Frontier**: /implement "))
+        self.assertIn("02-worker.md", op_lines[1])
+        self.assertTrue(op_lines[2].startswith("📁 **Task Graph**: [`.scratch/api-summary-test/task-graph.md`]("))
+        self.assertIn(abs_uri, op_lines[2])
+        valid_op, errors_op = self.validator.validate_chat_handoff_content(op_handoff)
+        self.assertTrue(valid_op, f"format_operator_handoff validation failed: {errors_op}")
+
+        t2_file.write_text(
+            "# 02: Worker Engine\n\n**Status:** resolved\n**Blocked by:** 01\n",
+            encoding="utf-8",
+        )
+        self.validator.rescan_and_refresh_dashboard(feature_dir)
+
+        complete_reaction, _ = self.validator.format_command_center_reaction(
+            feature_dir,
+            prefer_paths=True,
+            lean_summary=True,
+        )
+        cr_lines = complete_reaction.splitlines()
+        self.assertEqual(len(cr_lines), 3)
+        self.assertTrue(cr_lines[0].startswith("📊 **Progress**: `2/2 resolved`"))
+        self.assertIn(cr_lines[1], ("🎯 **Next Phase**: /code-review", "🎯 **Active Frontier**: /code-review"))
+        self.assertTrue(cr_lines[2].startswith("📁 **Task Graph**: [`.scratch/api-summary-test/task-graph.md`]("))
+        self.assertIn(abs_uri, cr_lines[2])
+        valid_cr, errors_cr = self.validator.validate_chat_handoff_content(complete_reaction)
+        self.assertTrue(valid_cr, f"format_command_center_reaction complete validation failed: {errors_cr}")
+
+        complete_op = format_operator_handoff(
+            feature_dir,
+            validator=self.validator,
+            lean_summary=True,
+        )
+        cop_lines = complete_op.splitlines()
+        self.assertEqual(len(cop_lines), 3)
+        self.assertTrue(cop_lines[0].startswith("📊 **Progress**: `2/2 resolved`"))
+        self.assertIn(cop_lines[1], ("🎯 **Next Phase**: /code-review", "🎯 **Active Frontier**: /code-review"))
+        self.assertTrue(cop_lines[2].startswith("📁 **Task Graph**: [`.scratch/api-summary-test/task-graph.md`]("))
+        self.assertIn(abs_uri, cop_lines[2])
+        valid_cop, errors_cop = self.validator.validate_chat_handoff_content(complete_op)
+        self.assertTrue(valid_cop, f"format_operator_handoff complete validation failed: {errors_cop}")
+
+        # Verify lean summary protocol compliance across all SDLC reaction phases
+        self.validator.persist_session_anchor(feature_dir, conversation_id="conv-api-02")
+        phase_expectations = {
+            "fix": "🎯 **Active Frontier**: /implement fix",
+            "escalation": "🎯 **Active Frontier**: ⚠️ Escalation: Circuit breaker tripped",
+            "security-audit": "🎯 **Next Phase**: /security-audit",
+            "pr": "🎯 **Next Phase**: /pr",
+        }
+        for phase, expected_line2 in phase_expectations.items():
+            self.validator.update_session_anchor(
+                feature_dir,
+                active_phase=phase,
+                fix_loop_count=3 if phase == "escalation" else 1,
+            )
+            phase_chat, _ = self.validator.format_command_center_reaction(
+                feature_dir,
+                lean_summary=True,
+            )
+            p_lines = phase_chat.splitlines()
+            self.assertEqual(len(p_lines), 3)
+            self.assertEqual(p_lines[1], expected_line2)
+            is_valid, errs = self.validator.validate_chat_handoff_content(phase_chat)
+            self.assertTrue(is_valid, f"Phase {phase} lean summary failed validation: {errs}")
 
 
 class TestRESDualLayerTaskGraph(unittest.TestCase):
@@ -881,15 +1188,13 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         canonical_path, content = self.validator.write_canonical_task_dashboard(feature_dir)
 
         brain_dir = self.root / "appDataDir" / "brain" / "conv-cc-1"
-        brain_dir.mkdir(parents=True, exist_ok=True)
         artifact_file = brain_dir / "task-graph.md"
-        artifact_file.write_text(content, encoding="utf-8")
 
         return feature_dir, issues_dir, artifact_file
 
-    def test_refresh_01_autonomous_rescan_and_inplace_ui_artifact_refresh(self):
-        """[REFRESH-01] GIVEN an operator returning to the Command Center session tab after executing a ticket in a worker session, WHEN the operator sends an update message or prompt, THEN the Command Center agent immediately re-scans .scratch/<feature-slug>/task-graph.md and issues/ on disk, AND immediately updates <appDataDir>/brain/<conversation-id>/task-graph.md in-place with the fresh on-disk state reflecting resolved tickets, updated Mermaid graph, and updated frontier."""
-        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-ui-flow")
+    def test_refresh_01_autonomous_rescan_and_inplace_task_graph_refresh(self):
+        """[REFRESH-01] GIVEN an operator returning to the Command Center session tab after executing a ticket in a worker session, WHEN the operator sends an update message or prompt, THEN the Command Center agent immediately re-scans .scratch/<feature-slug>/task-graph.md and issues/ on disk via rescan_and_refresh_dashboard, AND writes the updated state directly to .scratch/<feature-slug>/task-graph.md on the workspace filesystem, AND zero files are created or updated in the conversation brain artifact directory."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-disk-flow")
 
         t2 = issues_dir / "02-api.md"
         t2.write_text("# 02: API Integration\n\n**Status:** resolved\n**Commit:** c222222\n**Blocked by:** 01\n", encoding="utf-8")
@@ -900,18 +1205,44 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
             prefer_paths=True,
         )
 
-        self.assertTrue(artifact_file.is_file())
-        art_content = artifact_file.read_text(encoding="utf-8")
-        self.assertEqual(art_content, refreshed_dash)
-
-        self.assertIn("| 02 | API Integration | 01 | ✅ resolved | c222222 |", art_content)
-        self.assertIn("02: API Integration (Resolved)", art_content)
-        self.assertIn("03: UI Polish (Frontier)", art_content)
-        self.assertIn("🟡 in-progress (2/3 resolved)", art_content)
+        # Brain artifact file and directory must NOT exist (zero files created or updated in brain/)
+        self.assertFalse(artifact_file.exists())
+        self.assertFalse(artifact_file.parent.exists())
 
         disk_tg = feature_dir / "task-graph.md"
         self.assertTrue(disk_tg.is_file())
-        self.assertEqual(disk_tg.read_text(encoding="utf-8"), refreshed_dash)
+        disk_content = disk_tg.read_text(encoding="utf-8")
+        self.assertEqual(disk_content, refreshed_dash)
+
+        self.assertIn("| 02 | API Integration | 01 | ✅ resolved | c222222 |", disk_content)
+        self.assertIn("02: API Integration (Resolved)", disk_content)
+        self.assertIn("03: UI Polish (Frontier)", disk_content)
+        self.assertIn("🟡 in-progress (2/3 resolved)", disk_content)
+
+        # Attempting to refresh targeting a brain directory directly raises ValueError
+        brain_dir = self.root / "appDataDir" / "brain" / "conv-bad"
+        with self.assertRaises(ValueError) as ctx:
+            self.validator.rescan_and_refresh_dashboard(brain_dir)
+        self.assertIn("brain", str(ctx.exception).lower())
+
+    def test_refresh_01_rescan_and_refresh_dashboard_direct_api(self):
+        """[REFRESH-01] rescan_and_refresh_dashboard directly re-scans tracker, updates on-disk task-graph.md, ignores artifact_path, and returns (dashboard, frontier, all_resolved)."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-direct-flow")
+
+        t2 = issues_dir / "02-api.md"
+        t2.write_text("# 02: API Integration\n\n**Status:** resolved\n**Commit:** c222222\n**Blocked by:** 01\n", encoding="utf-8")
+
+        dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+        )
+
+        self.assertFalse(artifact_file.exists())
+        disk_tg = feature_dir / "task-graph.md"
+        self.assertTrue(disk_tg.is_file())
+        self.assertEqual(disk_tg.read_text(encoding="utf-8"), dashboard)
+        self.assertEqual(frontier, ["03"])
+        self.assertFalse(all_resolved)
 
     def test_refresh_02_dynamic_frontier_recalculation_and_execution_commands(self):
         """[REFRESH-02] Recalculates unblocked active frontier tickets from refreshed on-disk state and emits copy-pasteable 1-line execution commands (/implement <ticket-path>) for all unblocked frontier tickets simultaneously."""
@@ -983,9 +1314,12 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         self.assertIn("CODE_REVIEW_RESULT", chat_resp)
         self.assertIn("Downstream Phase Handoff: Code Review", chat_resp)
 
-        art_content = artifact_file.read_text(encoding="utf-8")
-        self.assertEqual(art_content, dash)
-        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", art_content)
+        disk_tg = feature_dir / "task-graph.md"
+        self.assertTrue(disk_tg.is_file())
+        disk_content = disk_tg.read_text(encoding="utf-8")
+        self.assertEqual(disk_content, dash)
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", disk_content)
+        self.assertFalse(artifact_file.exists())
 
     def test_refresh_invariants_validator_and_repo_conformance(self):
         """[REFRESH-01][REFRESH-02] Validates repository conformance for in-place dashboard refresh and lifecycle integration invariants."""
@@ -1007,6 +1341,423 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
         self.assertTrue(any("REFRESH-01" in e.message for e in errors))
         self.assertTrue(any("REFRESH-02" in e.message for e in errors))
+
+    def test_api_03_validate_ticket_deconstruction_invariants_rejects_brain_mirroring(self):
+        """[API-03] validate_ticket_deconstruction_invariants reports an error when skills/to-tickets/SKILL.md directs Brain UI Artifact mirroring."""
+        fake_root = self.root / "fake_repo_api03_deconstruct"
+        fake_skill = fake_root / "skills" / "to-tickets" / "SKILL.md"
+        fake_doc = fake_root / "docs" / "agents" / "issue-tracker.md"
+        fake_skill.parent.mkdir(parents=True, exist_ok=True)
+        fake_doc.parent.mkdir(parents=True, exist_ok=True)
+
+        fake_skill.write_text(
+            "[DISK-01] [DISK-02] [BAN-01] Phase 1 Phase 2 Phase 3 ✅ completed 0/N resolved review phases ⬜ pending "
+            "authoritative persistence target exclusively .scratch/<feature-slug>/task-graph.md "
+            "before mirroring it to the Antigravity Brain UI Artifact directory",
+            encoding="utf-8",
+        )
+        fake_doc.write_text("task-graph.md persistent physical single source of truth", encoding="utf-8")
+
+        count, errors = self.validator.validate_ticket_deconstruction_invariants(fake_root)
+        self.assertTrue(
+            any("brain" in e.message.lower() for e in errors),
+            f"Expected brain mirroring violation error, got: {errors}",
+        )
+
+    def test_api_03_validate_command_center_refresh_invariants_rejects_brain_mirroring_and_enforces_lean_summary(self):
+        """[API-03] validate_command_center_refresh_invariants asserts zero brain mirroring and enforces Lean 3-Line Summary format."""
+        fake_root = self.root / "fake_repo_api03_refresh"
+        fake_skill = fake_root / "skills" / "to-tickets" / "SKILL.md"
+        fake_rules = fake_root / "rules" / "operational-invariants.md"
+        fake_imp = fake_root / "skills" / "implement" / "SKILL.md"
+        fake_skill.parent.mkdir(parents=True, exist_ok=True)
+        fake_rules.parent.mkdir(parents=True, exist_ok=True)
+        fake_imp.parent.mkdir(parents=True, exist_ok=True)
+
+        # 1. Test failure when to-tickets Step 5 directs brain artifact update
+        fake_skill.write_text(
+            "[REFRESH-01] [REFRESH-02]\n### Step 5: Handoff\n"
+            "rescan disk\nupdate task-graph.md in-place\n"
+            "update the local Antigravity Brain UI Artifact (<appDataDir>/brain/<conversation-id>/task-graph.md)\n"
+            "standby\n/code-review\nLean 3-Line Summary\nprohibit diagram dump in chat transcript\n",
+            encoding="utf-8",
+        )
+        fake_rules.write_text(
+            "## 4. Ticket Ingestion & Command Center Ergonomics\n[REFRESH-01] [REFRESH-02]\n"
+            "Lean 3-Line Summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        fake_imp.write_text(
+            "update task-graph.md on disk\nconcise completion summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(
+            any("brain" in e.message.lower() for e in errors),
+            f"Expected brain violation in Step 5, got: {errors}",
+        )
+
+        # 2. Test failure when to-tickets Step 5 omits Lean 3-Line Summary
+        fake_skill.write_text(
+            "[REFRESH-01] [REFRESH-02]\n### Step 5: Handoff\n"
+            "rescan disk\nupdate task-graph.md in-place on workspace filesystem\n"
+            "standby\n/code-review\nprohibit diagram dump in chat transcript\n",
+            encoding="utf-8",
+        )
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(
+            any("lean 3-line summary" in e.message.lower() or "3-line summary" in e.message.lower() for e in errors),
+            f"Expected lean 3-line summary error, got: {errors}",
+        )
+
+        # 3. Test failure when to-tickets Step 5 omits diagram dump prohibition
+        fake_skill.write_text(
+            "[REFRESH-01] [REFRESH-02]\n### Step 5: Handoff\n"
+            "rescan disk\nupdate task-graph.md in-place on workspace filesystem\n"
+            "standby\n/code-review\nLean 3-Line Summary\n",
+            encoding="utf-8",
+        )
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(
+            any("prohibit" in e.message.lower() and ("diagram" in e.message.lower() or "transcript" in e.message.lower()) for e in errors),
+            f"Expected diagram dump prohibition error, got: {errors}",
+        )
+
+    def test_api_03_validate_implement_skill_and_rules_sync(self):
+        """[API-03] validate_command_center_refresh_invariants detects violations in skills/implement/SKILL.md and rules/operational-invariants.md."""
+        fake_root = self.root / "fake_repo_api03_sync"
+        fake_skill = fake_root / "skills" / "to-tickets" / "SKILL.md"
+        fake_rules = fake_root / "rules" / "operational-invariants.md"
+        fake_imp = fake_root / "skills" / "implement" / "SKILL.md"
+        fake_skill.parent.mkdir(parents=True, exist_ok=True)
+        fake_rules.parent.mkdir(parents=True, exist_ok=True)
+        fake_imp.parent.mkdir(parents=True, exist_ok=True)
+
+        fake_skill.write_text(
+            "[REFRESH-01] [REFRESH-02]\n### Step 5: Handoff\n"
+            "rescan disk\nupdate task-graph.md in-place on workspace filesystem\n"
+            "standby\n/code-review\nLean 3-Line Summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        # Case A: operational-invariants.md mentions UI artifact mirroring
+        fake_rules.write_text(
+            "## 4. Ticket Ingestion & Command Center Ergonomics\n[REFRESH-01] [REFRESH-02]\n"
+            "Rescans disk, updates UI artifact and task-graph.md in-place\nLean 3-Line Summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        fake_imp.write_text(
+            "update task-graph.md on disk\nconcise completion summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(
+            any(e.file_path == fake_rules and ("ui artifact" in e.message.lower() or "brain" in e.message.lower()) for e in errors),
+            f"Expected UI artifact error on fake_rules, got: {errors}",
+        )
+
+        # Case B: implement/SKILL.md mentions brain mirroring
+        fake_rules.write_text(
+            "## 4. Ticket Ingestion & Command Center Ergonomics\n[REFRESH-01] [REFRESH-02]\n"
+            "Rescans disk, updates task-graph.md on disk\nLean 3-Line Summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        fake_imp.write_text(
+            "update task-graph.md on disk\nmirroring to brain UI artifact\nconcise completion summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(
+            any(e.file_path == fake_imp and "brain" in e.message.lower() for e in errors),
+            f"Expected brain error on fake_imp, got: {errors}",
+        )
+
+    def test_api_03_has_active_brain_mirroring_multiline_and_edge_cases(self):
+        """[API-03] _has_active_brain_mirroring correctly disambiguates multiline negations, lists, and unrelated clause negations."""
+        multiline_ban = "- Absolute ban on\n  Brain UI Artifact mirroring across all sessions."
+        self.assertFalse(
+            self.validator._has_active_brain_mirroring(multiline_ban),
+            "Expected multiline ban to be recognized as negative",
+        )
+
+        header_ban = "Prohibited actions:\n- Brain UI Artifact mirroring\n- Direct edits"
+        self.assertFalse(
+            self.validator._has_active_brain_mirroring(header_ban),
+            "Expected bullet under prohibited header to be recognized as negative",
+        )
+
+        unrelated_no = "Ensure no tickets are blocked, then update the local Antigravity Brain UI Artifact (<appDataDir>/brain/<conversation-id>/task-graph.md)."
+        self.assertTrue(
+            self.validator._has_active_brain_mirroring(unrelated_no),
+            "Expected active brain update to be detected despite unrelated 'no'",
+        )
+
+        no_delay = "Perform git pull with no delay; mirror to brain."
+        self.assertTrue(
+            self.validator._has_active_brain_mirroring(no_delay),
+            "Expected active mirror to brain to be detected despite 'no delay'",
+        )
+
+        clause_prohibit = "Strictly prohibit transcript dumps; mirror to brain UI artifact."
+        self.assertTrue(
+            self.validator._has_active_brain_mirroring(clause_prohibit),
+            "Expected active mirror to brain to be detected across semicolon clause boundary",
+        )
+
+        post_dep = "mirroring task graphs into conversation brain artifact directories (`<appDataDir>/brain/<conversation-id>/task-graph.md`) is permanently deprecated and prohibited."
+        self.assertFalse(
+            self.validator._has_active_brain_mirroring(post_dep),
+            "Expected post-phrase deprecation to be recognized as negative",
+        )
+
+    def test_api_03_validate_issue_tracker_and_helper_scripts_sync(self):
+        """[API-03] Invariant validators reject Brain UI Artifact mirroring in issue-tracker.md, rules/AGENTS.md, and resolve_ticket.py."""
+        fake_root = self.root / "fake_repo_api03_helpers"
+        fake_skill = fake_root / "skills" / "to-tickets" / "SKILL.md"
+        fake_doc = fake_root / "docs" / "agents" / "issue-tracker.md"
+        fake_rules = fake_root / "rules" / "operational-invariants.md"
+        fake_agents = fake_root / "rules" / "AGENTS.md"
+        fake_imp = fake_root / "skills" / "implement" / "SKILL.md"
+        fake_helper = fake_root / "scripts" / "internal" / "resolve_ticket.py"
+
+        for p in (fake_skill, fake_doc, fake_rules, fake_agents, fake_imp, fake_helper):
+            p.parent.mkdir(parents=True, exist_ok=True)
+
+        fake_skill.write_text(
+            "[DISK-01] [DISK-02] [BAN-01] [REFRESH-01] [REFRESH-02] Phase 1 Phase 2 Phase 3 ✅ completed 0/N resolved review phases ⬜ pending "
+            "authoritative persistence target exclusively .scratch/<feature-slug>/task-graph.md\n"
+            "### Step 5: Handoff\nrescan disk\nupdate task-graph.md in-place on workspace filesystem\n"
+            "standby\n/code-review\nLean 3-Line Summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        fake_rules.write_text(
+            "## 4. Ticket Ingestion & Command Center Ergonomics\n[REFRESH-01] [REFRESH-02]\n"
+            "Rescans disk, updates task-graph.md on disk\nLean 3-Line Summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        fake_agents.write_text(
+            "[BAN-01] [SUMM-01] [SUMM-02]\nLean 3-Line Summary\nprohibit transcript diagram dumps\nzero Brain UI Artifact mirroring\n",
+            encoding="utf-8",
+        )
+        fake_imp.write_text(
+            "update task-graph.md on disk\nconcise completion summary\nprohibit transcript diagram dumps\n",
+            encoding="utf-8",
+        )
+        fake_helper.write_text(
+            "def format_operator_handoff():\n    # Supports Lean 3-Line Summary Protocol\n    return ''\n",
+            encoding="utf-8",
+        )
+
+        fake_doc.write_text(
+            "task-graph.md persistent physical single source of truth for the Dual-Layer Task Graph Cockpit, mirrored into Antigravity Brain UI artifacts\n",
+            encoding="utf-8",
+        )
+        _, errs_deconstruct = self.validator.validate_ticket_deconstruction_invariants(fake_root)
+        self.assertTrue(
+            any(e.file_path == fake_doc and "brain" in e.message.lower() for e in errs_deconstruct),
+            f"Expected brain error on fake_doc, got: {errs_deconstruct}",
+        )
+
+        fake_doc.write_text(
+            "task-graph.md persistent physical single source of truth for the Dual-Layer Task Graph Cockpit, zero Brain UI Artifact mirroring\n",
+            encoding="utf-8",
+        )
+        _, errs_deconstruct_fixed = self.validator.validate_ticket_deconstruction_invariants(fake_root)
+        self.assertEqual(errs_deconstruct_fixed, [])
+
+        fake_helper.write_text(
+            "def sync():\n    mirror it to the brain ui artifact\n    # lean_summary\n",
+            encoding="utf-8",
+        )
+        _, errs_refresh = self.validator.validate_command_center_refresh_invariants(fake_root)
+        self.assertTrue(
+            any(e.file_path == fake_helper and "brain" in e.message.lower() for e in errs_refresh),
+            f"Expected brain error on fake_helper, got: {errs_refresh}",
+        )
+
+    def test_api_03_repo_conformance_passes_cleanly(self):
+        """[API-03] Full repository conformance passes validate_ticket_deconstruction_invariants and validate_command_center_refresh_invariants cleanly with 0 errors."""
+        count1, errors1 = self.validator.validate_ticket_deconstruction_invariants(self.repo_root)
+        self.assertEqual(errors1, [], f"Expected 0 deconstruction errors on repo, got: {errors1}")
+
+        count2, errors2 = self.validator.validate_command_center_refresh_invariants(self.repo_root)
+        self.assertEqual(errors2, [], f"Expected 0 refresh errors on repo, got: {errors2}")
+
+    def test_rescan_err_refresh_01_regenerates_corrupt_or_missing_task_graph(self):
+        """[ERR-REFRESH-01] GIVEN an active Command Center session triggered to refresh its dashboard upon operator input, WHEN .scratch/<feature-slug>/task-graph.md is deleted, empty, or contains corrupted non-markdown content, THEN rescan_and_refresh_dashboard reconstructs the entire Dual-Layer Task Graph Cockpit directly from valid ticket markdown files in .scratch/<feature-slug>/issues/, AND the engine safely regenerates and rewrites .scratch/<feature-slug>/task-graph.md in-place on the workspace filesystem, AND the Command Center emits the refreshed Lean 3-Line Summary without crashing the session."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("rescan-err-flow")
+        disk_tg = feature_dir / "task-graph.md"
+        self.assertTrue(disk_tg.is_file())
+
+        # 1. Deleted/missing task-graph.md
+        disk_tg.unlink()
+        self.assertFalse(disk_tg.exists())
+
+        # Calling rescan_and_refresh_dashboard with feature_dir reconstructs task-graph.md
+        dash, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(feature_dir)
+        self.assertTrue(disk_tg.is_file())
+        reconstructed = disk_tg.read_text(encoding="utf-8")
+        self.assertEqual(reconstructed, dash)
+        self.assertIn("# Task Graph: Feature Dashboard", reconstructed)
+        self.assertIn("Implementation Swarm", reconstructed)
+        self.assertIn("```mermaid\ngraph TD", reconstructed)
+        self.assertIn("| 01 | Core Architecture | None | ✅ resolved | c111111 |", reconstructed)
+        self.assertIn("| 02 | API Integration | 01 | ready-for-agent | - |", reconstructed)
+        self.assertEqual(frontier, ["02"])
+        self.assertFalse(all_resolved)
+
+        # Calling rescan_and_refresh_dashboard with explicit task-graph.md path when deleted also reconstructs
+        disk_tg.unlink()
+        self.assertFalse(disk_tg.exists())
+        dash2, frontier2, _ = self.validator.rescan_and_refresh_dashboard(disk_tg)
+        self.assertTrue(disk_tg.is_file())
+        self.assertIn("| 02 | API Integration | 01 | ready-for-agent | - |", disk_tg.read_text(encoding="utf-8"))
+        self.assertEqual(frontier2, ["02"])
+
+        # 2. Empty task-graph.md
+        disk_tg.write_text("   \n\n  ", encoding="utf-8")
+        dash_empty, frontier_empty, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
+        self.assertTrue(len(disk_tg.read_text(encoding="utf-8").strip()) > 100)
+        self.assertIn("graph TD", disk_tg.read_text(encoding="utf-8"))
+        self.assertEqual(frontier_empty, ["02"])
+
+        # 3. Corrupted non-markdown content
+        disk_tg.write_bytes(b"\x00\x01\x02\xffCORRUPTED_NON_MARKDOWN_BINARY_GARBAGE\xfe\xfd")
+        chat_resp, dash_corrupt = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+            prefer_paths=True,
+        )
+        self.assertNotIn("CORRUPTED", disk_tg.read_text(encoding="utf-8", errors="replace"))
+        self.assertIn("| 02 | API Integration |", disk_tg.read_text(encoding="utf-8"))
+        self.assertIn("/implement", chat_resp)
+        self.assertIn("02-api.md", chat_resp)
+
+        # 4. Refreshed Lean 3-Line Summary under corrupted task-graph.md
+        disk_tg.write_bytes(b"\xff\xfeCORRUPTED_NON_MARKDOWN_BINARY_GARBAGE\x00\x01")
+        chat_resp_lean, dash_lean = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+            prefer_paths=True,
+            lean_summary=True,
+        )
+        lean_lines = chat_resp_lean.splitlines()
+        self.assertEqual(len(lean_lines), 3)
+        self.assertTrue(lean_lines[0].startswith("📊 **Progress**: `1/3 resolved`"))
+        self.assertTrue(lean_lines[1].startswith("🎯 **Active Frontier**: /implement "))
+        self.assertIn("02-api.md", lean_lines[1])
+        self.assertTrue(lean_lines[2].startswith("📁 **Task Graph**: [`.scratch/rescan-err-flow/task-graph.md`]("))
+        self.assertIn(disk_tg.resolve().as_uri(), lean_lines[2])
+        self.assertIn("| 02 | API Integration |", disk_tg.read_text(encoding="utf-8"))
+
+    def test_rescan_edge_refresh_01_concurrency_partial_write_retry_and_preceding_state(self):
+        """[EDGE-REFRESH-01] GIVEN a worker session currently executing resolve-ticket.sh while the Command Center session simultaneously processes operator input, WHEN a ticket file in .scratch/<feature-slug>/issues/ is temporarily mid-write or partially flushed, THEN the dashboard refresh engine validates ticket YAML frontmatter completeness before computing the active frontier, AND if partial content is detected, the engine retries the file read with exponential backoff or maintains preceding valid state, AND no race condition corrupts .scratch/<feature-slug>/task-graph.md or duplicates active frontier tickets."""
+        import threading
+        import time
+
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("rescan-edge-flow")
+        t2 = issues_dir / "02-api.md"
+
+        # Initially ticket 02 is ready-for-agent and ticket 03 is blocked by 02.
+        # Prime the preceding state cache by running rescan once
+        dash_init, frontier_init, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
+        self.assertEqual(frontier_init, ["02"])
+
+        # Case A: Live thread concurrency - worker executes resolve-ticket write with slight delay
+        def simulate_worker_write():
+            # Truncate / start writing partial content
+            t2.write_text("# 02: API Integration\n", encoding="utf-8")
+            time.sleep(0.03)
+            # Finish writing complete resolved ticket
+            t2.write_text(
+                "# 02: API Integration\n\n"
+                "**Status:** resolved\n"
+                "**Commit:** c222222\n"
+                "**Blocked by:** 01\n",
+                encoding="utf-8",
+            )
+
+        worker_thread = threading.Thread(target=simulate_worker_write)
+        worker_thread.start()
+
+        # Command Center calls rescan_and_refresh_dashboard concurrently
+        # The engine must validate completeness, retry with backoff, and get the complete ticket
+        dash_concurrent, frontier_concurrent, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
+        worker_thread.join()
+
+        self.assertEqual(frontier_concurrent, ["03"])
+        self.assertIn("✅ resolved", dash_concurrent)
+        self.assertIn("c222222", dash_concurrent)
+
+        # Case B: Persistent partial write (remains incomplete after all retries)
+        # Should fall back to maintaining preceding valid state (which had 02 as resolved)
+        t2.write_text("# 02: API Integration\n", encoding="utf-8")  # No status field!
+
+        dash_fallback, frontier_fallback, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
+        self.assertEqual(frontier_fallback, ["03"])
+        self.assertIn("| 02 | API Integration | 01 | ✅ resolved | c222222 |", dash_fallback)
+
+        # Case C: Ticket with YAML frontmatter completeness check
+        t2_yaml = issues_dir / "02-api.md"
+        t2_yaml.write_text("---\nstatus: in-progress\n---\n# 02: API Integration\n\n**Blocked by:** 01\n", encoding="utf-8")
+        self.assertTrue(self.validator._validate_ticket_completeness(t2_yaml.read_text(encoding="utf-8")))
+
+        # Incomplete YAML (unclosed delimiter) must be recognized as incomplete
+        incomplete_yaml = "---\nstatus: in-progress\n# Missing closing delimiter"
+        self.assertFalse(self.validator._validate_ticket_completeness(incomplete_yaml))
+
+        # Incomplete YAML (missing title in frontmatter and body)
+        incomplete_no_title = "---\nstatus: in-progress\n---\n"
+        self.assertFalse(self.validator._validate_ticket_completeness(incomplete_no_title))
+
+        # Incomplete YAML (missing status in frontmatter and body)
+        incomplete_no_status = "---\ntitle: Only Title\n---\n"
+        self.assertFalse(self.validator._validate_ticket_completeness(incomplete_no_status))
+
+        # Complete YAML with title and status in frontmatter
+        complete_yaml = "---\ntitle: API Module\nstatus: ready-for-agent\n---\n"
+        self.assertTrue(self.validator._validate_ticket_completeness(complete_yaml))
+
+        # Split YAML (title in YAML, status in body)
+        split_yaml = "---\ntitle: API Module\n---\n**Status:** ready-for-agent\n"
+        self.assertTrue(self.validator._validate_ticket_completeness(split_yaml))
+
+        # Case D: Binary corrupted bytes in ticket file during concurrent worker write
+        t2.write_bytes(b"\xff\xfe\x00\x01INVALID_UTF8_CORRUPT_BYTES")
+        dash_binary, frontier_binary, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
+        self.assertEqual(frontier_binary, ["03"])
+        self.assertIn("✅ resolved", dash_binary)
+
+        # Case E: High-concurrency multithreaded rescan on identical feature directory
+        results: list[tuple[str, list[str], bool]] = []
+        errors: list[Exception] = []
+
+        def concurrent_rescan():
+            try:
+                res = self.validator.rescan_and_refresh_dashboard(feature_dir)
+                results.append(res)
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=concurrent_rescan) for _ in range(5)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+
+        self.assertEqual(len(errors), 0, f"Concurrent rescan threads encountered errors: {errors}")
+        self.assertEqual(len(results), 5)
+        for _, f_res, _ in results:
+            self.assertEqual(f_res, ["03"])
+
+        # Verify no dangling temp files remain in feature directory
+        dangling_tmps = list(feature_dir.glob(".task-graph.md.tmp*"))
+        self.assertEqual(dangling_tmps, [], f"Found dangling temporary files: {dangling_tmps}")
+
+        # Case F: calculate_unblocked_frontier safely handles file paths with retry and fallback
+        frontier_from_paths = self.validator.calculate_unblocked_frontier([t2])
+        self.assertEqual(frontier_from_paths, [])
 
 
 class TestSecurityHardeningsDualLayerTaskGraph(unittest.TestCase):
@@ -1210,8 +1961,242 @@ class TestSecurityHardeningsDualLayerTaskGraph(unittest.TestCase):
         self.assertIn("c222", data["reviewedCommits"])
 
 
+class TestREVDualLayerTaskGraph(unittest.TestCase):
+    """
+    Covers Two-Axis Code Review On-Disk Reporting & Brain Artifact Deprecation:
+    - [REV-01]: Direct and exclusive on-disk report persistence to .scratch/<feature-slug>/code-review.md without ArtifactMetadata or brain UI cards.
+    - [REV-02]: Lean chat summary bounded to <= 15 lines with axis verdicts and clickable file:// link.
+    - [ERR-REV-01]: Resilient fallback directory resolution to .scratch/reports/code-review-<timestamp>.md when outside feature branch.
+    """
+
+    def setUp(self):
+        self.repo_root = Path(__file__).resolve().parent.parent
+        self.code_review_skill = self.repo_root / "skills" / "code-review" / "SKILL.md"
+        self.template_file = self.repo_root / "skills" / "code-review" / "resources" / "review-artifact-template.md"
+
+    def test_rev_01_code_review_skill_mandates_exclusive_on_disk_persistence(self):
+        """[REV-01] skills/code-review/SKILL.md and template mandate exclusive on-disk persistence to .scratch/<feature-slug>/code-review.md and prohibit brain artifacts."""
+        self.assertTrue(self.code_review_skill.is_file(), "skills/code-review/SKILL.md must exist")
+        skill_text = self.code_review_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[REV-01]", skill_text, "skills/code-review/SKILL.md must reference scenario [REV-01]")
+        self.assertIn(".scratch/<feature-slug>/code-review.md", skill_text, "skills/code-review/SKILL.md must mandate persistence to .scratch/<feature-slug>/code-review.md")
+        self.assertIn("without `ArtifactMetadata`", skill_text, "skills/code-review/SKILL.md must mandate write_file without ArtifactMetadata")
+        self.assertRegex(
+            skill_text,
+            r"(?i)prohibit(?:ed|ion)?.*?(?:brain|<appDataDir>/brain)",
+            "skills/code-review/SKILL.md must prohibit writing or mirroring into brain directory",
+        )
+
+        self.assertTrue(self.template_file.is_file(), "review-artifact-template.md must exist")
+        template_text = self.template_file.read_text(encoding="utf-8")
+        self.assertIn(".scratch/<feature-slug>/code-review.md", template_text, "Template must document .scratch/<feature-slug>/code-review.md target")
+        self.assertRegex(
+            template_text,
+            r"(?i)deprecat(?:ed|ion)?.*?(?:brain|ArtifactMetadata)",
+            "Template must document permanent deprecation of Brain UI Artifact cards",
+        )
+
+    def test_rev_02_code_review_skill_mandates_lean_chat_summary_and_file_link(self):
+        """[REV-02] skills/code-review/SKILL.md mandates token-bounded chat summary (<= 15 lines) with file:// link and prohibits dumping full report."""
+        self.assertTrue(self.code_review_skill.is_file())
+        skill_text = self.code_review_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[REV-02]", skill_text, "skills/code-review/SKILL.md must reference scenario [REV-02]")
+        self.assertRegex(
+            skill_text,
+            r"(?i)15\s+lines\s+or\s+fewer",
+            "skills/code-review/SKILL.md must bound chat transcript summary to 15 lines or fewer",
+        )
+        self.assertIn("file://", skill_text, "skills/code-review/SKILL.md must mandate clickable file:// scheme link")
+        self.assertRegex(
+            skill_text,
+            r"(?i)prohibit(?:ed|ion)?.*?(?:dumping|dump).*?(?:multi-page|report)",
+            "skills/code-review/SKILL.md must prohibit dumping full review report into chat transcript",
+        )
+
+    def test_err_rev_01_code_review_fallback_directory_resolution(self):
+        """[ERR-REV-01] skills/code-review/SKILL.md mandates fallback persistence to .scratch/reports/code-review-<timestamp>.md when outside feature branch."""
+        self.assertTrue(self.code_review_skill.is_file())
+        skill_text = self.code_review_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[ERR-REV-01]", skill_text, "skills/code-review/SKILL.md must reference scenario [ERR-REV-01]")
+        self.assertIn(
+            ".scratch/reports/code-review-<timestamp>.md",
+            skill_text,
+            "skills/code-review/SKILL.md must mandate fallback persistence to .scratch/reports/code-review-<timestamp>.md",
+        )
+
+
+class TestSECDualLayerTaskGraph(unittest.TestCase):
+    """
+    Covers Semantic Security Audit On-Disk Reporting & Brain Artifact Deprecation:
+    - [SEC-01]: Direct and exclusive on-disk report persistence to .scratch/<feature-slug>/security-audit.md without ArtifactMetadata or brain UI cards.
+    - [SEC-02]: Lean chat summary bounded to <= 15 lines with overall gate verdict, critical/high count, and clickable file:// link.
+    - [ERR-SEC-01]: Resilient fallback directory resolution to .scratch/security/security-audit-<sha>.md when outside feature branch.
+    """
+
+    def setUp(self):
+        self.repo_root = Path(__file__).resolve().parent.parent
+        self.security_audit_skill = self.repo_root / "skills" / "security-audit" / "SKILL.md"
+        self.template_file = self.repo_root / "skills" / "security-audit" / "resources" / "audit-report-template.md"
+
+    def test_sec_01_security_audit_skill_mandates_exclusive_on_disk_persistence(self):
+        """[SEC-01] skills/security-audit/SKILL.md and template mandate exclusive on-disk persistence to .scratch/<feature-slug>/security-audit.md and prohibit brain artifacts."""
+        self.assertTrue(self.security_audit_skill.is_file(), "skills/security-audit/SKILL.md must exist")
+        skill_text = self.security_audit_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[SEC-01]", skill_text, "skills/security-audit/SKILL.md must reference scenario [SEC-01]")
+        self.assertIn(".scratch/<feature-slug>/security-audit.md", skill_text, "skills/security-audit/SKILL.md must mandate persistence to .scratch/<feature-slug>/security-audit.md")
+        self.assertIn("without `ArtifactMetadata`", skill_text, "skills/security-audit/SKILL.md must mandate write_file without ArtifactMetadata")
+        self.assertRegex(
+            skill_text,
+            r"(?i)prohibit(?:ed|ion)?.*?(?:brain|<appDataDir>/brain)",
+            "skills/security-audit/SKILL.md must prohibit writing or mirroring into brain directory",
+        )
+
+        self.assertTrue(self.template_file.is_file(), "audit-report-template.md must exist")
+        template_text = self.template_file.read_text(encoding="utf-8")
+        self.assertIn(".scratch/<feature-slug>/security-audit.md", template_text, "Template must document .scratch/<feature-slug>/security-audit.md target")
+        self.assertRegex(
+            template_text,
+            r"(?i)deprecat(?:ed|ion)?.*?(?:brain|ArtifactMetadata)",
+            "Template must document permanent deprecation of Brain UI Artifact cards",
+        )
+
+    def test_sec_02_security_audit_skill_mandates_lean_chat_summary_and_file_link(self):
+        """[SEC-02] skills/security-audit/SKILL.md mandates token-bounded chat summary (<= 15 lines) with file:// link and prohibits dumping full report."""
+        self.assertTrue(self.security_audit_skill.is_file())
+        skill_text = self.security_audit_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[SEC-02]", skill_text, "skills/security-audit/SKILL.md must reference scenario [SEC-02]")
+        self.assertRegex(
+            skill_text,
+            r"(?i)15\s+lines\s+or\s+fewer",
+            "skills/security-audit/SKILL.md must bound chat transcript summary to 15 lines or fewer",
+        )
+        self.assertIn("file://", skill_text, "skills/security-audit/SKILL.md must mandate clickable file:// scheme link")
+        self.assertRegex(
+            skill_text,
+            r"(?i)prohibit(?:ed|ion)?.*?(?:dumping|dump).*?(?:multi-page|report)",
+            "skills/security-audit/SKILL.md must prohibit dumping full security report into chat transcript",
+        )
+
+    def test_err_sec_01_security_audit_fallback_directory_resolution(self):
+        """[ERR-SEC-01] skills/security-audit/SKILL.md mandates fallback persistence to .scratch/security/security-audit-<sha>.md when outside feature branch."""
+        self.assertTrue(self.security_audit_skill.is_file())
+        skill_text = self.security_audit_skill.read_text(encoding="utf-8")
+
+        self.assertIn("[ERR-SEC-01]", skill_text, "skills/security-audit/SKILL.md must reference scenario [ERR-SEC-01]")
+        self.assertIn(
+            ".scratch/security/security-audit-<sha>.md",
+            skill_text,
+            "skills/security-audit/SKILL.md must mandate fallback persistence to .scratch/security/security-audit-<sha>.md",
+        )
+
+
+class TestEvaluationFallbackAndIntegrityRules(unittest.TestCase):
+    """
+    Covers Ticket 15: Evaluation Fallback Resilience & Integrity Rules:
+    - [ERR-REV-01]: Code review fallback directory resolution to .scratch/reports/code-review-<timestamp>.md and prohibition of brain writes.
+    - [ERR-SEC-01]: Security audit fallback directory resolution to .scratch/security/security-audit-<sha>.md and prohibition of brain writes.
+    - ManifestValidator.validate_evaluation_phase_invariants enforcement of fallback paths and zero references to Brain UI Artifacts or ArtifactMetadata across evaluation phase runbooks.
+    """
+
+    def setUp(self):
+        self.repo_root = Path(__file__).resolve().parent.parent
+        self.validator = ManifestValidator()
+        self.code_review_skill = self.repo_root / "skills" / "code-review" / "SKILL.md"
+        self.security_audit_skill = self.repo_root / "skills" / "security-audit" / "SKILL.md"
+
+    def test_err_rev_01_code_review_fallback_and_integrity_invariants(self):
+        """[ERR-REV-01] validate_evaluation_phase_invariants verifies code review fallback path and zero brain artifact references."""
+        count, errors = self.validator.validate_evaluation_phase_invariants(self.repo_root)
+        self.assertEqual(count, 4)
+        self.assertEqual(errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tmp_cr_dir = tmp_root / "skills" / "code-review"
+            tmp_cr_dir.mkdir(parents=True, exist_ok=True)
+            tmp_sec_dir = tmp_root / "skills" / "security-audit"
+            tmp_sec_dir.mkdir(parents=True, exist_ok=True)
+
+            cr_text = self.code_review_skill.read_text(encoding="utf-8")
+            sec_text = self.security_audit_skill.read_text(encoding="utf-8")
+
+            # Missing [ERR-REV-01]
+            (tmp_cr_dir / "SKILL.md").write_text(cr_text.replace("[ERR-REV-01]", "[MUTATED_TAG]"), encoding="utf-8")
+            (tmp_sec_dir / "SKILL.md").write_text(sec_text, encoding="utf-8")
+            _, errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(any("[ERR-REV-01]" in e.message for e in errs), f"Expected [ERR-REV-01] violation, got: {errs}")
+
+            # Missing fallback path
+            (tmp_cr_dir / "SKILL.md").write_text(
+                cr_text.replace(".scratch/reports/code-review-<timestamp>.md", ".scratch/reports/mutated.md"),
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(
+                any(".scratch/reports/code-review-<timestamp>.md" in e.message for e in errs),
+                f"Expected fallback path violation, got: {errs}",
+            )
+
+            # Active ArtifactMetadata usage
+            (tmp_cr_dir / "SKILL.md").write_text(
+                cr_text.replace("without `ArtifactMetadata`", "with `ArtifactMetadata`"),
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(
+                any("ArtifactMetadata" in e.message or "Brain UI Artifact" in e.message for e in errs),
+                f"Expected ArtifactMetadata violation, got: {errs}",
+            )
+
+    def test_err_sec_01_security_audit_fallback_and_integrity_invariants(self):
+        """[ERR-SEC-01] validate_evaluation_phase_invariants verifies security audit fallback path and zero brain artifact references."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tmp_cr_dir = tmp_root / "skills" / "code-review"
+            tmp_cr_dir.mkdir(parents=True, exist_ok=True)
+            tmp_sec_dir = tmp_root / "skills" / "security-audit"
+            tmp_sec_dir.mkdir(parents=True, exist_ok=True)
+
+            cr_text = self.code_review_skill.read_text(encoding="utf-8")
+            sec_text = self.security_audit_skill.read_text(encoding="utf-8")
+
+            # Missing [ERR-SEC-01]
+            (tmp_cr_dir / "SKILL.md").write_text(cr_text, encoding="utf-8")
+            (tmp_sec_dir / "SKILL.md").write_text(sec_text.replace("[ERR-SEC-01]", "[MUTATED_TAG]"), encoding="utf-8")
+            _, errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(any("[ERR-SEC-01]" in e.message for e in errs), f"Expected [ERR-SEC-01] violation, got: {errs}")
+
+            # Missing fallback path
+            (tmp_sec_dir / "SKILL.md").write_text(
+                sec_text.replace(".scratch/security/security-audit-<sha>.md", ".scratch/security/mutated.md"),
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(
+                any(".scratch/security/security-audit-<sha>.md" in e.message for e in errs),
+                f"Expected fallback path violation, got: {errs}",
+            )
+
+            # Active Brain UI Artifact creation
+            (tmp_sec_dir / "SKILL.md").write_text(
+                sec_text + "\n- create an Antigravity Brain UI Artifact card in <appDataDir>/brain/.\n",
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_evaluation_phase_invariants(tmp_root)
+            self.assertTrue(
+                any("Brain UI Artifact" in e.message or "ArtifactMetadata" in e.message for e in errs),
+                f"Expected Brain UI Artifact violation, got: {errs}",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

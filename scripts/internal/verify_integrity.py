@@ -11,14 +11,20 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import logging
 import os
 import re
 import subprocess
 import sys
+import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 from urllib.parse import unquote
+
+logger = logging.getLogger(__name__)
+
 
 try:
     from scripts.internal import verify_routing
@@ -143,7 +149,14 @@ def parse_frontmatter(content: str) -> dict[str, Any]:
         if ":" in line:
             parts = line.split(":", 1)
             key = parts[0].strip()
+            if not key:
+                raise FrontmatterParseError(f"Invalid YAML syntax: missing key before ':' on line: '{line}'")
             val = parts[1].strip()
+
+            if (val.startswith('"') and not val.endswith('"')) or (val.startswith("'") and not val.endswith("'")):
+                raise FrontmatterParseError(f"Invalid YAML syntax: unclosed quote in value on line: '{line}'")
+            if (val.startswith("[") and not val.endswith("]")) or (val.startswith("{") and not val.endswith("}")):
+                raise FrontmatterParseError(f"Invalid YAML syntax: unclosed bracket in value on line: '{line}'")
 
             if val in (">-", ">", "|", "|-"):
                 current_key = key
@@ -167,6 +180,8 @@ def parse_frontmatter(content: str) -> dict[str, Any]:
                 else:
                     data[key] = val
                 current_key = None
+        else:
+            raise FrontmatterParseError(f"Invalid YAML syntax: missing ':' mapping delimiter on line: '{line}'")
 
     flush_multiline()
     flush_list()
@@ -342,6 +357,9 @@ class ManifestValidator:
         "architectural-principles.md",
         "tdd-and-verification.md",
     )
+
+    def __init__(self) -> None:
+        self._preceding_ticket_cache: dict[str, dict[str, Any]] = {}
 
     def validate_manifest(self, manifest_path: Path, skills_dir: Path) -> list[ValidationError]:
         errors: list[ValidationError] = []
@@ -2420,6 +2438,21 @@ class ManifestValidator:
             "commit": "Verified Commit",
         }
 
+        if content.strip().startswith("---"):
+            try:
+                fm_data = parse_frontmatter(content.strip())
+                for k, v in fm_data.items():
+                    k_str = str(k).strip()
+                    canon_key = canonical_map.get(k_str.lower(), k_str)
+                    v_str = str(v).strip() if not isinstance(v, list) else ", ".join(str(x) for x in v)
+                    meta[canon_key] = v_str
+                    meta[k_str] = v_str
+                title_val = fm_data.get("title") or fm_data.get("Title")
+                if title_val:
+                    meta["title"] = str(title_val).strip()
+            except Exception:
+                pass
+
         lines = content.splitlines()
         idx = 0
         while idx < len(lines):
@@ -2678,6 +2711,8 @@ class ManifestValidator:
         target_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return target_file
 
+    write_session_anchor = persist_session_anchor
+
     def _resolve_session_anchor_path(
         self,
         tracker_dir_or_feature_dir: Path | str | None,
@@ -2728,13 +2763,15 @@ class ManifestValidator:
         return (curr.parent / "session.json") if curr.name == "issues" else (curr / "session.json")
 
     @staticmethod
-    def _resolve_feature_dir(target: Path | str) -> Path:
+    def _resolve_feature_dir(target: Path | str, check_exists: bool = False) -> Path:
         if not target or not str(target).strip():
             raise ValueError("Target path must be a non-empty string or Path.")
         target_raw = str(target).strip()
         if ".." in Path(target_raw).parts:
             raise ValueError(f"Path traversal detected in target path: {target}")
         raw = Path(target_raw)
+        if check_exists and not raw.exists():
+            raise FileNotFoundError(f"Feature directory or ticket path not found: {target}")
         curr = raw.parent if (raw.is_file() or raw.suffix in (".json", ".md")) else raw
         if curr.name == "issues":
             return curr.parent
@@ -5461,11 +5498,22 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         s = status.lower().strip("`* \t")
         if s.startswith("✅"):
             s = s[1:].strip("`* \t")
-        if any(neg in s for neg in ("unresolved", "not resolved", "incomplete", "not complete", "wontfix", "won't fix")):
+        if any(neg in s for neg in ("unresolved", "not resolved", "incomplete", "not complete", "wontfix", "won't fix", "in-progress", "in_progress")):
             return False
         tokens = set(re.findall(r"[a-z0-9_-]+", s))
         resolved_tokens = {"resolved", "closed", "complete", "completed", "done"}
         return bool(tokens & resolved_tokens)
+
+    @staticmethod
+    def _is_status_ready_for_agent(status: str) -> bool:
+        s = status.lower().strip("`* \t")
+        if s.startswith("⚪"):
+            s = s[1:].strip("`* \t")
+        if any(neg in s for neg in ("human", "wontfix", "won't fix", "triage", "info", "blocked", "in-progress", "in_progress", "resolved", "closed", "done")):
+            return False
+        tokens = set(re.findall(r"[a-z0-9_-]+", s))
+        ready_tokens = {"ready-for-agent", "ready_for_agent", "ready"}
+        return bool((tokens & ready_tokens) or not s)
 
     @staticmethod
     def _parse_blocker_ids(raw_blockers: str | list | tuple | set | None) -> list[str]:
@@ -5676,58 +5724,372 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return target, status
 
+    def strip_diagrams_and_tables(self, content: str) -> str:
+        """
+        [ERR-SUMM-01] Strips accidental raw Mermaid graphs and Markdown tables from chat responses,
+        bounding the output strictly to the standardized 3-line summary when present.
+        """
+        if not content:
+            return ""
+
+        def _strip_block(match: re.Match) -> str:
+            body = match.group(0)
+            if any(term in body.lower() for term in ("graph td", "graph lr", "flowchart", "mermaid")):
+                return ""
+            return body
+
+        stripped = re.sub(r"(?s)(?:`{3,}|~{3,}).*?(?:`{3,}|~{3,})", _strip_block, content)
+        stripped = re.sub(
+            r"(?m)^\s*(?:graph|flowchart)\s+(?:TD|LR|TB|RL)\b.*?(?=\n\s*\n|\n(?=[#📊🎯📁])|\Z)",
+            "",
+            stripped,
+            flags=re.DOTALL,
+        )
+
+        cleaned_lines: list[str] = []
+        for line in stripped.splitlines():
+            if re.match(r"^\s*\|.*\|\s*$", line):
+                continue
+            cleaned_lines.append(line)
+        stripped = "\n".join(cleaned_lines).strip()
+        stripped = re.sub(r"\n{3,}", "\n\n", stripped)
+
+        if "📊 **Progress**:" in stripped and "📁 **Task Graph**:" in stripped:
+            raw_lines = [l.strip() for l in stripped.splitlines() if l.strip()]
+            line1_idx = next((i for i, l in enumerate(raw_lines) if l.startswith("📊 **Progress**:")), -1)
+            line3_idx = next((i for i, l in enumerate(raw_lines) if l.startswith("📁 **Task Graph**:")), -1)
+            if line1_idx != -1 and line3_idx != -1 and line1_idx < line3_idx:
+                selected_lines = [raw_lines[line1_idx]]
+                for l in raw_lines[line1_idx + 1:line3_idx]:
+                    if l.startswith("🎯 ") or l.startswith("- /implement") or l.startswith("/implement"):
+                        selected_lines.append(l)
+                selected_lines.append(raw_lines[line3_idx])
+                return "\n".join(selected_lines)
+
+        return stripped
+
+    def clean_chat_handoff_content(self, content: str) -> str:
+        """[ERR-SUMM-01] Convenience alias for strip_diagrams_and_tables."""
+        return self.strip_diagrams_and_tables(content)
+
     def format_chat_handoff(
         self,
         frontier_ticket: str | int | dict | Path | list | tuple | None,
         tracker_dir: Path | str | None = None,
         prefer_paths: bool = False,
+        *,
+        lean_summary: bool = False,
+        total_tickets: int | None = None,
+        resolved_tickets: int | None = None,
+        phase: str | None = None,
+        task_graph_path: Path | str | None = None,
+        feature_slug: str | None = None,
+        multi_frontier_style: str = "bullet",
     ) -> str:
         """
-        [DASH-02] [DASH-03] [REFRESH-02] Formats minimal, copy-pasteable 1-line execution command for chat handoff
-        (e.g., '/implement 01' or '/implement .scratch/<slug>/issues/01-<slug>.md').
-        Under Multi-Frontier Handoff, accepts a collection of frontier tickets and formats each.
-        Under Dynamic Frontier Filtering [DASH-03], strictly filters out tickets with status 'in-progress'
-        or 'resolved'. If all active frontier tickets are in-progress, emits a standby notification.
-        Forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
+        [DASH-02] [DASH-03] [SUMM-01] [SUMM-02] [REFRESH-02] Formats minimal, copy-pasteable execution command
+        or standardized 3-line chat notification under the Lean 3-Line Summary Protocol.
+        When lean_summary is False, emits 1-line execution command(s) (/implement 01 or /implement .scratch/.../issues/01-...md).
+        When lean_summary is True, strictly emits the standardized 3-line notification:
+        Line 1: 📊 **Progress**: `X/N resolved` *(Phase: <Phase Name>)*
+        Line 2: 🎯 **Active Frontier**: /implement .scratch/<slug>/issues/<NN>-<name>.md
+        Line 3: 📁 **Task Graph**: [`.scratch/<slug>/task-graph.md`](file:///path/to/.scratch/<slug>/task-graph.md)
+        Strictly forbids dumping Markdown tables or Mermaid graphs into chat transcripts.
         """
         standby_msg = (
             "> ⏳ Standby: All active frontier tickets are currently in-progress. "
             "Awaiting worker completion before calculating downstream unblocked tickets."
         )
 
-        if frontier_ticket is None:
-            raise ValueError("Frontier ticket identifier cannot be None")
+        resolved_tracker: Path | None = None
+        detected_slug = feature_slug
+        if tracker_dir:
+            resolved_tracker = Path(tracker_dir)
+        else:
+            candidates: list[Path] = []
+            if isinstance(frontier_ticket, (str, Path)):
+                candidates.append(Path(frontier_ticket))
+            elif isinstance(frontier_ticket, (list, tuple)):
+                for item in frontier_ticket:
+                    if isinstance(item, (str, Path)):
+                        candidates.append(Path(item))
+                    elif isinstance(item, dict) and item.get("path"):
+                        candidates.append(Path(item["path"]))
 
-        if isinstance(frontier_ticket, (list, tuple)):
+            for cand_p in candidates:
+                if cand_p.parent.name == "issues" and cand_p.parent.is_dir():
+                    resolved_tracker = cand_p.parent
+                if ".scratch" in cand_p.parts:
+                    idx = cand_p.parts.index(".scratch")
+                    if len(cand_p.parts) > idx + 1:
+                        slug_candidate = cand_p.parts[idx + 1]
+                        if not detected_slug:
+                            detected_slug = slug_candidate
+                        issues_cand = Path(*cand_p.parts[:idx + 2]) / "issues"
+                        if issues_cand.is_dir():
+                            resolved_tracker = issues_cand
+                if resolved_tracker:
+                    break
+
+            if not resolved_tracker and detected_slug:
+                slug_issues = Path(".scratch") / detected_slug / "issues"
+                if slug_issues.is_dir():
+                    resolved_tracker = slug_issues
+
+        scanned = None
+        is_empty_tracker_state = False
+        if resolved_tracker and resolved_tracker.is_dir():
+            scanned = self.scan_tickets_from_tracker(resolved_tracker)
+            if len(scanned) == 0:
+                is_empty_tracker_state = True
+        elif resolved_tracker and not resolved_tracker.exists():
+            is_empty_tracker_state = True
+        elif total_tickets == 0:
+            is_empty_tracker_state = True
+        elif (
+            lean_summary
+            and (frontier_ticket is None or (isinstance(frontier_ticket, (list, tuple)) and len(frontier_ticket) == 0))
+            and total_tickets is None
+            and resolved_tickets is None
+        ):
+            is_empty_tracker_state = True
+
+        total_count = total_tickets
+        resolved_count = resolved_tickets
+
+        if is_empty_tracker_state:
+            total_count = 0
+            resolved_count = 0
+        elif resolved_tracker and (total_count is None or resolved_count is None):
+            if scanned is None:
+                scanned = self.scan_tickets_from_tracker(resolved_tracker)
+            if scanned:
+                if total_count is None:
+                    total_count = len(scanned)
+                if resolved_count is None:
+                    resolved_count = sum(1 for t in scanned if self._is_status_resolved(t.get("status", "")))
+
+        if total_count is None:
+            if isinstance(frontier_ticket, (list, tuple)):
+                total_count = len(frontier_ticket)
+            else:
+                total_count = 1
+        if resolved_count is None:
+            if isinstance(frontier_ticket, (list, tuple)):
+                resolved_count = sum(
+                    1 for item in frontier_ticket
+                    if isinstance(item, dict) and self._is_status_resolved(str(item.get("status", "")))
+                )
+            else:
+                resolved_count = 0
+
+        is_resolved_milestone = bool(
+            lean_summary
+            and total_count is not None
+            and resolved_count is not None
+            and total_count > 0
+            and resolved_count >= total_count
+        )
+
+        executable_targets: list[str] = []
+        if is_empty_tracker_state or is_resolved_milestone:
+            cmd = ""
+        elif frontier_ticket is None:
+            if lean_summary and resolved_tracker:
+                if scanned and any(self._is_status_in_progress(t.get("status", "")) for t in scanned):
+                    cmd = standby_msg
+                else:
+                    cmd = ""
+            elif lean_summary:
+                cmd = ""
+            else:
+                raise ValueError("Frontier ticket identifier cannot be None")
+        elif isinstance(frontier_ticket, (list, tuple)):
             if not frontier_ticket:
-                raise ValueError("Frontier ticket collection cannot be empty")
+                if lean_summary and resolved_tracker:
+                    if scanned and any(self._is_status_in_progress(t.get("status", "")) for t in scanned):
+                        cmd = standby_msg
+                    else:
+                        cmd = ""
+                elif lean_summary:
+                    cmd = ""
+                else:
+                    raise ValueError("Frontier ticket collection cannot be empty")
 
-            executable_targets: list[str] = []
             has_in_progress = False
             for item in frontier_ticket:
-                target, status = self._resolve_ticket_target_and_status(item, tracker_dir, prefer_paths=prefer_paths)
+                target, status = self._resolve_ticket_target_and_status(item, resolved_tracker or tracker_dir, prefer_paths=prefer_paths)
                 if self._is_status_in_progress(status):
                     has_in_progress = True
                     continue
                 if self._is_status_resolved(status):
                     continue
+                if not self._is_status_ready_for_agent(status):
+                    continue
                 executable_targets.append(target)
 
             if not executable_targets:
                 if has_in_progress:
-                    return standby_msg
-                return ""
+                    cmd = standby_msg
+                else:
+                    cmd = ""
+            else:
+                commands = [f"/implement {target}" for target in executable_targets]
+                cmd = "\n\n".join(commands)
+        else:
+            target, status = self._resolve_ticket_target_and_status(frontier_ticket, resolved_tracker or tracker_dir, prefer_paths=prefer_paths)
+            if self._is_status_in_progress(status):
+                cmd = standby_msg
+            elif self._is_status_resolved(status):
+                cmd = ""
+            elif not self._is_status_ready_for_agent(status):
+                cmd = ""
+            else:
+                executable_targets.append(target)
+                cmd = f"/implement {target}"
 
-            commands = [f"/implement {target}" for target in executable_targets]
-            return "\n\n".join(commands)
+        if not lean_summary:
+            return cmd
 
-        target, status = self._resolve_ticket_target_and_status(frontier_ticket, tracker_dir, prefer_paths=prefer_paths)
-        if self._is_status_in_progress(status):
-            return standby_msg
-        if self._is_status_resolved(status):
-            return ""
+        # --- Lean 3-Line Summary Engine ([SUMM-01], [SUMM-02]) ---
 
-        return f"/implement {target}"
+        if phase and str(phase).strip():
+            phase_name = str(phase).strip()
+        else:
+            anchor_phase: str | None = None
+            if resolved_tracker:
+                try:
+                    anchor = self.read_session_anchor(resolved_tracker)
+                    if anchor and anchor.get("activePhase"):
+                        anchor_phase = str(anchor["activePhase"]).strip()
+                except Exception:
+                    try:
+                        feat_d = resolved_tracker.parent if resolved_tracker.name == "issues" else resolved_tracker
+                        sf = feat_d / "session.json"
+                        if sf.is_file():
+                            raw_a = json.loads(sf.read_text(encoding="utf-8"))
+                            if isinstance(raw_a, dict) and raw_a.get("activePhase"):
+                                anchor_phase = str(raw_a["activePhase"]).strip()
+                    except Exception:
+                        pass
+            if anchor_phase:
+                ap_lower = anchor_phase.lower()
+                if total_count > 0 and resolved_count < total_count and ap_lower in ("code-review", "code_review", "security-audit", "security_audit", "pr"):
+                    phase_name = "Implementation"
+                elif total_count > 0 and resolved_count >= total_count and ap_lower in ("implementation", "implement", "inception", ""):
+                    phase_name = "Code Review"
+                elif total_count == 0 and ap_lower not in ("inception", "grilling", "inception & grilling"):
+                    phase_name = "Inception & Grilling"
+                else:
+                    phase_name = anchor_phase.replace("-", " ").title()
+            elif total_count == 0 and resolved_count == 0:
+                phase_name = "Inception & Grilling"
+            elif total_count > 0 and resolved_count >= total_count:
+                phase_name = "Code Review"
+            else:
+                phase_name = "Implementation"
+
+        line1 = f"📊 **Progress**: `{resolved_count}/{total_count} resolved` *(Phase: {phase_name})*"
+
+        if total_count == 0:
+            line2 = "🎯 **Active Frontier**: ⚠️ No executable tickets found in task graph"
+        elif total_count > 0 and resolved_count >= total_count:
+            if phase_name.lower() in ("security audit", "security-audit", "security", "audit"):
+                line2 = "🎯 **Next Phase**: /security-audit"
+            elif phase_name.lower() in ("pull request", "pr"):
+                line2 = "🎯 **Next Phase**: /pr"
+            elif phase_name.lower() == "fix":
+                line2 = "🎯 **Active Frontier**: /implement fix"
+            elif phase_name.lower() == "escalation":
+                line2 = "🎯 **Active Frontier**: ⚠️ Escalation: Circuit breaker tripped"
+            else:
+                line2 = "🎯 **Next Phase**: /code-review"
+        elif cmd == standby_msg:
+            line2 = "🎯 **Active Frontier**: ⏳ Standby (active tickets in-progress)"
+        elif executable_targets:
+            if len(executable_targets) > 1:
+                if multi_frontier_style == "pipe":
+                    line2 = "🎯 **Active Frontier**: " + " | ".join(f"/implement {t}" for t in executable_targets)
+                else:
+                    bullets = "\n".join(f"- /implement {t}" for t in executable_targets)
+                    line2 = f"🎯 **Active Frontier**:\n{bullets}"
+            else:
+                line2 = f"🎯 **Active Frontier**: /implement {executable_targets[0]}"
+        elif not cmd:
+            if total_count > 0 and resolved_count < total_count:
+                line2 = "🎯 **Active Frontier**: ⚠️ No unblocked frontier tickets available in task graph"
+            else:
+                if phase_name.lower() in ("security audit", "security-audit", "security", "audit"):
+                    line2 = "🎯 **Next Phase**: /security-audit"
+                elif phase_name.lower() in ("pull request", "pr"):
+                    line2 = "🎯 **Next Phase**: /pr"
+                else:
+                    line2 = "🎯 **Next Phase**: /code-review"
+        else:
+            line2 = f"🎯 **Active Frontier**: {cmd}"
+
+        if task_graph_path:
+            tg_path = Path(task_graph_path)
+        elif resolved_tracker:
+            feat_dir = resolved_tracker.parent if resolved_tracker.name == "issues" else resolved_tracker
+            tg_path = feat_dir / "task-graph.md"
+        elif detected_slug:
+            tg_path = Path(".scratch") / detected_slug / "task-graph.md"
+        else:
+            tg_path = Path(".scratch/task-graph.md")
+
+        abs_tg = tg_path.resolve()
+        abs_uri = abs_tg.as_uri()
+
+        tg_posix = abs_tg.as_posix()
+        if "/.scratch/" in tg_posix:
+            rel_label = ".scratch/" + tg_posix.split("/.scratch/", 1)[1]
+        elif tg_posix.startswith(".scratch/"):
+            rel_label = tg_posix
+        else:
+            try:
+                rel_label = abs_tg.relative_to(REPO_ROOT).as_posix()
+            except Exception:
+                try:
+                    rel_label = abs_tg.relative_to(Path.cwd().resolve()).as_posix()
+                except Exception:
+                    rel_label = abs_tg.name
+
+        line3 = f"📁 **Task Graph**: [`{rel_label}`]({abs_uri})"
+        return self.strip_diagrams_and_tables(f"{line1}\n{line2}\n{line3}")
+
+    def format_lean_chat_summary(
+        self,
+        frontier_ticket: str | int | dict | Path | list | tuple | None = None,
+        tracker_dir: Path | str | None = None,
+        prefer_paths: bool = True,
+        *,
+        total_tickets: int | None = None,
+        resolved_tickets: int | None = None,
+        phase: str | None = None,
+        task_graph_path: Path | str | None = None,
+        feature_slug: str | None = None,
+        multi_frontier_style: str = "bullet",
+    ) -> str:
+        """
+        [SUMM-01] Convenience helper formatting standardized 3-line chat notification under the Lean 3-Line Summary Protocol.
+        Emits:
+        Line 1: 📊 **Progress**: `X/N resolved` *(Phase: <Phase Name>)*
+        Line 2: 🎯 **Active Frontier**: /implement .scratch/<slug>/issues/<NN>-<name>.md
+        Line 3: 📁 **Task Graph**: [`.scratch/<slug>/task-graph.md`](file:///path/to/.scratch/<slug>/task-graph.md)
+        """
+        return self.format_chat_handoff(
+            frontier_ticket=frontier_ticket,
+            tracker_dir=tracker_dir,
+            prefer_paths=prefer_paths,
+            lean_summary=True,
+            total_tickets=total_tickets,
+            resolved_tickets=resolved_tickets,
+            phase=phase,
+            task_graph_path=task_graph_path,
+            feature_slug=feature_slug,
+            multi_frontier_style=multi_frontier_style,
+        )
 
     def format_multi_chat_handoff(
         self,
@@ -5745,21 +6107,195 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             raise ValueError("Frontier tickets must be a list or tuple")
         return self.format_chat_handoff(frontier_tickets, tracker_dir=tracker_dir, prefer_paths=prefer_paths)
 
+    def _validate_ticket_completeness(self, content: str) -> bool:
+        """
+        [EDGE-REFRESH-01] Validates ticket frontmatter completeness:
+        Verifies non-empty content, valid YAML frontmatter closure (if starting with ---),
+        presence of ticket title header or frontmatter title, and presence of status field.
+        """
+        stripped = content.strip()
+        if not stripped:
+            return False
+
+        if stripped.startswith("---"):
+            try:
+                fm = parse_frontmatter(stripped)
+            except (FrontmatterParseError, Exception):
+                return False
+
+            closing_match = re.search(r"^---\s*$", stripped[3:], re.MULTILINE)
+            if not closing_match:
+                return False
+            body = stripped[3 + closing_match.end():]
+
+            has_fm_status = bool(fm.get("status") or fm.get("Status"))
+            has_body_status = bool(re.search(r"(?:^|[ \t]+)(?:\*\*)?status(?:\*\*)?\s*:\s*\S+", body, re.IGNORECASE | re.MULTILINE))
+            has_status = has_fm_status or has_body_status
+
+            has_fm_title = bool(fm.get("title") or fm.get("Title"))
+            has_body_title = bool(re.search(r"^#+\s+(.+)$", body, re.MULTILINE))
+            has_title = has_fm_title or has_body_title
+
+            return has_title and has_status
+
+        has_title = bool(re.search(r"^#+\s+(.+)$", stripped, re.MULTILINE))
+        has_status = bool(re.search(r"(?:^|[ \t]+)(?:\*\*)?status(?:\*\*)?\s*:\s*\S+", stripped, re.IGNORECASE | re.MULTILINE))
+        return has_title and has_status
+
+    def _read_ticket_with_retry_and_fallback(
+        self,
+        ticket_file: Path,
+        feature_dir: Path | None = None,
+        max_retries: int = 5,
+        base_delay: float = 0.01,
+    ) -> dict[str, Any] | None:
+        """
+        [EDGE-REFRESH-01] Reads a ticket file with frontmatter completeness validation,
+        retrying with exponential backoff on partial/in-progress writes, and falling
+        back to preceding valid state if partial content persists.
+        """
+        cache_key = str(ticket_file.resolve())
+        if not hasattr(self, "_preceding_ticket_cache"):
+            self._preceding_ticket_cache = {}
+
+        raw_content = ""
+        is_complete = False
+
+        for attempt in range(max_retries + 1):
+            try:
+                if ticket_file.is_file():
+                    raw_content = ticket_file.read_text(encoding="utf-8")
+                    if self._validate_ticket_completeness(raw_content):
+                        is_complete = True
+                        break
+            except (OSError, UnicodeDecodeError, ValueError):
+                pass
+
+            if attempt < max_retries:
+                time.sleep(base_delay * (2 ** attempt))
+
+        if is_complete:
+            try:
+                meta = self._parse_ticket_markdown(raw_content, ticket_file.stem)
+                m = re.match(r"^([0-9]{1,3})", ticket_file.stem)
+                ticket_id = f"{int(m.group(1)):02d}" if m else meta.get("id", ticket_file.stem)
+                raw_title = meta.get("title", meta.get("Title", ticket_file.stem))
+                if ":" in raw_title:
+                    clean_title = raw_title.split(":", 1)[1].strip()
+                else:
+                    clean_title = raw_title
+                status = meta.get("Status", meta.get("status", "ready-for-agent")).strip()
+                blockers_raw = meta.get("Blocked by", meta.get("blocked_by", ""))
+                clean_blockers = self._parse_blocker_ids(blockers_raw)
+                commit_val = meta.get("Verified Commit", meta.get("Commit", meta.get("commit", "")))
+
+                ticket_dict = {
+                    "id": ticket_id,
+                    "title": clean_title,
+                    "status": status,
+                    "blockers": clean_blockers,
+                    "commit": commit_val,
+                    "context": meta.get("Context", meta.get("context", "")),
+                    "seam": meta.get("Seam", meta.get("seam", "")),
+                    "verification": meta.get("Verification", meta.get("verification", "")),
+                    "path": ticket_file.as_posix(),
+                }
+                self._preceding_ticket_cache[cache_key] = ticket_dict
+                return ticket_dict
+            except Exception:
+                pass
+
+        if not is_complete:
+            if raw_content and raw_content.strip().startswith("---"):
+                parse_frontmatter(raw_content.strip())
+
+        if cache_key in self._preceding_ticket_cache:
+            return self._preceding_ticket_cache[cache_key]
+
+        resolved_feat_dir = feature_dir or (
+            ticket_file.parent.parent if ticket_file.parent.name == "issues" else ticket_file.parent
+        )
+        if resolved_feat_dir:
+            tg_path = resolved_feat_dir / "task-graph.md"
+            if tg_path.is_file():
+                try:
+                    tg_content = tg_path.read_text(encoding="utf-8")
+                    m_id = re.match(r"^([0-9]{1,3})", ticket_file.stem)
+                    t_id_str = f"{int(m_id.group(1)):02d}" if m_id else ticket_file.stem
+                    id_pattern = (
+                        rf"(?:0*{int(t_id_str)}|{re.escape(t_id_str)})"
+                        if t_id_str.isdigit()
+                        else re.escape(t_id_str)
+                    )
+                    row_match = re.search(
+                        rf"^\s*\|\s*\*{0,2}(?:ticket-|issue-|#)?{id_pattern}\*{0,2}\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|",
+                        tg_content,
+                        re.MULTILINE,
+                    )
+                    if row_match:
+                        clean_title = row_match.group(1).replace(r"\|", "|").strip()
+                        blockers_raw = row_match.group(2).strip()
+                        status_raw = row_match.group(3).strip()
+                        commit_raw = row_match.group(4).strip("` \t")
+                        clean_blockers = self._parse_blocker_ids(blockers_raw)
+                        if self._is_status_resolved(status_raw):
+                            clean_status = "resolved"
+                        elif self._is_status_in_progress(status_raw):
+                            clean_status = "in-progress"
+                        elif "blocked" in status_raw.lower():
+                            clean_status = "blocked"
+                        else:
+                            clean_status = "ready-for-agent"
+                        fallback_dict = {
+                            "id": t_id_str,
+                            "title": clean_title,
+                            "status": clean_status,
+                            "blockers": clean_blockers,
+                            "commit": commit_raw if commit_raw != "-" else "",
+                            "context": "",
+                            "seam": "",
+                            "verification": "",
+                            "path": ticket_file.as_posix(),
+                        }
+                        self._preceding_ticket_cache[cache_key] = fallback_dict
+                        return fallback_dict
+                except Exception:
+                    pass
+
+        return None
+
     def scan_tickets_from_tracker(self, tracker_dir_or_feature_dir: Path | str) -> list[dict]:
         """
-        [REACT-01] Scans ticket markdown files from tracker directory or feature directory on disk.
+        [REACT-01] [ERR-REFRESH-01] [EDGE-REFRESH-01] [ERR-API-01] Scans ticket markdown files from tracker directory or feature directory on disk.
         Returns parsed ticket metadata dictionaries sorted by ticket identifier.
         """
+        if not tracker_dir_or_feature_dir or not str(tracker_dir_or_feature_dir).strip():
+            return []
         base_path = Path(tracker_dir_or_feature_dir)
-        if not base_path.exists():
+        feature_dir = self._resolve_feature_dir(base_path)
+        if base_path.name.lower() in ("task-graph.md", "task-graph.markdown"):
+            if not feature_dir.is_dir():
+                return []
+        elif not base_path.exists():
             return []
 
         if base_path.is_file():
-            issues_dir = base_path.parent
+            if base_path.parent.name == "issues":
+                issues_dir = base_path.parent
+            elif (base_path.parent / "issues").is_dir():
+                issues_dir = base_path.parent / "issues"
+            else:
+                issues_dir = base_path.parent
+        elif (feature_dir / "issues").is_dir():
+            issues_dir = feature_dir / "issues"
         elif (base_path / "issues").is_dir():
             issues_dir = base_path / "issues"
-        else:
+        elif base_path.is_dir():
             issues_dir = base_path
+        elif feature_dir.is_dir():
+            issues_dir = feature_dir
+        else:
+            return []
 
         ticket_files: list[Path] = []
         for p in sorted(issues_dir.glob("*.md")):
@@ -5776,32 +6312,21 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         tickets: list[dict] = []
         for p in ticket_files:
             try:
-                content = p.read_text(encoding="utf-8")
-                meta = self._parse_ticket_markdown(content, p.stem)
-                m = re.match(r"^([0-9]{1,3})", p.stem)
-                ticket_id = f"{int(m.group(1)):02d}" if m else meta.get("id", p.stem)
-                raw_title = meta.get("title", meta.get("Title", p.stem))
-                if ":" in raw_title:
-                    clean_title = raw_title.split(":", 1)[1].strip()
-                else:
-                    clean_title = raw_title
-                status = meta.get("Status", meta.get("status", "ready-for-agent")).strip()
-                blockers_raw = meta.get("Blocked by", meta.get("blocked_by", ""))
-                clean_blockers = self._parse_blocker_ids(blockers_raw)
-                commit_val = meta.get("Verified Commit", meta.get("Commit", meta.get("commit", "")))
-                tickets.append({
-                    "id": ticket_id,
-                    "title": clean_title,
-                    "status": status,
-                    "blockers": clean_blockers,
-                    "commit": commit_val,
-                    "context": meta.get("Context", meta.get("context", "")),
-                    "seam": meta.get("Seam", meta.get("seam", "")),
-                    "verification": meta.get("Verification", meta.get("verification", "")),
-                    "path": p.as_posix(),
-                })
-            except Exception:
-                pass
+                t_dict = self._read_ticket_with_retry_and_fallback(p, feature_dir=feature_dir)
+                if t_dict is not None:
+                    tickets.append(t_dict)
+            except FrontmatterParseError as fpe:
+                logger.warning(
+                    "Skipping corrupt ticket '%s' due to frontmatter parse error: %s",
+                    p.name,
+                    fpe,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Skipping unreadable ticket '%s': %s",
+                    p.name,
+                    exc,
+                )
 
         return tickets
 
@@ -5816,20 +6341,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 norm_tickets.append(dict(t))
             elif isinstance(t, (Path, str)):
                 p = Path(t)
-                if p.is_file():
-                    try:
-                        content = p.read_text(encoding="utf-8")
-                        meta = self._parse_ticket_markdown(content, p.stem)
-                        m = re.match(r"^([0-9]{1,3})", p.stem)
-                        tid = f"{int(m.group(1)):02d}" if m else meta.get("id", p.stem)
-                        raw_blockers = meta.get("Blocked by", meta.get("blocked_by", ""))
-                        norm_tickets.append({
-                            "id": tid,
-                            "status": meta.get("Status", meta.get("status", "ready-for-agent")),
-                            "blockers": self._parse_blocker_ids(raw_blockers),
-                        })
-                    except Exception:
-                        pass
+                try:
+                    t_dict = self._read_ticket_with_retry_and_fallback(p)
+                    if t_dict:
+                        norm_tickets.append(t_dict)
+                except FrontmatterParseError as fpe:
+                    logger.warning("Skipping corrupt ticket '%s' in frontier calculation: %s", p.name, fpe)
+                except Exception:
+                    pass
 
         resolved_ids: set[str] = set()
         for t in norm_tickets:
@@ -5865,12 +6384,18 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         artifact_path: Path | str | None = None,
     ) -> tuple[Path, str]:
         """
-        [DISK-01] [DISK-02] Persists the canonical Dual-Layer Task Graph Cockpit directly to
-        .scratch/<feature-slug>/task-graph.md on the workspace filesystem, and optionally
-        mirrors it into the conversation artifact directory (<appDataDir>/brain/<conversation-id>/task-graph.md).
+        [DISK-01] [BAN-01] [DISK-02] [EDGE-DISK-02] [ERR-DISK-01] [EDGE-DISK-01] Persists the canonical Dual-Layer Task Graph Cockpit directly and
+        exclusively to .scratch/<feature-slug>/task-graph.md on the workspace filesystem, permanently
+        barring all write operations to conversation brain artifact directories. Automatically creates parent directories
+        recursively (parents=True, exist_ok=True) and raises actionable PermissionError or IOError on read-only filesystems.
         Returns (canonical_path, dashboard_content).
         """
         feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir)
+        if "brain" in feature_dir.parts:
+            raise ValueError(
+                f"Task graph persistence is prohibited in brain artifact directories ({feature_dir}); "
+                "task graph state must reside exclusively on disk under .scratch/<feature-slug>/task-graph.md."
+            )
         feature_slug = feature_dir.name
         anchor = None
         try:
@@ -5881,14 +6406,28 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         frontier = self.calculate_unblocked_frontier(tickets)
         dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
 
-        feature_dir.mkdir(parents=True, exist_ok=True)
         canonical_path = feature_dir / "task-graph.md"
-        canonical_path.write_text(dashboard, encoding="utf-8")
-
-        art_target = self._resolve_artifact_file(artifact_path)
-        if art_target is not None:
-            art_target.parent.mkdir(parents=True, exist_ok=True)
-            art_target.write_text(dashboard, encoding="utf-8")
+        temp_path = feature_dir / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
+        try:
+            feature_dir.mkdir(parents=True, exist_ok=True)
+            temp_path.write_text(dashboard, encoding="utf-8")
+            temp_path.replace(canonical_path)
+        except PermissionError as exc:
+            raise PermissionError(
+                f"Failed to persist canonical task graph: destination path '{canonical_path}' is not writeable. "
+                f"Ensure filesystem write permissions are granted: {exc}"
+            ) from exc
+        except OSError as exc:
+            raise IOError(
+                f"Failed to persist canonical task graph: destination path '{canonical_path}' could not be written. "
+                f"Filesystem error: {exc}"
+            ) from exc
+        finally:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
 
         return canonical_path, dashboard
 
@@ -5896,34 +6435,144 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         self,
         tracker_dir_or_feature_dir: Path | str,
         artifact_path: Path | str | None = None,
+        check_exists: bool = False,
     ) -> tuple[str, list[str], bool]:
         """
-        [REACT-01] Re-scans on-disk ticket frontmatter in tracker/feature directory,
-        updates Task Dashboard artifact (task-graph.md) in place with resolved progress
-        and interactive Mermaid DAG, and recalculates active unblocked frontier tickets.
+        [REACT-01] [REFRESH-01] [BAN-01] [DISK-01] [REFRESH-02] [ERR-REFRESH-01] [EDGE-REFRESH-01] [EDGE-API-01] Re-scans on-disk ticket frontmatter
+        in tracker/feature directory, updates canonical on-disk task graph (.scratch/<feature-slug>/task-graph.md)
+        directly and exclusively on the workspace filesystem without creating or updating files in
+        conversation brain artifact directories, and recalculates active unblocked frontier tickets.
         Returns (dashboard_markdown, active_frontier, all_resolved).
         """
+        if not tracker_dir_or_feature_dir or not str(tracker_dir_or_feature_dir).strip():
+            if check_exists:
+                raise FileNotFoundError("Feature directory or ticket path cannot be empty.")
+            return "", [], False
+
+        raw_path = Path(str(tracker_dir_or_feature_dir).strip())
+        if ".." in raw_path.parts:
+            raise ValueError(f"Path traversal detected in target path: {tracker_dir_or_feature_dir}")
+
+        feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir, check_exists=False)
+        if "brain" in feature_dir.parts:
+            raise ValueError(
+                f"Task graph refresh is prohibited in brain artifact directories ({feature_dir}); "
+                "task graph state must reside exclusively on disk under .scratch/<feature-slug>/task-graph.md."
+            )
+        has_scratch = ".scratch" in feature_dir.parts
+        has_issues = (feature_dir / "issues").is_dir() or (raw_path.is_file() and raw_path.parent.name == "issues")
+        if not has_scratch and not has_issues:
+            if check_exists:
+                raise FileNotFoundError(
+                    f"Feature directory must reside within workspace .scratch/ boundary: {feature_dir}"
+                )
+            return "", [], False
+
+        is_tg_target = raw_path.name.lower() in ("task-graph.md", "task-graph.markdown")
+        if is_tg_target:
+            if not feature_dir.is_dir():
+                if check_exists:
+                    raise FileNotFoundError(
+                        f"Feature directory not found for task graph: {feature_dir}"
+                    )
+                return "", [], False
+        else:
+            if not raw_path.exists():
+                if check_exists:
+                    raise FileNotFoundError(
+                        f"Feature directory or ticket path not found: {tracker_dir_or_feature_dir}"
+                    )
+                return "", [], False
+        feature_slug = feature_dir.name
         tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
         frontier = self.calculate_unblocked_frontier(tickets)
-        all_resolved = len(tickets) > 0 and all(
-            self._is_status_resolved(t.get("status", "")) for t in tickets
+        total_tickets = len(tickets)
+        resolved_count = sum(
+            1 for t in tickets if self._is_status_resolved(t.get("status", ""))
         )
-        feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir)
-        feature_slug = feature_dir.name
+        all_resolved = total_tickets > 0 and resolved_count >= total_tickets
+
+        if total_tickets == 0:
+            derived_phase = "inception & grilling"
+        elif all_resolved:
+            derived_phase = "code-review"
+        else:
+            derived_phase = "implementation"
+
+        session_file = feature_dir / "session.json"
+        is_missing = not session_file.is_file()
+        is_unparseable = False
+        is_stale_phase = False
         anchor = None
-        try:
-            anchor = self.read_session_anchor(feature_dir)
-        except Exception:
-            pass
+
+        if not is_missing:
+            try:
+                anchor = self.read_session_anchor(feature_dir)
+            except Exception:
+                try:
+                    raw_data = json.loads(session_file.read_text(encoding="utf-8"))
+                    if isinstance(raw_data, dict) and "feature" in raw_data and "createdAt" in raw_data and "activePhase" in raw_data:
+                        anchor = raw_data
+                    else:
+                        is_unparseable = True
+                except Exception:
+                    is_unparseable = True
+
+        if anchor is not None:
+            raw_active_phase = str(anchor.get("activePhase") or "").strip().lower()
+            if total_tickets == 0:
+                if raw_active_phase not in ("inception", "grilling", "inception & grilling"):
+                    is_stale_phase = True
+            elif all_resolved:
+                if raw_active_phase in ("implementation", "implement", "inception", ""):
+                    is_stale_phase = True
+            else:
+                if raw_active_phase in ("code-review", "code_review", "security-audit", "security_audit", "pr"):
+                    is_stale_phase = True
+
+        if is_missing or is_unparseable or is_stale_phase:
+            if is_missing or is_unparseable or not anchor:
+                target_anchor: dict[str, Any] = {
+                    "feature": feature_slug,
+                    "createdAt": datetime.now(timezone.utc).isoformat(),
+                    "activePhase": derived_phase,
+                    "fixLoopCount": 0,
+                    "reviewedCommits": [],
+                }
+            else:
+                target_anchor = dict(anchor)
+                target_anchor["feature"] = feature_slug
+                if "createdAt" not in target_anchor or not target_anchor["createdAt"]:
+                    target_anchor["createdAt"] = datetime.now(timezone.utc).isoformat()
+                target_anchor["activePhase"] = derived_phase
+                if "fixLoopCount" not in target_anchor or not isinstance(target_anchor["fixLoopCount"], int):
+                    target_anchor["fixLoopCount"] = 0
+                if "reviewedCommits" not in target_anchor or not isinstance(target_anchor["reviewedCommits"], list):
+                    target_anchor["reviewedCommits"] = []
+
+            try:
+                feature_dir.mkdir(parents=True, exist_ok=True)
+                session_file.write_text(json.dumps(target_anchor, indent=2) + "\n", encoding="utf-8")
+                anchor = target_anchor
+            except Exception:
+                pass
+
         dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
 
-        if feature_dir.is_dir():
-            (feature_dir / "task-graph.md").write_text(dashboard, encoding="utf-8")
-
-        art_target = self._resolve_artifact_file(artifact_path)
-        if art_target is not None:
-            art_target.parent.mkdir(parents=True, exist_ok=True)
-            art_target.write_text(dashboard, encoding="utf-8")
+        feature_dir.mkdir(parents=True, exist_ok=True)
+        canonical_path = feature_dir / "task-graph.md"
+        temp_path = feature_dir / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
+        try:
+            temp_path.write_text(dashboard, encoding="utf-8")
+            temp_path.replace(canonical_path)
+        except Exception:
+            canonical_path.write_text(dashboard, encoding="utf-8")
+        finally:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
 
         return dashboard, frontier, all_resolved
 
@@ -5934,6 +6583,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         branch: str = "",
         commits: list[str] | None = None,
         prefer_paths: bool = False,
+        lean_summary: bool = False,
     ) -> tuple[str, str]:
         """
         [REACT-02] [LOOP-01] [LOOP-02] [REFRESH-01] [REFRESH-02] Formats Command Center autonomous reaction chat response:
@@ -5950,7 +6600,18 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         )
 
         if all_resolved:
-            anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
+            tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+            anchor = None
+            try:
+                anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
+            except Exception:
+                try:
+                    feat_p = self._resolve_feature_dir(tracker_dir_or_feature_dir)
+                    sf = feat_p / "session.json"
+                    if sf.is_file():
+                        anchor = json.loads(sf.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
             cid = ""
             reviewed_commits: list[str] = []
             active_phase = "code-review"
@@ -5970,7 +6631,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     if cs and cs not in reviewed_commits:
                         reviewed_commits.append(cs)
 
-            if active_phase in ("implementation", ""):
+            if active_phase in ("implementation", "") or (commits and active_phase == "code-review"):
                 try:
                     self.update_session_anchor(
                         tracker_dir_or_feature_dir,
@@ -6013,6 +6674,35 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         )
                     except Exception:
                         pass
+                active_phase = "escalation"
+
+            if lean_summary:
+                base_p = Path(tracker_dir_or_feature_dir)
+                tr_dir = base_p if base_p.name == "issues" else ((base_p / "issues") if (base_p / "issues").is_dir() else base_p)
+                feat_dir = base_p.parent if base_p.name == "issues" else (base_p if base_p.is_dir() else base_p.parent)
+                canonical_path = feat_dir / "task-graph.md"
+                phase_label = "Code Review"
+                if active_phase == "escalation":
+                    phase_label = "Escalation"
+                elif active_phase == "fix":
+                    phase_label = "Fix"
+                elif active_phase == "pr":
+                    phase_label = "Pull Request"
+                elif active_phase in ("security-audit", "security", "audit"):
+                    phase_label = "Security Audit"
+                chat_response = self.format_chat_handoff(
+                    [],
+                    tracker_dir=tr_dir,
+                    prefer_paths=prefer_paths or lean_summary,
+                    lean_summary=True,
+                    total_tickets=len(tickets),
+                    resolved_tickets=len(tickets),
+                    phase=phase_label,
+                    task_graph_path=canonical_path,
+                )
+                return chat_response, dashboard
+
+            if active_phase == "escalation":
                 chat_response = (
                     f"> ⚠️ Escalation: Circuit breaker tripped after {fix_loop_count} failed remediation cycles on {failing_phase}. "
                     "Automated retries halted awaiting operator intervention."
@@ -6043,7 +6733,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if feature_dir and (feature_dir / "spec.md").is_file():
                 delta_spec = str(feature_dir / "spec.md")
 
-            tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
             spec_anchors: list[str] = []
             seams: list[str] = []
             for t in tickets:
@@ -6108,14 +6797,44 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if not frontier:
             tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
             if not tickets:
-                chat_response = "> ℹ️ No tickets found in the task graph."
+                if lean_summary:
+                    base_p = Path(tracker_dir_or_feature_dir)
+                    tr_dir = base_p if base_p.name == "issues" else ((base_p / "issues") if (base_p / "issues").is_dir() else base_p)
+                    chat_response = self.format_chat_handoff(
+                        [],
+                        tracker_dir=tr_dir,
+                        prefer_paths=prefer_paths or lean_summary,
+                        lean_summary=True,
+                    )
+                else:
+                    chat_response = "> ℹ️ No tickets found in the task graph."
             elif any(self._is_status_in_progress(t.get("status", "")) for t in tickets):
-                chat_response = (
-                    "> ⏳ Standby: All active frontier tickets are currently in-progress. "
-                    "Awaiting worker completion before calculating downstream unblocked tickets."
-                )
+                if lean_summary:
+                    base_p = Path(tracker_dir_or_feature_dir)
+                    tr_dir = base_p.parent if base_p.is_file() else ((base_p / "issues") if (base_p / "issues").is_dir() else base_p)
+                    chat_response = self.format_chat_handoff(
+                        [],
+                        tracker_dir=tr_dir,
+                        prefer_paths=prefer_paths or lean_summary,
+                        lean_summary=True,
+                    )
+                else:
+                    chat_response = (
+                        "> ⏳ Standby: All active frontier tickets are currently in-progress. "
+                        "Awaiting worker completion before calculating downstream unblocked tickets."
+                    )
             else:
-                chat_response = "> ⚠️ No unblocked frontier tickets available in the task graph. Awaiting dependency resolution."
+                if lean_summary:
+                    base_p = Path(tracker_dir_or_feature_dir)
+                    tr_dir = base_p.parent if base_p.is_file() else ((base_p / "issues") if (base_p / "issues").is_dir() else base_p)
+                    chat_response = self.format_chat_handoff(
+                        [],
+                        tracker_dir=tr_dir,
+                        prefer_paths=prefer_paths or lean_summary,
+                        lean_summary=True,
+                    )
+                else:
+                    chat_response = "> ⚠️ No unblocked frontier tickets available in the task graph. Awaiting dependency resolution."
             return chat_response, dashboard
 
         base_path = Path(tracker_dir_or_feature_dir)
@@ -6125,7 +6844,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             tracker_dir = base_path / "issues"
         else:
             tracker_dir = base_path
-        chat_response = self.format_chat_handoff(frontier, tracker_dir=tracker_dir, prefer_paths=prefer_paths)
+        chat_response = self.format_chat_handoff(
+            frontier,
+            tracker_dir=tracker_dir,
+            prefer_paths=prefer_paths or lean_summary,
+            lean_summary=lean_summary,
+        )
         return chat_response, dashboard
 
 
@@ -6166,15 +6890,23 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             or ("standby" in content.lower() and "in-progress" in content.lower())
         )
         is_completion = bool(
-            re.search(r"(?:/code-review|/pr)", content)
-            and any(term in content.lower() for term in ("100%", "complete", "completed", "resolved"))
+            re.search(r"(?:/code-review|/security-audit|/pr)", content)
+            and any(term in content.lower() for term in ("100%", "complete", "completed", "resolved", "next phase"))
         )
 
         is_empty_or_blocked = bool(
             re.search(r">\s*(?:⚠️|ℹ️)?\s*(?:No unblocked|No tickets)", content, re.IGNORECASE)
+            or re.search(r"🎯\s*\*\*Active Frontier\*\*\s*:\s*⚠️?\s*No (?:unblocked|executable|tickets)", content, re.IGNORECASE)
+            or ("0/0 resolved" in content and "no executable tickets found" in content.lower())
+            or ("no unblocked frontier tickets" in content.lower())
+            or ("escalation" in content.lower())
         )
 
-        if not is_standby and not is_completion and not is_empty_or_blocked and not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
+        has_implement_cmd = bool(
+            re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md|fix\b)", content)
+        )
+
+        if not is_standby and not is_completion and not is_empty_or_blocked and not has_implement_cmd:
             errors.append("Chat handoff response: Missing /implement execution command (e.g., '/implement 01')")
 
         code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
@@ -6196,6 +6928,31 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         if has_multiline_block:
             errors.append("Chat handoff response contains prohibited multi-line prompt block with redundant Context, Seam, or Verification lines")
+
+        # [SUMM-02] Prohibit raw Mermaid graph code blocks in chat transcripts
+        if re.search(r"(?:`{3,}|~{3,})mermaid", content, re.IGNORECASE) or re.search(r"\bgraph\s+TD\b", content):
+            errors.append(
+                "Chat handoff response contains prohibited Mermaid graph block ('graph TD'); "
+                "transcript diagram dumps are prohibited under [SUMM-02] (Mermaid diagrams must reside exclusively in task-graph.md)"
+            )
+
+        # [SUMM-02] Prohibit Markdown status progress tables or lifecycle tables in chat transcripts
+        if (
+            re.search(r"\|\s*Ticket\s*\|\s*Title\s*\|", content, re.IGNORECASE)
+            or re.search(r"\|\s*Phase\s*\|\s*Status\s*\|", content, re.IGNORECASE)
+            or re.search(r"\|\s*[-:]{3,}\s*\|\s*[-:]{3,}\s*\|", content)
+        ):
+            errors.append(
+                "Chat handoff response contains prohibited Markdown table; "
+                "transcript table dumps are prohibited under [SUMM-02] (tabular progress tracking must reside exclusively in task-graph.md)"
+            )
+
+        # [SUMM-01] Validate that Task Graph link in lean summary uses absolute file:// URI scheme
+        if re.search(r"📁\s*\*\*Task Graph\*\*\s*:", content):
+            if not re.search(r"📁\s*\*\*Task Graph\*\*\s*:\s*\[[^\]]+\]\(file://[^\)]+\)", content):
+                errors.append(
+                    "Chat handoff Task Graph line must format a valid markdown link using the absolute file:// URI scheme [SUMM-01]"
+                )
 
         return len(errors) == 0, errors
 
@@ -8407,11 +9164,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_evaluation_phase_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        Validates Track 32 Ephemeral Reviewer Prompting and Bounded Output invariants ([EVLP-01], [EVLP-02], ADR 0032):
+        Validates Track 32/35/36 Ephemeral Reviewer Prompting, Bounded Output, and On-Disk Persistence invariants ([EVLP-01], [EVLP-02], [ERR-REV-01], [ERR-SEC-01], ADR 0032, ADR 0035):
         1. skills/code-review/SKILL.md Step 4 encloses reviewer prompts with Three-Tag Contract ([EVLP-01])
-        2. skills/code-review/SKILL.md Step 5 mandates bounded chat output (<= 15 lines) and artifact disk persistence ([EVLP-02])
+        2. skills/code-review/SKILL.md Step 5 mandates bounded chat output (<= 15 lines), fallback persistence (.scratch/reports/code-review-<timestamp>.md), and zero references to Brain UI Artifacts or ArtifactMetadata ([EVLP-02], [ERR-REV-01])
         3. skills/security-audit/SKILL.md Step 2 encloses security-auditor prompt with Three-Tag Contract ([EVLP-01])
-        4. skills/security-audit/SKILL.md Step 3 mandates bounded chat output (<= 15 lines) and .scratch/security disk persistence ([EVLP-02])
+        4. skills/security-audit/SKILL.md Step 4 mandates bounded chat output (<= 15 lines), fallback persistence (.scratch/security/security-audit-<sha>.md), and zero references to Brain UI Artifacts or ArtifactMetadata ([EVLP-02], [ERR-SEC-01])
         """
         errors: list[ValidationError] = []
         invariants_scanned = 4
@@ -8436,6 +9193,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must persist authoritative report to code-review-<id>.md"))
                 if not re.search(r"(?i)15\s+lines\s+or\s+fewer", cr_content):
                     errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must bound chat transcript summary to 15 lines or fewer"))
+                if "[ERR-REV-01]" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must reference scenario [ERR-REV-01]"))
+                if ".scratch/reports/code-review-<timestamp>.md" not in cr_content:
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must persist fallback report to .scratch/reports/code-review-<timestamp>.md"))
+                if self._has_active_evaluation_brain_artifacts(cr_content):
+                    errors.append(ValidationError(code_review_skill, "EVALUATION_PHASE_VIOLATION", "skills/code-review/SKILL.md must contain zero references directing Brain UI Artifacts or ArtifactMetadata (deprecated per ADR 0035)"))
             except (OSError, UnicodeDecodeError) as exc:
                 errors.append(ValidationError(code_review_skill, "FILE_READ_ERROR", f"Could not read {code_review_skill.name}: {exc}"))
 
@@ -8451,12 +9214,36 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", f"skills/security-audit/SKILL.md must define tag '{tag}'"))
                 if "[EVLP-02]" not in sec_content:
                     errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [EVLP-02]"))
-                if ".scratch/security/audit-<sha>.md" not in sec_content:
+                if not re.search(r"\.scratch/security/(?:audit|security-audit)-<sha>\.md", sec_content):
                     errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must persist authoritative report to .scratch/security/audit-<sha>.md"))
                 if not re.search(r"(?i)15\s+lines\s+or\s+fewer", sec_content):
                     errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must bound chat transcript summary to 15 lines or fewer"))
+                if "[ERR-SEC-01]" not in sec_content:
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [ERR-SEC-01]"))
+                if ".scratch/security/security-audit-<sha>.md" not in sec_content:
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must persist fallback report to .scratch/security/security-audit-<sha>.md"))
+                if self._has_active_evaluation_brain_artifacts(sec_content):
+                    errors.append(ValidationError(security_audit_skill, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/SKILL.md must contain zero references directing Brain UI Artifacts or ArtifactMetadata (deprecated per ADR 0035)"))
             except (OSError, UnicodeDecodeError) as exc:
                 errors.append(ValidationError(security_audit_skill, "FILE_READ_ERROR", f"Could not read {security_audit_skill.name}: {exc}"))
+
+        cr_template = root / "skills" / "code-review" / "resources" / "review-artifact-template.md"
+        if cr_template.is_file():
+            try:
+                cr_t_content = cr_template.read_text(encoding="utf-8")
+                if self._has_active_evaluation_brain_artifacts(cr_t_content):
+                    errors.append(ValidationError(cr_template, "EVALUATION_PHASE_VIOLATION", "skills/code-review/resources/review-artifact-template.md must contain zero references directing Brain UI Artifacts or ArtifactMetadata (deprecated per ADR 0035)"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(cr_template, "FILE_READ_ERROR", f"Could not read {cr_template.name}: {exc}"))
+
+        sec_template = root / "skills" / "security-audit" / "resources" / "audit-report-template.md"
+        if sec_template.is_file():
+            try:
+                sec_t_content = sec_template.read_text(encoding="utf-8")
+                if self._has_active_evaluation_brain_artifacts(sec_t_content):
+                    errors.append(ValidationError(sec_template, "EVALUATION_PHASE_VIOLATION", "skills/security-audit/resources/audit-report-template.md must contain zero references directing Brain UI Artifacts or ArtifactMetadata (deprecated per ADR 0035)"))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(ValidationError(sec_template, "FILE_READ_ERROR", f"Could not read {sec_template.name}: {exc}"))
 
         return invariants_scanned, errors
 
@@ -8607,11 +9394,186 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    @staticmethod
+    def _has_active_evaluation_brain_artifacts(text: str) -> bool:
+        """
+        [ERR-REV-01] [ERR-SEC-01] Helper asserting zero references directing Brain UI Artifacts
+        or ArtifactMetadata across evaluation phase runbooks, while permitting explicit
+        prohibition/deprecation statements.
+        """
+        cleaned = re.sub(r"\[[A-Z0-9_-]+\]", "", text)
+
+        # 1. Check ArtifactMetadata usage:
+        for m in re.finditer(r"ArtifactMetadata", cleaned):
+            start, end = m.start(), m.end()
+            clause_start = max(
+                cleaned.rfind("\n\n", 0, start),
+                cleaned.rfind("\n#", 0, start),
+                cleaned.rfind("\n-", 0, start),
+                cleaned.rfind("\n*", 0, start),
+                cleaned.rfind(".\n", 0, start),
+                cleaned.rfind(". ", 0, start),
+                cleaned.rfind(";\n", 0, start),
+            )
+            clause_start = 0 if clause_start == -1 else clause_start + 1
+
+            clause_end_candidates = [
+                cleaned.find("\n\n", end),
+                cleaned.find("\n#", end),
+                cleaned.find("\n-", end),
+                cleaned.find("\n*", end),
+                cleaned.find(".\n", end),
+                cleaned.find(". ", end),
+                cleaned.find(";\n", end),
+            ]
+            valid_candidates = [c for c in clause_end_candidates if c != -1]
+            clause_end = min(valid_candidates) if valid_candidates else len(cleaned)
+
+            clause = cleaned[clause_start:clause_end]
+            negated = (
+                re.search(r"\bwithout\s+[`\"]?ArtifactMetadata[`\"]?", clause, re.IGNORECASE)
+                or re.search(
+                    r"\b(?:deprecat(?:ed|ion|e|es|ing)?|prohibit(?:ed|ion|s|ing)?|bar(?:red|ring|s)?|ban(?:ned|ning|s)?|zero)\b.*ArtifactMetadata",
+                    clause,
+                    re.IGNORECASE | re.DOTALL,
+                )
+                or re.search(
+                    r"ArtifactMetadata.*\b(?:deprecat(?:ed|ion|e|es|ing)?|prohibit(?:ed|ion|s|ing)?|bar(?:red|ring|s)?|ban(?:ned|ning|s)?)\b",
+                    clause,
+                    re.IGNORECASE | re.DOTALL,
+                )
+            )
+            if not negated:
+                return True
+
+        # 2. Check Brain UI Artifact / brain directory active directives
+        target_pattern = re.compile(
+            r"(?:mirror(?:ing)?\s+(?:.*?\s+)?to\s+(?:the\s+)?(?:brain|ui\s+artifact)|"
+            r"(?:create|render|persist|write|save)\s+(?:.*?\s+)?(?:an?\s+)?(?:antigravity\s+)?brain\s+ui\s+artifact|"
+            r"(?:create|render|persist|write|save)\s+(?:.*?to\s+)?(?:the\s+)?<appdatadir>/brain|"
+            r"with\s+artifactmetadata|"
+            r"provide\s+artifactmetadata)",
+            re.IGNORECASE,
+        )
+
+        for m in target_pattern.finditer(cleaned):
+            start, end = m.start(), m.end()
+            clause_start = max(
+                cleaned.rfind("\n\n", 0, start),
+                cleaned.rfind("\n#", 0, start),
+                cleaned.rfind("\n-", 0, start),
+                cleaned.rfind("\n*", 0, start),
+                cleaned.rfind(".\n", 0, start),
+                cleaned.rfind(". ", 0, start),
+                cleaned.rfind(";\n", 0, start),
+            )
+            clause_start = 0 if clause_start == -1 else clause_start + 1
+
+            clause_end_candidates = [
+                cleaned.find("\n\n", end),
+                cleaned.find("\n#", end),
+                cleaned.find("\n-", end),
+                cleaned.find("\n*", end),
+                cleaned.find(".\n", end),
+                cleaned.find(". ", end),
+                cleaned.find(";\n", end),
+            ]
+            valid_candidates = [c for c in clause_end_candidates if c != -1]
+            clause_end = min(valid_candidates) if valid_candidates else len(cleaned)
+
+            clause = cleaned[clause_start:clause_end]
+            negated = re.search(
+                r"\b(?:without|zero|prohibit(?:ed|ion|s|ing)?|ban(?:ned|ning|s)?|bar(?:red|ring|s)?|deprecat(?:ed|ion|e|es|ing)?)\b",
+                clause,
+                re.IGNORECASE,
+            )
+            if not negated:
+                return True
+
+        return False
+
+    @staticmethod
+    def _has_active_brain_mirroring(text: str) -> bool:
+        """
+        [API-03] Helper detecting active instructions or documentation directing
+        Brain UI Artifact mirroring, while ignoring explicit deprecation/prohibition statements
+        across soft line wraps, multi-line bullet lists, and clause boundaries.
+        """
+        cleaned = re.sub(r"\[[A-Z0-9_-]+\]", "", text)
+
+        target_pattern = re.compile(
+            r"(?:mirror(?:ing)?\s+(?:it\s+)?to\s+(?:the\s+)?(?:brain|ui\s+artifact)|"
+            r"(?:brain\s+)?ui\s+artifact(?:\s+mirroring)?|"
+            r"updates?\s+(?:the\s+)?(?:local\s+)?(?:brain\s+)?ui\s+artifact|"
+            r"project(?:ing|ion)?\s+into\s+(?:the\s+)?(?:brain\s+)?ui\s+artifact|"
+            r"<appdatadir>/brain/[^\s\)]*task-graph|"
+            r"ui\s+artifact\s+and\s+task-graph|"
+            r"brain\s+artifact\s+directories)",
+            re.IGNORECASE,
+        )
+
+        neg_post = re.compile(
+            r"^\s*(?:\.[a-z0-9_`]+\s*)?(?:\([^\)]*\)\s*|\)\s*)?(?:is\s+|are\s+)?(?:strictly\s+|permanently\s+)?(?:prohibit(?:s|ed|ing|ion)?|ban(?:s|ned|ning)?|deprecat(?:e|ed|es|ing|ion)?|bar(?:s|red|ring)?|eliminat(?:e|es|ed|ing))\b",
+            re.IGNORECASE,
+        )
+
+        neg_header = re.compile(
+            r"\b(?:prohibit(?:s|ed|ing|ion)?|ban(?:s|ned|ning)?|bar(?:s|red|ring)?|forbidden)\b",
+            re.IGNORECASE,
+        )
+
+        for m in target_pattern.finditer(cleaned):
+            start, end = m.start(), m.end()
+
+            clause_start = max(
+                cleaned.rfind("\n\n", 0, start),
+                cleaned.rfind(". ", 0, start),
+                cleaned.rfind(";\n", 0, start),
+                cleaned.rfind("; ", 0, start),
+            )
+            clause_start = 0 if clause_start == -1 else (clause_start + 2 if cleaned[clause_start:clause_start+2] in (". ", "; ") else clause_start + 2)
+
+            clause_end_candidates = [
+                cleaned.find("\n\n", end),
+                cleaned.find(". ", end),
+                cleaned.find("; ", end),
+                cleaned.find("\n#", end),
+            ]
+            valid_candidates = [c for c in clause_end_candidates if c != -1]
+            clause_end = min(valid_candidates) if valid_candidates else len(cleaned)
+
+            pre_text = cleaned[clause_start:start]
+            post_text = cleaned[end:clause_end]
+
+            pre_normalized = " ".join(pre_text.split())
+            post_normalized = " ".join(post_text.split())
+
+            if re.search(r"\b(?:zero(?:\s+references?\s+to)?|prohibit(?:s|ed|ing|ion)?(?:\s+(?:of|on|from|any|the|in))?|ban(?:s|ned|ning)?(?:\s+on)?|bar(?:s|red|ring)?(?:\s+from)?|deprecat(?:e|ed|es|ing|ion)?|eliminat(?:e|es|ed|ing)?|without(?:\s+(?:any|active))?|no(?:\s+(?:longer|more|active))?)\b\s*$", pre_normalized, re.IGNORECASE):
+                continue
+            if re.search(r"\b(?:zero(?:\s+references?\s+to)?|prohibit(?:s|ed|ing|ion)?(?:\s+(?:of|on|from|any|the|in))?|ban(?:s|ned|ning)?(?:\s+on)?|bar(?:s|red|ring)?(?:\s+from)?|deprecat(?:e|ed|es|ing|ion)?|eliminat(?:e|es|ed|ing)?|without|no\s+(?:longer|more|active))\b[^\w]*\w{0,30}[^\w]*$", pre_normalized, re.IGNORECASE):
+                continue
+
+            if neg_post.search(post_normalized) or re.search(r"^\s*(?:\)\s*)?\([^\)]*(?:deprecat|prohibit|ban|bar|eliminat)[^\)]*\)", post_normalized, re.IGNORECASE):
+                continue
+
+            line_start = cleaned.rfind("\n", 0, start)
+            line_start = 0 if line_start == -1 else line_start + 1
+            curr_line = cleaned[line_start:start].lstrip()
+            if curr_line.startswith(("-", "*", "1.", "2.", "3.", "4.", "5.")):
+                prev_nl = cleaned.rfind("\n", 0, line_start - 1)
+                prev_line = cleaned[0 if prev_nl == -1 else prev_nl + 1 : line_start - 1]
+                if neg_header.search(prev_line):
+                    continue
+
+            return True
+
+        return False
+
     def validate_ticket_deconstruction_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        Validates Track 33 Ticket Deconstruction & Canonical On-Disk Persistence Invariants (ADR 0033):
+        Validates Track 33/35 Ticket Deconstruction & Canonical On-Disk Persistence Invariants ([DISK-01], [DISK-02], [BAN-01], [API-03], ADR 0033, ADR 0035):
         1. Mandatory creation of on-disk canonical task-graph.md on ticket deconstruction ([DISK-01]).
-        2. Mirrored Brain UI Artifact projection from canonical on-disk state ([DISK-02]).
+        2. Absolute ban on Brain UI Artifact mirroring; persistence exclusively to .scratch/<feature-slug>/task-graph.md ([DISK-02], [BAN-01], [API-03]).
         """
         errors: list[ValidationError] = []
         invariants_scanned = 2
@@ -8650,32 +9612,44 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if not re.search(r"(?is)(?:downstream.*?phases|review phases).*?⬜\s*pending", tt_content):
                 errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document downstream review phases marked as '⬜ pending' in initial cockpit"))
 
-            if "[DISK-02]" not in tt_content:
-                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DISK-02]"))
-            if "brain" not in tt_content.lower() or "artifact" not in tt_content.lower():
-                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must document mirroring to Brain UI Artifact directory"))
+            if "[DISK-02]" not in tt_content and "[BAN-01]" not in tt_content:
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [DISK-02] or [BAN-01]"))
+
+            if self._has_active_brain_mirroring(tt_content):
+                errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must contain zero references to Brain UI Artifact mirroring (deprecated per ADR 0035)"))
+
             if not re.search(r"(?is)authoritative.*?persistence target", tt_content):
                 errors.append(ValidationError(to_tickets_skill, "TICKET_DECONSTRUCTION_VIOLATION", "skills/to-tickets/SKILL.md must designate .scratch/<feature-slug>/task-graph.md as authoritative persistence target for worker sessions"))
 
         if it_content is not None:
             if "task-graph.md" not in it_content or "single source of truth" not in it_content.lower():
                 errors.append(ValidationError(issue_tracker_doc, "TICKET_DECONSTRUCTION_VIOLATION", "docs/agents/issue-tracker.md must document task-graph.md as persistent physical single source of truth in directory conventions"))
+            if self._has_active_brain_mirroring(it_content):
+                errors.append(ValidationError(issue_tracker_doc, "TICKET_DECONSTRUCTION_VIOLATION", "docs/agents/issue-tracker.md must contain zero references to Brain UI Artifact mirroring (deprecated per ADR 0035)"))
 
         return invariants_scanned, errors
 
     def validate_command_center_refresh_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        Validates Track 33 In-Place Command Center Dashboard Refresh Invariants ([REFRESH-01], [REFRESH-02], ADR 0033):
+        Validates Track 33/35 In-Place Command Center Dashboard Refresh & Lean Runbook Invariants ([REFRESH-01], [REFRESH-02], [SUMM-01], [SUMM-02], [API-03], ADR 0033, ADR 0035):
         1. skills/to-tickets/SKILL.md:
            - Declares scenario tags [REFRESH-01] and [REFRESH-02].
            - Step 5 documents autonomous on-disk re-scan of .scratch/<feature-slug>/task-graph.md and issues/ via rescan_and_refresh_dashboard upon operator input ([REFRESH-01]).
-           - Step 5 documents in-place rewriting of Antigravity Brain UI Artifact (<appDataDir>/brain/<conversation-id>/task-graph.md) via edit_file or write_file ([REFRESH-01]).
+           - Step 5 documents in-place update of .scratch/<feature-slug>/task-graph.md on workspace filesystem with zero Brain UI Artifact mirroring ([REFRESH-01], [API-03]).
            - Step 5 documents dynamic frontier recalculation emitting 1-line execution commands (/implement <ticket-path>) for all unblocked frontier tickets simultaneously ([REFRESH-02]).
            - Step 5 documents standby notification when all active frontier tickets are in-progress ([REFRESH-02]).
            - Step 5 documents transitioning Phase 4 to completed, Phase 5 to in-progress, and emitting Structured Session Brief for /code-review when all tickets are resolved ([REFRESH-02]).
-        2. rules/operational-invariants.md:
+           - Step 5 documents Lean 3-Line Summary format and prohibition of transcript diagram dumps ([SUMM-01], [SUMM-02], [API-03]).
+        2. skills/implement/SKILL.md:
+           - Documents on-disk update of .scratch/<feature-slug>/task-graph.md with zero Brain UI Artifact mirroring ([API-03]).
+           - Documents Lean 3-Line Summary or concise completion summary format ([API-03]).
+           - Documents prohibition of transcript diagram dumps ([API-03]).
+        3. rules/operational-invariants.md & rules/AGENTS.md:
            - Section 4 documents [REFRESH-01] and [REFRESH-02].
-           - Section 4 documents in-place UI artifact refresh and dynamic frontier recalculation.
+           - Section 4 documents on-disk task graph refresh with zero UI artifact mirroring and Lean 3-Line Summary format.
+        4. Helper scripts (scripts/internal/resolve_ticket.py):
+           - Documents zero active Brain UI Artifact mirroring.
+           - Implements or documents Lean 3-Line Summary format.
         """
         root_dir = Path(root_dir)
         errors: list[ValidationError] = []
@@ -8699,14 +9673,39 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     s5 = step5_match.group(0)
                     if not re.search(r"(?:re-scan|rescan).*?disk", s5, re.IGNORECASE):
                         errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document autonomous on-disk re-scanning"))
-                    if "brain" not in s5.lower() or "artifact" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document in-place UI artifact refresh in brain directory"))
+
+                    if self._has_active_brain_mirroring(s5):
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must contain zero references to Brain UI Artifact mirroring or brain directory writes"))
+
+                    if not re.search(r"(?:in-place|update).*?task-graph\.md", s5, re.IGNORECASE):
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document in-place on-disk task graph refresh"))
+
                     if "standby" not in s5.lower():
                         errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document standby notification when active frontier is in-progress"))
                     if "/code-review" not in s5:
                         errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document /code-review handoff when all tickets resolved"))
+
+                    if "lean 3-line summary" not in s5.lower() and "3-line summary" not in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Lean 3-Line Summary protocol"))
+                    if not re.search(r"(?:prohibit|ban|eliminate).*?(?:diagram|mermaid|table).*?(?:dump|chat|transcript)", s5, re.IGNORECASE):
+                        errors.append(ValidationError(to_tickets_skill, "REFRESH_INVARIANT_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must prohibit transcript diagram dumps in chat"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if implement_skill.is_file():
+            try:
+                imp_content = implement_skill.read_text(encoding="utf-8")
+                if "task-graph.md" not in imp_content:
+                    errors.append(ValidationError(implement_skill, "REFRESH_INVARIANT_VIOLATION", "skills/implement/SKILL.md must document on-disk update of task-graph.md"))
+                if self._has_active_brain_mirroring(imp_content):
+                    errors.append(ValidationError(implement_skill, "REFRESH_INVARIANT_VIOLATION", "skills/implement/SKILL.md must contain zero references to Brain UI Artifact mirroring"))
+                if not re.search(r"(?:lean\s+3-line\s+summary|3-line\s+summary|concise\s+completion\s+summary)", imp_content, re.IGNORECASE):
+                    errors.append(ValidationError(implement_skill, "REFRESH_INVARIANT_VIOLATION", "skills/implement/SKILL.md must document Lean 3-Line Summary or concise completion summary format"))
+                if not re.search(r"(?:prohibit|ban|eliminate|zero).*?(?:transcript|diagram|mermaid|table).*?(?:dump|chat)", imp_content, re.IGNORECASE):
+                    errors.append(ValidationError(implement_skill, "REFRESH_INVARIANT_VIOLATION", "skills/implement/SKILL.md must document prohibition of transcript diagram dumps"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
 
         op_rules = root_dir / "rules" / "operational-invariants.md"
         if op_rules.is_file():
@@ -8719,8 +9718,38 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [REFRESH-01]"))
                     if "[REFRESH-02]" not in s4 and "[REFRESH-02]" not in op_content:
                         errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference scenario [REFRESH-02]"))
+                    if self._has_active_brain_mirroring(s4):
+                        errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must not reference UI artifact mirroring (deprecated per ADR 0035)"))
+                    if "lean 3-line summary" not in s4.lower() and "3-line summary" not in s4.lower():
+                        errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must reference Lean 3-Line Summary protocol"))
+                    if not re.search(r"(?:prohibit|ban|eliminate).*?(?:diagram|transcript)", s4, re.IGNORECASE):
+                        errors.append(ValidationError(op_rules, "REFRESH_INVARIANT_VIOLATION", "rules/operational-invariants.md Section 4 must document prohibition of transcript diagram dumps"))
             except Exception as exc:
                 errors.append(ValidationError(op_rules, "FILE_READ_ERROR", f"Could not read {op_rules.name}: {exc}"))
+
+        agents_rules = root_dir / "rules" / "AGENTS.md"
+        if agents_rules.is_file():
+            try:
+                agents_content = agents_rules.read_text(encoding="utf-8")
+                if self._has_active_brain_mirroring(agents_content):
+                    errors.append(ValidationError(agents_rules, "REFRESH_INVARIANT_VIOLATION", "rules/AGENTS.md must not reference UI artifact mirroring (deprecated per ADR 0035)"))
+                if "[BAN-01]" not in agents_content:
+                    errors.append(ValidationError(agents_rules, "REFRESH_INVARIANT_VIOLATION", "rules/AGENTS.md must reference scenario [BAN-01]"))
+                if "[SUMM-01]" not in agents_content or "[SUMM-02]" not in agents_content:
+                    errors.append(ValidationError(agents_rules, "REFRESH_INVARIANT_VIOLATION", "rules/AGENTS.md must reference scenarios [SUMM-01] and [SUMM-02]"))
+            except Exception as exc:
+                errors.append(ValidationError(agents_rules, "FILE_READ_ERROR", f"Could not read {agents_rules.name}: {exc}"))
+
+        resolve_ticket_helper = root_dir / "scripts" / "internal" / "resolve_ticket.py"
+        if resolve_ticket_helper.is_file():
+            try:
+                helper_content = resolve_ticket_helper.read_text(encoding="utf-8")
+                if self._has_active_brain_mirroring(helper_content):
+                    errors.append(ValidationError(resolve_ticket_helper, "REFRESH_INVARIANT_VIOLATION", "scripts/internal/resolve_ticket.py must contain zero references directing Brain UI Artifact mirroring"))
+                if not re.search(r"(?:lean\s+3-line\s+summary|lean_summary|3-line\s+summary)", helper_content, re.IGNORECASE):
+                    errors.append(ValidationError(resolve_ticket_helper, "REFRESH_INVARIANT_VIOLATION", "scripts/internal/resolve_ticket.py must implement or document Lean 3-Line Summary Protocol"))
+            except Exception as exc:
+                errors.append(ValidationError(resolve_ticket_helper, "FILE_READ_ERROR", f"Could not read {resolve_ticket_helper.name}: {exc}"))
 
         return invariants_scanned, errors
 

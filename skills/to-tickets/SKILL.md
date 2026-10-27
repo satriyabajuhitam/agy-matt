@@ -74,15 +74,15 @@ Every ticket produced by `/to-tickets` must declare unambiguous, binding executi
 4. Identify **The Frontier**: Tickets with no blockers (or whose blockers are already resolved). These are immediately executable.
 
 ### Step 3: Interactive Validation via Antigravity Artifacts
-1. **Canonical On-Disk Persistence & Mirrored Brain UI Artifact Projection ([DISK-01], [DISK-02])**:
+1. **Canonical On-Disk Persistence & Prohibition of Brain Mirroring ([DISK-01], [DISK-02], [BAN-01])**:
    - **Mandatory Creation of On-Disk Canonical `task-graph.md` ([DISK-01])**:
-     When task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`, the engine MUST write the initial Dual-Layer Task Graph Cockpit directly to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem before mirroring it to the Antigravity Brain UI Artifact directory.
+     When task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`, the engine MUST write the initial Dual-Layer Task Graph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem.
      The on-disk canonical file MUST contain:
      - **Layer 1: Macro Main Flow Lifecycle Tracker**: Phase 1, Phase 2, and Phase 3 marked as `✅ completed`, Phase 4 marked as `🟡 in-progress (0/N resolved)`, and downstream review phases (Phases 5-8) marked as `⬜ pending`.
      - **Layer 2: Micro Ticket Dependency DAG (`graph TD`) & Status Progress Table**: Mapping all tickets, blocking edges, resolved states, and highlighting all active frontier tickets.
      - **Layer 3: Active Frontier & Next Action Handoff**: 1-line execution commands for all unblocked frontier tickets.
-   - **Mirrored Brain UI Artifact Projection ([DISK-02])**:
-     When the Command Center renders the user-facing task dashboard in Antigravity, the agent mirrors the exact content of `.scratch/<feature-slug>/task-graph.md` into the conversation artifact directory (`<appDataDir>/brain/<conversation-id>/task-graph.md`) via `write_file` or `edit_file`.
+   - **Absolute Ban on Brain UI Artifact Mirroring ([DISK-02], [BAN-01])**:
+     Per ADR 0035, mirroring task graphs into conversation brain artifact directories (`<appDataDir>/brain/<conversation-id>/task-graph.md`) is permanently deprecated and prohibited. Task graph state is maintained exclusively on the workspace filesystem at `.scratch/<feature-slug>/task-graph.md`. Sessions and scripts are strictly barred from invoking `write_file` or `edit_file` to create or update task graph files in `<appDataDir>/brain/`.
      Worker sessions running in separate conversation tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target on the workspace filesystem.
 
 2. **Render Clean Visual Task Dashboard Artifact [DASH-01]**:
@@ -125,8 +125,8 @@ Write each ticket as a separate file under `.scratch/<feature-slug>/issues/<NN>-
   - `fixLoopCount`: Initialized to `0`, tracking fix loops per phase ([STATE-01]).
   - `reviewedCommits`: Initialized to `[]`, tracking reviewed commit SHAs ([STATE-01]).
   *Individual ticket markdown files must remain clean domain specifications without hardcoded conversation identifiers.*
-- **Canonical On-Disk Task Graph Persistence ([DISK-01], [DISK-02])**:
-  When task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`, the engine MUST persist the initial Dual-Layer Task Graph Cockpit directly to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem before mirroring it to the Antigravity Brain UI Artifact directory. This establishes the on-disk file as the single source of truth across all independent session tabs. The initial cockpit marks Phase 1, Phase 2, and Phase 3 as `✅ completed`, Phase 4 as `🟡 in-progress (0/N resolved)`, and downstream review phases as `⬜ pending`. Worker sessions running in separate tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target.
+- **Canonical On-Disk Task Graph Persistence ([DISK-01], [DISK-02], [BAN-01])**:
+  When task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`, the engine MUST persist the initial Dual-Layer Task Graph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem with zero Brain UI Artifact mirroring. This establishes the on-disk file as the single source of truth across all independent session tabs. The initial cockpit marks Phase 1, Phase 2, and Phase 3 as `✅ completed`, Phase 4 as `🟡 in-progress (0/N resolved)`, and downstream review phases as `⬜ pending`. Worker sessions running in separate tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target.
 - **Enforce Execution Contract Metadata ([UP-01])**:
   - `Context`: Anchored spec reference (`spec.md#Lxx-Lyy`).
   - `Seam`: Concrete file path and exported symbol/handler (`path/to/file.ts#symbol_or_handler`). Broad directories strictly prohibited.
@@ -157,21 +157,28 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
   - Instruct the developer to open a fresh conversation tab (Worker Session) for isolated TDD execution of any frontier ticket.
   - **The Report-Back Loop & Session Anchor Resolution ([ANCH-01], [STATE-01])**: Worker sessions read `.scratch/<feature-slug>/session.json` to inspect feature state, keeping individual ticket definitions completely decoupled from ephemeral session IDs. When transitioning between SDLC phases, the Command Center updates `activePhase`, `fixLoopCount`, and `reviewedCommits` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]). Explicitly instruct the developer that they may also return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or the Structured Session Brief for `/code-review` when all tickets are finished).
   - **Macro Phase Synchronization ([SYNC-01])**: The Command Center decouples micro-level ticket resolution on disk (`Status: resolved`) from macro-level feature phase progression (`implementation` $\to$ `code-review` $\to$ `security-audit` $\to$ `pr`). Individual ticket markdown files in `.scratch/<feature-slug>/issues/*.md` remain locked at `Status: resolved` without mass status mutations or resetting across downstream review phases, while the Command Center exclusively updates `activePhase` in `.scratch/<feature-slug>/session.json` to coordinate phase progression ([SYNC-01]).
-  - **Command Center Autonomous Reaction and Task Dashboard Refresh Loop ([REACT-01], [REACT-02], [REFRESH-01], [REFRESH-02], [BRIEF-01])**:
-    - **In-Place UI Artifact Refresh upon Operator Input ([REACT-01], [REFRESH-01])**:
+  - **Command Center Autonomous Reaction, On-Disk Task Dashboard Refresh & Lean Chat Handoff ([REACT-01], [REACT-02], [REFRESH-01], [REFRESH-02], [BRIEF-01], [SUMM-01], [SUMM-02])**:
+    - **In-Place On-Disk Task Graph Refresh upon Operator Input ([REACT-01], [REFRESH-01], [BAN-01])**:
       - Whenever the user or worker indicates ticket completion, or when an operator returns to the Command Center session tab after executing a ticket in a worker session and provides input (or sends an update message/prompt), the Command Center agent MUST immediately autonomously re-scan `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard` ([REFRESH-01]).
-      - The agent immediately calls `edit_file` or `write_file` to update the local Antigravity Brain UI Artifact (`<appDataDir>/brain/<conversation-id>/task-graph.md`) in-place with the fresh on-disk state ([REFRESH-01]).
-      - The Antigravity UI artifact panel immediately reflects the resolved tickets, updated Mermaid graph (`(Resolved)` and `(Frontier)` nodes), and updated frontier without requiring manual reload or restarting the session ([REFRESH-01]).
-    - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard artifact (`task-graph.md`) in place:
+      - The agent updates `.scratch/<feature-slug>/task-graph.md` directly on the workspace filesystem in-place with zero Brain UI Artifact mirroring ([REFRESH-01], [BAN-01]).
+      - The refreshed on-disk task graph immediately reflects newly resolved tickets, updated Mermaid graph (`(Resolved)` and `(Frontier)` nodes), and recalculated unblocked frontier tickets ([REFRESH-01]).
+    - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard file (`task-graph.md`) in place:
       - Marks the completed ticket as `✅ resolved` in the status progress table.
       - Updates the interactive Mermaid DAG (`graph TD`) to reflect resolved states and highlight newly unblocked frontier tickets.
       - Recalculates the active unblocked frontier tickets based on resolved blockers.
-    - **Dynamic Frontier Handoff & Structured Downstream Brief ([REACT-02], [REFRESH-02], [BRIEF-01])**:
+    - **Dynamic Frontier Handoff & Lean 3-Line Summary Protocol ([REACT-02], [REFRESH-02], [BRIEF-01], [SUMM-01], [SUMM-02])**:
       - Recalculates unblocked active frontier tickets from the refreshed on-disk state ([REFRESH-02]).
+      - Emits the standardized Lean 3-Line Summary handoff directly in chat ([SUMM-01]):
+        ```markdown
+        📊 **Progress**: `X/N resolved` *(Phase: <Phase Name>)*
+        🎯 **Active Frontier**: `/implement .scratch/<slug>/issues/<NN>-<name>.md`
+        📁 **Task Graph**: [`.scratch/<slug>/task-graph.md`](file:///path/to/.scratch/<slug>/task-graph.md)
+        ```
       - If unblocked active frontier tickets exist, emits copy-pasteable 1-line execution commands (`/implement <ticket-path>`) for all active frontier tickets simultaneously ([DASH-02], [REFRESH-02]).
       - If all active frontier tickets are currently in-progress, emits the standby notification awaiting worker completion:
         `> ⏳ Standby: All active frontier tickets are currently in-progress. Awaiting worker completion before calculating downstream unblocked tickets.` ([DASH-03], [REFRESH-02]).
-      - If all tickets in the task DAG have `Status: resolved`, updates both on-disk `task-graph.md` and the Brain UI Artifact to reflect Phase 4 as `✅ completed` and Phase 5 (`Two-Axis Code Review`) as `🟡 in-progress`, transitions `activePhase: "code-review"` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01], [REFRESH-02]), renders a completion milestone celebration (100% complete), and generates a complete Structured Session Brief for `/code-review` ([BRIEF-01], [REFRESH-02]):
+      - **Strict Prohibition on Transcript Diagram Dumps ([SUMM-02])**: Chat handoff and reaction outputs are strictly prohibited from dumping raw Markdown status progress tables or Mermaid graph code blocks into chat transcripts. All visual diagrams and status tables reside exclusively within `.scratch/<feature-slug>/task-graph.md` ([SUMM-02]).
+      - If all tickets in the task DAG have `Status: resolved`, updates `.scratch/<feature-slug>/task-graph.md` on disk to reflect Phase 4 as `✅ completed` and Phase 5 (`Two-Axis Code Review`) as `🟡 in-progress`, transitions `activePhase: "code-review"` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01], [REFRESH-02]), renders a completion milestone celebration (100% complete), and generates a complete Structured Session Brief for `/code-review` ([BRIEF-01], [REFRESH-02]):
         - Includes target spec line references (`Spec: docs/specs/...#Lxx-Lyy`), delta spec path (`Delta: .scratch/<feature-slug>/spec.md`), reviewed commit SHAs with branch name (`Commits: <sha1> <sha2> (branch: <branch>)`), architectural seams (`Seam: <seam>`), and terminal reporting directives (`Reporting: ./scripts/report-phase.sh code-review <verdict> --summary "<summary>" (conclude with Recommend-and-Stop)`), directing the subagent or operator to conclude turn with Recommend-and-Stop without ConnectRPC signaling.
         - Strictly prohibits emitting a bare 1-line command without context pointers ([BRIEF-01]).
         - Example Structured Session Brief block rendered in chat:

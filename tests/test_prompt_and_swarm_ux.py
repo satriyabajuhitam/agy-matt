@@ -1427,6 +1427,139 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
         with self.assertRaises(ValueError):
             validator.format_chat_handoff({"title": "No ID or path"})
 
+    def test_dash_02_format_chat_handoff_err_summ_01_diagram_stripping(self):
+        """[ERR-SUMM-01] Strips accidental raw Mermaid blocks and Markdown status tables from chat responses."""
+        validator = ManifestValidator()
+
+        contaminated_chat = (
+            "Here is the status update:\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            "  01[Ticket 01] --> 02[Ticket 02]\n"
+            "```\n\n"
+            "| Ticket | Title | Blockers | Status |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| 01 | Setup Engine | None | resolved |\n"
+            "| 02 | API Endpoint | 01 | ready-for-agent |\n\n"
+            "📊 **Progress**: `1/2 resolved` *(Phase: Implementation)*\n"
+            "🎯 **Active Frontier**: /implement .scratch/demo/issues/02-api.md\n"
+            "📁 **Task Graph**: [`.scratch/demo/task-graph.md`](file:///path/to/.scratch/demo/task-graph.md)\n"
+        )
+
+        is_valid, errors = validator.validate_chat_handoff_content(contaminated_chat)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("mermaid" in e.lower() or "diagram" in e.lower() for e in errors))
+        self.assertTrue(any("table" in e.lower() for e in errors))
+
+        cleaned = validator.strip_diagrams_and_tables(contaminated_chat)
+        lines = cleaned.strip().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], "📊 **Progress**: `1/2 resolved` *(Phase: Implementation)*")
+        self.assertEqual(lines[1], "🎯 **Active Frontier**: /implement .scratch/demo/issues/02-api.md")
+        self.assertEqual(lines[2], "📁 **Task Graph**: [`.scratch/demo/task-graph.md`](file:///path/to/.scratch/demo/task-graph.md)")
+
+        is_valid, errors = validator.validate_chat_handoff_content(cleaned)
+        self.assertTrue(is_valid, f"Expected cleaned chat to pass validation, got: {errors}")
+
+        fenced_4_chat = (
+            "````mermaid\n"
+            "graph TD\n"
+            "  A --> B\n"
+            "````\n\n"
+            "graph TD\n"
+            "  C --> D\n\n"
+            "📊 **Progress**: `0/1 resolved` *(Phase: Inception & Grilling)*\n"
+            "🎯 **Active Frontier**: /implement .scratch/demo/issues/01-core.md\n"
+            "📁 **Task Graph**: [`.scratch/demo/task-graph.md`](file:///path/to/.scratch/demo/task-graph.md)\n"
+        )
+        cleaned_4 = validator.strip_diagrams_and_tables(fenced_4_chat)
+        lines_4 = cleaned_4.strip().splitlines()
+        self.assertEqual(len(lines_4), 3)
+        self.assertEqual(lines_4[0], "📊 **Progress**: `0/1 resolved` *(Phase: Inception & Grilling)*")
+
+    def test_dash_02_format_chat_handoff_err_summ_01_intermediate_diagrams_and_noise(self):
+        """[ERR-SUMM-01] Strips intermediate unfenced diagrams, prose commentary, and trailing noise, strictly bounding to 3 lines."""
+        validator = ManifestValidator()
+        contaminated = (
+            "Opening status remarks from agent\n\n"
+            "📊 **Progress**: `1/2 resolved` *(Phase: Implementation)*\n"
+            "Intermediate notes before the frontier:\n"
+            "flowchart TD\n"
+            "  A --> B\n\n"
+            "🎯 **Active Frontier**: /implement .scratch/demo/issues/02-api.md\n"
+            "📁 **Task Graph**: [`.scratch/demo/task-graph.md`](file:///path/to/.scratch/demo/task-graph.md)\n\n"
+            "Extraneous post-summary remarks that must be discarded."
+        )
+        cleaned = validator.strip_diagrams_and_tables(contaminated)
+        lines = cleaned.strip().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], "📊 **Progress**: `1/2 resolved` *(Phase: Implementation)*")
+        self.assertEqual(lines[1], "🎯 **Active Frontier**: /implement .scratch/demo/issues/02-api.md")
+        self.assertEqual(lines[2], "📁 **Task Graph**: [`.scratch/demo/task-graph.md`](file:///path/to/.scratch/demo/task-graph.md)")
+
+        is_valid, errors = validator.validate_chat_handoff_content(cleaned)
+        self.assertTrue(is_valid, f"Expected cleaned intermediate chat to pass validation, got: {errors}")
+
+    def test_dash_02_format_chat_handoff_edge_summ_01_empty_tracker(self):
+        """[EDGE-SUMM-01] Gracefully handles empty issue tracker states with 0/0 resolved and warning notice."""
+        validator = ManifestValidator()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feat_dir = Path(tmp_dir) / ".scratch" / "empty-feature"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            tg_file = feat_dir / "task-graph.md"
+            tg_file.write_text("# Task Graph\n\n```mermaid\ngraph TD\n```\n", encoding="utf-8")
+
+            handoff = validator.format_chat_handoff(
+                [],
+                tracker_dir=issues_dir,
+                lean_summary=True,
+            )
+            lines = handoff.strip().splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertEqual(lines[0], "📊 **Progress**: `0/0 resolved` *(Phase: Inception & Grilling)*")
+            self.assertEqual(lines[1], "🎯 **Active Frontier**: ⚠️ No executable tickets found in task graph")
+            self.assertTrue(lines[2].startswith("📁 **Task Graph**: [`.scratch/empty-feature/task-graph.md`]("))
+            self.assertIn(tg_file.resolve().as_uri(), lines[2])
+
+            is_valid, errors = validator.validate_chat_handoff_content(handoff)
+            self.assertTrue(is_valid, f"Expected empty tracker handoff to pass validation, got: {errors}")
+
+            summary = validator.format_lean_chat_summary(tracker_dir=issues_dir)
+            lines_summary = summary.strip().splitlines()
+            self.assertEqual(len(lines_summary), 3)
+            self.assertEqual(lines_summary[0], "📊 **Progress**: `0/0 resolved` *(Phase: Inception & Grilling)*")
+            self.assertEqual(lines_summary[1], "🎯 **Active Frontier**: ⚠️ No executable tickets found in task graph")
+            self.assertIn(tg_file.resolve().as_uri(), lines_summary[2])
+
+            chat_resp, _ = validator.format_command_center_reaction(
+                feat_dir,
+                lean_summary=True,
+            )
+            lines_resp = chat_resp.strip().splitlines()
+            self.assertEqual(len(lines_resp), 3)
+            self.assertEqual(lines_resp[0], "📊 **Progress**: `0/0 resolved` *(Phase: Inception & Grilling)*")
+            self.assertEqual(lines_resp[1], "🎯 **Active Frontier**: ⚠️ No executable tickets found in task graph")
+            self.assertIn(tg_file.resolve().as_uri(), lines_resp[2])
+
+    def test_dash_02_format_chat_handoff_edge_summ_01_empty_frontier_without_tracker(self):
+        """[EDGE-SUMM-01] format_chat_handoff and format_lean_chat_summary gracefully format empty state without tracker dir or tickets."""
+        validator = ManifestValidator()
+
+        empty_handoff = validator.format_chat_handoff([], lean_summary=True)
+        lines = empty_handoff.strip().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], "📊 **Progress**: `0/0 resolved` *(Phase: Inception & Grilling)*")
+        self.assertEqual(lines[1], "🎯 **Active Frontier**: ⚠️ No executable tickets found in task graph")
+        self.assertTrue(lines[2].startswith("📁 **Task Graph**: [`.scratch/task-graph.md`]("))
+
+        is_valid, errors = validator.validate_chat_handoff_content(empty_handoff)
+        self.assertTrue(is_valid, f"Expected empty frontier handoff to pass validation, got: {errors}")
+
+        default_summary = validator.format_lean_chat_summary()
+        self.assertEqual(default_summary, empty_handoff)
+
     def test_dash_02_validate_chat_handoff_content_violations(self):
         """[DASH-02] validate_chat_handoff_content accepts clean 1-line commands and catches multi-line prompt blocks."""
         validator = ManifestValidator()
@@ -1524,6 +1657,112 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             op_content = op_rule.read_text(encoding="utf-8")
             self.assertIn("[DASH-02]", op_content)
             self.assertIn("multi-frontier", op_content.lower())
+
+    def test_dash_02_summ_01_lean_3_line_summary_format(self):
+        """[SUMM-01] format_chat_handoff emits standardized 3-line format with clickable file:// link."""
+        validator = ManifestValidator()
+        tg_path = Path("/srv/agy-workspaces/booster/agy-matt/.scratch/demo-feature/task-graph.md")
+
+        handoff = validator.format_chat_handoff(
+            ".scratch/demo-feature/issues/02-api.md",
+            lean_summary=True,
+            total_tickets=4,
+            resolved_tickets=1,
+            phase="Implementation",
+            task_graph_path=tg_path,
+        )
+
+        lines = handoff.splitlines()
+        self.assertEqual(len(lines), 3, f"Expected strictly 3 lines, got {len(lines)}: {lines}")
+        self.assertEqual(lines[0], "📊 **Progress**: `1/4 resolved` *(Phase: Implementation)*")
+        self.assertEqual(lines[1], "🎯 **Active Frontier**: /implement .scratch/demo-feature/issues/02-api.md")
+        self.assertEqual(lines[2], "📁 **Task Graph**: [`.scratch/demo-feature/task-graph.md`](file:///srv/agy-workspaces/booster/agy-matt/.scratch/demo-feature/task-graph.md)")
+
+        helper_handoff = validator.format_lean_chat_summary(
+            ".scratch/demo-feature/issues/02-api.md",
+            total_tickets=4,
+            resolved_tickets=1,
+            phase="Implementation",
+            task_graph_path=tg_path,
+        )
+        self.assertEqual(helper_handoff, handoff)
+
+    def test_dash_02_summ_01_lean_summary_with_disk_tracker_scanning(self):
+        """[SUMM-01] format_chat_handoff auto-derives progress counts and task graph path from on-disk tracker."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            scratch_dir = tmp_root / ".scratch" / "test-feature"
+            issues_dir = scratch_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            tg_file = scratch_dir / "task-graph.md"
+            tg_file.write_text("# Task Graph\n", encoding="utf-8")
+
+            (issues_dir / "01-core.md").write_text("# 01: Core\n\n**Status:** resolved\n", encoding="utf-8")
+            (issues_dir / "02-api.md").write_text("# 02: API\n\n**Status:** ready-for-agent\n", encoding="utf-8")
+            (issues_dir / "03-ui.md").write_text("# 03: UI\n\n**Status:** ready-for-agent\n", encoding="utf-8")
+
+            handoff = validator.format_chat_handoff(
+                "02",
+                tracker_dir=issues_dir,
+                lean_summary=True,
+                prefer_paths=True,
+            )
+
+            lines = handoff.splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertEqual(lines[0], "📊 **Progress**: `1/3 resolved` *(Phase: Implementation)*")
+            self.assertTrue(lines[1].startswith("🎯 **Active Frontier**: /implement "))
+            self.assertIn("02-api.md", lines[1])
+            self.assertTrue(lines[2].startswith("📁 **Task Graph**: [`.scratch/test-feature/task-graph.md`]("))
+            self.assertIn(tg_file.resolve().as_uri(), lines[2])
+
+    def test_dash_02_summ_02_prohibition_of_mermaid_and_tables_in_chat(self):
+        """[SUMM-02] validate_chat_handoff_content strictly bans Mermaid DAGs and Markdown tables in chat responses."""
+        validator = ManifestValidator()
+
+        # Prohibit Mermaid graph block in transcript
+        mermaid_chat = (
+            "Here is the task graph progress:\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            "  01 --> 02\n"
+            "```\n\n"
+            "/implement 01"
+        )
+        is_valid, errors = validator.validate_chat_handoff_content(mermaid_chat)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("mermaid" in e.lower() or "diagram" in e.lower() for e in errors))
+
+        # Prohibit Markdown status table in transcript
+        table_chat = (
+            "| Ticket | Title | Status |\n"
+            "| :--- | :--- | :--- |\n"
+            "| 01 | Core | resolved |\n\n"
+            "/implement 02"
+        )
+        is_valid, errors = validator.validate_chat_handoff_content(table_chat)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("table" in e.lower() for e in errors))
+
+        # Valid 3-line summary must pass validation
+        valid_lean = (
+            "📊 **Progress**: `1/4 resolved` *(Phase: Implementation)*\n"
+            "🎯 **Active Frontier**: /implement .scratch/demo/issues/02-api.md\n"
+            "📁 **Task Graph**: [`.scratch/demo/task-graph.md`](file:///abs/path/.scratch/demo/task-graph.md)"
+        )
+        is_valid, errors = validator.validate_chat_handoff_content(valid_lean)
+        self.assertTrue(is_valid, f"Expected valid lean summary to pass, got: {errors}")
+
+        # Invalid task graph link missing file:// URI scheme must fail
+        invalid_uri_lean = (
+            "📊 **Progress**: `1/4 resolved` *(Phase: Implementation)*\n"
+            "🎯 **Active Frontier**: /implement .scratch/demo/issues/02-api.md\n"
+            "📁 **Task Graph**: [`.scratch/demo/task-graph.md`](/abs/path/.scratch/demo/task-graph.md)"
+        )
+        is_valid, errors = validator.validate_chat_handoff_content(invalid_uri_lean)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("file://" in e for e in errors))
 
     def test_dash_03_format_chat_handoff_filtering(self):
         """[DASH-03] format_chat_handoff strictly excludes tickets with status 'in-progress' or 'resolved'."""
@@ -1700,6 +1939,357 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
         is_valid, errors = validator.validate_chat_handoff_content(standby_msg)
         self.assertTrue(is_valid, f"Expected standby message to be valid, got: {errors}")
         self.assertEqual(errors, [])
+
+    def test_dash_03_summ_03_multi_frontier_formatting_bullets_and_pipes(self):
+        """[SUMM-03] format_chat_handoff emits multi-frontier unblocked tickets as concise bullets or pipe-separated items."""
+        validator = ManifestValidator()
+        tg_path = Path("/srv/agy-workspaces/booster/agy-matt/.scratch/demo-feature/task-graph.md")
+        frontier_tickets = [
+            ".scratch/demo-feature/issues/02-api.md",
+            ".scratch/demo-feature/issues/03-ui.md",
+        ]
+
+        bullet_handoff = validator.format_chat_handoff(
+            frontier_tickets,
+            lean_summary=True,
+            total_tickets=4,
+            resolved_tickets=1,
+            phase="Implementation",
+            task_graph_path=tg_path,
+        )
+        self.assertIn("📊 **Progress**: `1/4 resolved` *(Phase: Implementation)*", bullet_handoff)
+        self.assertIn("🎯 **Active Frontier**:\n- /implement .scratch/demo-feature/issues/02-api.md\n- /implement .scratch/demo-feature/issues/03-ui.md", bullet_handoff)
+        self.assertIn("📁 **Task Graph**: [`.scratch/demo-feature/task-graph.md`](file:///srv/agy-workspaces/booster/agy-matt/.scratch/demo-feature/task-graph.md)", bullet_handoff)
+
+        is_valid, errors = validator.validate_chat_handoff_content(bullet_handoff)
+        self.assertTrue(is_valid, f"Expected bullet multi-frontier handoff to pass validation, got: {errors}")
+
+        pipe_handoff = validator.format_chat_handoff(
+            frontier_tickets,
+            lean_summary=True,
+            total_tickets=4,
+            resolved_tickets=1,
+            phase="Implementation",
+            task_graph_path=tg_path,
+            multi_frontier_style="pipe",
+        )
+        lines = pipe_handoff.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], "📊 **Progress**: `1/4 resolved` *(Phase: Implementation)*")
+        self.assertEqual(lines[1], "🎯 **Active Frontier**: /implement .scratch/demo-feature/issues/02-api.md | /implement .scratch/demo-feature/issues/03-ui.md")
+        self.assertEqual(lines[2], "📁 **Task Graph**: [`.scratch/demo-feature/task-graph.md`](file:///srv/agy-workspaces/booster/agy-matt/.scratch/demo-feature/task-graph.md)")
+
+        is_valid, errors = validator.validate_chat_handoff_content(pipe_handoff)
+        self.assertTrue(is_valid, f"Expected pipe multi-frontier handoff to pass validation, got: {errors}")
+
+    def test_dash_03_summ_04_standby_and_milestone_handoff_formatting(self):
+        """[SUMM-04] Lean summary emits standby notification badge when active frontier is in-progress, and transitions Line 2 to Next Phase on 100% DAG resolution."""
+        validator = ManifestValidator()
+        tg_path = Path("/srv/agy-workspaces/booster/agy-matt/.scratch/demo-feature/task-graph.md")
+
+        frontier_in_progress = [
+            {"id": "02", "status": "in-progress", "path": ".scratch/demo-feature/issues/02-api.md"},
+            {"id": "03", "status": "in-progress", "path": ".scratch/demo-feature/issues/03-ui.md"},
+        ]
+        standby_handoff = validator.format_chat_handoff(
+            frontier_in_progress,
+            lean_summary=True,
+            total_tickets=4,
+            resolved_tickets=1,
+            phase="Implementation",
+            task_graph_path=tg_path,
+        )
+        lines = standby_handoff.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], "📊 **Progress**: `1/4 resolved` *(Phase: Implementation)*")
+        self.assertEqual(lines[1], "🎯 **Active Frontier**: ⏳ Standby (active tickets in-progress)")
+        self.assertEqual(lines[2], "📁 **Task Graph**: [`.scratch/demo-feature/task-graph.md`](file:///srv/agy-workspaces/booster/agy-matt/.scratch/demo-feature/task-graph.md)")
+
+        is_valid, errors = validator.validate_chat_handoff_content(standby_handoff)
+        self.assertTrue(is_valid, f"Expected standby lean handoff to pass validation, got: {errors}")
+
+        resolved_handoff = validator.format_chat_handoff(
+            [],
+            lean_summary=True,
+            total_tickets=4,
+            resolved_tickets=4,
+            phase="Code Review",
+            task_graph_path=tg_path,
+        )
+        r_lines = resolved_handoff.splitlines()
+        self.assertEqual(len(r_lines), 3)
+        self.assertEqual(r_lines[0], "📊 **Progress**: `4/4 resolved` *(Phase: Code Review)*")
+        self.assertEqual(r_lines[1], "🎯 **Next Phase**: /code-review")
+        self.assertEqual(r_lines[2], "📁 **Task Graph**: [`.scratch/demo-feature/task-graph.md`](file:///srv/agy-workspaces/booster/agy-matt/.scratch/demo-feature/task-graph.md)")
+
+        is_valid, errors = validator.validate_chat_handoff_content(resolved_handoff)
+        self.assertTrue(is_valid, f"Expected milestone completion lean handoff to pass validation, got: {errors}")
+
+    def test_dash_03_summ_03_summ_04_format_command_center_reaction_integration(self):
+        """[SUMM-03][SUMM-04] format_command_center_reaction integrates lean summary formatting across multi-frontier, standby, and resolved states."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            feat_dir = tmp_root / ".scratch" / "test-feature"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            tg_file = feat_dir / "task-graph.md"
+            tg_file.write_text("# Task Graph\n", encoding="utf-8")
+
+            (issues_dir / "01-core.md").write_text("# 01: Core\n\n**Status:** resolved\n**Blocked by:** None\n", encoding="utf-8")
+            (issues_dir / "02-api.md").write_text("# 02: API\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+            (issues_dir / "03-ui.md").write_text("# 03: UI\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+            chat_multi, _ = validator.format_command_center_reaction(feat_dir, lean_summary=True, prefer_paths=True)
+            self.assertIn("📊 **Progress**: `1/3 resolved`", chat_multi)
+            self.assertIn("🎯 **Active Frontier**:", chat_multi)
+            self.assertIn("- /implement .scratch/test-feature/issues/02-api.md", chat_multi)
+            self.assertIn("- /implement .scratch/test-feature/issues/03-ui.md", chat_multi)
+            self.assertIn("📁 **Task Graph**:", chat_multi)
+            is_valid, errors = validator.validate_chat_handoff_content(chat_multi)
+            self.assertTrue(is_valid, f"Validation failed: {errors}")
+
+            (issues_dir / "02-api.md").write_text("# 02: API\n\n**Status:** in-progress\n**Blocked by:** 01\n", encoding="utf-8")
+            (issues_dir / "03-ui.md").write_text("# 03: UI\n\n**Status:** in-progress\n**Blocked by:** 01\n", encoding="utf-8")
+
+            chat_standby, _ = validator.format_command_center_reaction(feat_dir, lean_summary=True)
+            self.assertIn("📊 **Progress**: `1/3 resolved`", chat_standby)
+            self.assertIn("🎯 **Active Frontier**: ⏳ Standby (active tickets in-progress)", chat_standby)
+            self.assertIn("📁 **Task Graph**:", chat_standby)
+            is_valid, errors = validator.validate_chat_handoff_content(chat_standby)
+            self.assertTrue(is_valid, f"Validation failed: {errors}")
+
+            (issues_dir / "02-api.md").write_text("# 02: API\n\n**Status:** resolved\n**Blocked by:** 01\n", encoding="utf-8")
+            (issues_dir / "03-ui.md").write_text("# 03: UI\n\n**Status:** resolved\n**Blocked by:** 01\n", encoding="utf-8")
+
+            chat_resolved, _ = validator.format_command_center_reaction(feat_dir, lean_summary=True)
+            self.assertIn("📊 **Progress**: `3/3 resolved`", chat_resolved)
+            self.assertIn("🎯 **Next Phase**: /code-review", chat_resolved)
+            self.assertIn("📁 **Task Graph**:", chat_resolved)
+            is_valid, errors = validator.validate_chat_handoff_content(chat_resolved)
+            self.assertTrue(is_valid, f"Validation failed: {errors}")
+
+    def test_dash_03_summ_03_multi_frontier_auto_detect_slug_and_tracker(self):
+        """[SUMM-03] format_chat_handoff infers feature slug and tracker directory when given a collection of ticket paths."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feat_dir = Path(tmp_dir) / ".scratch" / "auto-feature"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            tg_file = feat_dir / "task-graph.md"
+            tg_file.write_text("# Task Graph\n", encoding="utf-8")
+
+            (issues_dir / "01-core.md").write_text("# 01: Core\n\n**Status:** resolved\n**Blocked by:** None\n", encoding="utf-8")
+            t2 = issues_dir / "02-api.md"
+            t3 = issues_dir / "03-ui.md"
+            t2.write_text("# 02: API\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+            t3.write_text("# 03: UI\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+            handoff = validator.format_chat_handoff([str(t2), str(t3)], lean_summary=True)
+            self.assertIn("📊 **Progress**: `1/3 resolved` *(Phase: Implementation)*", handoff)
+            self.assertIn("🎯 **Active Frontier**:\n- /implement .scratch/auto-feature/issues/02-api.md\n- /implement .scratch/auto-feature/issues/03-ui.md", handoff)
+            self.assertIn("📁 **Task Graph**: [`.scratch/auto-feature/task-graph.md`](", handoff)
+            is_valid, errors = validator.validate_chat_handoff_content(handoff)
+            self.assertTrue(is_valid, f"Validation failed: {errors}")
+
+    def test_dash_03_summ_04_deadlocked_or_blocked_empty_frontier_not_code_review(self):
+        """[SUMM-04] When DAG has unresolved tickets and empty frontier without in-progress tickets, Line 2 reports blocked state rather than false code-review."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feat_dir = Path(tmp_dir) / ".scratch" / "blocked-feature"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            (feat_dir / "task-graph.md").write_text("# Task Graph\n", encoding="utf-8")
+
+            (issues_dir / "01-core.md").write_text("# 01: Core\n\n**Status:** resolved\n**Blocked by:** None\n", encoding="utf-8")
+            (issues_dir / "02-blocked.md").write_text("# 02: Blocked\n\n**Status:** ready-for-agent\n**Blocked by:** 99\n", encoding="utf-8")
+
+            chat, _ = validator.format_command_center_reaction(feat_dir, lean_summary=True)
+            self.assertIn("📊 **Progress**: `1/2 resolved`", chat)
+            self.assertIn("🎯 **Active Frontier**: ⚠️ No unblocked frontier tickets available in task graph", chat)
+            self.assertNotIn("/code-review", chat)
+            is_valid, errors = validator.validate_chat_handoff_content(chat)
+            self.assertTrue(is_valid, f"Expected blocked reaction to pass validation, got: {errors}")
+
+            handoff = validator.format_chat_handoff([], tracker_dir=issues_dir, lean_summary=True)
+            self.assertIn("🎯 **Active Frontier**: ⚠️ No unblocked frontier tickets available in task graph", handoff)
+            self.assertNotIn("/code-review", handoff)
+            is_valid_h, errors_h = validator.validate_chat_handoff_content(handoff)
+            self.assertTrue(is_valid_h, f"Expected blocked handoff to pass validation, got: {errors_h}")
+
+    def test_dash_03_summ_04_downstream_phase_handoffs_security_and_pr(self):
+        """[SUMM-04] Transitions Line 2 to /security-audit and /pr respectively when DAG is 100% resolved in downstream phases."""
+        validator = ManifestValidator()
+        tg_path = Path("/srv/agy-workspaces/booster/agy-matt/.scratch/demo-feature/task-graph.md")
+
+        sec_handoff = validator.format_chat_handoff(
+            [],
+            lean_summary=True,
+            total_tickets=3,
+            resolved_tickets=3,
+            phase="Security Audit",
+            task_graph_path=tg_path,
+        )
+        self.assertIn("📊 **Progress**: `3/3 resolved` *(Phase: Security Audit)*", sec_handoff)
+        self.assertIn("🎯 **Next Phase**: /security-audit", sec_handoff)
+        is_valid_sec, errors_sec = validator.validate_chat_handoff_content(sec_handoff)
+        self.assertTrue(is_valid_sec, f"Expected security-audit handoff to pass validation, got: {errors_sec}")
+
+        pr_handoff = validator.format_chat_handoff(
+            [],
+            lean_summary=True,
+            total_tickets=3,
+            resolved_tickets=3,
+            phase="Pull Request",
+            task_graph_path=tg_path,
+        )
+        self.assertIn("📊 **Progress**: `3/3 resolved` *(Phase: Pull Request)*", pr_handoff)
+        self.assertIn("🎯 **Next Phase**: /pr", pr_handoff)
+        is_valid_pr, errors_pr = validator.validate_chat_handoff_content(pr_handoff)
+        self.assertTrue(is_valid_pr, f"Expected PR handoff to pass validation, got: {errors_pr}")
+
+    def test_dash_03_edge_summ_02_mixed_status_frontier_reaction(self):
+        """[EDGE-SUMM-02] Dynamic frontier filtering excludes in-progress tickets from multi-frontier execution commands."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feat_dir = Path(tmp_dir) / ".scratch" / "mixed-feature"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            (feat_dir / "task-graph.md").write_text("# Task Graph\n", encoding="utf-8")
+
+            (issues_dir / "01-core.md").write_text("# 01: Core\n\n**Status:** resolved\n**Blocked by:** None\n", encoding="utf-8")
+            (issues_dir / "02-api.md").write_text("# 02: API\n\n**Status:** in-progress\n**Blocked by:** 01\n", encoding="utf-8")
+            (issues_dir / "03-ui.md").write_text("# 03: UI\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+            (issues_dir / "04-worker.md").write_text("# 04: Worker\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+            chat, _ = validator.format_command_center_reaction(feat_dir, lean_summary=True)
+            self.assertIn("📊 **Progress**: `1/4 resolved`", chat)
+            self.assertIn("🎯 **Active Frontier**:", chat)
+            self.assertNotIn("02-api.md", chat)
+            self.assertIn("- /implement .scratch/mixed-feature/issues/03-ui.md", chat)
+            self.assertIn("- /implement .scratch/mixed-feature/issues/04-worker.md", chat)
+            is_valid, errors = validator.validate_chat_handoff_content(chat)
+            self.assertTrue(is_valid, f"Expected mixed status reaction to pass validation, got: {errors}")
+
+    def test_dash_03_edge_summ_02_format_chat_handoff_mixed_status(self):
+        """[EDGE-SUMM-02] GIVEN a task graph with 3 unblocked frontier tickets where 1 ticket has Status: in-progress and 2 tickets have Status: ready-for-agent,
+        WHEN the agent formats the Active Frontier section of the lean summary,
+        THEN the in-progress ticket is filtered out from executable handoff commands per Dynamic Frontier Filtering,
+        AND Line 2 lists copy-pasteable 1-line /implement commands exclusively for the 2 remaining unassigned tickets,
+        AND the total resolved count in Line 1 accurately excludes in-progress tickets."""
+        validator = ManifestValidator()
+        frontier_tickets = [
+            {"id": "01", "path": ".scratch/demo/issues/01-core.md", "status": "in-progress"},
+            {"id": "02", "path": ".scratch/demo/issues/02-api.md", "status": "ready-for-agent"},
+            {"id": "03", "path": ".scratch/demo/issues/03-ui.md", "status": "ready-for-agent"},
+        ]
+        handoff = validator.format_chat_handoff(frontier_tickets, lean_summary=True)
+        self.assertIn("📊 **Progress**: `0/3 resolved`", handoff)
+        self.assertIn("🎯 **Active Frontier**:", handoff)
+        self.assertNotIn("01-core.md", handoff)
+        self.assertIn("- /implement .scratch/demo/issues/02-api.md", handoff)
+        self.assertIn("- /implement .scratch/demo/issues/03-ui.md", handoff)
+        is_valid, errors = validator.validate_chat_handoff_content(handoff)
+        self.assertTrue(is_valid, f"Expected lean handoff to pass validation, got: {errors}")
+
+        mixed_all = [
+            {"id": "01", "path": ".scratch/demo/issues/01-core.md", "status": "resolved"},
+            {"id": "02", "path": ".scratch/demo/issues/02-api.md", "status": "in-progress"},
+            {"id": "03", "path": ".scratch/demo/issues/03-ui.md", "status": "ready-for-agent"},
+            {"id": "04", "path": ".scratch/demo/issues/04-worker.md", "status": "ready-for-agent"},
+        ]
+        handoff_mixed = validator.format_chat_handoff(mixed_all, lean_summary=True)
+        self.assertIn("📊 **Progress**: `1/4 resolved`", handoff_mixed)
+        self.assertNotIn("01-core.md", handoff_mixed)
+        self.assertNotIn("02-api.md", handoff_mixed)
+        self.assertIn("- /implement .scratch/demo/issues/03-ui.md", handoff_mixed)
+        self.assertIn("- /implement .scratch/demo/issues/04-worker.md", handoff_mixed)
+        is_valid2, errors2 = validator.validate_chat_handoff_content(handoff_mixed)
+        self.assertTrue(is_valid2, f"Expected lean handoff to pass validation, got: {errors2}")
+
+    def test_dash_03_edge_refresh_02_missing_session_anchor_fallback(self):
+        """[EDGE-REFRESH-02] GIVEN a feature directory where session.json is missing,
+        WHEN rescan_and_refresh_dashboard or format_command_center_reaction evaluates the feature state,
+        THEN the engine derives the accurate macro phase directly from ticket status counts in issues/,
+        AND the engine re-synthesizes a valid default session anchor on disk without raising unhandled exceptions."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feat_dir = Path(tmp_dir) / ".scratch" / "missing-anchor"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            (issues_dir / "01-core.md").write_text("# 01: Core\n\n**Status:** ready-for-agent\n**Blocked by:** None\n", encoding="utf-8")
+            (issues_dir / "02-api.md").write_text("# 02: API\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+            session_file = feat_dir / "session.json"
+            self.assertFalse(session_file.exists(), "Precondition: session.json must be missing")
+
+            # WHEN rescan_and_refresh_dashboard evaluates feature state
+            dashboard, frontier, all_resolved = validator.rescan_and_refresh_dashboard(feat_dir)
+            self.assertFalse(all_resolved)
+            self.assertTrue(session_file.is_file(), "Engine must re-synthesize session.json on disk")
+
+            anchor_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertEqual(anchor_data.get("activePhase"), "implementation")
+            self.assertEqual(anchor_data.get("feature"), "missing-anchor")
+            is_valid, errors = validator.validate_session_anchor_schema(session_file)
+            self.assertTrue(is_valid, f"Synthesized session.json must satisfy schema: {errors}")
+
+    def test_dash_03_edge_refresh_02_unparseable_session_anchor_fallback(self):
+        """[EDGE-REFRESH-02] GIVEN a feature directory where session.json is unparseable (malformed JSON),
+        WHEN rescan_and_refresh_dashboard or format_command_center_reaction evaluates the feature state,
+        THEN the engine derives the accurate macro phase directly from ticket status counts in issues/,
+        AND the engine re-synthesizes a valid default session anchor on disk without raising unhandled exceptions."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feat_dir = Path(tmp_dir) / ".scratch" / "corrupted-anchor"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            (issues_dir / "01-done.md").write_text("# 01: Done\n\n**Status:** resolved\n**Blocked by:** None\n", encoding="utf-8")
+
+            session_file = feat_dir / "session.json"
+            session_file.write_text("{malformed json corrupt!@#$", encoding="utf-8")
+
+            # WHEN format_command_center_reaction evaluates feature state
+            chat, dashboard = validator.format_command_center_reaction(feat_dir, lean_summary=True)
+            self.assertIn("📊 **Progress**: `1/1 resolved`", chat)
+            self.assertTrue(session_file.is_file())
+
+            anchor_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertEqual(anchor_data.get("activePhase"), "code-review")
+            is_valid, errors = validator.validate_session_anchor_schema(session_file)
+            self.assertTrue(is_valid, f"Re-synthesized session.json must satisfy schema: {errors}")
+
+    def test_dash_03_edge_refresh_02_stale_active_phase_fallback(self):
+        """[EDGE-REFRESH-02] GIVEN a feature directory where session.json contains a stale activePhase,
+        WHEN rescan_and_refresh_dashboard evaluates the feature state,
+        THEN the engine derives the accurate macro phase directly from ticket status counts in issues/,
+        AND the engine re-synthesizes a valid default session anchor on disk without raising unhandled exceptions."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            feat_dir = Path(tmp_dir) / ".scratch" / "stale-anchor"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            (issues_dir / "01-task.md").write_text("# 01: Task\n\n**Status:** ready-for-agent\n**Blocked by:** None\n", encoding="utf-8")
+            (issues_dir / "02-task.md").write_text("# 02: Task\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+            session_file = feat_dir / "session.json"
+            stale_data = {
+                "feature": "stale-anchor",
+                "createdAt": "2026-10-27T00:00:00+00:00",
+                "activePhase": "code-review",
+                "fixLoopCount": 0,
+                "reviewedCommits": [],
+            }
+            session_file.write_text(json.dumps(stale_data, indent=2) + "\n", encoding="utf-8")
+
+            # WHEN rescan_and_refresh_dashboard evaluates feature state
+            dashboard, frontier, all_resolved = validator.rescan_and_refresh_dashboard(feat_dir)
+            self.assertFalse(all_resolved)
+
+            anchor_data = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertEqual(anchor_data.get("activePhase"), "implementation", "Stale phase must be derived as implementation")
+            is_valid, errors = validator.validate_session_anchor_schema(session_file)
+            self.assertTrue(is_valid, f"Re-synthesized session.json must satisfy schema: {errors}")
 
     def test_track_14_invariants_verification_dash_and_auto(self):
         """[DASH-01, DASH-02, AUTO-01, AUTO-02, AUTO-03] validate_track_14_invariants scans 7 invariants and passes cleanly on repo."""

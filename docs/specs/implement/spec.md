@@ -602,13 +602,14 @@ The Task Dashboard renderer and Command Center lifecycle coordinator SHALL dynam
 - AND if `fixLoopCount` exceeds 2 for any evaluation phase, the phase status is updated to `⚠️ escalated-to-human` and automated retries halt awaiting operator intervention
 
 ### Requirement: Canonical On-Disk Task Graph Persistence
-The `/to-tickets` task deconstruction engine SHALL persist the Task Dashboard directly to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem during ticket deconstruction prior to mirroring it to the local Antigravity Brain UI Artifact directory, establishing the on-disk file as the single source of truth across all independent session tabs.
+The `/to-tickets` task deconstruction engine SHALL persist the Task Dashboard directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem during ticket deconstruction, establishing the on-disk file as the single physical source of truth across all independent session tabs and permanently barring mirroring to local Antigravity Brain UI Artifact directories.
 
 #### Scenario: [DISK-01] Mandatory creation of on-disk canonical task-graph.md on ticket deconstruction
 - GIVEN an active Command Center session deconstructing a specification via `/to-tickets`
 - WHEN writing tickets to `.scratch/<feature-slug>/issues/`
-- THEN the engine MUST write the initial Dual-Layer Task Graph Cockpit directly to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem
+- THEN the engine MUST write the initial Dual-Layer Task Graph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem
 - AND the file MUST contain Phase 1, Phase 2, and Phase 3 marked as `✅ completed`, Phase 4 marked as `🟡 in-progress (0/N resolved)`, and downstream review phases marked as `⬜ pending`
+- AND the engine does NOT create or mirror any task graph files in `<appDataDir>/brain/<conversation-id>/`
 
 #### Scenario: [DISK-02] Brain UI Artifact mirrored projection from canonical on-disk state
 - GIVEN an on-disk canonical file created at `.scratch/<feature-slug>/task-graph.md`
@@ -616,20 +617,207 @@ The `/to-tickets` task deconstruction engine SHALL persist the Task Dashboard di
 - THEN the agent mirrors the exact content of `.scratch/<feature-slug>/task-graph.md` into the conversation artifact directory (`<appDataDir>/brain/<conversation-id>/task-graph.md`) via `write_file` or `edit_file`
 - AND Worker Sessions in other tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target
 
-### Requirement: In-Place Command Center Dashboard Refresh
-The Command Center agent SHALL automatically re-scan `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard` and rewrite its local Brain UI Artifact in-place via `edit_file` or `write_file` whenever the operator provides input or reports ticket resolution, eliminating stale UI views upon returning from worker sessions.
+#### Scenario: [BAN-01] Absolute Ban on Brain Task Graph Mirroring
+- GIVEN an active Command Center or Worker session running any engineering skill or script
+- WHEN generating, updating, or refreshing task graph state
+- THEN the session and scripts are strictly barred from invoking `write_file` or `edit_file` on `<appDataDir>/brain/<conversation-id>/task-graph.md`
+- AND all task graph state is maintained exclusively within `.scratch/<feature-slug>/task-graph.md` on the physical workspace filesystem
 
-#### Scenario: [REFRESH-01] Autonomous on-disk re-scan and in-place UI artifact refresh upon operator input
+#### Scenario: [ERR-DISK-01] IO failure and read-only filesystem error handling during on-disk persistence
+- GIVEN a feature directory `.scratch/<feature-slug>/` on a read-only filesystem or with restricted write permissions
+- WHEN `/to-tickets` or `write_canonical_task_dashboard` attempts to persist `task-graph.md`
+- THEN the engine raises a deterministic `IOError` or `PermissionError` with an actionable failure message specifying the unwriteable file path
+- AND the engine strictly refuses to silently fall back to conversation brain UI artifacts or in-memory volatile storage
+
+#### Scenario: [EDGE-DISK-01] Automated parent directory creation for deeply nested or uninitialized feature paths
+- GIVEN a feature slug where `.scratch/<feature-slug>/` or its parent directory does not yet exist
+- WHEN `write_canonical_task_dashboard` is invoked with the target path
+- THEN the persistence engine automatically creates all necessary parent directories using `parents=True, exist_ok=True`
+- AND the canonical on-disk `task-graph.md` is successfully written without directory traversal or existence errors
+
+### Requirement: In-Place Command Center Dashboard Refresh
+The Command Center agent SHALL automatically re-scan `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard`, update `.scratch/<feature-slug>/task-graph.md` directly on the workspace filesystem without writing to `<appDataDir>/brain/`, and emit the standardized Lean 3-Line Summary handoff whenever the operator provides input or reports ticket resolution.
+
+#### Scenario: [REFRESH-01] Autonomous on-disk re-scan and task-graph.md refresh upon operator input
 - GIVEN an operator returning to the Command Center session tab after executing a ticket in a worker session
 - WHEN the operator sends an update message or prompt to the Command Center
-- THEN the Command Center agent immediately re-scans `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk
-- AND the agent immediately calls `edit_file` or `write_file` to update `<appDataDir>/brain/<conversation-id>/task-graph.md` in-place with the fresh on-disk state
-- AND the Antigravity UI artifact panel immediately reflects the resolved tickets, updated Mermaid graph, and updated frontier without requiring manual reload
+- THEN the Command Center agent immediately re-scans `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard`
+- AND the agent writes the updated state directly to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem
+- AND the agent does NOT invoke `write_file` or `edit_file` to create or update any file in `<appDataDir>/brain/<conversation-id>/`
 
-#### Scenario: [REFRESH-02] Dynamic frontier recalculation and standby notification from refreshed state
-- GIVEN an in-place refreshed task dashboard in the Command Center
-- WHEN formatting the chat handoff response
+#### Scenario: [REFRESH-02] Dynamic frontier recalculation and Lean 3-Line Summary handoff
+- GIVEN an in-place refreshed task dashboard in `.scratch/<feature-slug>/task-graph.md`
+- WHEN formatting the chat handoff response in the Command Center
 - THEN the agent recalculates unblocked active frontier tickets from the refreshed on-disk state
-- AND if unblocked tickets exist, it emits copy-pasteable 1-line execution commands (`/implement <ticket-path>`) for all unblocked frontier tickets simultaneously
-- AND if all active frontier tickets are `in-progress`, it outputs the standby notification awaiting worker completion
-- AND if all tickets are resolved, it transitions Phase 4 to `✅ completed`, Phase 5 to `🟡 in-progress`, and emits the Structured Session Brief for `/code-review`
+- AND the agent emits the standardized Lean 3-Line Summary (`📊 **Progress**`, `🎯 **Active Frontier**`, `📁 **Task Graph**` with a clickable `file://` link) to the chat transcript
+- AND if all active frontier tickets are `in-progress`, the second line displays `🎯 **Active Frontier**: ⏳ Standby (active tickets in-progress)`
+- AND if all tickets are resolved, the second line transitions to `🎯 **Next Phase**: /code-review` and Phase 4 is marked `✅ completed`
+
+#### Scenario: [ERR-REFRESH-01] Resilient regeneration when on-disk task-graph.md is corrupt, empty, or missing
+- GIVEN an active Command Center session triggered to refresh its dashboard upon operator input
+- WHEN `.scratch/<feature-slug>/task-graph.md` is deleted, empty, or contains corrupted non-markdown content
+- THEN `rescan_and_refresh_dashboard` reconstructs the entire Dual-Layer Task Graph Cockpit directly from valid ticket markdown files in `.scratch/<feature-slug>/issues/`
+- AND the engine safely regenerates and rewrites `.scratch/<feature-slug>/task-graph.md` in-place on the workspace filesystem
+- AND the Command Center emits the refreshed Lean 3-Line Summary without crashing the session
+
+#### Scenario: [EDGE-REFRESH-01] Concurrency resilience during simultaneous worker resolution and dashboard refresh
+- GIVEN a worker session currently executing `resolve-ticket.sh` while the Command Center session simultaneously processes operator input
+- WHEN a ticket file in `.scratch/<feature-slug>/issues/` is temporarily mid-write or partially flushed
+- THEN the dashboard refresh engine validates ticket YAML frontmatter completeness before computing the active frontier
+- AND if partial content is detected, the engine retries the file read with exponential backoff or maintains preceding valid state
+- AND no race condition corrupts `.scratch/<feature-slug>/task-graph.md` or duplicates active frontier tickets
+
+#### Scenario: [EDGE-REFRESH-02] Stale or missing session anchor metadata fallback during dashboard refresh
+- GIVEN a feature directory where `.scratch/<feature-slug>/session.json` is missing, unparseable, or contains a stale `activePhase`
+- WHEN `rescan_and_refresh_dashboard` or `format_command_center_reaction` evaluates the feature state
+- THEN the engine derives the accurate macro phase directly from ticket status counts in `.scratch/<feature-slug>/issues/`
+- AND the engine re-synthesizes a valid default session anchor on disk without raising unhandled exceptions
+
+### Requirement: Lean 3-Line Summary Protocol
+The Command Center (`/to-tickets`), Worker Sessions (`/implement`), and CLI resolution helper (`scripts/resolve-ticket.sh`) SHALL strictly emit concise 3-line status and handoff notifications in chat, preserving LLM context windows and eliminating diagram transcript bloat.
+
+#### Scenario: [SUMM-01] Standardized 3-line chat notification format
+- GIVEN any lifecycle status report or execution handoff across Command Center, Worker Sessions, or CLI helpers
+- WHEN formatting the chat notification response
+- THEN the output MUST strictly adhere to the standardized 3-line format: Line 1 `📊 **Progress**: \`X/N resolved\` *(Phase: <Phase Name>)*`, Line 2 `🎯 **Active Frontier**: /implement .scratch/<slug>/issues/<NN>-<name>.md`, and Line 3 ``📁 **Task Graph**: [`.scratch/<slug>/task-graph.md`](file:///absolute/path/to/.scratch/<slug>/task-graph.md)``
+- AND Line 3 MUST format a valid markdown link using the absolute `file://` URI scheme pointing to the on-disk task graph
+
+#### Scenario: [SUMM-02] Prohibition of full table and Mermaid DAG dumps in chat transcripts
+- GIVEN an agent generating a progress report, ticket handoff, or completion notice
+- WHEN composing the chat response
+- THEN the agent is strictly prohibited from emitting Markdown lifecycle tables, ticket status progress tables, or Mermaid graph blocks (`graph TD`) in the chat transcript
+- AND all tabular tracking and visual Mermaid dependency graphs reside exclusively inside `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem
+
+#### Scenario: [SUMM-03] Multi-frontier formatting as copy-pasteable bullet list
+- GIVEN a task graph state where multiple independent tickets are simultaneously unblocked on the active frontier
+- WHEN the agent formats the `🎯 **Active Frontier**` section of the lean summary
+- THEN each unblocked ticket command (`/implement .scratch/<slug>/issues/<NN>-<name>.md`) is emitted as a concise bullet item or pipe-separated item
+- AND each item provides a clean, copy-pasteable 1-line execution command for the operator
+
+#### Scenario: [SUMM-04] 100% DAG completion and standby active frontier state handling
+- GIVEN an evaluation of active frontier tickets during lean summary formatting
+- WHEN all active frontier tickets currently have `Status: in-progress`
+- THEN Line 2 emits `🎯 **Active Frontier**: ⏳ Standby (active tickets in-progress)`
+- AND WHEN all tickets in the DAG reach `Status: resolved`
+- THEN Line 2 transitions to `🎯 **Next Phase**: /code-review` and directs the operator to the downstream review phase
+
+#### Scenario: [ERR-SUMM-01] Strict enforcement and stripping of prohibited transcript diagram and table dumps
+- GIVEN an agent, skill, or formatting helper attempting to output a chat response containing raw Mermaid blocks (````mermaid` or `graph TD`) or Markdown status tables
+- WHEN formatting the chat notification under the Lean 3-Line Summary Protocol
+- THEN the formatting engine strips or rejects the diagram and table blocks from the chat output
+- AND the output is strictly bounded to the standardized 3-line summary containing the clickable `file://` link to `.scratch/<feature-slug>/task-graph.md`
+
+#### Scenario: [EDGE-SUMM-01] Graceful handoff formatting when no tickets exist or issues directory is empty
+- GIVEN a task graph initialized with an empty issue tracker directory containing zero ticket files
+- WHEN the agent or helper formats the chat handoff notification
+- THEN Line 1 reports `📊 **Progress**: \`0/0 resolved\` *(Phase: Inception & Grilling)*`
+- AND Line 2 reports `🎯 **Active Frontier**: ⚠️ No executable tickets found in task graph`
+- AND Line 3 provides a valid clickable `file://` link to the initialized on-disk `.scratch/<feature-slug>/task-graph.md`
+
+#### Scenario: [EDGE-SUMM-02] Multiple simultaneous unblocked frontier tickets formatting with mixed status
+- GIVEN a task graph with 3 unblocked frontier tickets where 1 ticket has `Status: in-progress` and 2 tickets have `Status: ready-for-agent`
+- WHEN the agent formats the `🎯 **Active Frontier**` section of the lean summary
+- THEN the in-progress ticket is filtered out from executable handoff commands per Dynamic Frontier Filtering
+- AND Line 2 lists copy-pasteable 1-line `/implement` commands exclusively for the 2 remaining unassigned tickets
+- AND the total resolved count in Line 1 accurately excludes in-progress tickets
+
+### Requirement: Internal Python Task Dashboard API Backward Compatibility
+The internal task dashboard and integrity validation modules in `scripts/internal/verify_integrity.py` and `scripts/internal/resolve_ticket.py` SHALL maintain backward-compatible function signatures while deprecating brain artifact writes as safe no-ops and enforcing zero-brain-mirroring and lean chat handoff rules.
+
+#### Scenario: [API-01] Safe no-op deprecation of artifact_path parameter
+- GIVEN callers invoking `write_canonical_task_dashboard`, `rescan_and_refresh_dashboard`, or `format_command_center_reaction` with an explicit `artifact_path` argument
+- WHEN these functions execute
+- THEN they persist or refresh `.scratch/<feature-slug>/task-graph.md` on disk
+- AND they safely ignore `artifact_path` without throwing exceptions or writing any files to `<appDataDir>/brain/`
+- AND existing downstream callers and tests pass without breaking signature incompatibilities
+
+#### Scenario: [API-02] Chat handoff formatting engine compliance
+- GIVEN `format_chat_handoff`, `format_command_center_reaction`, or `format_operator_handoff` generating chat output
+- WHEN formatting completion or handoff strings
+- THEN the output conforms to the Lean 3-Line Summary Protocol containing progress metrics, active frontier commands, and absolute `file://` links to `.scratch/<feature-slug>/task-graph.md`
+- AND the output contains zero raw Markdown status tables or Mermaid graph code blocks
+
+#### Scenario: [API-03] Integrity validator enforcement of zero brain mirroring and 3-line summary
+- GIVEN the plugin integrity validator running `validate_ticket_deconstruction_invariants` and `validate_command_center_refresh_invariants`
+- WHEN evaluating `skills/to-tickets/SKILL.md`, `skills/implement/SKILL.md`, and helper scripts
+- THEN the validator asserts that task graphs persist exclusively to `.scratch/<feature-slug>/task-graph.md` with zero references to Brain UI Artifact mirroring
+- AND the validator asserts that chat handoff and reaction runbooks adhere strictly to the Lean 3-Line Summary format and prohibition of transcript diagram dumps
+
+#### Scenario: [ERR-API-01] Malformed ticket frontmatter handling in tracker scan
+- GIVEN an issue ticket in `.scratch/<feature-slug>/issues/` with missing closing `---` delimiters or invalid YAML syntax
+- WHEN `scan_tickets_from_tracker` or `rescan_and_refresh_dashboard` parses the issues directory
+- THEN the parser catches `FrontmatterParseError` for the malformed file
+- AND the parser logs a diagnostic warning and skips the corrupt ticket without crashing the overall task graph scan for remaining valid tickets
+
+#### Scenario: [EDGE-API-01] Non-existent feature directory or invalid ticket path resolution
+- GIVEN a caller passing a non-existent directory path or broken ticket file reference to `_resolve_feature_dir` or `rescan_and_refresh_dashboard`
+- WHEN the helper function attempts to resolve the feature root
+- THEN the function raises a descriptive `FileNotFoundError` or returns safe default values (`("", [], False)`)
+- AND the engine prevents creating orphaned files or writing outside the workspace `.scratch/` boundary
+
+### Requirement: Two-Axis Code Review On-Disk Reporting & Brain Artifact Deprecation
+The `/code-review` engine SHALL persist detailed two-axis review reports directly and exclusively to `.scratch/<feature-slug>/code-review.md` on the physical workspace filesystem, permanently barring the use of Antigravity Brain UI Artifact cards and emitting a token-bounded chat summary with a clickable `file://` link.
+
+#### Scenario: [REV-01] Two-Axis Code Review on-disk report persistence
+- GIVEN an active code review session executing `/code-review`
+- WHEN synthesizing the final two-axis review report
+- THEN the agent writes the complete review markdown directly to `.scratch/<feature-slug>/code-review.md` on the workspace filesystem using `write_file` without `ArtifactMetadata`
+- AND the agent is strictly prohibited from writing or mirroring the report into `<appDataDir>/brain/<conversation-id>/`
+- AND zero Antigravity Brain UI Artifact cards are created for code review reports
+
+#### Scenario: [REV-02] Code review lean chat summary with direct file link
+- GIVEN a completed two-axis code review
+- WHEN presenting the review completion response in the chat transcript
+- THEN the agent emits a concise, token-bounded summary displaying the axis verdicts, summary of findings, and a clickable `file://` link pointing directly to `.scratch/<feature-slug>/code-review.md`
+- AND the agent is strictly prohibited from dumping the full multi-page code review report into the chat transcript
+
+#### Scenario: [ERR-REV-01] Resilient fallback directory resolution for standalone review runs
+- GIVEN a code review executed outside of an active feature branch or where `.scratch/<feature-slug>/` cannot be resolved
+- WHEN persisting the review report
+- THEN the engine writes the report to `.scratch/reports/code-review-<timestamp>.md` on the workspace filesystem
+- AND the agent emits a valid clickable `file://` link to the fallback report path without writing to `<appDataDir>/brain/`
+
+### Requirement: Semantic Security Audit On-Disk Reporting & Brain Artifact Deprecation
+The `/security-audit` engine SHALL persist detailed security audit reports directly and exclusively to `.scratch/<feature-slug>/security-audit.md` on the physical workspace filesystem, permanently barring the use of Antigravity Brain UI Artifact cards and emitting a token-bounded chat summary with a clickable `file://` link.
+
+#### Scenario: [SEC-01] Semantic Security Audit on-disk report persistence
+- GIVEN an active security audit session executing `/security-audit`
+- WHEN synthesizing the final security audit report
+- THEN the agent writes the complete audit markdown directly to `.scratch/<feature-slug>/security-audit.md` on the workspace filesystem using `write_file` without `ArtifactMetadata`
+- AND the agent is strictly prohibited from writing or mirroring the report into `<appDataDir>/brain/<conversation-id>/`
+- AND zero Antigravity Brain UI Artifact cards are created for security audit reports
+
+#### Scenario: [SEC-02] Security audit lean chat summary with direct file link
+- GIVEN a completed semantic security audit
+- WHEN presenting the audit completion response in the chat transcript
+- THEN the agent emits a concise, token-bounded summary displaying the overall gate verdict, critical/high findings count, and a clickable `file://` link pointing directly to `.scratch/<feature-slug>/security-audit.md`
+- AND the agent is strictly prohibited from dumping the full multi-page security report into the chat transcript
+
+#### Scenario: [ERR-SEC-01] Resilient fallback directory resolution for standalone audit runs
+- GIVEN a security audit executed outside of an active feature branch or where `.scratch/<feature-slug>/` cannot be resolved
+- WHEN persisting the security report
+- THEN the engine writes the report to `.scratch/security/security-audit-<sha>.md` on the workspace filesystem
+- AND the agent emits a valid clickable `file://` link to the fallback report path without writing to `<appDataDir>/brain/`
+
+### Requirement: Atomic Ticket Claiming & Concurrency-Safe Frontier Handoff
+The `/implement` execution engine and ticket resolution helper (`scripts/resolve-ticket.sh`) SHALL atomically synchronize ticket claiming (`Status: in-progress`) directly to both the ticket markdown file and `.scratch/<feature-slug>/task-graph.md` on disk, and strictly filter out in-progress tickets from downstream execution handoffs to prevent duplicate dispatch across concurrent sessions.
+
+#### Scenario: [CLAIM-01] Atomic on-disk ticket claiming across issue and task-graph
+- GIVEN an agent starting work on a ticket via `/implement <ticket-ref>` in a worker session
+- WHEN the agent claims the ticket on Turn 1 before dispatching background subagents
+- THEN the engine updates the ticket file frontmatter to `**Status:** in-progress`
+- AND the engine updates `.scratch/<feature-slug>/task-graph.md` on disk to mark the ticket row as `🟡 in-progress` and the Mermaid node as `(In Progress)`
+- AND concurrent sessions reading `task-graph.md` or the issue tracker immediately observe that the ticket is actively being worked on
+
+#### Scenario: [CLAIM-02] Worker session next-step frontier filtering (Anti-Duplicate-Dispatch)
+- GIVEN a worker session completing a ticket and running `resolve-ticket.sh`
+- WHEN formatting the downstream next-steps execution handoff
+- THEN `format_operator_handoff` inspects on-disk ticket statuses and strictly filters out any ticket that is already `in-progress` in another session
+- AND the handoff command emits `/implement` commands exclusively for unworked tickets (`Status: ready-for-agent`)
+- AND if all unblocked frontier tickets are currently in-progress in other sessions, the handoff emits `> ⏳ Standby: All active frontier tickets are currently in-progress in other sessions.`
+
+#### Scenario: [ERR-CLAIM-01] Safe fallback when task-graph.md is missing during ticket claiming
+- GIVEN a worker session claiming a ticket in a project or branch where `task-graph.md` does not yet exist
+- WHEN executing the ticket claim procedure
+- THEN the engine successfully updates the ticket markdown file to `**Status:** in-progress`
+- AND the engine safely skips `task-graph.md` update without throwing unhandled exceptions or crashing the session

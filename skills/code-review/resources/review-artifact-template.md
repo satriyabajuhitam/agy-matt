@@ -1,10 +1,11 @@
-# Code Review Artifact Template
+# Code Review On-Disk Report Template
 
-Render this artifact to present the two-axis code review findings cleanly to the user.
+Authoritative on-disk report template for synthesizing two-axis code review findings directly to disk.
+In accordance with ADR 0035, Antigravity Brain UI Artifact cards (`<appDataDir>/brain/<conversation-id>/code-review.md`) and `ArtifactMetadata` are permanently deprecated. Detailed review reports are written directly and exclusively to `.scratch/<feature-slug>/code-review.md` on the workspace filesystem using `write_file` without `ArtifactMetadata` (or fallback `.scratch/reports/code-review-<timestamp>.md` if `.scratch/<feature-slug>/` cannot be resolved).
 
 ---
 
-```markdown
+````markdown
 # Two-Axis Code Review: {Commit/Branch Ref}
 
 > **Fixed Point**: `{fixed_point_ref}`  
@@ -16,7 +17,7 @@ Render this artifact to present the two-axis code review findings cleanly to the
 ## 1. Standards Review Axis
 
 > [!NOTE]
-> Evaluates adherence to documented project rules (`rules/AGENTS.md`, `CODING_STANDARDS.md`) and the 12 Fowler Code Smells.
+> Evaluates adherence to documented project rules (`rules/AGENTS.md`, `CODING_STANDARDS.md`) and the 13 Fowler Code Smells.
 
 ### Documented Standards Findings
 - **Status**: {Compliant | Violations Detected}
@@ -39,9 +40,13 @@ Render this artifact to present the two-axis code review findings cleanly to the
 > Evaluates whether the diff faithfully satisfies the originating requirements without omission or unrequested scope creep.
 
 - **Originating Spec**: `{Link to ticket or spec path}`
-- **Requirements Satisfied**:
-  - [x] {Fully implemented requirement 1}
-  - [x] {Fully implemented requirement 2}
+- **Tripartite Spec Conformance Audit**:
+  - **ADDED Requirements**:
+    - [x] {Fully implemented Given/When/Then scenario verified with public seam coverage}
+  - **MODIFIED Requirements**:
+    - [x] {Preserved baseline scenarios verified without regression}
+  - **REMOVED Requirements**:
+    - [x] {Deprecated behavior cleanly excised with zero dead code}
 - **Missing or Partial Requirements**:
   - {List any requirement from the spec not found in the diff}
 - **Unrequested Scope Creep**:
@@ -60,4 +65,4 @@ Render this artifact to present the two-axis code review findings cleanly to the
 
 > [!IMPORTANT]
 > Both axes are reported independently without blending verdicts. A pass on Standards does not forgive an incomplete Spec, and vice versa.
-```
+````
