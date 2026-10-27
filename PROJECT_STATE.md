@@ -703,14 +703,15 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - **Stage 2 (Adversarial Fact-Checker / Devil's Advocate)**: Attacks findings for deprecated APIs, version incompatibilities, performance caveats, and uncompiled snippets.
   - **Bounded Citation Note**: Emits structured Markdown notes to `.scratch/research/<slug>.md` with an inline citation table and concise 3-bullet summary in chat.
 
-#### Track 39: Lean On-Disk Task Graph Protocol & Brain Mirroring Deprecation (Filesystem-as-Truth & Transcript Token Hygiene) 🔥
-- **Status**: 🚀 In Progress (Phase 1 Inception & Grilling completed; Phase 2 Living / Delta Spec completed at `.scratch/lean-task-graph/spec.md`; Phase 3 Ticket Decomposition completed into 12 tracer-bullet tickets under `.scratch/lean-task-graph/issues/`; Active Frontier: Ticket 01 `01-prune-brain-mirroring.md`).
-- **Goal**: Permanently deprecate Antigravity Brain UI artifact mirroring for task graphs (`brain/<conv-id>/task-graph.md`), eliminate dual-state synchronization drift across multi-session workflows, prohibit full Markdown table / Mermaid DAG transcript dumps, and enforce the Lean Filesystem-as-Truth Task Graph Protocol with a standardized 3-line summary and clickable `file://` link.
+#### Track 39: Universal Lean On-Disk Lifecycle Protocol & Brain Mirroring Deprecation (Filesystem-as-Truth & Transcript Token Hygiene) 🔥
+- **Status**: 🚀 In Progress (Phase 1 Inception & Grilling completed; Phase 2 Living / Delta Spec completed at `.scratch/lean-task-graph/spec.md`; Phase 3 Ticket Decomposition completed into 15 tracer-bullet tickets under `.scratch/lean-task-graph/issues/`; Active Frontier: Ticket 01 `01-prune-brain-mirroring.md`).
+- **Goal**: Permanently deprecate Antigravity Brain UI artifact mirroring and card generation across all SDLC phases (`brain/<conv-id>/`), eliminate dual-state synchronization drift across multi-session workflows, prohibit full Markdown table / Mermaid DAG / multi-page report transcript dumps, and enforce the Universal Lean On-Disk Lifecycle Protocol (Task Graph, Two-Axis Code Review, and Semantic Security Audit) with standardized token-bounded summaries and clickable `file://` links.
 - **Key Deliverables**:
-  - **Single Source of Truth on Disk**: `.scratch/<feature-slug>/task-graph.md` maintained exclusively on the workspace filesystem with zero writes to `<appDataDir>/brain/`.
-  - **Lean 3-Line Summary Protocol**: Chat notifications formatted strictly as `📊 **Progress**`, `🎯 **Active Frontier**`, and `📁 **Task Graph**` with clickable `file://` links across `/to-tickets`, `/implement`, and `resolve-ticket.sh`.
+  - **Single Source of Truth on Disk**: `.scratch/<feature-slug>/task-graph.md`, `code-review.md`, and `security-audit.md` maintained exclusively on the workspace filesystem with zero writes to `<appDataDir>/brain/`.
+  - **Lean Chat Notification Protocol**: Chat notifications formatted strictly as concise summaries with clickable `file://` links across `/to-tickets`, `/implement`, `resolve-ticket.sh`, `/code-review`, and `/security-audit`.
   - **API Backward Compatibility**: Deprecate `artifact_path` parameter in `verify_integrity.py` helpers as safe no-ops.
-  - **Mechanical Integrity Rules**: Update `validate_ticket_deconstruction_invariants` and `validate_command_center_refresh_invariants` to assert zero brain mirroring and enforce 3-line summary formatting.
+  - **Mechanical Integrity Rules**: Update `validate_ticket_deconstruction_invariants`, `validate_command_center_refresh_invariants`, and `validate_evaluation_phase_invariants` to assert zero brain artifacts and enforce lean chat formatting.
+
 
 
 

@@ -496,6 +496,10 @@ _Avoid_: Ticket-only graph, isolated DAG, flat task list
 The persistent physical markdown file `.scratch/<feature-slug>/task-graph.md` stored directly on the workspace filesystem as the authoritative single source of truth across all independent session tabs (Command Center and Worker Sessions), operating without Antigravity Brain UI artifact mirroring and accessed via direct `file://` links.
 _Avoid_: Ephemeral brain artifact, mirrored UI projection, session-bound task graph, transient in-memory state
 
+**Universal Lean On-Disk Lifecycle Protocol**:
+The comprehensive engineering operating model where all primary SDLC deliverables (Task Graphs, Two-Axis Code Review reports, and Semantic Security Audit reports) persist exclusively to the physical workspace filesystem under `.scratch/<feature-slug>/`, permanently barring Antigravity Brain UI artifact mirroring (`write_file` with `ArtifactMetadata` to `<appDataDir>/brain/`) and full transcript content dumps in favor of token-bounded chat summaries with clickable `file://` links.
+_Avoid_: Brain artifact cards, mirrored UI projection, session-bound reports, transcript markdown dumps
+
 **Lean On-Disk Task Graph Protocol**:
 The architectural operating model where `.scratch/<feature-slug>/task-graph.md` is strictly the sole physical source of truth on disk, permanently prohibiting Antigravity Brain UI artifact mirroring (`brain/<conv-id>/task-graph.md`) and prohibiting full markdown progress tables or Mermaid DAG dumps in chat transcripts.
 _Avoid_: Brain artifact mirroring, dual-state synchronization, transcript diagram dumps
