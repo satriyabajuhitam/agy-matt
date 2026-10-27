@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
@@ -342,6 +343,9 @@ class ManifestValidator:
         "architectural-principles.md",
         "tdd-and-verification.md",
     )
+
+    def __init__(self) -> None:
+        self._preceding_ticket_cache: dict[str, dict[str, Any]] = {}
 
     def validate_manifest(self, manifest_path: Path, skills_dir: Path) -> list[ValidationError]:
         errors: list[ValidationError] = []
@@ -2419,6 +2423,20 @@ class ManifestValidator:
             "commit sha": "Verified Commit",
             "commit": "Verified Commit",
         }
+
+        if content.strip().startswith("---"):
+            try:
+                fm_data = parse_frontmatter(content.strip())
+                for k, v in fm_data.items():
+                    k_str = str(k).strip()
+                    canon_key = canonical_map.get(k_str.lower(), k_str)
+                    v_str = str(v).strip() if not isinstance(v, list) else ", ".join(str(x) for x in v)
+                    meta[canon_key] = v_str
+                    meta[k_str] = v_str
+                if "title" in fm_data and fm_data["title"]:
+                    meta["title"] = str(fm_data["title"]).strip()
+            except Exception:
+                pass
 
         lines = content.splitlines()
         idx = 0
@@ -5681,14 +5699,23 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         frontier_ticket: str | int | dict | Path | list | tuple | None,
         tracker_dir: Path | str | None = None,
         prefer_paths: bool = False,
+        *,
+        lean_summary: bool = False,
+        total_tickets: int | None = None,
+        resolved_tickets: int | None = None,
+        phase: str | None = None,
+        task_graph_path: Path | str | None = None,
+        feature_slug: str | None = None,
     ) -> str:
         """
-        [DASH-02] [DASH-03] [REFRESH-02] Formats minimal, copy-pasteable 1-line execution command for chat handoff
-        (e.g., '/implement 01' or '/implement .scratch/<slug>/issues/01-<slug>.md').
-        Under Multi-Frontier Handoff, accepts a collection of frontier tickets and formats each.
-        Under Dynamic Frontier Filtering [DASH-03], strictly filters out tickets with status 'in-progress'
-        or 'resolved'. If all active frontier tickets are in-progress, emits a standby notification.
-        Forbids multi-line prompt blocks with redundant Context, Seam, or Verification lines.
+        [DASH-02] [DASH-03] [SUMM-01] [SUMM-02] [REFRESH-02] Formats minimal, copy-pasteable execution command
+        or standardized 3-line chat notification under the Lean 3-Line Summary Protocol.
+        When lean_summary is False, emits 1-line execution command(s) (/implement 01 or /implement .scratch/.../issues/01-...md).
+        When lean_summary is True, strictly emits the standardized 3-line notification:
+        Line 1: 📊 **Progress**: `X/N resolved` *(Phase: <Phase Name>)*
+        Line 2: 🎯 **Active Frontier**: /implement .scratch/<slug>/issues/<NN>-<name>.md
+        Line 3: 📁 **Task Graph**: [`.scratch/<slug>/task-graph.md`](file:///path/to/.scratch/<slug>/task-graph.md)
+        Strictly forbids dumping Markdown tables or Mermaid graphs into chat transcripts.
         """
         standby_msg = (
             "> ⏳ Standby: All active frontier tickets are currently in-progress. "
@@ -5715,19 +5742,149 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
             if not executable_targets:
                 if has_in_progress:
-                    return standby_msg
-                return ""
+                    cmd = standby_msg
+                else:
+                    cmd = ""
+            else:
+                commands = [f"/implement {target}" for target in executable_targets]
+                cmd = "\n\n".join(commands)
+        else:
+            target, status = self._resolve_ticket_target_and_status(frontier_ticket, tracker_dir, prefer_paths=prefer_paths)
+            if self._is_status_in_progress(status):
+                cmd = standby_msg
+            elif self._is_status_resolved(status):
+                cmd = ""
+            else:
+                cmd = f"/implement {target}"
 
-            commands = [f"/implement {target}" for target in executable_targets]
-            return "\n\n".join(commands)
+        if not lean_summary:
+            return cmd
 
-        target, status = self._resolve_ticket_target_and_status(frontier_ticket, tracker_dir, prefer_paths=prefer_paths)
-        if self._is_status_in_progress(status):
-            return standby_msg
-        if self._is_status_resolved(status):
-            return ""
+        # --- Lean 3-Line Summary Engine ([SUMM-01], [SUMM-02]) ---
+        total_count = total_tickets
+        resolved_count = resolved_tickets
+        detected_slug = feature_slug
 
-        return f"/implement {target}"
+        resolved_tracker: Path | None = None
+        if tracker_dir:
+            resolved_tracker = Path(tracker_dir)
+        elif isinstance(frontier_ticket, (str, Path)):
+            cand_p = Path(frontier_ticket)
+            if ".scratch" in cand_p.parts:
+                idx = cand_p.parts.index(".scratch")
+                if len(cand_p.parts) > idx + 1:
+                    slug_candidate = cand_p.parts[idx + 1]
+                    if not detected_slug:
+                        detected_slug = slug_candidate
+                    issues_cand = Path(*cand_p.parts[:idx + 2]) / "issues"
+                    if issues_cand.is_dir():
+                        resolved_tracker = issues_cand
+
+        if resolved_tracker and (total_count is None or resolved_count is None):
+            scanned = self.scan_tickets_from_tracker(resolved_tracker)
+            if scanned:
+                if total_count is None:
+                    total_count = len(scanned)
+                if resolved_count is None:
+                    resolved_count = sum(1 for t in scanned if self._is_status_resolved(t.get("status", "")))
+
+        if total_count is None:
+            if isinstance(frontier_ticket, (list, tuple)):
+                total_count = len(frontier_ticket)
+            else:
+                total_count = 1
+        if resolved_count is None:
+            resolved_count = 0
+
+        if phase and str(phase).strip():
+            phase_name = str(phase).strip()
+        else:
+            anchor_phase: str | None = None
+            if resolved_tracker:
+                try:
+                    anchor = self.read_session_anchor(resolved_tracker)
+                    if anchor and anchor.get("activePhase"):
+                        anchor_phase = str(anchor["activePhase"]).strip()
+                except Exception:
+                    pass
+            if anchor_phase:
+                phase_name = anchor_phase.replace("-", " ").title()
+            elif total_count == 0 and resolved_count == 0:
+                phase_name = "Inception & Grilling"
+            elif total_count > 0 and resolved_count >= total_count:
+                phase_name = "Code Review"
+            else:
+                phase_name = "Implementation"
+
+        line1 = f"📊 **Progress**: `{resolved_count}/{total_count} resolved` *(Phase: {phase_name})*"
+
+        if cmd == standby_msg:
+            line2 = "🎯 **Active Frontier**: ⏳ Standby (active tickets in-progress)"
+        elif not cmd:
+            line2 = "🎯 **Active Frontier**: /code-review"
+        else:
+            line2 = f"🎯 **Active Frontier**: {cmd}"
+
+        if task_graph_path:
+            tg_path = Path(task_graph_path)
+        elif resolved_tracker:
+            feat_dir = resolved_tracker.parent if resolved_tracker.name == "issues" else resolved_tracker
+            tg_path = feat_dir / "task-graph.md"
+        elif detected_slug:
+            tg_path = Path(".scratch") / detected_slug / "task-graph.md"
+        else:
+            tg_path = Path(".scratch/task-graph.md")
+
+        abs_tg = tg_path.resolve()
+        abs_uri = abs_tg.as_uri()
+
+        tg_posix = abs_tg.as_posix()
+        if "/.scratch/" in tg_posix:
+            rel_label = ".scratch/" + tg_posix.split("/.scratch/", 1)[1]
+        elif tg_posix.startswith(".scratch/"):
+            rel_label = tg_posix
+        else:
+            try:
+                rel_label = abs_tg.relative_to(REPO_ROOT).as_posix()
+            except Exception:
+                try:
+                    rel_label = abs_tg.relative_to(Path.cwd().resolve()).as_posix()
+                except Exception:
+                    rel_label = abs_tg.name
+
+        line3 = f"📁 **Task Graph**: [`{rel_label}`]({abs_uri})"
+        return f"{line1}\n{line2}\n{line3}"
+
+    def format_lean_chat_summary(
+        self,
+        frontier_ticket: str | int | dict | Path | list | tuple | None = None,
+        tracker_dir: Path | str | None = None,
+        prefer_paths: bool = True,
+        *,
+        total_tickets: int | None = None,
+        resolved_tickets: int | None = None,
+        phase: str | None = None,
+        task_graph_path: Path | str | None = None,
+        feature_slug: str | None = None,
+    ) -> str:
+        """
+        [SUMM-01] Convenience helper formatting standardized 3-line chat notification under the Lean 3-Line Summary Protocol.
+        Emits:
+        Line 1: 📊 **Progress**: `X/N resolved` *(Phase: <Phase Name>)*
+        Line 2: 🎯 **Active Frontier**: /implement .scratch/<slug>/issues/<NN>-<name>.md
+        Line 3: 📁 **Task Graph**: [`.scratch/<slug>/task-graph.md`](file:///path/to/.scratch/<slug>/task-graph.md)
+        """
+        return self.format_chat_handoff(
+            frontier_ticket=frontier_ticket,
+            tracker_dir=tracker_dir,
+            prefer_paths=prefer_paths,
+            lean_summary=True,
+            total_tickets=total_tickets,
+            resolved_tickets=resolved_tickets,
+            phase=phase,
+            task_graph_path=task_graph_path,
+            feature_slug=feature_slug,
+        )
 
     def format_multi_chat_handoff(
         self,
@@ -5745,21 +5902,166 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             raise ValueError("Frontier tickets must be a list or tuple")
         return self.format_chat_handoff(frontier_tickets, tracker_dir=tracker_dir, prefer_paths=prefer_paths)
 
+    def _validate_ticket_completeness(self, content: str) -> bool:
+        """
+        [EDGE-REFRESH-01] Validates ticket frontmatter completeness:
+        Verifies non-empty content, valid YAML frontmatter closure (if starting with ---),
+        presence of ticket title header, and presence of status field.
+        """
+        stripped = content.strip()
+        if not stripped:
+            return False
+
+        if stripped.startswith("---"):
+            try:
+                fm = parse_frontmatter(stripped)
+                status = fm.get("status") or fm.get("Status")
+                if not status or not str(status).strip():
+                    closing_match = re.search(r"^---\s*$", stripped[3:], re.MULTILINE)
+                    if not closing_match:
+                        return False
+                    body = stripped[3 + closing_match.end():]
+                    if not re.search(r"(?:^|[ \t]+)(?:\*\*)?status(?:\*\*)?\s*:\s*\S+", body, re.IGNORECASE | re.MULTILINE):
+                        return False
+            except FrontmatterParseError:
+                return False
+            except Exception:
+                return False
+            return True
+
+        has_title = bool(re.search(r"^#+\s+(.+)$", stripped, re.MULTILINE))
+        has_status = bool(re.search(r"(?:^|[ \t]+)(?:\*\*)?status(?:\*\*)?\s*:\s*\S+", stripped, re.IGNORECASE | re.MULTILINE))
+        return has_title and has_status
+
+    def _read_ticket_with_retry_and_fallback(
+        self,
+        ticket_file: Path,
+        feature_dir: Path | None = None,
+        max_retries: int = 5,
+        base_delay: float = 0.01,
+    ) -> dict[str, Any] | None:
+        """
+        [EDGE-REFRESH-01] Reads a ticket file with frontmatter completeness validation,
+        retrying with exponential backoff on partial/in-progress writes, and falling
+        back to preceding valid state if partial content persists.
+        """
+        cache_key = str(ticket_file.resolve())
+        if not hasattr(self, "_preceding_ticket_cache"):
+            self._preceding_ticket_cache = {}
+
+        raw_content = ""
+        is_complete = False
+
+        for attempt in range(max_retries + 1):
+            try:
+                if ticket_file.is_file():
+                    raw_content = ticket_file.read_text(encoding="utf-8")
+                    if self._validate_ticket_completeness(raw_content):
+                        is_complete = True
+                        break
+            except OSError:
+                pass
+
+            if attempt < max_retries:
+                time.sleep(base_delay * (2 ** attempt))
+
+        if is_complete:
+            meta = self._parse_ticket_markdown(raw_content, ticket_file.stem)
+            m = re.match(r"^([0-9]{1,3})", ticket_file.stem)
+            ticket_id = f"{int(m.group(1)):02d}" if m else meta.get("id", ticket_file.stem)
+            raw_title = meta.get("title", meta.get("Title", ticket_file.stem))
+            if ":" in raw_title:
+                clean_title = raw_title.split(":", 1)[1].strip()
+            else:
+                clean_title = raw_title
+            status = meta.get("Status", meta.get("status", "ready-for-agent")).strip()
+            blockers_raw = meta.get("Blocked by", meta.get("blocked_by", ""))
+            clean_blockers = self._parse_blocker_ids(blockers_raw)
+            commit_val = meta.get("Verified Commit", meta.get("Commit", meta.get("commit", "")))
+
+            ticket_dict = {
+                "id": ticket_id,
+                "title": clean_title,
+                "status": status,
+                "blockers": clean_blockers,
+                "commit": commit_val,
+                "context": meta.get("Context", meta.get("context", "")),
+                "seam": meta.get("Seam", meta.get("seam", "")),
+                "verification": meta.get("Verification", meta.get("verification", "")),
+                "path": ticket_file.as_posix(),
+            }
+            self._preceding_ticket_cache[cache_key] = ticket_dict
+            return ticket_dict
+
+        # Fallback to preceding valid state from cache
+        if cache_key in self._preceding_ticket_cache:
+            return self._preceding_ticket_cache[cache_key]
+
+        # Fallback to preceding state from task-graph.md if available
+        if feature_dir:
+            tg_path = feature_dir / "task-graph.md"
+            if tg_path.is_file():
+                try:
+                    tg_content = tg_path.read_text(encoding="utf-8")
+                    m_id = re.match(r"^([0-9]{1,3})", ticket_file.stem)
+                    t_id_str = f"{int(m_id.group(1)):02d}" if m_id else ticket_file.stem
+                    row_match = re.search(
+                        rf"^\s*\|\s*\*{0,2}(?:ticket-|issue-|#)?{re.escape(t_id_str)}\*{0,2}\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|",
+                        tg_content,
+                        re.MULTILINE,
+                    )
+                    if row_match:
+                        clean_title = row_match.group(1).strip()
+                        blockers_raw = row_match.group(2).strip()
+                        status_raw = row_match.group(3).strip()
+                        commit_raw = row_match.group(4).strip()
+                        clean_blockers = self._parse_blocker_ids(blockers_raw)
+                        clean_status = "resolved" if "resolved" in status_raw.lower() else (
+                            "in-progress" if "in-progress" in status_raw.lower() else "ready-for-agent"
+                        )
+                        fallback_dict = {
+                            "id": t_id_str,
+                            "title": clean_title,
+                            "status": clean_status,
+                            "blockers": clean_blockers,
+                            "commit": commit_raw if commit_raw != "-" else "",
+                            "context": "",
+                            "seam": "",
+                            "verification": "",
+                            "path": ticket_file.as_posix(),
+                        }
+                        self._preceding_ticket_cache[cache_key] = fallback_dict
+                        return fallback_dict
+                except Exception:
+                    pass
+
+        return None
+
     def scan_tickets_from_tracker(self, tracker_dir_or_feature_dir: Path | str) -> list[dict]:
         """
-        [REACT-01] Scans ticket markdown files from tracker directory or feature directory on disk.
+        [REACT-01] [ERR-REFRESH-01] [EDGE-REFRESH-01] Scans ticket markdown files from tracker directory or feature directory on disk.
         Returns parsed ticket metadata dictionaries sorted by ticket identifier.
         """
         base_path = Path(tracker_dir_or_feature_dir)
-        if not base_path.exists():
-            return []
+        feature_dir = self._resolve_feature_dir(base_path)
 
         if base_path.is_file():
-            issues_dir = base_path.parent
+            if base_path.parent.name == "issues":
+                issues_dir = base_path.parent
+            elif (base_path.parent / "issues").is_dir():
+                issues_dir = base_path.parent / "issues"
+            else:
+                issues_dir = base_path.parent
+        elif (feature_dir / "issues").is_dir():
+            issues_dir = feature_dir / "issues"
         elif (base_path / "issues").is_dir():
             issues_dir = base_path / "issues"
-        else:
+        elif base_path.is_dir():
             issues_dir = base_path
+        elif feature_dir.is_dir():
+            issues_dir = feature_dir
+        else:
+            return []
 
         ticket_files: list[Path] = []
         for p in sorted(issues_dir.glob("*.md")):
@@ -5775,33 +6077,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         tickets: list[dict] = []
         for p in ticket_files:
-            try:
-                content = p.read_text(encoding="utf-8")
-                meta = self._parse_ticket_markdown(content, p.stem)
-                m = re.match(r"^([0-9]{1,3})", p.stem)
-                ticket_id = f"{int(m.group(1)):02d}" if m else meta.get("id", p.stem)
-                raw_title = meta.get("title", meta.get("Title", p.stem))
-                if ":" in raw_title:
-                    clean_title = raw_title.split(":", 1)[1].strip()
-                else:
-                    clean_title = raw_title
-                status = meta.get("Status", meta.get("status", "ready-for-agent")).strip()
-                blockers_raw = meta.get("Blocked by", meta.get("blocked_by", ""))
-                clean_blockers = self._parse_blocker_ids(blockers_raw)
-                commit_val = meta.get("Verified Commit", meta.get("Commit", meta.get("commit", "")))
-                tickets.append({
-                    "id": ticket_id,
-                    "title": clean_title,
-                    "status": status,
-                    "blockers": clean_blockers,
-                    "commit": commit_val,
-                    "context": meta.get("Context", meta.get("context", "")),
-                    "seam": meta.get("Seam", meta.get("seam", "")),
-                    "verification": meta.get("Verification", meta.get("verification", "")),
-                    "path": p.as_posix(),
-                })
-            except Exception:
-                pass
+            t_dict = self._read_ticket_with_retry_and_fallback(p, feature_dir=feature_dir)
+            if t_dict is not None:
+                tickets.append(t_dict)
 
         return tickets
 
@@ -5888,9 +6166,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
 
         canonical_path = feature_dir / "task-graph.md"
+        temp_path = feature_dir / f".task-graph.md.tmp.{os.getpid()}"
         try:
             feature_dir.mkdir(parents=True, exist_ok=True)
-            canonical_path.write_text(dashboard, encoding="utf-8")
+            temp_path.write_text(dashboard, encoding="utf-8")
+            temp_path.replace(canonical_path)
         except PermissionError as exc:
             raise PermissionError(
                 f"Failed to persist canonical task graph: destination path '{canonical_path}' is not writeable. "
@@ -5910,7 +6190,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         artifact_path: Path | str | None = None,
     ) -> tuple[str, list[str], bool]:
         """
-        [REACT-01] [REFRESH-01] [BAN-01] [DISK-01] [REFRESH-02] Re-scans on-disk ticket frontmatter
+        [REACT-01] [REFRESH-01] [BAN-01] [DISK-01] [REFRESH-02] [ERR-REFRESH-01] [EDGE-REFRESH-01] Re-scans on-disk ticket frontmatter
         in tracker/feature directory, updates canonical on-disk task graph (.scratch/<feature-slug>/task-graph.md)
         directly and exclusively on the workspace filesystem without creating or updating files in
         conversation brain artifact directories, and recalculates active unblocked frontier tickets.
@@ -5936,7 +6216,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
 
         feature_dir.mkdir(parents=True, exist_ok=True)
-        (feature_dir / "task-graph.md").write_text(dashboard, encoding="utf-8")
+        canonical_path = feature_dir / "task-graph.md"
+        temp_path = feature_dir / f".task-graph.md.tmp.{os.getpid()}"
+        try:
+            temp_path.write_text(dashboard, encoding="utf-8")
+            temp_path.replace(canonical_path)
+        except Exception:
+            canonical_path.write_text(dashboard, encoding="utf-8")
 
         return dashboard, frontier, all_resolved
 
@@ -6209,6 +6495,31 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         if has_multiline_block:
             errors.append("Chat handoff response contains prohibited multi-line prompt block with redundant Context, Seam, or Verification lines")
+
+        # [SUMM-02] Prohibit raw Mermaid graph code blocks in chat transcripts
+        if re.search(r"(?:`{3,}|~{3,})mermaid", content, re.IGNORECASE) or re.search(r"\bgraph\s+TD\b", content):
+            errors.append(
+                "Chat handoff response contains prohibited Mermaid graph block ('graph TD'); "
+                "transcript diagram dumps are prohibited under [SUMM-02] (Mermaid diagrams must reside exclusively in task-graph.md)"
+            )
+
+        # [SUMM-02] Prohibit Markdown status progress tables or lifecycle tables in chat transcripts
+        if (
+            re.search(r"\|\s*Ticket\s*\|\s*Title\s*\|", content, re.IGNORECASE)
+            or re.search(r"\|\s*Phase\s*\|\s*Status\s*\|", content, re.IGNORECASE)
+            or re.search(r"\|\s*[-:]{3,}\s*\|\s*[-:]{3,}\s*\|", content)
+        ):
+            errors.append(
+                "Chat handoff response contains prohibited Markdown table; "
+                "transcript table dumps are prohibited under [SUMM-02] (tabular progress tracking must reside exclusively in task-graph.md)"
+            )
+
+        # [SUMM-01] Validate that Task Graph link in lean summary uses absolute file:// URI scheme
+        if re.search(r"📁\s*\*\*Task Graph\*\*\s*:", content):
+            if not re.search(r"📁\s*\*\*Task Graph\*\*\s*:\s*\[[^\]]+\]\(file://[^\)]+\)", content):
+                errors.append(
+                    "Chat handoff Task Graph line must format a valid markdown link using the absolute file:// URI scheme [SUMM-01]"
+                )
 
         return len(errors) == 0, errors
 

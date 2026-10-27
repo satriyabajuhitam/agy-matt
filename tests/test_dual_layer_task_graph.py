@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from scripts.internal.verify_integrity import ManifestValidator
@@ -1133,6 +1134,112 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         scanned, errors = self.validator.validate_command_center_refresh_invariants(fake_root)
         self.assertTrue(any("REFRESH-01" in e.message for e in errors))
         self.assertTrue(any("REFRESH-02" in e.message for e in errors))
+
+    def test_rescan_err_refresh_01_regenerates_corrupt_or_missing_task_graph(self):
+        """[ERR-REFRESH-01] GIVEN an active Command Center session triggered to refresh its dashboard upon operator input, WHEN .scratch/<feature-slug>/task-graph.md is deleted, empty, or contains corrupted non-markdown content, THEN rescan_and_refresh_dashboard reconstructs the entire Dual-Layer Task Graph Cockpit directly from valid ticket markdown files in .scratch/<feature-slug>/issues/, AND the engine safely regenerates and rewrites .scratch/<feature-slug>/task-graph.md in-place on the workspace filesystem, AND the Command Center emits the refreshed Lean 3-Line Summary without crashing the session."""
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("rescan-err-flow")
+        disk_tg = feature_dir / "task-graph.md"
+        self.assertTrue(disk_tg.is_file())
+
+        # 1. Deleted/missing task-graph.md
+        disk_tg.unlink()
+        self.assertFalse(disk_tg.exists())
+
+        # Calling rescan_and_refresh_dashboard with feature_dir reconstructs task-graph.md
+        dash, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(feature_dir)
+        self.assertTrue(disk_tg.is_file())
+        reconstructed = disk_tg.read_text(encoding="utf-8")
+        self.assertEqual(reconstructed, dash)
+        self.assertIn("# Task Graph: Feature Dashboard", reconstructed)
+        self.assertIn("Implementation Swarm", reconstructed)
+        self.assertIn("```mermaid\ngraph TD", reconstructed)
+        self.assertIn("| 01 | Core Architecture | None | ✅ resolved | c111111 |", reconstructed)
+        self.assertIn("| 02 | API Integration | 01 | ready-for-agent | - |", reconstructed)
+        self.assertEqual(frontier, ["02"])
+        self.assertFalse(all_resolved)
+
+        # Calling rescan_and_refresh_dashboard with explicit task-graph.md path when deleted also reconstructs
+        disk_tg.unlink()
+        self.assertFalse(disk_tg.exists())
+        dash2, frontier2, _ = self.validator.rescan_and_refresh_dashboard(disk_tg)
+        self.assertTrue(disk_tg.is_file())
+        self.assertIn("| 02 | API Integration | 01 | ready-for-agent | - |", disk_tg.read_text(encoding="utf-8"))
+        self.assertEqual(frontier2, ["02"])
+
+        # 2. Empty task-graph.md
+        disk_tg.write_text("   \n\n  ", encoding="utf-8")
+        dash_empty, frontier_empty, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
+        self.assertTrue(len(disk_tg.read_text(encoding="utf-8").strip()) > 100)
+        self.assertIn("graph TD", disk_tg.read_text(encoding="utf-8"))
+        self.assertEqual(frontier_empty, ["02"])
+
+        # 3. Corrupted non-markdown content
+        disk_tg.write_bytes(b"\x00\x01\x02\xffCORRUPTED_NON_MARKDOWN_BINARY_GARBAGE\xfe\xfd")
+        chat_resp, dash_corrupt = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+            prefer_paths=True,
+        )
+        self.assertNotIn("CORRUPTED", disk_tg.read_text(encoding="utf-8", errors="replace"))
+        self.assertIn("| 02 | API Integration |", disk_tg.read_text(encoding="utf-8"))
+        self.assertIn("/implement", chat_resp)
+        self.assertIn("02-api.md", chat_resp)
+
+    def test_rescan_edge_refresh_01_concurrency_partial_write_retry_and_preceding_state(self):
+        """[EDGE-REFRESH-01] GIVEN a worker session currently executing resolve-ticket.sh while the Command Center session simultaneously processes operator input, WHEN a ticket file in .scratch/<feature-slug>/issues/ is temporarily mid-write or partially flushed, THEN the dashboard refresh engine validates ticket YAML frontmatter completeness before computing the active frontier, AND if partial content is detected, the engine retries the file read with exponential backoff or maintains preceding valid state, AND no race condition corrupts .scratch/<feature-slug>/task-graph.md or duplicates active frontier tickets."""
+        import threading
+        import time
+
+        feature_dir, issues_dir, artifact_file = self._setup_feature_env("rescan-edge-flow")
+        t2 = issues_dir / "02-api.md"
+
+        # Initially ticket 02 is ready-for-agent and ticket 03 is blocked by 02.
+        # Prime the preceding state cache by running rescan once
+        dash_init, frontier_init, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
+        self.assertEqual(frontier_init, ["02"])
+
+        # Case A: Live thread concurrency - worker executes resolve-ticket write with slight delay
+        def simulate_worker_write():
+            # Truncate / start writing partial content
+            t2.write_text("# 02: API Integration\n", encoding="utf-8")
+            time.sleep(0.03)
+            # Finish writing complete resolved ticket
+            t2.write_text(
+                "# 02: API Integration\n\n"
+                "**Status:** resolved\n"
+                "**Commit:** c222222\n"
+                "**Blocked by:** 01\n",
+                encoding="utf-8",
+            )
+
+        worker_thread = threading.Thread(target=simulate_worker_write)
+        worker_thread.start()
+
+        # Command Center calls rescan_and_refresh_dashboard concurrently
+        # The engine must validate completeness, retry with backoff, and get the complete ticket
+        dash_concurrent, frontier_concurrent, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
+        worker_thread.join()
+
+        self.assertEqual(frontier_concurrent, ["03"])
+        self.assertIn("✅ resolved", dash_concurrent)
+        self.assertIn("c222222", dash_concurrent)
+
+        # Case B: Persistent partial write (remains incomplete after all retries)
+        # Should fall back to maintaining preceding valid state (which had 02 as resolved)
+        t2.write_text("# 02: API Integration\n", encoding="utf-8")  # No status field!
+
+        dash_fallback, frontier_fallback, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
+        self.assertEqual(frontier_fallback, ["03"])
+        self.assertIn("| 02 | API Integration | 01 | ✅ resolved | c222222 |", dash_fallback)
+
+        # Case C: Ticket with YAML frontmatter completeness check
+        t2_yaml = issues_dir / "02-api.md"
+        t2_yaml.write_text("---\nstatus: in-progress\n---\n# 02: API Integration\n\n**Blocked by:** 01\n", encoding="utf-8")
+        self.assertTrue(self.validator._validate_ticket_completeness(t2_yaml.read_text(encoding="utf-8")))
+
+        # Incomplete YAML (unclosed delimiter) must be recognized as incomplete
+        incomplete_yaml = "---\nstatus: in-progress\n# Missing closing delimiter"
+        self.assertFalse(self.validator._validate_ticket_completeness(incomplete_yaml))
 
 
 class TestSecurityHardeningsDualLayerTaskGraph(unittest.TestCase):

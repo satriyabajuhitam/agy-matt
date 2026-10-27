@@ -1525,6 +1525,112 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             self.assertIn("[DASH-02]", op_content)
             self.assertIn("multi-frontier", op_content.lower())
 
+    def test_dash_02_summ_01_lean_3_line_summary_format(self):
+        """[SUMM-01] format_chat_handoff emits standardized 3-line format with clickable file:// link."""
+        validator = ManifestValidator()
+        tg_path = Path("/srv/agy-workspaces/booster/agy-matt/.scratch/demo-feature/task-graph.md")
+
+        handoff = validator.format_chat_handoff(
+            ".scratch/demo-feature/issues/02-api.md",
+            lean_summary=True,
+            total_tickets=4,
+            resolved_tickets=1,
+            phase="Implementation",
+            task_graph_path=tg_path,
+        )
+
+        lines = handoff.splitlines()
+        self.assertEqual(len(lines), 3, f"Expected strictly 3 lines, got {len(lines)}: {lines}")
+        self.assertEqual(lines[0], "📊 **Progress**: `1/4 resolved` *(Phase: Implementation)*")
+        self.assertEqual(lines[1], "🎯 **Active Frontier**: /implement .scratch/demo-feature/issues/02-api.md")
+        self.assertEqual(lines[2], "📁 **Task Graph**: [`.scratch/demo-feature/task-graph.md`](file:///srv/agy-workspaces/booster/agy-matt/.scratch/demo-feature/task-graph.md)")
+
+        helper_handoff = validator.format_lean_chat_summary(
+            ".scratch/demo-feature/issues/02-api.md",
+            total_tickets=4,
+            resolved_tickets=1,
+            phase="Implementation",
+            task_graph_path=tg_path,
+        )
+        self.assertEqual(helper_handoff, handoff)
+
+    def test_dash_02_summ_01_lean_summary_with_disk_tracker_scanning(self):
+        """[SUMM-01] format_chat_handoff auto-derives progress counts and task graph path from on-disk tracker."""
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            scratch_dir = tmp_root / ".scratch" / "test-feature"
+            issues_dir = scratch_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            tg_file = scratch_dir / "task-graph.md"
+            tg_file.write_text("# Task Graph\n", encoding="utf-8")
+
+            (issues_dir / "01-core.md").write_text("# 01: Core\n\n**Status:** resolved\n", encoding="utf-8")
+            (issues_dir / "02-api.md").write_text("# 02: API\n\n**Status:** ready-for-agent\n", encoding="utf-8")
+            (issues_dir / "03-ui.md").write_text("# 03: UI\n\n**Status:** ready-for-agent\n", encoding="utf-8")
+
+            handoff = validator.format_chat_handoff(
+                "02",
+                tracker_dir=issues_dir,
+                lean_summary=True,
+                prefer_paths=True,
+            )
+
+            lines = handoff.splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertEqual(lines[0], "📊 **Progress**: `1/3 resolved` *(Phase: Implementation)*")
+            self.assertTrue(lines[1].startswith("🎯 **Active Frontier**: /implement "))
+            self.assertIn("02-api.md", lines[1])
+            self.assertTrue(lines[2].startswith("📁 **Task Graph**: [`.scratch/test-feature/task-graph.md`]("))
+            self.assertIn(tg_file.resolve().as_uri(), lines[2])
+
+    def test_dash_02_summ_02_prohibition_of_mermaid_and_tables_in_chat(self):
+        """[SUMM-02] validate_chat_handoff_content strictly bans Mermaid DAGs and Markdown tables in chat responses."""
+        validator = ManifestValidator()
+
+        # Prohibit Mermaid graph block in transcript
+        mermaid_chat = (
+            "Here is the task graph progress:\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            "  01 --> 02\n"
+            "```\n\n"
+            "/implement 01"
+        )
+        is_valid, errors = validator.validate_chat_handoff_content(mermaid_chat)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("mermaid" in e.lower() or "diagram" in e.lower() for e in errors))
+
+        # Prohibit Markdown status table in transcript
+        table_chat = (
+            "| Ticket | Title | Status |\n"
+            "| :--- | :--- | :--- |\n"
+            "| 01 | Core | resolved |\n\n"
+            "/implement 02"
+        )
+        is_valid, errors = validator.validate_chat_handoff_content(table_chat)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("table" in e.lower() for e in errors))
+
+        # Valid 3-line summary must pass validation
+        valid_lean = (
+            "📊 **Progress**: `1/4 resolved` *(Phase: Implementation)*\n"
+            "🎯 **Active Frontier**: /implement .scratch/demo/issues/02-api.md\n"
+            "📁 **Task Graph**: [`.scratch/demo/task-graph.md`](file:///abs/path/.scratch/demo/task-graph.md)"
+        )
+        is_valid, errors = validator.validate_chat_handoff_content(valid_lean)
+        self.assertTrue(is_valid, f"Expected valid lean summary to pass, got: {errors}")
+
+        # Invalid task graph link missing file:// URI scheme must fail
+        invalid_uri_lean = (
+            "📊 **Progress**: `1/4 resolved` *(Phase: Implementation)*\n"
+            "🎯 **Active Frontier**: /implement .scratch/demo/issues/02-api.md\n"
+            "📁 **Task Graph**: [`.scratch/demo/task-graph.md`](/abs/path/.scratch/demo/task-graph.md)"
+        )
+        is_valid, errors = validator.validate_chat_handoff_content(invalid_uri_lean)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("file://" in e for e in errors))
+
     def test_dash_03_format_chat_handoff_filtering(self):
         """[DASH-03] format_chat_handoff strictly excludes tickets with status 'in-progress' or 'resolved'."""
         validator = ManifestValidator()
