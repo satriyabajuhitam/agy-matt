@@ -7,10 +7,14 @@ Covers Ticket 01: Two-Stage Ephemeral Spec Swarm Orchestration ([SWARM-01], [SWA
 
 import os
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
 
 
 class TestSWARMSpecOrchestration(unittest.TestCase):
@@ -238,7 +242,439 @@ class TestQUOTAAdversarialScenarios(unittest.TestCase):
         )
 
 
+class TestDIFFBaselineDiffCheck(unittest.TestCase):
+    """Verifies Requirement: Mechanical Baseline Diff Check for Brownfield Delta Specifications ([DIFF-01], [DIFF-02])."""
+
+    def setUp(self):
+        self.to_spec_path = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        self.assertTrue(self.to_spec_path.is_file(), "skills/to-spec/SKILL.md must exist")
+        self.to_spec_content = self.to_spec_path.read_text(encoding="utf-8")
+
+    def test_diff_01_baseline_scenario_preservation_and_additive_discipline(self):
+        """[DIFF-01] Baseline scenario preservation and Additive Scenario Discipline on delta specifications."""
+        content = self.to_spec_content
+
+        self.assertRegex(
+            content,
+            r"(?i)Mechanical Baseline Diff Check for Brownfield Delta Specifications.*?\[DIFF-01\],?\s*\[DIFF-02\]",
+            "skills/to-spec/SKILL.md Step 3 must contain Mechanical Baseline Diff Check section with [DIFF-01], [DIFF-02]",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)all baseline scenarios not declared in `?## REMOVED Requirements`? remain intact",
+            "skills/to-spec/SKILL.md must mandate verifying baseline scenarios not in REMOVED Requirements remain intact",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Additive Scenario Discipline is preserved",
+            "skills/to-spec/SKILL.md must mandate that Additive Scenario Discipline is preserved",
+        )
+
+    def test_diff_02_detection_and_in_place_restoration_of_omitted_scenarios(self):
+        """[DIFF-02] Detection and in-place restoration of silently dropped baseline scenarios."""
+        content = self.to_spec_content
+
+        self.assertRegex(
+            content,
+            r"(?i)delta specification draft that silently omits or alters an unmentioned baseline scenario",
+            "skills/to-spec/SKILL.md must address delta spec drafts silently omitting unmentioned baseline scenarios",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)restores? the omitted baseline scenario in-place into the delta specification",
+            "skills/to-spec/SKILL.md must require restoring omitted baseline scenarios in-place into delta spec",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)advisory notice in the audit report confirming mechanical restoration",
+            "skills/to-spec/SKILL.md must mandate appending an advisory notice confirming mechanical restoration",
+        )
+
+    def test_diff_03_stage2_instructions_diff_directives(self):
+        """[DIFF-01, DIFF-02] Verifies Stage 2 Three-Tag instructions encapsulate baseline diff directives."""
+        content = self.to_spec_content
+
+        self.assertRegex(
+            content,
+            r"(?is)`?<instructions>`?:.*?\[DIFF-01\].*?\[DIFF-02\]",
+            "skills/to-spec/SKILL.md Stage 2 Three-Tag instructions must reference [DIFF-01] and [DIFF-02]",
+        )
+
+    def test_diff_04_spec_engine_diff_check_intact_baseline(self):
+        """[DIFF-01] Spec engine verifies intact baseline scenarios under Additive Scenario Discipline."""
+        from scripts.internal.verify_spec import SpecBaselineDiffChecker
+
+        living_spec = (
+            "# Spec: Identity & Access\n\n"
+            "Domain: auth\n"
+            "Status: ready-for-agent\n\n"
+            "## Requirements\n\n"
+            "### Requirement: User Authentication\n"
+            "User auth system.\n\n"
+            "#### Scenario: [AUTH-01] Standard login\n"
+            "- GIVEN valid credentials\n"
+            "- WHEN user submits login form\n"
+            "- THEN user is authenticated\n\n"
+            "#### Scenario: [AUTH-02] Invalid password lockout\n"
+            "- GIVEN invalid password entered 5 times\n"
+            "- WHEN user submits next login\n"
+            "- THEN account is locked\n"
+        )
+
+        delta_spec = (
+            "# Spec Delta: Enhanced Auth\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## MODIFIED Requirements\n\n"
+            "### Requirement: User Authentication\n"
+            "User auth with MFA.\n\n"
+            "#### Scenario: [AUTH-01] Standard login with MFA\n"
+            "- GIVEN valid credentials and MFA token\n"
+            "- WHEN user submits login form\n"
+            "- THEN user is authenticated\n"
+        )
+
+        checker = SpecBaselineDiffChecker()
+        result = checker.diff_check(delta_spec, living_spec)
+
+        self.assertIn("omitted_scenarios", result)
+        self.assertEqual(len(result["omitted_scenarios"]), 1)
+        self.assertEqual(result["omitted_scenarios"][0]["tag"], "AUTH-02")
+        self.assertFalse(result["valid"])
+
+    def test_diff_05_spec_engine_restoration_and_advisory_notice(self):
+        """[DIFF-02] Spec engine restores silently dropped baseline scenario and appends advisory notice."""
+        from scripts.internal.verify_spec import SpecBaselineDiffChecker
+
+        living_spec = (
+            "# Spec: Identity & Access\n\n"
+            "Domain: auth\n"
+            "Status: ready-for-agent\n\n"
+            "## Requirements\n\n"
+            "### Requirement: User Authentication\n"
+            "User auth system.\n\n"
+            "#### Scenario: [AUTH-01] Standard login\n"
+            "- GIVEN valid credentials\n"
+            "- WHEN user submits login form\n"
+            "- THEN user is authenticated\n\n"
+            "#### Scenario: [AUTH-02] Invalid password lockout\n"
+            "- GIVEN invalid password entered 5 times\n"
+            "- WHEN user submits next login\n"
+            "- THEN account is locked\n"
+        )
+
+        delta_spec = (
+            "# Spec Delta: Enhanced Auth\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## MODIFIED Requirements\n\n"
+            "### Requirement: User Authentication\n"
+            "User auth with MFA.\n\n"
+            "#### Scenario: [AUTH-01] Standard login with MFA\n"
+            "- GIVEN valid credentials and MFA token\n"
+            "- WHEN user submits login form\n"
+            "- THEN user is authenticated\n"
+        )
+
+        checker = SpecBaselineDiffChecker()
+        restored_spec, advisory_notices = checker.restore_omitted_scenarios(delta_spec, living_spec)
+
+        self.assertIn("[AUTH-02] Invalid password lockout", restored_spec)
+        self.assertTrue(any("AUTH-02" in notice for notice in advisory_notices))
+
+        recheck = checker.diff_check(restored_spec, living_spec)
+        self.assertTrue(recheck["valid"])
+        self.assertEqual(len(recheck["omitted_scenarios"]), 0)
+
+    def test_diff_06_cli_diff_check_detection_and_restore(self):
+        """[DIFF-01, DIFF-02] Verifies CLI ./scripts/verify-spec.sh --diff-check detection and in-place --restore."""
+        verify_script = REPO_ROOT / "scripts" / "verify-spec.sh"
+        self.assertTrue(verify_script.is_file(), "scripts/verify-spec.sh must exist")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            living_file = tmp / "living_spec.md"
+            delta_file = tmp / "delta_spec.md"
+
+            living_file.write_text(
+                "# Spec: Core Domain\n\n"
+                "Domain: core\n"
+                "Status: ready-for-agent\n\n"
+                "## Requirements\n\n"
+                "### Requirement: Processing Pipeline\n"
+                "Pipeline description.\n\n"
+                "#### Scenario: [PIPE-01] Stream ingestion\n"
+                "- GIVEN data stream\n"
+                "- WHEN received\n"
+                "- THEN ingested\n\n"
+                "#### Scenario: [PIPE-02] Stream backpressure\n"
+                "- GIVEN buffer full\n"
+                "- WHEN next frame arrives\n"
+                "- THEN pause producer\n",
+                encoding="utf-8",
+            )
+
+            delta_file.write_text(
+                "# Spec Delta: Optimized Pipeline\n\n"
+                "Target Domain: core\n"
+                f"Target Spec: {living_file}\n"
+                "Status: ready-for-agent\n\n"
+                "## MODIFIED Requirements\n\n"
+                "### Requirement: Processing Pipeline\n"
+                "Faster pipeline.\n\n"
+                "#### Scenario: [PIPE-01] Stream ingestion v2\n"
+                "- GIVEN zero-copy stream\n"
+                "- WHEN received\n"
+                "- THEN ingested fast\n",
+                encoding="utf-8",
+            )
+
+            proc = subprocess.run(
+                [str(verify_script), "--diff-check", str(delta_file), "--target", str(living_file)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("Baseline Diff Check failed", proc.stderr)
+            self.assertIn("PIPE-02", proc.stderr)
+
+            restore_proc = subprocess.run(
+                [str(verify_script), "--diff-check", str(delta_file), "--target", str(living_file), "--restore"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(restore_proc.returncode, 0)
+            self.assertIn("Restored omitted baseline scenario", restore_proc.stdout)
+
+            restored_content = delta_file.read_text(encoding="utf-8")
+            self.assertIn("[PIPE-02] Stream backpressure", restored_content)
+
+            pass_proc = subprocess.run(
+                [str(verify_script), "--diff-check", str(delta_file), "--target", str(living_file)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(pass_proc.returncode, 0)
+            self.assertIn("Baseline Diff Check passed", pass_proc.stdout)
+
+    def test_diff_07_title_case_section_header_and_spacing_resilience(self):
+        """[DIFF-02] Verifies title case '## Modified Requirements' and heading spacing resilience during restore."""
+        from scripts.internal.verify_spec import SpecBaselineDiffChecker
+
+        living_spec = (
+            "# Spec: Identity\n\n"
+            "Domain: auth\n"
+            "Status: ready-for-agent\n\n"
+            "## Requirements\n\n"
+            "### Requirement: User Authentication\n"
+            "User auth system.\n\n"
+            "#### Scenario: [AUTH-01] Standard login\n"
+            "- GIVEN valid credentials\n"
+            "- WHEN user submits login form\n"
+            "- THEN user is authenticated\n\n"
+            "#### Scenario: [AUTH-02] Invalid password lockout\n"
+            "- GIVEN invalid password entered 5 times\n"
+            "- WHEN user submits next login\n"
+            "- THEN account is locked\n"
+        )
+
+        delta_spec = (
+            "# Spec Delta: Enhanced Auth\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## Modified Requirements\n\n"
+            "###  Requirement: User Authentication\n"
+            "User auth with MFA.\n\n"
+            "#### Scenario: [AUTH-01] Standard login with MFA\n"
+            "- GIVEN valid credentials and MFA token\n"
+            "- WHEN user submits login form\n"
+            "- THEN user is authenticated\n"
+        )
+
+        checker = SpecBaselineDiffChecker()
+        restored_spec, notices = checker.restore_omitted_scenarios(delta_spec, living_spec)
+
+        self.assertIn("[AUTH-02] Invalid password lockout", restored_spec)
+        self.assertTrue(any("AUTH-02" in n for n in notices))
+
+        recheck = checker.diff_check(restored_spec, living_spec)
+        self.assertTrue(recheck["valid"])
+        self.assertEqual(len(recheck["omitted_scenarios"]), 0)
+
+    def test_diff_08_conflicting_tags_same_name_detected_as_omitted(self):
+        """[DIFF-01, DIFF-02] Conflicting scenario tags with identical names must not falsely match."""
+        from scripts.internal.verify_spec import SpecBaselineDiffChecker
+
+        living_spec = (
+            "# Spec: Identity\n\n"
+            "Domain: auth\n"
+            "Status: ready-for-agent\n\n"
+            "## Requirements\n\n"
+            "### Requirement: User Authentication\n"
+            "User auth system.\n\n"
+            "#### Scenario: [AUTH-01] User login\n"
+            "- GIVEN valid credentials\n"
+            "- WHEN user logs in\n"
+            "- THEN user is logged in\n"
+        )
+
+        # Delta spec defines AUTH-02 with the exact same name, omitting baseline AUTH-01
+        delta_spec = (
+            "# Spec Delta: Enhanced Auth\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## MODIFIED Requirements\n\n"
+            "### Requirement: User Authentication\n"
+            "Updated auth system.\n\n"
+            "#### Scenario: [AUTH-02] User login\n"
+            "- GIVEN biometric token\n"
+            "- WHEN user logs in\n"
+            "- THEN user is logged in\n"
+        )
+
+        checker = SpecBaselineDiffChecker()
+        result = checker.diff_check(delta_spec, living_spec)
+
+        self.assertFalse(result["valid"])
+        self.assertEqual(len(result["omitted_scenarios"]), 1)
+        self.assertEqual(result["omitted_scenarios"][0]["tag"], "AUTH-01")
+
+    def test_diff_09_scenario_level_removed_requirements(self):
+        """[DIFF-01] Scenarios explicitly declared in REMOVED Requirements must not be flagged as omitted."""
+        from scripts.internal.verify_spec import SpecBaselineDiffChecker
+
+        living_spec = (
+            "# Spec: Identity\n\n"
+            "Domain: auth\n"
+            "Status: ready-for-agent\n\n"
+            "## Requirements\n\n"
+            "### Requirement: User Authentication\n"
+            "User auth system.\n\n"
+            "#### Scenario: [AUTH-01] Modern login\n"
+            "- GIVEN credentials\n"
+            "- WHEN user logs in\n"
+            "- THEN success\n\n"
+            "#### Scenario: [AUTH-02] Legacy MD5 hash login\n"
+            "- GIVEN MD5 password\n"
+            "- WHEN user logs in\n"
+            "- THEN legacy auth\n"
+        )
+
+        delta_spec = (
+            "# Spec Delta: Modernized Auth\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## MODIFIED Requirements\n\n"
+            "### Requirement: User Authentication\n"
+            "Auth without legacy MD5.\n\n"
+            "#### Scenario: [AUTH-01] Modern login\n"
+            "- GIVEN credentials\n"
+            "- WHEN user logs in\n"
+            "- THEN success\n\n"
+            "## REMOVED Requirements\n\n"
+            "### Requirement: User Authentication\n"
+            "#### Scenario: [AUTH-02] Legacy MD5 hash login\n"
+            "Deprecating MD5 support completely.\n"
+        )
+
+        checker = SpecBaselineDiffChecker()
+        result = checker.diff_check(delta_spec, living_spec)
+
+        self.assertTrue(result["valid"])
+        self.assertEqual(len(result["omitted_scenarios"]), 0)
+        self.assertEqual(result["total_baseline"], 1)
+        self.assertEqual(len(result["intact_scenarios"]), 1)
+        self.assertEqual(result["intact_scenarios"][0]["tag"], "AUTH-01")
+
+    def test_diff_10_missing_target_file_handling(self):
+        """[DIFF-01] Missing target living specification must raise FileNotFoundError."""
+        from scripts.internal.verify_spec import SpecBaselineDiffChecker
+
+        checker = SpecBaselineDiffChecker()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            delta_file = Path(tmpdir) / "delta_spec.md"
+            delta_file.write_text(
+                "# Spec Delta: Test\n\n"
+                "Target Domain: non_existent_domain_xyz\n"
+                "Target Spec: /non/existent/path/spec.md\n"
+                "Status: ready-for-agent\n\n"
+                "## MODIFIED Requirements\n\n"
+                "### Requirement: Some Req\n"
+                "#### Scenario: [REQ-01] Some test\n"
+                "- GIVEN a\n- WHEN b\n- THEN c\n",
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(FileNotFoundError):
+                checker.diff_check_files(delta_file, target_path="/non/existent/path/spec.md")
+
+    def test_diff_11_multiple_omitted_scenarios_restoration_order_and_format(self):
+        """[DIFF-02] Multiple omitted baseline scenarios are restored in order and validate under SpecValidator."""
+        from scripts.internal.verify_spec import SpecBaselineDiffChecker, SpecValidator
+
+        living_spec = (
+            "# Spec: Pipeline\n\n"
+            "Domain: stream\n"
+            "Status: ready-for-agent\n\n"
+            "## Requirements\n\n"
+            "### Requirement: Ingestion Engine\n"
+            "Ingestion description.\n\n"
+            "#### Scenario: [PIPE-01] Stream ingestion\n"
+            "- GIVEN stream\n"
+            "- WHEN active\n"
+            "- THEN ingest\n\n"
+            "#### Scenario: [PIPE-02] Backpressure throttle\n"
+            "- GIVEN buffer high\n"
+            "- WHEN frame arrives\n"
+            "- THEN throttle\n\n"
+            "#### Scenario: [PIPE-03] Overflow drop policy\n"
+            "- GIVEN buffer full\n"
+            "- WHEN frame arrives\n"
+            "- THEN drop and log alert\n"
+        )
+
+        delta_spec = (
+            "# Spec Delta: Stream Pipeline Update\n\n"
+            "Target Domain: stream\n"
+            "Target Spec: docs/specs/stream/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## MODIFIED Requirements\n\n"
+            "### Requirement: Ingestion Engine\n"
+            "Optimized ingestion.\n\n"
+            "#### Scenario: [PIPE-01] Stream ingestion v2\n"
+            "- GIVEN zero-copy stream\n"
+            "- WHEN active\n"
+            "- THEN ingest zero-copy\n"
+        )
+
+        checker = SpecBaselineDiffChecker()
+        restored_spec, notices = checker.restore_omitted_scenarios(delta_spec, living_spec)
+
+        self.assertIn("[PIPE-02] Backpressure throttle", restored_spec)
+        self.assertIn("[PIPE-03] Overflow drop policy", restored_spec)
+        self.assertEqual(len(notices), 2)
+
+        # Confirm restored spec re-checks cleanly
+        recheck = checker.diff_check(restored_spec, living_spec)
+        self.assertTrue(recheck["valid"])
+        self.assertEqual(len(recheck["omitted_scenarios"]), 0)
+
+        # Confirm restored spec is grammatically valid
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_spec = Path(tmpdir) / "spec.md"
+            tmp_spec.write_text(restored_spec, encoding="utf-8")
+            validator = SpecValidator()
+            val_res = validator.validate_file(tmp_spec, strict=False)
+            self.assertTrue(val_res["valid"], f"Restored spec validation failed: {val_res.get('errors')}")
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 

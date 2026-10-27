@@ -135,7 +135,7 @@ When invoked without flags, the primary orchestrator transitions to the **Pipeli
        1. Physically inspect referenced source files and test suites using `read_file`, confirming public functions, API routes, or CLI flags exist in the physical codebase; if a draft references non-existent files or unexported symbols, refactor the testing seam in-place in `.scratch/<feature-slug>/spec.md` to target the actual public module boundary ([SEAM-01]).
        2. For greenfield modules without existing source files, verify parent package boundaries and declare the seam as a new public interface contract requiring vertical slice scaffolding in Ticket 01; reject private internal helper seams or mocking internal implementation details and rewrite the scenario in-place to exercise the highest public boundary ([SEAM-02]).
        3. Enforce Adversarial Scenario Quota ([QUOTA-01], [QUOTA-02]): verify every requirement contains at least one negative (`[ERR-xx]`) or boundary (`[EDGE-xx]`) scenario, probe across the 3 mandatory failure categories (Boundary & Schema Validation Failure, External Dependency & IO/Network Failure, State Conflicts & Concurrency/Idempotency), and if any category is missing or a requirement contains only happy-path scenarios, actively synthesize missing scenarios and inject the Given/When/Then steps directly into `.scratch/<feature-slug>/spec.md` in-place.
-       4. Execute mechanical baseline diff check for brownfield delta specs.
+        4. Enforce Mechanical Baseline Diff Check ([DIFF-01], [DIFF-02]): for brownfield delta specifications (`--delta`), execute the mechanical baseline diff check against `docs/specs/<domain>/spec.md` (`./scripts/verify-spec.sh --diff-check .scratch/<feature-slug>/spec.md`). Verify that all baseline scenarios not declared in `## REMOVED Requirements` remain intact, preserving Additive Scenario Discipline ([DIFF-01]). If the delta specification draft silently omits or alters an unmentioned baseline scenario, restore the omitted baseline scenario in-place into the delta specification (`.scratch/<feature-slug>/spec.md`) and append an advisory notice in the audit report confirming mechanical restoration ([DIFF-02]).
 2. The auditor refines and enriches `.scratch/<feature-slug>/spec.md` directly on disk and reports audit completion via `send_message`.
 3. Emits milestone notification:
    `> 🔍 **Stage 2 (Adversarial Auditor)**: Stress-testing physical seams and injecting negative scenarios...`
@@ -154,7 +154,21 @@ The Stage 2 Adversarial Spec Auditor MUST enforce the **Adversarial Scenario Quo
      3. **State Conflicts & Concurrency/Idempotency**: Race conditions, duplicate submissions, expired tokens/leases, concurrent mutations.
    - If any category is missing or a requirement contains only happy-path scenarios, the auditor actively synthesizes missing scenarios and injects the Given/When/Then steps directly into `.scratch/<feature-slug>/spec.md` in-place.
 
-#### 5. Failure Circuit Breaker & Lineage Alert ([SWARM-02])
+#### 5. Mechanical Baseline Diff Check for Brownfield Delta Specifications ([DIFF-01], [DIFF-02])
+For brownfield delta specifications (`--delta`), the Stage 2 Adversarial Spec Auditor and spec engine MUST mechanically verify that all baseline scenarios from `docs/specs/<domain>/spec.md` are preserved unless explicitly declared under `## REMOVED Requirements`:
+
+1. **Baseline Scenario Preservation on Delta Specification ([DIFF-01])**:
+   - GIVEN a brownfield delta specification modifying an existing domain, when the Stage 2 auditor executes the Mechanical Baseline Diff Check against `docs/specs/<domain>/spec.md`:
+   - The auditor verifies that all baseline scenarios not declared in `## REMOVED Requirements` remain intact.
+   - The auditor verifies that Additive Scenario Discipline is preserved, ensuring no existing behaviors are accidentally dropped or orphaned.
+
+2. **Detection & In-Place Restoration of Silently Dropped Scenarios ([DIFF-02])**:
+   - GIVEN a delta specification draft that silently omits or alters an unmentioned baseline scenario:
+   - When the Stage 2 auditor detects the scenario omission during the baseline diff check:
+   - The auditor restores the omitted baseline scenario in-place into the delta specification (`.scratch/<feature-slug>/spec.md`).
+   - The auditor appends an advisory notice in the audit report confirming mechanical restoration (e.g., `> [!NOTE] Mechanical Baseline Diff: Restored omitted baseline scenario '[TAG]' to requirement '...' in-place`).
+
+#### 6. Failure Circuit Breaker & Lineage Alert ([SWARM-02])
 If any subagent stage encounters unrecoverable syntax errors, timeout, or empty file generation:
 - The coordinator trips the **circuit breaker** immediately, halting retries and avoiding runaway loops.
 - Emits a high-priority diagnostic alert in chat with structured **failure lineage**:
@@ -186,6 +200,7 @@ Follow [Delta Spec Template](./resources/delta-spec-template.md):
   - `## MODIFIED Requirements`: Requirements whose guarantees or scenarios are changing. Under **Additive Scenario Merging**, unmentioned baseline scenarios are automatically preserved.
   - `## REMOVED Requirements`: Requirements deprecated or removed by this feature. Provides deprecation rationale and triggers downstream Ticket 01 `[PRUNE]`.
 - **Prohibition on Omission**: Never silently delete existing scenarios. Deletions must occur explicitly via `## REMOVED Requirements`.
+- **Mechanical Baseline Diff Check & In-Place Restoration ([DIFF-01], [DIFF-02])**: The Stage 2 Adversarial Spec Auditor mechanically compares delta drafts against `docs/specs/<domain>/spec.md` (`./scripts/verify-spec.sh --diff-check`). All baseline scenarios not declared in `## REMOVED Requirements` must remain intact under Additive Scenario Discipline ([DIFF-01]). Silently omitted baseline scenarios are restored in-place with an advisory notice ([DIFF-02]).
 
 ### Step 4: Double-Verification Gate & Specification Grammar Validation
 Once the Stage 2 Adversarial Spec Auditor reports completion (or directly under `--direct`), the Pipeline Coordinator executes the physical **Double-Verification Gate** in the primary terminal:

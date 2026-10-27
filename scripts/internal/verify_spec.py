@@ -610,6 +610,260 @@ class SpecReconciler:
         return "\n".join(out_lines).strip() + "\n"
 
 
+class SpecBaselineDiffChecker:
+    """
+    Compares a brownfield delta specification against a living system specification.
+    Verifies that all baseline scenarios not explicitly declared under '## REMOVED Requirements'
+    remain intact, enforcing Additive Scenario Discipline ([DIFF-01], [DIFF-02]).
+    Detects silently omitted baseline scenarios and can restore them in-place with advisory notices.
+    """
+
+    def __init__(self) -> None:
+        self.parser = SpecASTParser()
+
+    def diff_check(self, delta_content: str, living_content: str) -> Dict[str, Any]:
+        delta_ast = self.parser.parse_string(delta_content)
+        living_ast = self.parser.parse_string(living_content)
+
+        removed_req_names: Set[str] = set()
+        removed_sc_tags: Set[str] = set()
+        removed_sc_names: Set[str] = set()
+
+        for r in delta_ast.removed_requirements:
+            r_norm = r.name.strip().lower()
+            if not r.scenarios:
+                removed_req_names.add(r_norm)
+            else:
+                for sc in r.scenarios:
+                    if sc.tag:
+                        removed_sc_tags.add(sc.tag.strip().lower())
+                    if sc.name:
+                        removed_sc_names.add(sc.name.strip().lower())
+
+        baseline_scenarios: List[Dict[str, Any]] = []
+        for l_req in living_ast.requirements:
+            if l_req.name.strip().lower() in removed_req_names:
+                continue
+            for sc in l_req.scenarios:
+                sc_tag_norm = sc.tag.strip().lower() if sc.tag else ""
+                sc_name_norm = sc.name.strip().lower()
+                if sc_tag_norm and sc_tag_norm in removed_sc_tags:
+                    continue
+                if not sc_tag_norm and sc_name_norm in removed_sc_names:
+                    continue
+                baseline_scenarios.append({
+                    "requirement": l_req.name.strip(),
+                    "tag": sc.tag or "",
+                    "name": sc.name.strip(),
+                    "raw_title": sc.raw_title,
+                    "steps": list(sc.steps),
+                    "raw_text": sc.raw_text,
+                })
+
+        omitted_scenarios: List[Dict[str, Any]] = []
+        intact_scenarios: List[Dict[str, Any]] = []
+
+        candidate_reqs = (
+            delta_ast.modified_requirements
+            + delta_ast.added_requirements
+            + delta_ast.requirements
+        )
+
+        for base_sc in baseline_scenarios:
+            req_name = base_sc["requirement"]
+            base_tag = base_sc["tag"].lower() if base_sc["tag"] else ""
+            base_name = base_sc["name"].lower()
+
+            mod_req = next(
+                (r for r in candidate_reqs if r.name.strip().lower() == req_name.lower()),
+                None,
+            )
+            if mod_req is None and base_tag:
+                mod_req = next(
+                    (r for r in candidate_reqs if any(sc.tag and sc.tag.lower() == base_tag for sc in r.scenarios)),
+                    None,
+                )
+
+            if mod_req is not None:
+                matched = False
+                for delta_sc in mod_req.scenarios:
+                    delta_tag = delta_sc.tag.lower() if delta_sc.tag else ""
+                    delta_name = delta_sc.name.lower()
+                    if base_tag and delta_tag:
+                        if base_tag == delta_tag:
+                            matched = True
+                            break
+                    elif not base_tag and not delta_tag:
+                        if base_name == delta_name:
+                            matched = True
+                            break
+                    elif not base_tag and delta_tag:
+                        if base_name == delta_name:
+                            matched = True
+                            break
+                    elif base_tag and not delta_tag:
+                        if base_name == delta_name:
+                            matched = True
+                            break
+                if not matched:
+                    omitted_scenarios.append(base_sc)
+                else:
+                    intact_scenarios.append(base_sc)
+            else:
+                intact_scenarios.append(base_sc)
+
+        valid = len(omitted_scenarios) == 0
+        return {
+            "valid": valid,
+            "omitted_scenarios": omitted_scenarios,
+            "intact_scenarios": intact_scenarios,
+            "total_baseline": len(baseline_scenarios),
+            "removed_requirements": list(removed_req_names),
+        }
+
+    def restore_omitted_scenarios(
+        self, delta_content: str, living_content: str
+    ) -> Tuple[str, List[str]]:
+        diff_res = self.diff_check(delta_content, living_content)
+        omitted = diff_res["omitted_scenarios"]
+        if not omitted:
+            return delta_content, []
+
+        advisory_notices: List[str] = []
+        lines = delta_content.splitlines()
+
+        for om in omitted:
+            req_name = om["requirement"]
+            tag_desc = f"[{om['tag']}] {om['name']}" if om["tag"] else om["name"]
+
+            req_idx = -1
+            in_modified = False
+            for idx, line in enumerate(lines):
+                line_s = line.strip()
+                if re.match(r"^##\s+MODIFIED\s+Requirements", line_s, re.IGNORECASE):
+                    in_modified = True
+                elif in_modified and re.match(r"^##\s+", line_s):
+                    in_modified = False
+                elif in_modified:
+                    m_req = SpecASTParser.REQUIREMENT_HEADING_RE.match(line_s)
+                    if m_req and m_req.group(1).strip().lower() == req_name.lower():
+                        req_idx = idx
+                        break
+
+            if req_idx < 0:
+                for idx, line in enumerate(lines):
+                    m_req = SpecASTParser.REQUIREMENT_HEADING_RE.match(line.strip())
+                    if m_req and m_req.group(1).strip().lower() == req_name.lower():
+                        req_idx = idx
+                        break
+
+            if req_idx < 0:
+                mod_sec_idx = -1
+                for idx, line in enumerate(lines):
+                    if re.match(r"^##\s+MODIFIED\s+Requirements", line.strip(), re.IGNORECASE):
+                        mod_sec_idx = idx
+                        break
+
+                if mod_sec_idx >= 0:
+                    lines.insert(mod_sec_idx + 1, "")
+                    lines.insert(mod_sec_idx + 2, f"### Requirement: {req_name}")
+                    req_idx = mod_sec_idx + 2
+                else:
+                    rem_sec_idx = -1
+                    for idx, line in enumerate(lines):
+                        if re.match(r"^##\s+REMOVED\s+Requirements", line.strip(), re.IGNORECASE):
+                            rem_sec_idx = idx
+                            break
+                    new_sec = [
+                        "",
+                        "## MODIFIED Requirements",
+                        "",
+                        f"### Requirement: {req_name}",
+                    ]
+                    if rem_sec_idx >= 0:
+                        lines[rem_sec_idx:rem_sec_idx] = new_sec
+                        req_idx = rem_sec_idx + 3
+                    else:
+                        req_idx = len(lines) + 3
+                        lines.extend(new_sec)
+
+            end_idx = len(lines)
+            for idx in range(req_idx + 1, len(lines)):
+                l_s = lines[idx].strip()
+                if SpecASTParser.REQUIREMENT_HEADING_RE.match(l_s) or re.match(r"^##\s+", l_s):
+                    end_idx = idx
+                    break
+
+            sc_lines: List[str] = [
+                "",
+                f"#### Scenario: {tag_desc}",
+            ]
+            for st in om["steps"]:
+                sc_lines.append(f"- {st}")
+            sc_lines.append("")
+
+            lines[end_idx:end_idx] = sc_lines
+
+            notice = f"[ADVISORY] Restored omitted baseline scenario '{tag_desc}' to requirement '{req_name}' in-place."
+            advisory_notices.append(notice)
+
+        restored_content = "\n".join(lines).rstrip() + "\n"
+        return restored_content, advisory_notices
+
+    def diff_check_files(
+        self,
+        delta_path: Path | str,
+        target_path: Optional[Path | str] = None,
+        restore: bool = False,
+    ) -> Dict[str, Any]:
+        d_path = Path(delta_path)
+        if d_path.is_dir() and (d_path / "spec.md").is_file():
+            d_path = d_path / "spec.md"
+        if not d_path.exists():
+            raise FileNotFoundError(f"Delta specification file not found: {d_path}")
+
+        delta_content = d_path.read_text(encoding="utf-8")
+        delta_ast = self.parser.parse_string(delta_content)
+
+        t_path: Optional[Path] = None
+        if target_path:
+            t_path = Path(target_path)
+            if t_path.is_dir() and (t_path / "spec.md").is_file():
+                t_path = t_path / "spec.md"
+        else:
+            spec_target_header = delta_ast.headers.get("Target Spec")
+            if spec_target_header:
+                t_path = Path(spec_target_header)
+            else:
+                domain = delta_ast.headers.get("Target Domain") or delta_ast.headers.get("Domain")
+                if domain:
+                    t_path = Path(f"docs/specs/{domain}/spec.md")
+
+        if not t_path or not t_path.exists():
+            raise FileNotFoundError(
+                f"Target living specification not found: {t_path or 'unspecified domain'}"
+            )
+
+        living_content = t_path.read_text(encoding="utf-8")
+
+        result = self.diff_check(delta_content, living_content)
+        result["delta_file"] = str(d_path)
+        result["target_file"] = str(t_path)
+        result["restored"] = False
+
+        if restore and not result["valid"] and result["omitted_scenarios"]:
+            restored_content, notices = self.restore_omitted_scenarios(delta_content, living_content)
+            d_path.write_text(restored_content, encoding="utf-8")
+            recheck = self.diff_check(restored_content, living_content)
+            result["restored"] = len(notices) > 0 and recheck["valid"]
+            result["advisory_notices"] = notices
+            result["valid"] = recheck["valid"]
+            result["omitted_scenarios"] = recheck["omitted_scenarios"]
+            result["intact_scenarios"] = recheck["intact_scenarios"]
+
+        return result
+
+
 class SpecCoverageChecker:
     """Verifies that all Delta Specification requirements and scenarios are mapped to issues."""
 
@@ -980,6 +1234,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     dag_parser.add_argument("--context", help="Optional feature scratch context directory")
     dag_parser.add_argument("--json", action="store_true", help="Output structured JSON DAG report")
 
+    # Mode 5: --diff-check <delta_file> [--target <living_spec>] [--restore] [--json]
+    diff_parser = subparsers.add_parser("diff-check", help="Mechanical baseline diff check between delta spec and living spec")
+    diff_parser.add_argument("delta_file", nargs="?", default=None, help="Path to delta specification file")
+    diff_parser.add_argument("--target", help="Explicit target living specification (default: inferred from Target Spec header)")
+    diff_parser.add_argument("--restore", action="store_true", help="Restore omitted baseline scenarios in-place into delta specification")
+    diff_parser.add_argument("--json", action="store_true", help="Output structured JSON diff report")
+
     return parser
 
 
@@ -997,6 +1258,8 @@ def parse_cli_args(argv: List[str]) -> Tuple[str, Dict[str, Any]]:
             normalized.append("check-coverage")
         elif arg == "--check-dag":
             normalized.append("check-dag")
+        elif arg == "--diff-check":
+            normalized.append("diff-check")
         else:
             normalized.append(arg)
         i += 1
@@ -1132,6 +1395,39 @@ def main(argv: Optional[List[str]] = None) -> int:
                 for missing in result.get("missing_artifacts", []):
                     print(f"  - Missing prerequisite artifact: {missing}", file=sys.stderr)
         return 0 if (result["valid"] and result["satisfied"]) else 1
+
+    elif command == "diff-check":
+        checker = SpecBaselineDiffChecker()
+        delta_arg = args.get("delta_file")
+        if not delta_arg:
+            discovered_spec, _ = auto_discover_spec_and_issues(None, None)
+            if not discovered_spec:
+                print("Error: Delta spec not provided and auto-discovery found no .scratch/*/spec.md", file=sys.stderr)
+                return 1
+            delta_arg = str(discovered_spec)
+
+        target_arg = args.get("target")
+        restore = args.get("restore", False)
+        try:
+            report = checker.diff_check_files(delta_arg, target_path=target_arg, restore=restore)
+            if args.get("json"):
+                print(json.dumps(report, indent=2))
+            else:
+                if report.get("restored"):
+                    print(f"✓ Baseline Diff Check: Restored {len(report.get('advisory_notices', []))} omitted baseline scenario(s) in-place.")
+                    for notice in report.get("advisory_notices", []):
+                        print(f"  {notice}")
+                elif report["valid"]:
+                    print(f"✓ Baseline Diff Check passed: All {report['total_baseline']} baseline scenarios intact.")
+                else:
+                    print(f"✗ Baseline Diff Check failed: {len(report['omitted_scenarios'])} baseline scenario(s) silently omitted:", file=sys.stderr)
+                    for om in report["omitted_scenarios"]:
+                        tag_str = f"[{om['tag']}] " if om.get("tag") else ""
+                        print(f"  - Requirement '{om['requirement']}': Scenario {tag_str}{om['name']}", file=sys.stderr)
+            return 0 if report["valid"] or (restore and report.get("restored")) else 1
+        except Exception as exc:
+            print(f"Error during baseline diff check: {exc}", file=sys.stderr)
+            return 1
 
     else:
         print(f"Unknown command: {command}", file=sys.stderr)
