@@ -192,6 +192,9 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         self.assertIn('T01["01: Crypto Primitives (Frontier)"]', content)
         self.assertIn('T02["02: Token Service"]', content)
 
+        brain_dir = self.root / "appDataDir" / "brain"
+        self.assertFalse(brain_dir.exists())
+
         repo_root = Path(__file__).resolve().parent.parent
         count, errors = self.validator.validate_ticket_deconstruction_invariants(repo_root)
         self.assertEqual(errors, [], f"Integrity errors found: {errors}")
@@ -224,6 +227,37 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         self.assertTrue(canonical_path.is_file())
         self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/0 resolved) |", content)
         self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", content)
+
+    def test_disk_01_ban_01_absolute_ban_on_brain_task_graph_mirroring(self):
+        """[BAN-01] [DISK-01] Absolute ban on brain task graph mirroring; persists directly and exclusively to .scratch/<feature-slug>/task-graph.md."""
+        feature_slug = "auth-pipeline"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        (issues_dir / "01-crypto.md").write_text(
+            "# 01: Crypto\n\n**Status:** ready-for-agent\n",
+            encoding="utf-8",
+        )
+
+        brain_conv_dir = self.root / "appDataDir" / "brain" / "conv-ban-01"
+        brain_conv_dir.mkdir(parents=True, exist_ok=True)
+        brain_task_graph = brain_conv_dir / "task-graph.md"
+
+        canonical_path, content = self.validator.write_canonical_task_dashboard(
+            feature_dir,
+            artifact_path=brain_task_graph,
+        )
+
+        self.assertTrue(canonical_path.is_file())
+        self.assertEqual(canonical_path, feature_dir / "task-graph.md")
+        self.assertFalse(brain_task_graph.exists())
+
+        # Attempting to target a brain directory directly as the feature directory is barred
+        with self.assertRaises(ValueError) as ctx:
+            self.validator.write_canonical_task_dashboard(brain_conv_dir)
+        self.assertIn("brain", str(ctx.exception).lower())
+
 
     def test_disk_02_brain_ui_artifact_mirroring_deprecated_and_prohibited(self):
         """[DISK-02] GIVEN an on-disk canonical file created at .scratch/<feature-slug>/task-graph.md, WHEN the Command Center renders or refreshes the task dashboard, THEN the mirrored projection into <appDataDir>/brain/<conversation-id>/task-graph.md is permanently deprecated and prohibited, AND zero files are written to the conversation brain artifact directory."""

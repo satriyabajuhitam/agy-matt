@@ -5865,12 +5865,17 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         artifact_path: Path | str | None = None,
     ) -> tuple[Path, str]:
         """
-        [DISK-01] [DISK-02] [EDGE-DISK-02] Persists the canonical Dual-Layer Task Graph Cockpit directly to
-        .scratch/<feature-slug>/task-graph.md on the workspace filesystem, permanently
-        refusing to create or mirror files into conversation brain artifact directories.
+        [DISK-01] [BAN-01] [DISK-02] [EDGE-DISK-02] Persists the canonical Dual-Layer Task Graph Cockpit directly and
+        exclusively to .scratch/<feature-slug>/task-graph.md on the workspace filesystem, permanently
+        barring all write operations to conversation brain artifact directories.
         Returns (canonical_path, dashboard_content).
         """
         feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir)
+        if "brain" in feature_dir.parts:
+            raise ValueError(
+                f"Task graph persistence is prohibited in brain artifact directories ({feature_dir}); "
+                "task graph state must reside exclusively on disk under .scratch/<feature-slug>/task-graph.md."
+            )
         feature_slug = feature_dir.name
         anchor = None
         try:
