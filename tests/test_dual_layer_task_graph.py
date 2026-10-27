@@ -1185,6 +1185,23 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         self.assertIn("/implement", chat_resp)
         self.assertIn("02-api.md", chat_resp)
 
+        # 4. Refreshed Lean 3-Line Summary under corrupted task-graph.md
+        disk_tg.write_bytes(b"\xff\xfeCORRUPTED_NON_MARKDOWN_BINARY_GARBAGE\x00\x01")
+        chat_resp_lean, dash_lean = self.validator.format_command_center_reaction(
+            tracker_dir_or_feature_dir=feature_dir,
+            artifact_path=artifact_file,
+            prefer_paths=True,
+            lean_summary=True,
+        )
+        lean_lines = chat_resp_lean.splitlines()
+        self.assertEqual(len(lean_lines), 3)
+        self.assertTrue(lean_lines[0].startswith("📊 **Progress**: `1/3 resolved`"))
+        self.assertTrue(lean_lines[1].startswith("🎯 **Active Frontier**: /implement "))
+        self.assertIn("02-api.md", lean_lines[1])
+        self.assertTrue(lean_lines[2].startswith("📁 **Task Graph**: [`.scratch/rescan-err-flow/task-graph.md`]("))
+        self.assertIn(disk_tg.resolve().as_uri(), lean_lines[2])
+        self.assertIn("| 02 | API Integration |", disk_tg.read_text(encoding="utf-8"))
+
     def test_rescan_edge_refresh_01_concurrency_partial_write_retry_and_preceding_state(self):
         """[EDGE-REFRESH-01] GIVEN a worker session currently executing resolve-ticket.sh while the Command Center session simultaneously processes operator input, WHEN a ticket file in .scratch/<feature-slug>/issues/ is temporarily mid-write or partially flushed, THEN the dashboard refresh engine validates ticket YAML frontmatter completeness before computing the active frontier, AND if partial content is detected, the engine retries the file read with exponential backoff or maintains preceding valid state, AND no race condition corrupts .scratch/<feature-slug>/task-graph.md or duplicates active frontier tickets."""
         import threading
@@ -1240,6 +1257,58 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         # Incomplete YAML (unclosed delimiter) must be recognized as incomplete
         incomplete_yaml = "---\nstatus: in-progress\n# Missing closing delimiter"
         self.assertFalse(self.validator._validate_ticket_completeness(incomplete_yaml))
+
+        # Incomplete YAML (missing title in frontmatter and body)
+        incomplete_no_title = "---\nstatus: in-progress\n---\n"
+        self.assertFalse(self.validator._validate_ticket_completeness(incomplete_no_title))
+
+        # Incomplete YAML (missing status in frontmatter and body)
+        incomplete_no_status = "---\ntitle: Only Title\n---\n"
+        self.assertFalse(self.validator._validate_ticket_completeness(incomplete_no_status))
+
+        # Complete YAML with title and status in frontmatter
+        complete_yaml = "---\ntitle: API Module\nstatus: ready-for-agent\n---\n"
+        self.assertTrue(self.validator._validate_ticket_completeness(complete_yaml))
+
+        # Split YAML (title in YAML, status in body)
+        split_yaml = "---\ntitle: API Module\n---\n**Status:** ready-for-agent\n"
+        self.assertTrue(self.validator._validate_ticket_completeness(split_yaml))
+
+        # Case D: Binary corrupted bytes in ticket file during concurrent worker write
+        t2.write_bytes(b"\xff\xfe\x00\x01INVALID_UTF8_CORRUPT_BYTES")
+        dash_binary, frontier_binary, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
+        self.assertEqual(frontier_binary, ["03"])
+        self.assertIn("✅ resolved", dash_binary)
+
+        # Case E: High-concurrency multithreaded rescan on identical feature directory
+        results: list[tuple[str, list[str], bool]] = []
+        errors: list[Exception] = []
+
+        def concurrent_rescan():
+            try:
+                res = self.validator.rescan_and_refresh_dashboard(feature_dir)
+                results.append(res)
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=concurrent_rescan) for _ in range(5)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+
+        self.assertEqual(len(errors), 0, f"Concurrent rescan threads encountered errors: {errors}")
+        self.assertEqual(len(results), 5)
+        for _, f_res, _ in results:
+            self.assertEqual(f_res, ["03"])
+
+        # Verify no dangling temp files remain in feature directory
+        dangling_tmps = list(feature_dir.glob(".task-graph.md.tmp*"))
+        self.assertEqual(dangling_tmps, [], f"Found dangling temporary files: {dangling_tmps}")
+
+        # Case F: calculate_unblocked_frontier safely handles file paths with retry and fallback
+        frontier_from_paths = self.validator.calculate_unblocked_frontier([t2])
+        self.assertEqual(frontier_from_paths, [])
 
 
 class TestSecurityHardeningsDualLayerTaskGraph(unittest.TestCase):

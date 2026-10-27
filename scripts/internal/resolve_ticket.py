@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -618,11 +619,23 @@ def update_task_graph_progress(
         )
 
     if table_updated or graph_updated or lifecycle_updated or all_resolved:
+        temp_path = path.parent / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
         try:
-            path.write_text(joined_text, encoding="utf-8")
+            temp_path.write_text(joined_text, encoding="utf-8")
+            temp_path.replace(path)
             return True
         except OSError:
-            return False
+            try:
+                path.write_text(joined_text, encoding="utf-8")
+                return True
+            except OSError:
+                return False
+        finally:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
 
     return False
 
