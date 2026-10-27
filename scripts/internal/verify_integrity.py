@@ -6420,6 +6420,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         )
 
         if all_resolved:
+            tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
             anchor = self.read_session_anchor(tracker_dir_or_feature_dir)
             cid = ""
             reviewed_commits: list[str] = []
@@ -6483,6 +6484,35 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         )
                     except Exception:
                         pass
+                active_phase = "escalation"
+
+            if lean_summary:
+                base_p = Path(tracker_dir_or_feature_dir)
+                tr_dir = base_p if base_p.name == "issues" else ((base_p / "issues") if (base_p / "issues").is_dir() else base_p)
+                feat_dir = base_p.parent if base_p.name == "issues" else (base_p if base_p.is_dir() else base_p.parent)
+                canonical_path = feat_dir / "task-graph.md"
+                phase_label = "Code Review"
+                if active_phase == "escalation":
+                    phase_label = "Escalation"
+                elif active_phase == "fix":
+                    phase_label = "Fix"
+                elif active_phase == "pr":
+                    phase_label = "Pull Request"
+                elif active_phase in ("security-audit", "security", "audit"):
+                    phase_label = "Security Audit"
+                chat_response = self.format_chat_handoff(
+                    [],
+                    tracker_dir=tr_dir,
+                    prefer_paths=prefer_paths or lean_summary,
+                    lean_summary=True,
+                    total_tickets=len(tickets),
+                    resolved_tickets=len(tickets),
+                    phase=phase_label,
+                    task_graph_path=canonical_path,
+                )
+                return chat_response, dashboard
+
+            if active_phase == "escalation":
                 chat_response = (
                     f"> ⚠️ Escalation: Circuit breaker tripped after {fix_loop_count} failed remediation cycles on {failing_phase}. "
                     "Automated retries halted awaiting operator intervention."
@@ -6513,7 +6543,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if feature_dir and (feature_dir / "spec.md").is_file():
                 delta_spec = str(feature_dir / "spec.md")
 
-            tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
             spec_anchors: list[str] = []
             seams: list[str] = []
             for t in tickets:
@@ -6567,20 +6596,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 seam=seam_line,
                 conversation_id=cid,
             )
-
-            if lean_summary:
-                base_p = Path(tracker_dir_or_feature_dir)
-                tr_dir = base_p if base_p.name == "issues" else ((base_p / "issues") if (base_p / "issues").is_dir() else base_p)
-                chat_response = self.format_chat_handoff(
-                    [],
-                    tracker_dir=tr_dir,
-                    prefer_paths=prefer_paths or lean_summary,
-                    lean_summary=True,
-                    total_tickets=len(tickets),
-                    resolved_tickets=len(tickets),
-                    phase="Code Review",
-                )
-                return chat_response, dashboard
 
             chat_response = (
                 "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
@@ -6694,9 +6709,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             or re.search(r"🎯\s*\*\*Active Frontier\*\*\s*:\s*⚠️?\s*No (?:unblocked|executable|tickets)", content, re.IGNORECASE)
             or ("0/0 resolved" in content and "no executable tickets found" in content.lower())
             or ("no unblocked frontier tickets" in content.lower())
+            or ("escalation" in content.lower())
         )
 
-        if not is_standby and not is_completion and not is_empty_or_blocked and not re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md)", content):
+        has_implement_cmd = bool(
+            re.search(r"/implement\s+(?:#?[0-9]{1,3}|\S+\.md|fix\b)", content)
+        )
+
+        if not is_standby and not is_completion and not is_empty_or_blocked and not has_implement_cmd:
             errors.append("Chat handoff response: Missing /implement execution command (e.g., '/implement 01')")
 
         code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
