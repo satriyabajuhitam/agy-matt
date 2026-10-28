@@ -715,6 +715,18 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - **API Backward Compatibility**: Deprecate `artifact_path` parameter in `verify_integrity.py` helpers as safe no-ops.
   - **Mechanical Integrity Rules**: Update `validate_ticket_deconstruction_invariants`, `validate_command_center_refresh_invariants`, and `validate_evaluation_phase_invariants` to assert zero brain artifacts and enforce lean chat formatting.
 
+#### Track 40: Guarded Autonomous Swarm Pipeline (`/implement-spec --guarded`) (ADR 0036) 🚀
+- **Status**: 🟡 In Progress (Phase 1 Inception & Grilling completed; ADR 0036 locked in commit `c4e899a`; Phase 2 Brownfield Delta Spec completed via Two-Stage Ephemeral Spec Swarm at `.scratch/guarded-pipeline/spec.md` with 24 scenarios [12 nominal / 12 adversarial] and 11 physical testing seams verified with exit code 0; Ready for Phase 3 Ticket Decomposition via `/to-tickets`).
+- **Goal**: Transform `/implement-spec` into a high-fidelity, single-session autonomous pipeline that eliminates repetitive operator courier fatigue while defending against compounding architectural drift, tautological test illusions, merge collisions, and late-stage review shock without fragile cross-conversation IPC.
+- **Key Deliverables**:
+  - **Single-Session In-Band Swarm**: Orchestrated exclusively via Antigravity `invoke_subagent` within the active Command Center session. Zero network sockets, zero ConnectRPC, zero cross-tab IPC.
+  - **Sequential Dependency Draining**: Processes unblocked DAG frontier tickets strictly sequentially directly on integration branch HEAD, eliminating git merge collisions.
+  - **Anti-Tautology Invariant**: Mandates Living Spec scenario tags (`// Scenario: [TAG-xx]`) in test suites, rejected by Double-Verification Gate if absent.
+  - **Milestone Checkpoints & Flags**: Checkpoint 1 (Post-Implementation Gate upon 100% DAG done), Checkpoint 2 (Pre-PR Release Gate), `--auto` flag (full-cycle advancement), and `--step` flag (single ticket execution).
+  - **Multi-Tier Circuit Breaker Protocol**: 2-cycle verification threshold, git merge collisions/dirty trees, and blocking review/security findings halt execution and escalate immediately.
+  - **Lean Progress Stream**: Emits 2-line bounded notifications to chat with clickable `file://` links; authoritative state kept directly on disk at `.scratch/<feature-slug>/task-graph.md`.
+
+
 
 
 
