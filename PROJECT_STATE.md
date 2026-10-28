@@ -747,6 +747,15 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [ ] [**`16-filesystem-permissions-and-io-error-resilience.md`**](./.scratch/guarded-pipeline/issues/16-filesystem-permissions-and-io-error-resilience.md): Filesystem permissions and I/O error resilience.
 - [ ] [**`17-end-to-end-guarded-pipeline-verification.md`**](./.scratch/guarded-pipeline/issues/17-end-to-end-guarded-pipeline-verification.md): Full pipeline E2E verification and living spec reconciliation.
 
+#### Track 41: TypeSafe System One Decision Integration & Heuristic Decoupling (ADR 0037) 🚀
+- **Status**: 📋 Queued — Next Feature Up (Following Track 40). Formal feature brief committed at [`.scratch/typesafe-integration/feature-brief.md`](./.scratch/typesafe-integration/feature-brief.md); architectural analysis recorded in [`typesafe-architecture-refactoring-analysis.md`](file:///home/agyuser/.gemini/antigravity/brain/15b1ae6e-9841-40c0-8142-88b12792f2cc/typesafe-architecture-refactoring-analysis.md).
+- **Goal**: Decouple brittle hand-rolled heuristics (TF-IDF vectorizer, regexes, substring matching) and eliminate heavyweight LLM subagent calls for simple classifications across `agy-matt` by introducing TypeSafe System One (Jev) calibrated decisions and truth tables in code.
+- **Key Deliverables**:
+  - **Skill Suggestion & Intent Routing**: Replace 517 lines of custom TF-IDF/stemmer in `scripts/internal/verify_routing.py` and `skills/ask-matt/SKILL.md` with TypeSafe two-stage progressive disclosure (`Choice` + companion `Noul`), cutting misrouting by >50%.
+  - **Spec Scenario Coverage Citation Check**: Replace brittle substring matching (`req.name.lower() in text.lower()`) in `scripts/internal/verify_spec.py` with TypeSafe `Choice` (`supports` / `contradicts` / `unsupported`) with confidence thresholding (`>= 0.7`).
+  - **Greenfield Seam Intent Verification**: Replace multi-line context-window regexes in `verify_spec.py` (`verify_seams_string`) with TypeSafe `Noul` validation (`> 0.7`).
+  - **Inbound Triage Multi-Attribute Screening**: Replace heavy `model: pro` LLM subagents in `skills/triage/SKILL.md` and `agents/issue-triager.md` with batched parallel TypeSafe questions (Category `Choice`, Repro `Noul`, Human-only `Noul`, Completeness `Score`) evaluated via a Python truth table in <300ms.
+  - **Pre-PR Security Threat Screening**: Batch 5 full-stack threat vectors (IDOR, unauthenticated server action, missing schema validation, mass assignment, client secret leak) into a single TypeSafe parallel call in `skills/security-audit/` and `agents/security-auditor.md`, running 10x faster and 12x cheaper before escalating to full subagents.
 
 
 
