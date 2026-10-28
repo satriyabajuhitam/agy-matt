@@ -716,7 +716,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - **Mechanical Integrity Rules**: Update `validate_ticket_deconstruction_invariants`, `validate_command_center_refresh_invariants`, and `validate_evaluation_phase_invariants` to assert zero brain artifacts and enforce lean chat formatting.
 
 #### Track 40: Guarded Autonomous Swarm Pipeline (`/implement-spec --guarded`) (ADR 0036) 🚀
-- **Status**: 🟡 In Progress (Phase 1 Inception & Grilling completed; ADR 0036 locked in commit `c4e899a`; Phase 2 Brownfield Delta Spec completed via Two-Stage Ephemeral Spec Swarm at `.scratch/guarded-pipeline/spec.md` with 24 scenarios [12 nominal / 12 adversarial] and 11 physical testing seams verified with exit code 0; Ready for Phase 3 Ticket Decomposition via `/to-tickets`).
+- **Status**: 🟡 In Progress (Phase 1 Inception & Grilling completed; ADR 0036 locked in commit `c4e899a`; Phase 2 Brownfield Delta Spec completed via Two-Stage Ephemeral Spec Swarm at `.scratch/guarded-pipeline/spec.md` with 24 scenarios [12 nominal / 12 adversarial] and 11 physical testing seams verified with exit code 0; Phase 3 Ticket Decomposition completed into 17 tracer-bullet tickets under `.scratch/guarded-pipeline/issues/` with 100% scenario coverage [24/24] and canonical task graph at `.scratch/guarded-pipeline/task-graph.md`; Ready for Phase 4 Implementation Swarm via `/implement`).
 - **Goal**: Transform `/implement-spec` into a high-fidelity, single-session autonomous pipeline that eliminates repetitive operator courier fatigue while defending against compounding architectural drift, tautological test illusions, merge collisions, and late-stage review shock without fragile cross-conversation IPC.
 - **Key Deliverables**:
   - **Single-Session In-Band Swarm**: Orchestrated exclusively via Antigravity `invoke_subagent` within the active Command Center session. Zero network sockets, zero ConnectRPC, zero cross-tab IPC.
@@ -725,6 +725,27 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - **Milestone Checkpoints & Flags**: Checkpoint 1 (Post-Implementation Gate upon 100% DAG done), Checkpoint 2 (Pre-PR Release Gate), `--auto` flag (full-cycle advancement), and `--step` flag (single ticket execution).
   - **Multi-Tier Circuit Breaker Protocol**: 2-cycle verification threshold, git merge collisions/dirty trees, and blocking review/security findings halt execution and escalate immediately.
   - **Lean Progress Stream**: Emits 2-line bounded notifications to chat with clickable `file://` links; authoritative state kept directly on disk at `.scratch/<feature-slug>/task-graph.md`.
+- **Task Graph & Issues**:
+  - Task Graph: [`.scratch/guarded-pipeline/task-graph.md`](./.scratch/guarded-pipeline/task-graph.md)
+  - Issue Tracker: [`.scratch/guarded-pipeline/issues/`](./.scratch/guarded-pipeline/issues/) (17 tickets)
+  - Active Frontier: **Ticket 01 (`01-prune-legacy-connectrpc-and-parallel-worktrees.md`)** Ready for Implementation.
+- [ ] [**`01-prune-legacy-connectrpc-and-parallel-worktrees.md`**](./.scratch/guarded-pipeline/issues/01-prune-legacy-connectrpc-and-parallel-worktrees.md): Excise obsolete ConnectRPC and parallel worktree contracts.
+- [ ] [**`02-command-center-ingestion-and-branch-initialization.md`**](./.scratch/guarded-pipeline/issues/02-command-center-ingestion-and-branch-initialization.md): Ingestion gate and integration branch initialization.
+- [ ] [**`03-ingestion-validation-and-anchor-error-handling.md`**](./.scratch/guarded-pipeline/issues/03-ingestion-validation-and-anchor-error-handling.md): Ingestion error handling and schema validation.
+- [ ] [**`04-sequential-dependency-draining-engine.md`**](./.scratch/guarded-pipeline/issues/04-sequential-dependency-draining-engine.md): Sequential dependency draining loop on HEAD.
+- [ ] [**`05-dag-circular-dependency-detection.md`**](./.scratch/guarded-pipeline/issues/05-dag-circular-dependency-detection.md): Topological cycle detection and rejection.
+- [ ] [**`06-in-band-two-stage-micro-swarm-dispatch.md`**](./.scratch/guarded-pipeline/issues/06-in-band-two-stage-micro-swarm-dispatch.md): In-band micro-swarm dispatch via `invoke_subagent`.
+- [ ] [**`07-subagent-crash-and-index-lock-resilience.md`**](./.scratch/guarded-pipeline/issues/07-subagent-crash-and-index-lock-resilience.md): Subagent crash recovery and git lock cleanup.
+- [ ] [**`08-anti-tautology-scenario-tagging-gate.md`**](./.scratch/guarded-pipeline/issues/08-anti-tautology-scenario-tagging-gate.md): Scenario tag validation in test implementations.
+- [ ] [**`09-hallucinated-tag-rejection-and-syntax-enforcement.md`**](./.scratch/guarded-pipeline/issues/09-hallucinated-tag-rejection-and-syntax-enforcement.md): Hallucinated scenario tag rejection against living spec.
+- [ ] [**`10-multi-tier-circuit-breaker-engine.md`**](./.scratch/guarded-pipeline/issues/10-multi-tier-circuit-breaker-engine.md): Multi-tier circuit breaker protocol implementation.
+- [ ] [**`11-blocking-evaluation-findings-and-resumption-state.md`**](./.scratch/guarded-pipeline/issues/11-blocking-evaluation-findings-and-resumption-state.md): Blocking review/audit halt and resumption state.
+- [ ] [**`12-checkpoint-post-implementation-gate.md`**](./.scratch/guarded-pipeline/issues/12-checkpoint-post-implementation-gate.md): Checkpoint 1 post-implementation gate and operator pause.
+- [ ] [**`13-autonomous-advancement-and-step-execution-flags.md`**](./.scratch/guarded-pipeline/issues/13-autonomous-advancement-and-step-execution-flags.md): `--auto` and `--step` execution flags.
+- [ ] [**`14-cli-flag-mutex-validation-and-error-handling.md`**](./.scratch/guarded-pipeline/issues/14-cli-flag-mutex-validation-and-error-handling.md): Flag mutual exclusion validation.
+- [ ] [**`15-lean-progress-stream-and-task-graph-refresh.md`**](./.scratch/guarded-pipeline/issues/15-lean-progress-stream-and-task-graph-refresh.md): Bounded 2-line chat progress stream notifications.
+- [ ] [**`16-filesystem-permissions-and-io-error-resilience.md`**](./.scratch/guarded-pipeline/issues/16-filesystem-permissions-and-io-error-resilience.md): Filesystem permissions and I/O error resilience.
+- [ ] [**`17-end-to-end-guarded-pipeline-verification.md`**](./.scratch/guarded-pipeline/issues/17-end-to-end-guarded-pipeline-verification.md): Full pipeline E2E verification and living spec reconciliation.
 
 
 
