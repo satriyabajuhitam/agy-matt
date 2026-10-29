@@ -30,7 +30,7 @@ Instead of running tickets across fragile cross-conversation sockets or uncoordi
 ```mermaid
 flowchart TD
     subgraph CommandCenter["Command Center Session (/implement-spec)"]
-        START["Read Task Graph & Integration Branch<br/>.scratch/<feature-slug>/task-graph.md"] --> CLAIM["1. Claim Next Unblocked Ticket<br/>scripts/claim-ticket.sh"]
+        START["0. Preflight Ingestion Gate ([INGEST-01], [INGEST-02])<br/>• Clean git working tree check<br/>• session.json & task-graph.md<br/>• executionMode: guarded-pipeline<br/>• Establish feat/spec-&lt;feature-slug&gt;"] --> CLAIM["1. Claim Next Unblocked Ticket<br/>scripts/claim-ticket.sh"]
         
         subgraph PerTicketSwarm["2. Ephemeral Two-Stage Swarm (invoke_subagent)"]
             CLAIM --> B1["Stage 1: Builder (spec-implementer)<br/>• Fresh Context (0 tokens)<br/>• Enforces // Scenario: [TAG-xx]"]
@@ -64,17 +64,36 @@ flowchart TD
 
 ## Step-by-Step Execution Guide
 
-### Step 1: Ingest Spec, Tickets, and Establish Integration Branch
+### Step 1: Command Center Swarm Ingestion & Branch Initialization
+<a id="step_1_ingest_spec"></a>
 
-1. Verify that issue tracking is configured (`docs/agents/issue-tracker.md`). If not, prompt the user to run `/setup-matt-pocock-skills`.
-2. Locate and parse the specification document (`docs/specs/<spec-name>.md`) and all associated tickets (`docs/tickets/` or issue tracker).
-3. Construct the in-memory **Task Graph (DAG)**:
-   - Identify nodes (tickets), their acceptance criteria, and directed blocking edges (`blocked-by` relationships).
-   - Verify alignment with the **Unified Slicing Protocol**: For relational full-stack specs, ensure Ticket 01 is structured as a Foundation Horizontal slice to prevent downstream migration collisions; ensure Tickets 02+ are structured as independent vertical slices ready for sequential draining on integration branch HEAD.
-4. Create the integration branch from the current base:
-   ```bash
-   git checkout -b feat/spec-<spec-name> main
-   ```
+The `/implement-spec` engine operates strictly within an active Command Center session housing an existing, verified task graph, rejecting direct execution on uninspected specifications or dirty working trees.
+
+1. **Preflight Working Tree Hygiene Gate ([INGEST-02])**:
+   - Inspect git working tree status via `git status --porcelain`.
+   - If uncommitted changes exist in the workspace, immediately halt execution with a structured rejection diagnostic:
+     ```
+     🛑 HALT: Dirty git working tree detected.
+     Uncommitted changes are present in the workspace. Commit or stash uncommitted changes before launching the guarded autonomous pipeline.
+     ```
+2. **Active Task Graph & Session Anchor Verification ([INGEST-02], [ERR-INGEST-01])**:
+   - Verify that an active task graph exists at `.scratch/<feature-slug>/task-graph.md` and associated tickets exist under `.scratch/<feature-slug>/issues/`.
+   - If no active task graph or session anchor is found (uninspected direct execution), immediately halt and direct the operator:
+     ```
+     🛑 HALT: No active task graph or session anchor found for this specification.
+     Direct execution on uninspected specifications is barred. Run `/to-tickets` first to deconstruct the specification into tickets before launching `/implement-spec`.
+     ```
+   - If `.scratch/<feature-slug>/session.json` is malformed (invalid JSON syntax or missing required schema fields like `feature` or `createdAt`) or `task-graph.md` is corrupted, abort execution with exit code 1 and output a schema validation diagnostic pinpointing the parse error line and location ([ERR-INGEST-01]), refraining from branch initialization or subagent dispatch.
+3. **Guarded Pipeline Initialization & Integration Branch Establishment ([INGEST-01])**:
+   - Record `executionMode: "guarded-pipeline"` in `.scratch/<feature-slug>/session.json`.
+   - Verify or create the dedicated integration branch `feat/spec-<feature-slug>` from current HEAD:
+     ```bash
+     git checkout -b feat/spec-<feature-slug>
+     # Or if branch already exists:
+     git checkout feat/spec-<feature-slug>
+     ```
+   - Load the Directed Acyclic Graph (DAG) from `task-graph.md` and compute the initial topological DAG frontier of unblocked tickets to begin **Sequential Dependency Draining** directly on integration branch HEAD.
+
 
 ### Step 2: (Optional) Initial Shared Exploration Subagent
 
