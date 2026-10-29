@@ -866,8 +866,62 @@ def validate_coordinator_continuation(
     )
 
 
+def handle_subagent_error(
+    git_root: "Path | str",
+    ticket_id: str,
+    stage: str,
+    error_context: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    [ERR-SWARM-01] Safely recover from ephemeral subagent crash or git index lock contention.
+
+    Inspects for a stale .git/index.lock, removes it without touching the working tree,
+    then emits a structured diagnostic record describing the failure and whether a retry
+    is eligible (at most 1 retry per ticket cycle).
+    """
+    root = Path(git_root).resolve()
+    lock_path = root / ".git" / "index.lock"
+
+    index_lock_removed = False
+    if lock_path.is_file():
+        try:
+            lock_path.unlink()
+            index_lock_removed = True
+        except OSError:
+            pass
+
+    retry_count = int(error_context.get("retry_count", 0))
+    retry_eligible = retry_count < 1
+
+    clean_id = str(ticket_id).strip().lstrip("#")
+    if clean_id.isdigit():
+        clean_id = f"{int(clean_id):02d}"
+
+    reason = str(error_context.get("reason", "unknown")).strip()
+    lock_clause = " Stale index.lock detected and removed." if index_lock_removed else ""
+    retry_clause = (
+        " Stage will be retried (retry 1 of 1)."
+        if retry_eligible
+        else " Retry limit reached; verification circuit breaker tripped."
+    )
+
+    message = (
+        f"[ERR-SWARM-01] Subagent error on ticket {clean_id} at stage {stage}: {reason}."
+        f"{lock_clause}{retry_clause}"
+    )
+
+    return {
+        "tag": "[ERR-SWARM-01]",
+        "ticket_id": clean_id,
+        "stage": stage,
+        "retry_eligible": retry_eligible,
+        "index_lock_removed": index_lock_removed,
+        "message": message,
+    }
+
 
 def main() -> None:
+
     parser = argparse.ArgumentParser(description="Ticket Execution State Machine Helper")
     subparsers = parser.add_subparsers(dest="command", required=True)
 

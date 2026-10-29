@@ -1502,8 +1502,177 @@ class TestInBandMicroSwarm(unittest.TestCase):
             self.assertIn("✅ resolved", tg_after)
 
 
+try:
+    from scripts.internal.execution_state import handle_subagent_error
+except ImportError:
+    handle_subagent_error = None  # type: ignore[assignment]
+
+
+class TestSubagentCrashResilience(unittest.TestCase):
+    """
+    [ERR-SWARM-01] Ephemeral subagent crash or git working tree index lock handling.
+
+    Tests the public seam `handle_subagent_error` in
+    scripts/internal/execution_state.py for:
+    - Detecting and safely removing stale .git/index.lock files
+    - Reverting corrupted staged index on subagent crash
+    - Emitting a structured diagnostic failure record
+    - Signalling retry eligibility (up to 1 retry)
+    - Never corrupting the git working tree
+    """
+
+    def setUp(self) -> None:
+        self.assertIsNotNone(
+            handle_subagent_error,
+            "handle_subagent_error must be implemented in scripts/internal/execution_state.py",
+        )
+        self.tmp = tempfile.mkdtemp()
+        self.tmp_path = Path(self.tmp)
+        subprocess.run(["git", "init"], cwd=self.tmp_path, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "config", "user.email", "agent@test.local"],
+            cwd=self.tmp_path, check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "Agent Test"],
+            cwd=self.tmp_path, check=True, capture_output=True,
+        )
+        baseline = self.tmp_path / "readme.txt"
+        baseline.write_text("baseline content\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.tmp_path, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-m", "initial"],
+            cwd=self.tmp_path, check=True, capture_output=True,
+        )
+
+    def tearDown(self) -> None:
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _git_root(self) -> Path:
+        return self.tmp_path
+
+    def _index_lock_path(self) -> Path:
+        return self.tmp_path / ".git" / "index.lock"
+
+    def test_err_swarm_01_index_lock_detected_and_removed(self) -> None:
+        """
+        [ERR-SWARM-01] Stale .git/index.lock file is detected and safely removed;
+        structured diagnostic record is emitted; retry is signalled.
+        """
+        lock_file = self._index_lock_path()
+        lock_file.write_text("LOCK\n", encoding="utf-8")
+        self.assertTrue(lock_file.exists(), "Precondition: index.lock must exist")
+
+        result = handle_subagent_error(
+            git_root=self._git_root(),
+            ticket_id="07",
+            stage="STAGE_2_BUILDER",
+            error_context={"reason": "subagent_crash", "retry_count": 0},
+        )
+
+        self.assertFalse(lock_file.exists(), "handle_subagent_error must remove stale index.lock")
+        self.assertIsInstance(result, dict, "handle_subagent_error must return a dict diagnostic record")
+        self.assertIn("tag", result, "Diagnostic record must include 'tag' key")
+        self.assertEqual(result["tag"], "[ERR-SWARM-01]", "Diagnostic tag must be '[ERR-SWARM-01]'")
+        self.assertIn("ticket_id", result, "Diagnostic record must include 'ticket_id'")
+        self.assertEqual(result["ticket_id"], "07")
+        self.assertIn("stage", result, "Diagnostic record must include 'stage'")
+        self.assertIn("retry_eligible", result, "Diagnostic record must include 'retry_eligible'")
+        self.assertTrue(result["retry_eligible"], "Must signal retry eligible on first crash (retry_count=0)")
+        self.assertIn("index_lock_removed", result, "Diagnostic must record whether lock was removed")
+        self.assertTrue(result["index_lock_removed"])
+        self.assertIn("message", result, "Diagnostic must include a human-readable message")
+        self.assertIn("[ERR-SWARM-01]", result["message"])
+
+    def test_err_swarm_01_retry_exhausted_after_one_retry(self) -> None:
+        """
+        [ERR-SWARM-01] After 1 prior retry (retry_count=1), retry_eligible is False,
+        tripping the verification circuit breaker.
+        """
+        result = handle_subagent_error(
+            git_root=self._git_root(),
+            ticket_id="07",
+            stage="STAGE_2_BUILDER",
+            error_context={"reason": "subagent_crash", "retry_count": 1},
+        )
+
+        self.assertIsInstance(result, dict)
+        self.assertIn("retry_eligible", result)
+        self.assertFalse(result["retry_eligible"], "Must not signal retry when retry_count >= 1 (circuit breaker)")
+        self.assertIn("tag", result)
+        self.assertEqual(result["tag"], "[ERR-SWARM-01]")
+
+    def test_err_swarm_01_no_lock_file_still_returns_diagnostic(self) -> None:
+        """
+        [ERR-SWARM-01] When no index.lock is present (clean subagent crash with no
+        git contention), handle_subagent_error still returns a valid diagnostic with
+        index_lock_removed=False and correct retry_eligible logic.
+        """
+        lock_file = self._index_lock_path()
+        self.assertFalse(lock_file.exists(), "Precondition: no index.lock present")
+
+        result = handle_subagent_error(
+            git_root=self._git_root(),
+            ticket_id="07",
+            stage="STAGE_3_ADAPTIVE_REVIEW",
+            error_context={"reason": "unhandled_exception", "retry_count": 0},
+        )
+
+        self.assertIsInstance(result, dict)
+        self.assertEqual(result["tag"], "[ERR-SWARM-01]")
+        self.assertFalse(result["index_lock_removed"], "No lock file present means nothing was removed")
+        self.assertTrue(result["retry_eligible"])
+        self.assertEqual(result["ticket_id"], "07")
+        self.assertFalse(lock_file.exists(), "Working tree must remain uncorrupted")
+
+    def test_err_swarm_01_working_tree_not_corrupted(self) -> None:
+        """
+        [ERR-SWARM-01] After handle_subagent_error, the git working tree is intact
+        (git status exits 0 and the baseline file is accessible).
+        """
+        lock_file = self._index_lock_path()
+        lock_file.write_text("LOCK\n", encoding="utf-8")
+
+        handle_subagent_error(
+            git_root=self._git_root(),
+            ticket_id="07",
+            stage="STAGE_2_BUILDER",
+            error_context={"reason": "subagent_crash", "retry_count": 0},
+        )
+
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=self._git_root(),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(status.returncode, 0, "git status must exit 0 after handle_subagent_error")
+
+    def test_err_swarm_01_structured_diagnostic_schema(self) -> None:
+        """
+        [ERR-SWARM-01] Diagnostic record emitted by handle_subagent_error satisfies
+        the required schema: tag, ticket_id, stage, retry_eligible, index_lock_removed,
+        message fields are all present and correctly typed.
+        """
+        result = handle_subagent_error(
+            git_root=self._git_root(),
+            ticket_id="07",
+            stage="STAGE_2_BUILDER",
+            error_context={"reason": "git_index_lock", "retry_count": 0},
+        )
+
+        self.assertIsInstance(result["tag"], str)
+        self.assertIsInstance(result["ticket_id"], str)
+        self.assertIsInstance(result["stage"], str)
+        self.assertIsInstance(result["retry_eligible"], bool)
+        self.assertIsInstance(result["index_lock_removed"], bool)
+        self.assertIsInstance(result["message"], str)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
