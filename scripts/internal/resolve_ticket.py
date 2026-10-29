@@ -385,16 +385,59 @@ def _read_session_anchor_data(validator: ManifestValidator, feature_dir: Path) -
     return None
 
 
+def _atomic_write_file(target_path: Path | str, content: str, raise_on_error: bool = True) -> bool:
+    """
+    [ERR-LEAN-01] Writes text content atomically via a temporary file with safe rollback.
+    Validates write permissions on existing files, replaces atomically without in-place truncation,
+    and safely unlinks temporary files on failure.
+    """
+    path = Path(target_path).resolve()
+    if path.is_file() and not os.access(path, os.W_OK):
+        exc = PermissionError(13, f"Permission denied: '{path}'")
+        if raise_on_error:
+            raise exc
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.parent / f".{path.name}.tmp.{os.getpid()}_{uuid.uuid4().hex}"
+    try:
+        temp_path.write_text(content, encoding="utf-8")
+        os.replace(temp_path, path)
+        return True
+    except OSError as exc:
+        if raise_on_error:
+            raise exc
+        return False
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+
+def _normalize_failing_path(target_path: Path | str, exc: BaseException | None = None) -> Path:
+    """
+    [ERR-LEAN-01] Resolves exact failing file path, stripping internal temporary file prefixes.
+    """
+    fn = getattr(exc, "filename", None) if exc else None
+    candidate = Path(fn).resolve() if fn else Path(target_path).resolve()
+    if candidate.name.startswith(".") and ".tmp." in candidate.name:
+        clean_name = candidate.name.lstrip(".").split(".tmp.")[0]
+        return candidate.parent / clean_name
+    return candidate
+
+
 def _record_verified_commit_in_anchor(
     validator: ManifestValidator,
     feature_dir: Path,
     clean_sha: str,
     active_phase: str | None = None,
+    raise_on_error: bool = False,
 ) -> None:
     """
     [STATE-01] [IDEMP-01] [ZERO-02] Records verified slice commit SHA and synchronizes phase in session.json.
     Works purely on disk with zero legacy commandCenterConversationId coupling.
-    Non-fatal if anchor is absent or malformed.
+    Propagates OSError when raise_on_error=True for atomic error resilience ([ERR-LEAN-01]).
     """
     try:
         anchor_file = _resolve_session_anchor_file(validator, feature_dir)
@@ -413,8 +456,7 @@ def _record_verified_commit_in_anchor(
                 "fixLoopCount": 0,
                 "reviewedCommits": [clean_sha_val] if clean_sha_val else [],
             }
-            anchor_file.parent.mkdir(parents=True, exist_ok=True)
-            anchor_file.write_text(json.dumps(anchor_data, indent=2) + "\n", encoding="utf-8")
+            _atomic_write_file(anchor_file, json.dumps(anchor_data, indent=2) + "\n", raise_on_error=raise_on_error)
             return
 
         existing_anchor = _read_session_anchor_data(validator, feature_dir) or {}
@@ -463,9 +505,10 @@ def _record_verified_commit_in_anchor(
                 data["fixLoopCount"] = 0
             data["reviewedCommits"] = existing_commits
 
-            anchor_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    except (OSError, json.JSONDecodeError, ValueError):
-        pass
+            _atomic_write_file(anchor_file, json.dumps(data, indent=2) + "\n", raise_on_error=raise_on_error)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        if raise_on_error and isinstance(exc, OSError):
+            raise
 
 
 def _mark_execution_state_completed(state_dir: Path) -> None:
@@ -482,7 +525,7 @@ def _mark_execution_state_completed(state_dir: Path) -> None:
                 data = json.loads(state_file.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     data.setdefault("stages", {})["5_commit_and_resolve"] = "COMPLETED"
-                    state_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                    _atomic_write_file(state_file, json.dumps(data, indent=2) + "\n", raise_on_error=False)
     except (json.JSONDecodeError, OSError, ValueError):
         pass
 
@@ -511,6 +554,165 @@ class ResolutionResult(tuple):
         instance.dispatched = dispatched
         instance.suppressed = suppressed
         return instance
+
+
+class FilesystemIoErrorResult(ResolutionResult):
+    """
+    [ERR-LEAN-01] Structured outcome of filesystem write failure or permission denial handling.
+    Inherits from ResolutionResult (2-tuple (exit_code, message)) for seamless backward compatibility,
+    while exposing structured fields: tag, escalation, target_path, system_error, commit_sha, recovery_instructions.
+    """
+    tag: str
+    escalation: str
+    target_path: Path
+    system_error: str
+    commit_sha: str
+    ticket_id: str
+    recovery_instructions: str
+
+    def __new__(
+        cls,
+        exit_code: int,
+        message: str,
+        target_path: Path | str,
+        system_error: str,
+        commit_sha: str = "",
+        ticket_id: str = "",
+        recovery_instructions: str = "",
+        tag: str = "[ERR-LEAN-01]",
+        escalation: str = "ESCALATION_IO_ERROR",
+        dispatched: bool = False,
+        suppressed: bool = False,
+    ) -> FilesystemIoErrorResult:
+        instance = super().__new__(cls, exit_code, message, dispatched=dispatched, suppressed=suppressed)
+        instance.target_path = Path(target_path)
+        instance.system_error = str(system_error)
+        instance.commit_sha = str(commit_sha)
+        instance.ticket_id = str(ticket_id)
+        instance.recovery_instructions = str(recovery_instructions)
+        instance.tag = str(tag)
+        instance.escalation = str(escalation)
+        return instance
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return getattr(self, key, default)
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, str):
+            if hasattr(self, key):
+                return getattr(self, key)
+            raise KeyError(key)
+        return super().__getitem__(key)
+
+
+class FilesystemSyncError(OSError):
+    """
+    [ERR-LEAN-01] Raised when synchronizing task graph or session anchor on disk encounters a filesystem error.
+    Subclasses OSError for standard exception handling while carrying the structured FilesystemIoErrorResult.
+    """
+    result: FilesystemIoErrorResult
+
+    def __init__(self, message: str, result: FilesystemIoErrorResult) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+def handle_filesystem_io_error(
+    target_path: Path | str,
+    exc: BaseException | str,
+    *,
+    ticket_id: str | int | None = None,
+    commit_sha: str | None = None,
+    feature_dir: Path | str | None = None,
+    action: str = "synchronize ticket status",
+    app_data_dir: Path | str | None = None,
+) -> FilesystemIoErrorResult:
+    """
+    [ERR-LEAN-01] Handles filesystem write failure, permissions denial (EACCES), or storage exhaustion.
+    Immediately halts with exit code 1, logs ESCALATION_IO_ERROR, preserves git commit references,
+    and outputs actionable recovery instructions to the operator.
+    Zero Brain UI artifact mirroring.
+    """
+    path = _normalize_failing_path(target_path, exc if isinstance(exc, BaseException) else None)
+    clean_sha = str(commit_sha or "").strip()
+    if clean_sha.startswith("commit:"):
+        clean_sha = clean_sha.split(":", 1)[1].strip()
+    clean_sha = clean_sha.strip("'\"")
+
+    raw_id = str(ticket_id or "").strip()
+    clean_id = raw_id[:-3].strip() if raw_id.lower().endswith(".md") else raw_id
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", clean_id, re.IGNORECASE)
+    if m:
+        clean_id = f"{int(m.group(1)):02d}"
+
+    sys_err_str = str(exc)
+    err_lower = sys_err_str.lower()
+    is_rofs = getattr(exc, "errno", None) == 30 or "read-only" in err_lower
+    is_perm = isinstance(exc, PermissionError) or "permission" in err_lower or getattr(exc, "errno", None) == 13 or is_rofs
+    is_nospc = "no space" in err_lower or "disk full" in err_lower or getattr(exc, "errno", None) == 28
+
+    if is_perm:
+        diag_cause = "Permission denial (EACCES / read-only filesystem)"
+        fix_step = f"chmod u+w \"{path}\" (or chmod -R u+w \"{path.parent}\")"
+    elif is_nospc:
+        diag_cause = "Storage exhaustion (ENOSPC / disk full)"
+        fix_step = f"Free up storage space on the volume hosting \"{path}\" (check df -h)"
+    else:
+        diag_cause = f"Filesystem I/O failure ({type(exc).__name__ if isinstance(exc, BaseException) else 'Error'})"
+        fix_step = f"Verify filesystem accessibility and write permissions for \"{path}\""
+
+    recovery_cmd = (
+        f"./scripts/resolve-ticket.sh {clean_id} {clean_sha}"
+        if clean_id and clean_sha
+        else (f"./scripts/resolve-ticket.sh {clean_id}" if clean_id else "./scripts/resolve-ticket.sh")
+    )
+
+    instructions = (
+        f"Actionable Recovery Instructions:\n"
+        f"1. Diagnose root cause: {diag_cause}.\n"
+        f"2. Fix filesystem state: {fix_step}.\n"
+        f"3. Verified git commit reference '{clean_sha or '<sha>'}' remains preserved on integration branch HEAD.\n"
+        f"4. Re-run ticket resolution to synchronize on-disk state:\n"
+        f"   {recovery_cmd}\n"
+        f"5. Or resume autonomous draining: /implement-spec"
+    )
+
+    log_msg = (
+        f"🚨 [ERR-LEAN-01] Filesystem I/O Error: ESCALATION_IO_ERROR\n"
+        f"Failed to {action} at target path: '{path}'\n"
+        f"System Error: {sys_err_str}\n"
+        f"Preserved Git Commit: '{clean_sha}'\n"
+        f"Ticket ID: '{clean_id}'\n\n"
+        f"{instructions}\n"
+        f"(Zero Brain UI artifact mirroring; exit code 1)."
+    )
+
+    if feature_dir:
+        resolved_feat = Path(feature_dir).resolve()
+        session_file = resolved_feat / "session.json"
+        if session_file != path:
+            try:
+                if session_file.is_file():
+                    s_data = json.loads(session_file.read_text(encoding="utf-8"))
+                else:
+                    s_data = {"feature": resolved_feat.name}
+                s_data["escalation"] = "ESCALATION_IO_ERROR"
+                s_data["lastEscalation"] = "ESCALATION_IO_ERROR"
+                _atomic_write_file(session_file, json.dumps(s_data, indent=2) + "\n", raise_on_error=False)
+            except Exception:
+                pass
+
+    return FilesystemIoErrorResult(
+        exit_code=1,
+        message=log_msg,
+        target_path=path,
+        system_error=sys_err_str,
+        commit_sha=clean_sha,
+        ticket_id=clean_id,
+        recovery_instructions=instructions,
+        tag="[ERR-LEAN-01]",
+        escalation="ESCALATION_IO_ERROR",
+    )
 
 
 def format_dag_completion_notice(dag_complete: bool) -> str:
@@ -858,6 +1060,7 @@ def update_task_graph_progress(
     dag_complete: bool = False,
     commit_sha: str = "",
     validator: ManifestValidator | None = None,
+    raise_on_error: bool = False,
 ) -> bool:
     """
     [RES-01] Refreshes the corresponding ticket entry in .scratch/<feature-slug>/task-graph.md
@@ -1081,23 +1284,9 @@ def update_task_graph_progress(
         )
 
     if joined_text != content:
-        temp_path = path.parent / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
-        try:
-            temp_path.write_text(joined_text, encoding="utf-8")
-            temp_path.replace(path)
-            return True
-        except OSError:
-            try:
-                path.write_text(joined_text, encoding="utf-8")
-                return True
-            except OSError:
-                return False
-        finally:
-            if temp_path.exists():
-                try:
-                    temp_path.unlink()
-                except OSError:
-                    pass
+        return _atomic_write_file(path, joined_text, raise_on_error=raise_on_error)
+
+    return False
 
     return False
 
@@ -1198,22 +1387,40 @@ def sync_task_graph_on_disk(
     if issues_dir.is_dir():
         dag_complete = is_dag_completed(issues_dir, validator=v)
 
-    if task_graph_file.is_file():
-        update_task_graph_progress(
-            task_graph_path=task_graph_file,
-            ticket_ref=canonical_id,
-            new_status=status,
-            dag_complete=dag_complete,
-            commit_sha=clean_sha,
-            validator=v,
-        )
+    target_failing = task_graph_file
+    try:
+        if task_graph_file.is_file():
+            target_failing = task_graph_file
+            update_task_graph_progress(
+                task_graph_path=task_graph_file,
+                ticket_ref=canonical_id,
+                new_status=status,
+                dag_complete=dag_complete,
+                commit_sha=clean_sha,
+                validator=v,
+                raise_on_error=True,
+            )
 
-    _record_verified_commit_in_anchor(
-        validator=v,
-        feature_dir=feature_dir,
-        clean_sha=clean_sha,
-        active_phase="code-review" if dag_complete else None,
-    )
+        target_failing = feature_dir / "session.json"
+        _record_verified_commit_in_anchor(
+            validator=v,
+            feature_dir=feature_dir,
+            clean_sha=clean_sha,
+            active_phase="code-review" if dag_complete else None,
+            raise_on_error=True,
+        )
+    except OSError as exc:
+        failing_target = _normalize_failing_path(target_failing, exc)
+        err_res = handle_filesystem_io_error(
+            target_path=failing_target,
+            exc=exc,
+            ticket_id=canonical_id,
+            commit_sha=clean_sha,
+            feature_dir=feature_dir,
+            action="synchronize task graph and session anchor on disk",
+            app_data_dir=app_data_dir,
+        )
+        raise FilesystemSyncError(err_res.message, err_res) from exc
 
     return task_graph_file
 
@@ -1605,28 +1812,57 @@ def resolve_ticket_atomic(
     if is_commit_recorded:
         try:
             validator.update_ticket_status(ticket_path, "resolved")
+        except (OSError, IOError) as exc:
+            return handle_filesystem_io_error(
+                target_path=ticket_path,
+                exc=exc,
+                ticket_id=canonical_id,
+                commit_sha=clean_sha,
+                feature_dir=feature_dir,
+                action="update ticket status frontmatter",
+                app_data_dir=app_data_dir,
+            )
         except Exception:
             pass
-        dag_complete = is_dag_completed(issues_dir, validator=validator)
-        for tg_candidate in task_graph_candidates:
-            if tg_candidate.is_file():
-                resolved_tg = tg_candidate.resolve()
-                if resolved_tg not in seen_tg_paths:
-                    seen_tg_paths.add(resolved_tg)
-                    update_task_graph_progress(
-                        tg_candidate,
-                        canonical_id,
-                        "✅ resolved",
-                        dag_complete=dag_complete,
-                        commit_sha=clean_sha,
-                        validator=validator,
-                    )
-        _record_verified_commit_in_anchor(
-            validator,
-            feature_dir,
-            clean_sha,
-            active_phase="code-review" if dag_complete else None,
-        )
+
+        target_failing = next((c for c in task_graph_candidates if c.is_file()), feature_dir / "task-graph.md")
+        try:
+            dag_complete = is_dag_completed(issues_dir, validator=validator)
+            for tg_candidate in task_graph_candidates:
+                if tg_candidate.is_file():
+                    resolved_tg = tg_candidate.resolve()
+                    if resolved_tg not in seen_tg_paths:
+                        seen_tg_paths.add(resolved_tg)
+                        target_failing = tg_candidate
+                        update_task_graph_progress(
+                            tg_candidate,
+                            canonical_id,
+                            "✅ resolved",
+                            dag_complete=dag_complete,
+                            commit_sha=clean_sha,
+                            validator=validator,
+                            raise_on_error=True,
+                        )
+            target_failing = feature_dir / "session.json"
+            _record_verified_commit_in_anchor(
+                validator,
+                feature_dir,
+                clean_sha,
+                active_phase="code-review" if dag_complete else None,
+                raise_on_error=True,
+            )
+        except OSError as exc:
+            failing_target = _normalize_failing_path(target_failing, exc)
+            return handle_filesystem_io_error(
+                target_path=failing_target,
+                exc=exc,
+                ticket_id=canonical_id,
+                commit_sha=clean_sha,
+                feature_dir=feature_dir,
+                action="synchronize task graph and session anchor on disk",
+                app_data_dir=app_data_dir,
+            )
+
         if lean_stream:
             tg_cand_stream = next((c for c in task_graph_candidates if c.is_file()), feature_dir / "task-graph.md")
             idemp_msg = format_lean_progress_stream(
@@ -1654,30 +1890,57 @@ def resolve_ticket_atomic(
 
     try:
         validator.update_ticket_status(ticket_path, "resolved")
+    except (OSError, IOError) as exc:
+        return handle_filesystem_io_error(
+            target_path=ticket_path,
+            exc=exc,
+            ticket_id=canonical_id,
+            commit_sha=clean_sha,
+            feature_dir=feature_dir,
+            action="update ticket status frontmatter",
+            app_data_dir=app_data_dir,
+        )
     except Exception as exc:
         return ResolutionResult(1, f"Error updating ticket status on disk for '{ticket_path}': {exc}")
 
-    dag_complete = is_dag_completed(issues_dir, validator=validator)
-    for tg_candidate in task_graph_candidates:
-        if tg_candidate.is_file():
-            resolved_tg = tg_candidate.resolve()
-            if resolved_tg not in seen_tg_paths:
-                seen_tg_paths.add(resolved_tg)
-                update_task_graph_progress(
-                    tg_candidate,
-                    canonical_id,
-                    "✅ resolved",
-                    dag_complete=dag_complete,
-                    commit_sha=clean_sha,
-                    validator=validator,
-                )
+    target_failing = next((c for c in task_graph_candidates if c.is_file()), feature_dir / "task-graph.md")
+    try:
+        dag_complete = is_dag_completed(issues_dir, validator=validator)
+        for tg_candidate in task_graph_candidates:
+            if tg_candidate.is_file():
+                resolved_tg = tg_candidate.resolve()
+                if resolved_tg not in seen_tg_paths:
+                    seen_tg_paths.add(resolved_tg)
+                    target_failing = tg_candidate
+                    update_task_graph_progress(
+                        tg_candidate,
+                        canonical_id,
+                        "✅ resolved",
+                        dag_complete=dag_complete,
+                        commit_sha=clean_sha,
+                        validator=validator,
+                        raise_on_error=True,
+                    )
 
-    _record_verified_commit_in_anchor(
-        validator,
-        feature_dir,
-        clean_sha,
-        active_phase="code-review" if dag_complete else None,
-    )
+        target_failing = feature_dir / "session.json"
+        _record_verified_commit_in_anchor(
+            validator,
+            feature_dir,
+            clean_sha,
+            active_phase="code-review" if dag_complete else None,
+            raise_on_error=True,
+        )
+    except OSError as exc:
+        failing_target = _normalize_failing_path(target_failing, exc)
+        return handle_filesystem_io_error(
+            target_path=failing_target,
+            exc=exc,
+            ticket_id=canonical_id,
+            commit_sha=clean_sha,
+            feature_dir=feature_dir,
+            action="synchronize task graph and session anchor on disk",
+            app_data_dir=app_data_dir,
+        )
 
     # Structural discovery validation hook: discover_command_center availability check on validator
     _ = getattr(validator, "discover_command_center", None)
@@ -1789,6 +2052,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         lean_summary=args.lean_summary,
         artifact_path=args.artifact_path,
         lean_stream=args.lean_stream,
+        app_data_dir=args.app_data_dir,
     )
 
     if exit_code == 0:

@@ -99,12 +99,18 @@ except ImportError:
 
 try:
     from scripts.internal.resolve_ticket import (
+        FilesystemIoErrorResult,
+        FilesystemSyncError,
         format_lean_progress_stream,
+        handle_filesystem_io_error,
         sync_task_graph_on_disk,
     )
 except ImportError:
     format_lean_progress_stream = None  # type: ignore[assignment]
     sync_task_graph_on_disk = None  # type: ignore[assignment]
+    handle_filesystem_io_error = None  # type: ignore[assignment]
+    FilesystemIoErrorResult = None  # type: ignore[assignment]
+    FilesystemSyncError = None  # type: ignore[assignment]
 
 try:
     from scripts.internal.verify_spec import (
@@ -4681,6 +4687,399 @@ class TestLeanProgressStream(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertIn("Ticket '15' resolved", lines[0])
         self.assertNotIn("None", lines[0])
+
+
+class TestFilesystemIoResilience(unittest.TestCase):
+    """
+    Unit test suite for Filesystem Permissions & I/O Error Resilience per Track 40 Guarded Swarm Pipeline.
+    Covers Ticket 16:
+    - [ERR-LEAN-01]: Filesystem write failure or permissions denial handling, catching I/O exceptions,
+      preserving git commit references, halting with exit code 1, logging ESCALATION_IO_ERROR,
+      strictly barring Antigravity Brain UI artifact creation, and outputting actionable recovery instructions.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.tmp_path = Path(self.tmp)
+        self.scratch_dir = self.tmp_path / ".scratch" / "guarded-pipeline"
+        self.issues_dir = self.scratch_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.task_graph_file = self.scratch_dir / "task-graph.md"
+        self.session_file = self.scratch_dir / "session.json"
+        self.brain_dir = self.tmp_path / "appDataDir" / "brain" / "conv-resilience-01"
+        self.brain_dir.mkdir(parents=True, exist_ok=True)
+
+        self.task_graph_file.write_text(
+            "# Task Graph: Guarded Pipeline\n\n"
+            "```mermaid\n"
+            "flowchart TD\n"
+            "  T15[\"15: Lean Progress Stream (Resolved)\"]\n"
+            "  T16[\"16: Filesystem Errors (In Progress)\"]\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            "| 15 | Lean Progress Stream | 14 | ✅ resolved | abc1234 |\n"
+            "| 16 | Filesystem Errors | 15 | 🟡 in-progress | - |\n",
+            encoding="utf-8",
+        )
+        self.session_file.write_text(
+            json.dumps(
+                {
+                    "feature": "guarded-pipeline",
+                    "executionMode": "guarded-pipeline",
+                    "activePhase": "implementation",
+                    "reviewedCommits": ["abc1234"],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (self.scratch_dir / "execution-state.json").write_text(
+            json.dumps(
+                {
+                    "ticketId": "16",
+                    "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+                    "stages": {
+                        "1_preflight": "COMPLETED",
+                        "2_builder": "COMPLETED",
+                        "3_adaptive_review": "COMPLETED",
+                        "4_double_verification": "COMPLETED",
+                        "5_commit_and_resolve": "IN_PROGRESS",
+                    },
+                    "updatedAt": "2026-10-29T00:00:00Z",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (self.issues_dir / "15-lean-progress-stream.md").write_text(
+            "# 15: Lean Progress Stream\n\n**Status:** resolved\n", encoding="utf-8"
+        )
+        self.ticket_16_file = self.issues_dir / "16-filesystem-errors.md"
+        self.ticket_16_file.write_text(
+            "# 16: Filesystem Errors\n\n**Status:** in-progress\n", encoding="utf-8"
+        )
+
+    def tearDown(self) -> None:
+        try:
+            os.chmod(self.task_graph_file, 0o644)
+        except OSError:
+            pass
+        try:
+            os.chmod(self.session_file, 0o644)
+        except OSError:
+            pass
+        try:
+            os.chmod(self.ticket_16_file, 0o644)
+        except OSError:
+            pass
+        try:
+            os.chmod(self.scratch_dir, 0o755)
+        except OSError:
+            pass
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_err_lean_01_handle_filesystem_io_error_direct_seam(self) -> None:
+        """
+        // Scenario: [ERR-LEAN-01] Target seam handle_filesystem_io_error catches I/O exception,
+        // halts with exit code 1, logs ESCALATION_IO_ERROR, preserves commit SHA,
+        // bars Antigravity Brain UI artifact creation, and provides actionable recovery instructions.
+        """
+        self.assertIsNotNone(
+            handle_filesystem_io_error,
+            "handle_filesystem_io_error must be defined in scripts/internal/resolve_ticket.py",
+        )
+        assert handle_filesystem_io_error is not None
+
+        perm_exc = PermissionError(13, "Permission denied")
+        failing_path = self.task_graph_file
+
+        result = handle_filesystem_io_error(
+            target_path=failing_path,
+            exc=perm_exc,
+            ticket_id="16",
+            commit_sha="fedcba98",
+            feature_dir=self.scratch_dir,
+            action="synchronize ticket status",
+            app_data_dir=self.brain_dir,
+        )
+
+        self.assertEqual(result.exit_code, 1, "Exit code must be 1 on filesystem error")
+        self.assertEqual(result[0], 1, "Tuple exit_code must unpack as 1")
+        self.assertEqual(result.escalation, "ESCALATION_IO_ERROR")
+        self.assertEqual(result.tag, "[ERR-LEAN-01]")
+        self.assertEqual(result.commit_sha, "fedcba98")
+        self.assertEqual(result.target_path, failing_path)
+
+        msg = result.message
+        self.assertIn("ESCALATION_IO_ERROR", msg)
+        self.assertIn(str(failing_path), msg)
+        self.assertIn("Permission denied", msg)
+        self.assertIn("fedcba98", msg)
+        self.assertIn("./scripts/resolve-ticket.sh", msg)
+        self.assertIn("chmod", msg.lower())
+
+        self.assertEqual(
+            list(self.brain_dir.iterdir()),
+            [],
+            "Strictly barred from falling back to Antigravity Brain UI artifact creation",
+        )
+
+    def test_err_lean_01_sync_task_graph_on_disk_catches_permission_denial(self) -> None:
+        """
+        // Scenario: [ERR-LEAN-01] sync_task_graph_on_disk catches read-only permission denial,
+        // triggers handle_filesystem_io_error, halts with exit code 1, and raises FilesystemSyncError.
+        """
+        self.assertIsNotNone(sync_task_graph_on_disk)
+        assert sync_task_graph_on_disk is not None
+
+        os.chmod(self.task_graph_file, 0o444)
+
+        with self.assertRaises(OSError) as ctx:
+            sync_task_graph_on_disk(
+                feature_dir_or_task_graph=self.task_graph_file,
+                ticket_id="16",
+                commit_sha="c0ffee99",
+                status="✅ resolved",
+                app_data_dir=self.brain_dir,
+            )
+
+        err_obj = ctx.exception
+        err_msg = str(err_obj)
+        self.assertIn("ESCALATION_IO_ERROR", err_msg)
+        self.assertIn(str(self.task_graph_file), err_msg)
+        self.assertIn("c0ffee99", err_msg)
+        self.assertEqual(list(self.brain_dir.iterdir()), [])
+
+    def test_err_lean_01_resolve_ticket_atomic_task_graph_write_failure(self) -> None:
+        """
+        // Scenario: [ERR-LEAN-01] resolve_ticket_atomic halts with exit code 1 and logs ESCALATION_IO_ERROR
+        // when task-graph.md is read-only or encounters an I/O write failure, preserving commit SHA.
+        """
+        self.assertIsNotNone(resolve_ticket_atomic)
+        assert resolve_ticket_atomic is not None
+
+        os.chmod(self.task_graph_file, 0o444)
+
+        res = resolve_ticket_atomic(
+            ticket_ref="16",
+            commit_sha="1a2b3c4d",
+            root_dir=self.tmp_path,
+            tracker_dir=self.issues_dir,
+            lean_stream=True,
+            app_data_dir=self.brain_dir,
+        )
+
+        exit_code, msg = res
+        self.assertEqual(exit_code, 1, "resolve_ticket_atomic must halt with exit code 1 on I/O error")
+        self.assertIn("ESCALATION_IO_ERROR", msg)
+        self.assertIn(str(self.task_graph_file), msg)
+        self.assertIn("1a2b3c4d", msg)
+        self.assertIn("./scripts/resolve-ticket.sh", msg)
+        self.assertEqual(list(self.brain_dir.iterdir()), [])
+
+    def test_err_lean_01_resolve_ticket_atomic_session_anchor_write_failure(self) -> None:
+        """
+        // Scenario: [ERR-LEAN-01] resolve_ticket_atomic halts with exit code 1 and logs ESCALATION_IO_ERROR
+        // when session.json encounters a write failure or permission denial.
+        """
+        self.assertIsNotNone(resolve_ticket_atomic)
+        assert resolve_ticket_atomic is not None
+
+        os.chmod(self.session_file, 0o444)
+
+        res = resolve_ticket_atomic(
+            ticket_ref="16",
+            commit_sha="5e6f7a8b",
+            root_dir=self.tmp_path,
+            tracker_dir=self.issues_dir,
+            lean_stream=True,
+            app_data_dir=self.brain_dir,
+        )
+
+        exit_code, msg = res
+        self.assertEqual(exit_code, 1, "resolve_ticket_atomic must halt with exit code 1 on session.json error")
+        self.assertIn("ESCALATION_IO_ERROR", msg)
+        self.assertIn(str(self.session_file), msg)
+        self.assertIn("5e6f7a8b", msg)
+        self.assertIn("./scripts/resolve-ticket.sh", msg)
+        self.assertEqual(list(self.brain_dir.iterdir()), [])
+
+    def test_err_lean_01_resolve_ticket_atomic_ticket_frontmatter_write_failure(self) -> None:
+        """
+        // Scenario: [ERR-LEAN-01] resolve_ticket_atomic halts with exit code 1 and logs ESCALATION_IO_ERROR
+        // when updating ticket markdown frontmatter encounters a permission error.
+        """
+        self.assertIsNotNone(resolve_ticket_atomic)
+        assert resolve_ticket_atomic is not None
+
+        os.chmod(self.ticket_16_file, 0o444)
+
+        res = resolve_ticket_atomic(
+            ticket_ref="16",
+            commit_sha="99887766",
+            root_dir=self.tmp_path,
+            tracker_dir=self.issues_dir,
+            lean_stream=True,
+            app_data_dir=self.brain_dir,
+        )
+
+        exit_code, msg = res
+        self.assertEqual(exit_code, 1, "resolve_ticket_atomic must halt with exit code 1 on ticket file error")
+        self.assertIn("ESCALATION_IO_ERROR", msg)
+        self.assertIn(str(self.ticket_16_file), msg)
+        self.assertIn("99887766", msg)
+        self.assertIn("./scripts/resolve-ticket.sh", msg)
+        self.assertEqual(list(self.brain_dir.iterdir()), [])
+
+    def test_err_lean_01_cli_filesystem_io_error_halts_with_exit_code_1(self) -> None:
+        """
+        // Scenario: [ERR-LEAN-01] CLI execution of resolve_ticket.py halts with exit code 1,
+        // logs ESCALATION_IO_ERROR, outputs exact file path and system error to stderr,
+        // and preserves git commit references with actionable recovery command.
+        """
+        script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        os.chmod(self.task_graph_file, 0o444)
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "16",
+                "beef4444",
+                "--tracker-dir", str(self.issues_dir),
+                "--root", str(self.tmp_path),
+                "--stream",
+                "--app-data-dir", str(self.brain_dir),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(proc.returncode, 1, f"Process must exit 1, got {proc.returncode}")
+        combined_output = proc.stdout + proc.stderr
+        self.assertIn("ESCALATION_IO_ERROR", combined_output)
+        self.assertIn(str(self.task_graph_file), combined_output)
+        self.assertIn("beef4444", combined_output)
+        self.assertIn("./scripts/resolve-ticket.sh", combined_output)
+        self.assertEqual(list(self.brain_dir.iterdir()), [])
+
+    def test_err_lean_01_execution_state_atomic_rollback(self) -> None:
+        """
+        // Scenario: [ERR-LEAN-01] Execution state writers perform safe atomic rollback on OSError,
+        // raising PermissionError/OSError and cleanly purging temporary .tmp files without state corruption.
+        """
+        from scripts.internal.execution_state import transition_execution_state
+
+        state_file = self.scratch_dir / "execution-state.json"
+        self.assertTrue(state_file.is_file())
+        os.chmod(state_file, 0o444)
+
+        with self.assertRaises(OSError):
+            transition_execution_state(self.scratch_dir, "STAGE_3_ADAPTIVE_REVIEW")
+
+        tmp_files = list(self.scratch_dir.glob("*.tmp*"))
+        self.assertEqual(tmp_files, [], f"No orphaned temporary files should linger after write failure: {tmp_files}")
+
+    def test_err_lean_01_enospc_on_session_anchor_identifies_session_json_target(self) -> None:
+        """
+        // Scenario: [ERR-LEAN-01] Storage exhaustion (ENOSPC) on session.json during ticket resolution
+        // correctly attributes target_path to session.json rather than defaulting to task-graph.md.
+        """
+        from unittest.mock import patch
+        import errno
+
+        with patch("scripts.internal.resolve_ticket._record_verified_commit_in_anchor") as mock_anchor:
+            mock_anchor.side_effect = OSError(errno.ENOSPC, "No space left on device", str(self.session_file))
+
+            res = resolve_ticket_atomic(
+                ticket_ref="16",
+                commit_sha="cafe9876",
+                root_dir=self.tmp_path,
+                tracker_dir=self.issues_dir,
+                lean_stream=True,
+                app_data_dir=self.brain_dir,
+            )
+
+            exit_code, msg = res
+            self.assertEqual(exit_code, 1)
+            self.assertIn("ESCALATION_IO_ERROR", msg)
+            self.assertEqual(res.target_path, self.session_file)
+            self.assertIn(str(self.session_file), msg)
+            self.assertIn("cafe9876", msg)
+            self.assertIn("ENOSPC", msg)
+
+    def test_err_lean_01_enospc_on_task_graph_identifies_task_graph_target(self) -> None:
+        """
+        // Scenario: [ERR-LEAN-01] Storage exhaustion (ENOSPC) on task-graph.md during sync_task_graph_on_disk
+        // correctly attributes target_path to task-graph.md rather than session.json.
+        """
+        from unittest.mock import patch
+        import errno
+
+        with patch("scripts.internal.resolve_ticket.update_task_graph_progress") as mock_tg:
+            mock_tg.side_effect = OSError(errno.ENOSPC, "No space left on device", str(self.task_graph_file))
+
+            with self.assertRaises(FilesystemSyncError) as ctx:
+                sync_task_graph_on_disk(
+                    feature_dir_or_task_graph=self.task_graph_file,
+                    ticket_id="16",
+                    commit_sha="beef1234",
+                    status="✅ resolved",
+                    app_data_dir=self.brain_dir,
+                )
+
+            err = ctx.exception
+            self.assertEqual(err.result.target_path, self.task_graph_file)
+            self.assertIn(str(self.task_graph_file), err.result.message)
+            self.assertIn("beef1234", err.result.message)
+
+    def test_err_lean_01_temporary_file_path_sanitized_in_recovery_instructions(self) -> None:
+        """
+        // Scenario: [ERR-LEAN-01] Temporary staging files (.task-graph.md.tmp.<pid>_<uuid>)
+        // are normalized to the canonical target path in error diagnostics and recovery instructions.
+        """
+        temp_target = self.scratch_dir / ".task-graph.md.tmp.1234_abc987"
+        perm_exc = PermissionError(13, f"Permission denied: '{temp_target}'")
+
+        res = handle_filesystem_io_error(
+            target_path=temp_target,
+            exc=perm_exc,
+            ticket_id="16",
+            commit_sha="a1b2c3d4",
+            feature_dir=self.scratch_dir,
+            app_data_dir=self.brain_dir,
+        )
+
+        self.assertEqual(res.target_path, self.task_graph_file)
+        self.assertNotIn(".tmp.", res.recovery_instructions)
+        self.assertIn(str(self.task_graph_file), res.recovery_instructions)
+        self.assertIn("a1b2c3d4", res.recovery_instructions)
+
+    def test_err_lean_01_task_graph_atomic_rollback_on_write_failure_preserves_content(self) -> None:
+        """
+        // Scenario: [ERR-LEAN-01] Atomic write failure preserves existing file content intact,
+        // strictly barring destructive in-place truncation.
+        """
+        from scripts.internal.resolve_ticket import _atomic_write_file
+
+        original_content = self.task_graph_file.read_text(encoding="utf-8")
+        self.assertGreater(len(original_content), 0)
+
+        from unittest.mock import patch
+        import errno
+
+        with patch("os.replace") as mock_replace:
+            mock_replace.side_effect = OSError(errno.ENOSPC, "No space left on device")
+            with self.assertRaises(OSError):
+                _atomic_write_file(self.task_graph_file, "# Broken Data\n", raise_on_error=True)
+
+        current_content = self.task_graph_file.read_text(encoding="utf-8")
+        self.assertEqual(current_content, original_content, "Original file content must not be truncated on write failure")
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 from typing import Any, Callable, Dict, Optional
+import uuid
 
 
 STAGE_1_PREFLIGHT = "STAGE_1_PREFLIGHT"
@@ -58,6 +59,33 @@ def _resolve_feature_scratch_dir(scratch_dir: Path | str) -> Path:
     return target
 
 
+def _atomic_write_json(target_file: Path | str, data: Dict[str, Any], ignore_errors: bool = False) -> None:
+    """
+    [ERR-LEAN-01] Writes JSON payload atomically via a temporary file with safe rollback.
+    Validates write permissions on existing files and safely cleans up partial temp files on failure.
+    """
+    path = Path(target_file).resolve()
+    if path.is_file() and not os.access(path, os.W_OK):
+        exc = PermissionError(13, f"Permission denied: '{path}'")
+        if not ignore_errors:
+            raise exc
+        return
+    temp_file = path.parent / f".{path.name}.tmp.{os.getpid()}_{uuid.uuid4().hex}"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        os.replace(temp_file, path)
+    except OSError as exc:
+        if not ignore_errors:
+            raise exc
+    finally:
+        if temp_file.exists():
+            try:
+                temp_file.unlink()
+            except OSError:
+                pass
+
+
 def init_execution_state(scratch_dir: Path | str, ticket_id: str) -> Dict[str, Any]:
     """Initialize persistent execution state file on Turn 1 prior to subagent dispatch."""
     scratch_path = _resolve_feature_scratch_dir(scratch_dir)
@@ -71,9 +99,7 @@ def init_execution_state(scratch_dir: Path | str, ticket_id: str) -> Dict[str, A
         "updatedAt": _get_utc_now_iso(),
     }
 
-    temp_file = scratch_path / "execution-state.json.tmp"
-    temp_file.write_text(json.dumps(state_data, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp_file, state_file)
+    _atomic_write_json(state_file, state_data)
     return state_data
 
 
@@ -123,9 +149,7 @@ def transition_execution_state(
 
     current_state["updatedAt"] = _get_utc_now_iso()
 
-    temp_file = scratch_path / "execution-state.json.tmp"
-    temp_file.write_text(json.dumps(current_state, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp_file, state_file)
+    _atomic_write_json(state_file, current_state)
     return current_state
 
 
@@ -150,9 +174,7 @@ def complete_execution_state(
     stages["5_commit_and_resolve"] = "COMPLETED"
     current_state["updatedAt"] = _get_utc_now_iso()
 
-    temp_file = scratch_path / "execution-state.json.tmp"
-    temp_file.write_text(json.dumps(current_state, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp_file, state_file)
+    _atomic_write_json(state_file, current_state)
     return current_state
 
 
@@ -248,9 +270,7 @@ def init_guarded_pipeline(
             f"[EDGE-BREAKER-01] Resuming pipeline from prior Circuit Breaker {prior_breaker} ({prior_reason})."
         )
 
-    temp_file = scratch_path / "session.json.tmp"
-    temp_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp_file, session_file)
+    _atomic_write_json(session_file, session_data)
 
     return (
         True,
@@ -1068,10 +1088,7 @@ def record_circuit_breaker_trip(
     session_data["lastEscalation"] = reason
     session_data["updatedAt"] = _get_utc_now_iso()
 
-    # In-place atomic rename prevents corrupted session state on abrupt process termination.
-    temp_file = scratch_path / "session.json.tmp"
-    temp_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp_file, session_file)
+    _atomic_write_json(session_file, session_data)
     return session_data
 
 
@@ -1595,9 +1612,7 @@ def record_circuit_breaker_resumption(
 
     session_data["updatedAt"] = _get_utc_now_iso()
 
-    temp_file = scratch_path / "session.json.tmp"
-    temp_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp_file, session_file)
+    _atomic_write_json(session_file, session_data)
     return session_data
 
 
@@ -1874,12 +1889,7 @@ def evaluate_checkpoint_1_post_implementation(
             "nextPhase": "code-review",
             "updatedAt": _get_utc_now_iso(),
         }
-        try:
-            tmp = scratch_path / "session.json.tmp"
-            tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp, session_file)
-        except Exception:
-            pass
+        _atomic_write_json(session_file, session_data, ignore_errors=True)
 
         payload = {
             "checkpoint": 1,
@@ -1909,12 +1919,7 @@ def evaluate_checkpoint_1_post_implementation(
             "operatorApproved": False,
             "updatedAt": _get_utc_now_iso(),
         }
-        try:
-            tmp = scratch_path / "session.json.tmp"
-            tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp, session_file)
-        except Exception:
-            pass
+        _atomic_write_json(session_file, session_data, ignore_errors=True)
 
         instructions = (
             "Execution halted cleanly per operator rejection at Checkpoint 1.\n"
@@ -1948,12 +1953,7 @@ def evaluate_checkpoint_1_post_implementation(
             "operatorApproved": True,
             "updatedAt": _get_utc_now_iso(),
         }
-        try:
-            tmp = scratch_path / "session.json.tmp"
-            tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp, session_file)
-        except Exception:
-            pass
+        _atomic_write_json(session_file, session_data, ignore_errors=True)
 
         payload = {
             "checkpoint": 1,
@@ -1976,12 +1976,7 @@ def evaluate_checkpoint_1_post_implementation(
         "resolvedTickets": len(resolved_tickets),
         "updatedAt": _get_utc_now_iso(),
     }
-    try:
-        tmp = scratch_path / "session.json.tmp"
-        tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, session_file)
-    except Exception:
-        pass
+    _atomic_write_json(session_file, session_data, ignore_errors=True)
 
     payload = {
         "checkpoint": 1,
@@ -2033,12 +2028,7 @@ def evaluate_checkpoint_2_pre_pr(
             "operatorApproved": True,
             "updatedAt": _get_utc_now_iso(),
         }
-        try:
-            tmp = scratch_path / "session.json.tmp"
-            tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp, session_file)
-        except Exception:
-            pass
+        _atomic_write_json(session_file, session_data, ignore_errors=True)
         payload = {
             "checkpoint": 2,
             "status": "OPERATOR_APPROVED",
@@ -2059,12 +2049,7 @@ def evaluate_checkpoint_2_pre_pr(
             "operatorApproved": False,
             "updatedAt": _get_utc_now_iso(),
         }
-        try:
-            tmp = scratch_path / "session.json.tmp"
-            tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp, session_file)
-        except Exception:
-            pass
+        _atomic_write_json(session_file, session_data, ignore_errors=True)
         payload = {
             "checkpoint": 2,
             "status": "OPERATOR_REJECTED",
@@ -2081,12 +2066,7 @@ def evaluate_checkpoint_2_pre_pr(
         "status": "PAUSED_AWAITING_PR_SIGNOFF",
         "updatedAt": _get_utc_now_iso(),
     }
-    try:
-        tmp = scratch_path / "session.json.tmp"
-        tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, session_file)
-    except Exception:
-        pass
+    _atomic_write_json(session_file, session_data, ignore_errors=True)
 
     payload = {
         "checkpoint": 2,
