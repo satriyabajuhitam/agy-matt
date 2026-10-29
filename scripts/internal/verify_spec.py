@@ -1340,7 +1340,7 @@ class AntiTautologyVerifier:
             if tag in valid_spec_tags:
                 if tag not in found:
                     found.append(tag)
-            elif "-" in tag and any(c.isalpha() for c in tag):
+            elif re.match(r"^[A-Z0-9]+(?:-[A-Z0-9]+)+$", tag):
                 if tag not in found:
                     found.append(tag)
 
@@ -1357,7 +1357,7 @@ class AntiTautologyVerifier:
         syntax_errors: List[Dict[str, Any]] = []
 
         scenario_keyword_re = re.compile(
-            r"""(?:(?://|#|/\*|\*)\s*)?Scenario:\s*(.*)""",
+            r"""(?:(?://|#|/\*|\*)\s*)?Scenarios?:\s*(.*)""",
             re.IGNORECASE,
         )
 
@@ -1378,18 +1378,39 @@ class AntiTautologyVerifier:
                     })
                     continue
 
-                if rest.startswith("["):
-                    end_bracket = rest.find("]")
-                    if end_bracket == -1:
-                        syntax_errors.append({
-                            "file": filename,
-                            "line": idx,
-                            "raw": rest,
-                            "reason": f"Scenario tag citation is missing closing bracket ']': '{rest}'",
-                        })
-                        continue
+                if not rest.startswith("["):
+                    token = rest.split()[0] if rest.split() else rest
+                    syntax_errors.append({
+                        "file": filename,
+                        "line": idx,
+                        "raw": token,
+                        "reason": f"Scenario tag citation '{token}' must be enclosed in square brackets e.g. '[{token}]'",
+                    })
+                    continue
 
-                    inside = rest[1:end_bracket]
+                bracket_matches = list(re.finditer(r"\[([^\]]*)\]", rest))
+                if not bracket_matches:
+                    syntax_errors.append({
+                        "file": filename,
+                        "line": idx,
+                        "raw": rest,
+                        "reason": f"Scenario tag citation is missing closing bracket ']': '{rest}'",
+                    })
+                    continue
+
+                last_end = bracket_matches[-1].end()
+                remainder_after_last = rest[last_end:]
+                if "[" in remainder_after_last:
+                    unclosed_part = remainder_after_last[remainder_after_last.find("["):]
+                    syntax_errors.append({
+                        "file": filename,
+                        "line": idx,
+                        "raw": unclosed_part,
+                        "reason": f"Scenario tag citation is missing closing bracket ']': '{unclosed_part}'",
+                    })
+
+                for m_b in bracket_matches:
+                    inside = m_b.group(1)
                     if not inside.strip():
                         syntax_errors.append({
                             "file": filename,
@@ -1426,19 +1447,20 @@ class AntiTautologyVerifier:
                         })
                         continue
 
+                    if not re.match(r"^[A-Z0-9]+(?:-[A-Z0-9]+)*$", inside):
+                        syntax_errors.append({
+                            "file": filename,
+                            "line": idx,
+                            "raw": f"[{inside}]",
+                            "reason": f"Scenario tag '[{inside}]' must be uppercase hyphenated alphanumeric (e.g. '[TAG-01]')",
+                        })
+                        continue
+
                     tag_norm = inside.strip().upper()
                     found_tags.append({
                         "tag": tag_norm,
                         "line": idx,
                         "raw": f"[{inside}]",
-                    })
-                else:
-                    token = rest.split()[0] if rest.split() else rest
-                    syntax_errors.append({
-                        "file": filename,
-                        "line": idx,
-                        "raw": token,
-                        "reason": f"Scenario tag citation '{token}' must be enclosed in square brackets e.g. '[{token}]'",
                     })
             else:
                 for m_b in re.finditer(r"\[([A-Za-z0-9_ -]+)\]", line):
@@ -1446,40 +1468,19 @@ class AntiTautologyVerifier:
                     if not inside.strip():
                         continue
                     upper_inside = inside.strip().upper()
-                    is_candidate = (
-                        upper_inside in valid_spec_tags
-                        or (("-" in inside or "_" in inside) and any(c.isalpha() for c in inside))
-                        or upper_inside.startswith("NONEXISTENT")
+                    is_known = upper_inside in valid_spec_tags
+                    is_explicit_test = (
+                        upper_inside.startswith("NONEXISTENT")
                         or upper_inside.startswith("HALLUCINATED")
                     )
-                    if is_candidate:
-                        if any(c.isspace() for c in inside):
-                            syntax_errors.append({
-                                "file": filename,
-                                "line": idx,
-                                "raw": f"[{inside}]",
-                                "reason": f"Scenario tag '[{inside}]' must not contain whitespace",
-                            })
-                        elif any(c.islower() for c in inside):
-                            syntax_errors.append({
-                                "file": filename,
-                                "line": idx,
-                                "raw": f"[{inside}]",
-                                "reason": f"Scenario tag '[{inside}]' must be uppercase hyphenated alphanumeric (e.g. '[TAG-01]')",
-                            })
-                        elif "_" in inside:
-                            syntax_errors.append({
-                                "file": filename,
-                                "line": idx,
-                                "raw": f"[{inside}]",
-                                "reason": f"Scenario tag '[{inside}]' uses underscores instead of hyphens (e.g. '[TAG-01]')",
-                            })
-                        else:
-                            found_tags.append({
-                                "tag": upper_inside,
-                                "line": idx,
-                                "raw": f"[{inside}]",
-                            })
+                    is_tag_format = bool(re.match(r"^[A-Z][A-Z0-9]*-[A-Z0-9]+(?:-[A-Z0-9]+)*$", inside))
+
+                    if is_known or is_explicit_test or is_tag_format:
+                        found_tags.append({
+                            "tag": upper_inside,
+                            "line": idx,
+                            "raw": f"[{inside}]",
+                        })
 
         return found_tags, syntax_errors
 
@@ -1502,13 +1503,16 @@ class AntiTautologyVerifier:
                     end_line_no = getattr(node, "end_lineno", line_no + 50)
                     doc = ast.get_docstring(node) or ""
 
+                    prec_start = line_no
                     prec_lines = []
                     for i in range(line_no - 2, -1, -1):
                         l_str = lines[i].strip()
                         if not l_str:
+                            prec_start = i + 1
                             continue
                         if l_str.startswith(("#", "//", "/*", "*", "@")):
                             prec_lines.append(l_str)
+                            prec_start = i + 1
                         else:
                             break
                     prev_text = "\n".join(reversed(prec_lines))
@@ -1519,6 +1523,7 @@ class AntiTautologyVerifier:
                         "file": filename,
                         "test_name": test_name,
                         "line": line_no,
+                        "prec_start": prec_start,
                         "end_line": end_line_no,
                         "tags": tags,
                     })
@@ -1598,13 +1603,16 @@ class AntiTautologyVerifier:
                 m_fn = re.search(r"^\s*def\s+(test_[A-Za-z0-9_]+)", line)
                 if m_fn:
                     test_name = m_fn.group(1)
+                    prec_start = idx
                     prec_lines = []
                     for i in range(idx - 2, -1, -1):
                         l_str = lines[i].strip()
                         if not l_str:
+                            prec_start = i + 1
                             continue
                         if l_str.startswith(("#", "//", "/*", "*", "@")):
                             prec_lines.append(l_str)
+                            prec_start = i + 1
                         else:
                             break
                     prev_text = "\n".join(reversed(prec_lines))
@@ -1614,8 +1622,15 @@ class AntiTautologyVerifier:
                         "file": filename,
                         "test_name": test_name,
                         "line": idx,
+                        "prec_start": prec_start,
                         "tags": tags,
                     })
+
+            for i, tc in enumerate(test_cases):
+                if i + 1 < len(test_cases):
+                    tc["end_line"] = max(tc["line"], test_cases[i + 1].get("prec_start", test_cases[i + 1]["line"]) - 1)
+                else:
+                    tc["end_line"] = len(lines)
 
             for pattern, reason in self.PY_TAUTOLOGY_PATTERNS:
                 for idx, line in enumerate(lines, start=1):
@@ -1645,13 +1660,16 @@ class AntiTautologyVerifier:
             m = re.search(r"""\b(?:it|test)\s*\(\s*['"`](.+?)['"`]""", line)
             test_name = m.group(1) if m else ""
             if m:
+                prec_start = idx
                 prec_lines = []
                 for i in range(idx - 2, -1, -1):
                     l_str = lines[i].strip()
                     if not l_str:
+                        prec_start = i + 1
                         continue
                     if l_str.startswith(("//", "/*", "*", "#")):
                         prec_lines.append(l_str)
+                        prec_start = i + 1
                     else:
                         break
                 prev_text = "\n".join(reversed(prec_lines))
@@ -1660,9 +1678,17 @@ class AntiTautologyVerifier:
                     "file": filename,
                     "test_name": test_name,
                     "line": idx,
+                    "prec_start": prec_start,
                     "tags": tags,
                 })
 
+        for i, tc in enumerate(test_cases):
+            if i + 1 < len(test_cases):
+                tc["end_line"] = max(tc["line"], test_cases[i + 1].get("prec_start", test_cases[i + 1]["line"]) - 1)
+            else:
+                tc["end_line"] = len(lines)
+
+        for idx, line in enumerate(lines, start=1):
             for pattern, reason in self.TS_TAUTOLOGY_PATTERNS:
                 m_t = pattern.search(line)
                 if m_t:
@@ -1672,7 +1698,7 @@ class AntiTautologyVerifier:
                         if left == right:
                             tautologies.append({
                                 "file": filename,
-                                "test_name": test_name,
+                                "test_name": "",
                                 "line": idx,
                                 "assertion": line.strip(),
                                 "reason": reason.format(left=left),
@@ -1680,7 +1706,7 @@ class AntiTautologyVerifier:
                     else:
                         tautologies.append({
                             "file": filename,
-                            "test_name": test_name,
+                            "test_name": "",
                             "line": idx,
                             "assertion": line.strip(),
                             "reason": reason,
@@ -1702,13 +1728,16 @@ class AntiTautologyVerifier:
             m = re.search(r"^\s*(?:function\s+)?(test_[A-Za-z0-9_]+)\s*\(\s*\)", line)
             if m:
                 test_name = m.group(1)
+                prec_start = idx
                 prec_lines = []
                 for i in range(idx - 2, -1, -1):
                     l_str = lines[i].strip()
                     if not l_str:
+                        prec_start = i + 1
                         continue
                     if l_str.startswith(("#", "//", "/*", "*", "@")):
                         prec_lines.append(l_str)
+                        prec_start = i + 1
                     else:
                         break
                 prev_text = "\n".join(reversed(prec_lines))
@@ -1717,8 +1746,15 @@ class AntiTautologyVerifier:
                     "file": filename,
                     "test_name": test_name,
                     "line": idx,
+                    "prec_start": prec_start,
                     "tags": tags,
                 })
+
+        for i, tc in enumerate(test_cases):
+            if i + 1 < len(test_cases):
+                tc["end_line"] = max(tc["line"], test_cases[i + 1].get("prec_start", test_cases[i + 1]["line"]) - 1)
+            else:
+                tc["end_line"] = len(lines)
 
         if not test_cases:
             tags = self._extract_tags_from_text(content, valid_spec_tags)
@@ -1946,11 +1982,14 @@ class AntiTautologyVerifier:
             for syn in file_syntax_errors:
                 test_name = ""
                 for c in cases:
-                    start_l = max(1, c["line"] - 20)
-                    end_l = c.get("end_line", c["line"] + 50)
+                    start_l = c.get("prec_start", c["line"])
+                    end_l = c.get("end_line", c["line"])
                     if start_l <= syn["line"] <= end_l:
                         test_name = c["test_name"]
                         break
+                else:
+                    if len(cases) == 1:
+                        test_name = cases[0]["test_name"]
                 entry = {
                     "file": fname,
                     "test_name": test_name,
@@ -1976,13 +2015,18 @@ class AntiTautologyVerifier:
 
                 test_name = ""
                 for c in cases:
-                    start_l = max(1, c["line"] - 20)
-                    end_l = c.get("end_line", c["line"] + 50)
+                    start_l = c.get("prec_start", c["line"])
+                    end_l = c.get("end_line", c["line"])
                     if start_l <= t_line <= end_l:
                         test_name = c["test_name"]
                         if tag not in c.get("tags", []):
                             c.setdefault("tags", []).append(tag)
                         break
+                else:
+                    if len(cases) == 1:
+                        test_name = cases[0]["test_name"]
+                        if tag not in cases[0].get("tags", []):
+                            cases[0].setdefault("tags", []).append(tag)
 
                 if tag in valid_spec_tags_set:
                     matched_tags.add(tag)

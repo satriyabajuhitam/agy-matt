@@ -2585,6 +2585,147 @@ class TestValid(unittest.TestCase):
             self.assertEqual(payload["invalid_tags"][0]["tag"], "NONEXISTENT-99")
             self.assertEqual(payload["invalid_tags"][0]["line"], 3)
 
+    def test_err_taut_01_multiple_tags_single_line_mixed(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies that multiple tags on a single line are all parsed; valid tags are accepted while
+        hallucinated tags are caught with line-specific rejection diagnostics.
+        """
+        code = '''def test_multi():
+    # Scenario: [TAUT-01] and [NONEXISTENT-99]
+    pass
+'''
+        result = reject_hallucinated_tags(
+            test_contents={"tests/test_multi.py": code},
+            spec_file=self.spec_file,
+        )
+
+        self.assertFalse(result["valid"], "Must reject when one of the tags is hallucinated")
+        self.assertIn("TAUT-01", result["matched_tags"])
+        self.assertIn("NONEXISTENT-99", result["unmatched_tags"])
+        self.assertTrue(
+            any("NONEXISTENT-99" in err and "2" in err for err in result["errors"]),
+            f"Error diagnostic must pinpoint line 2: {result['errors']}",
+        )
+
+    def test_err_taut_01_multiple_tags_single_line_valid(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies that multiple valid scenario tags on a single line are all recorded as matched.
+        """
+        code = '''def test_multi_valid():
+    # Scenario: [TAUT-01] [ERR-TAUT-01]
+    pass
+'''
+        result = reject_hallucinated_tags(
+            test_contents={"tests/test_multi_valid.py": code},
+            spec_file=self.spec_file,
+        )
+
+        self.assertTrue(result["valid"], f"All valid tags must pass: {result['errors']}")
+        self.assertIn("TAUT-01", result["matched_tags"])
+        self.assertIn("ERR-TAUT-01", result["matched_tags"])
+        self.assertEqual(len(result["unmatched_tags"]), 0)
+
+    def test_err_taut_01_typescript_multi_test_no_tag_stealing(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies TypeScript test suites with adjacent test blocks do not suffer from overlapping
+        window tag stealing, accurately attributing scenario tags to respective test cases.
+        """
+        code = '''it('first_test', () => {
+    // Scenario: [TAUT-01]
+    expect(1).toBe(1);
+});
+
+it('second_test', () => {
+    // Scenario: [ERR-TAUT-01]
+    expect(2).toBe(2);
+});
+'''
+        result = reject_hallucinated_tags(
+            test_contents={"src/__tests__/suite.test.ts": code},
+            spec_file=self.spec_file,
+        )
+
+        self.assertTrue(result["valid"], f"Both tests must be validated as tagged: {result['errors']}")
+        self.assertEqual(len(result["untagged_cases"]), 0, "No test case should be falsely marked untagged")
+        tagged_map = {tc["test_name"]: tc["tag"] for tc in result["tagged_cases"]}
+        self.assertEqual(tagged_map.get("first_test"), "TAUT-01")
+        self.assertEqual(tagged_map.get("second_test"), "ERR-TAUT-01")
+
+    def test_err_taut_01_invalid_character_syntax_rejection(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies tags with non-alphanumeric characters, nested brackets, or illegal hyphens
+        are rejected under scenario tag syntax enforcement.
+        """
+        invalid_tags = [
+            ("test_at.py", "def test_a():\n    # Scenario: [TAG@01]\n    pass\n"),
+            ("test_nested.py", "def test_b():\n    # Scenario: [[NESTED]]\n    pass\n"),
+            ("test_leading_hyphen.py", "def test_c():\n    # Scenario: [-TAG-]\n    pass\n"),
+            ("test_double_hyphen.py", "def test_d():\n    # Scenario: [TAG--01]\n    pass\n"),
+        ]
+
+        for fname, code in invalid_tags:
+            result = reject_hallucinated_tags(
+                test_contents={fname: code},
+                spec_file=self.spec_file,
+            )
+            self.assertFalse(result["valid"], f"{fname} must be rejected for syntax error")
+            self.assertGreaterEqual(len(result["syntax_errors"]), 1, f"Expected syntax error for {fname}")
+            all_errors = " ".join(result["errors"])
+            self.assertIn("uppercase hyphenated alphanumeric", all_errors)
+
+    def test_err_taut_01_normal_code_brackets_not_false_positives(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies normal comments containing brackets like arr[idx - 1] or markdown links [user-guide]
+        are not falsely classified or rejected as malformed scenario tags.
+        """
+        code = '''def test_arrays():
+    # Scenario: [TAUT-01]
+    # compute arr[idx - 1] for boundary check
+    # refer to docs at [user-guide]
+    pass
+'''
+        result = reject_hallucinated_tags(
+            test_contents={"tests/test_brackets.py": code},
+            spec_file=self.spec_file,
+        )
+
+        self.assertTrue(result["valid"], f"Normal comment brackets must not fail validation: {result['errors']}")
+        self.assertEqual(len(result["syntax_errors"]), 0)
+        self.assertEqual(len(result["invalid_tags"]), 0)
+
+    def test_err_taut_01_plural_scenarios_syntax_and_tags(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies 'Scenarios:' plural keyword is parsed identically to 'Scenario:'.
+        """
+        valid_code = '''def test_plural():
+    # Scenarios: [TAUT-01], [ERR-TAUT-01]
+    pass
+'''
+        result_valid = reject_hallucinated_tags(
+            test_contents={"tests/test_plural.py": valid_code},
+            spec_file=self.spec_file,
+        )
+        self.assertTrue(result_valid["valid"], f"Valid plural scenarios must pass: {result_valid['errors']}")
+        self.assertIn("TAUT-01", result_valid["matched_tags"])
+        self.assertIn("ERR-TAUT-01", result_valid["matched_tags"])
+
+        invalid_code = '''def test_plural_bad():
+    # Scenarios: [NONEXISTENT-99]
+    pass
+'''
+        result_invalid = reject_hallucinated_tags(
+            test_contents={"tests/test_plural_bad.py": invalid_code},
+            spec_file=self.spec_file,
+        )
+        self.assertFalse(result_invalid["valid"], "Must reject hallucinated tag under Scenarios:")
+        self.assertIn("NONEXISTENT-99", result_invalid["unmatched_tags"])
+
 
 if __name__ == "__main__":
     unittest.main()
