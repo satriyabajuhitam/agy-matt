@@ -40,3 +40,10 @@ if (!user.isAuthenticated) return handleAuthRedirect(request);
 - **Deep Modules**: Simple interfaces hiding substantial internal complexity. Avoid shallow wrappers.
 - **Deletion Test**: A feature must be cleanly removable by deleting its dedicated module directory and 1-2 call sites with zero cascading breakage.
 - **3-Tier Knowledge Hierarchy**: Tier 1 `GLOSSARY.md` (ubiquitous vocabulary), Tier 2 `docs/adr/` (decision records), Tier 3 `docs/specs/<domain>/spec.md` (living specifications).
+
+---
+
+## 5. Pre-Review Static Typing & Public Seam Integrity ([TYPE-01])
+
+- **Static Type Verification Mandate**: Before calling `/code-review` or requesting review, all staged changes MUST pass static type verification (`python3 -m mypy src/` for Python, `tsc --noEmit` for TypeScript). Zero compiler or typechecker errors allowed.
+- **Unchecked Any & Missing Types Ban**: Public function parameters and return types at architectural seams must be explicitly typed. Unchecked `Any` casts, missing parameter annotations, or missing return types on public seams are strictly prohibited.

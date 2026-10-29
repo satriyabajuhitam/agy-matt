@@ -65,13 +65,37 @@ except ImportError:
     prompt_operator_checkpoint_1 = None  # type: ignore[assignment]
 
 try:
+    from scripts.internal.execution_state import (
+        evaluate_checkpoint_2_pre_pr,
+        evaluate_step_execution,
+        parse_execution_flags,
+        validate_execution_flags,
+    )
+except ImportError:
+    evaluate_checkpoint_2_pre_pr = None  # type: ignore[assignment]
+    evaluate_step_execution = None  # type: ignore[assignment]
+    validate_execution_flags = None  # type: ignore[assignment]
+    parse_execution_flags = None  # type: ignore[assignment]
+
+try:
     from scripts.internal.resolve_ticket import (
         claim_ticket,
         detect_dag_cycles,
+        resolve_ticket_atomic,
     )
 except ImportError:
     detect_dag_cycles = None  # type: ignore[assignment]
     claim_ticket = None  # type: ignore[assignment]
+    resolve_ticket_atomic = None  # type: ignore[assignment]
+
+try:
+    from scripts.internal.resolve_ticket import (
+        format_lean_progress_stream,
+        sync_task_graph_on_disk,
+    )
+except ImportError:
+    format_lean_progress_stream = None  # type: ignore[assignment]
+    sync_task_graph_on_disk = None  # type: ignore[assignment]
 
 try:
     from scripts.internal.verify_spec import (
@@ -3762,6 +3786,657 @@ class TestCheckpointPostImplementation(unittest.TestCase):
         self.assertIn("not allowed with", bad_proc.stderr)
 
 
+class TestExecutionFlags(unittest.TestCase):
+    """
+    Verifies execution flags (--auto and --step) and Checkpoint 2 (Pre-PR Release Gate)
+    per ADR 0036 and guarded-pipeline spec [CHECK-02], [CHECK-03], and [ERR-CHECK-01].
+    """
+
+    def setUp(self) -> None:
+        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
+        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
+        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
+        self.tmp = tempfile.mkdtemp()
+        self.tmp_path = Path(self.tmp)
+
+    def tearDown(self) -> None:
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _create_feature_scratch(self, tickets_status: Dict[str, str]) -> Path:
+        scratch_dir = self.tmp_path / ".scratch" / "guarded-feature"
+        issues_dir = scratch_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        session_file = scratch_dir / "session.json"
+        session_file.write_text(
+            json.dumps(
+                {
+                    "feature": "guarded-feature",
+                    "executionMode": "guarded-pipeline",
+                    "integrationBranch": "feat/spec-guarded-feature",
+                    "updatedAt": "2026-10-29T00:00:00Z",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        for tid, status in tickets_status.items():
+            t_file = issues_dir / f"{tid}-task.md"
+            t_file.write_text(
+                f"# {tid}: Task {tid}\n\n**Status:** {status}\n**Blocked by:** none\n",
+                encoding="utf-8",
+            )
+        return scratch_dir
+
+    def _create_git_repo(self) -> tuple[Path, str]:
+        repo_dir = self.tmp_path / "repo"
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "flags@test.local"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Flags Test"], cwd=repo_dir, check=True, capture_output=True)
+
+        readme = repo_dir / "README.md"
+        readme.write_text("# Initial Repo\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "initial base commit"], cwd=repo_dir, check=True, capture_output=True)
+
+        branch_proc = subprocess.run(["git", "branch"], cwd=repo_dir, capture_output=True, text=True)
+        base_branch = "master" if "master" in branch_proc.stdout else "main"
+
+        subprocess.run(["git", "checkout", "-b", "feat/spec-guarded-feature"], cwd=repo_dir, check=True, capture_output=True)
+        feature_file = repo_dir / "feature.py"
+        feature_file.write_text("def feature(): return 42\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "feat: ticket 01 implementation"], cwd=repo_dir, check=True, capture_output=True)
+
+        return repo_dir, base_branch
+
+    def test_check_02_skill_documentation(self) -> None:
+        """
+        // Scenario: [CHECK-02] Full autonomous pipeline advancement under auto flag
+        documented in skills/implement-spec/SKILL.md at seam id="execution_flags".
+        """
+        content = self.implement_spec_content
+        self.assertIn(
+            "[CHECK-02]",
+            content,
+            "skills/implement-spec/SKILL.md must reference scenario [CHECK-02]",
+        )
+        self.assertRegex(
+            content,
+            r'id="execution_flags"|#execution_flags',
+            "skills/implement-spec/SKILL.md must contain seam anchor 'execution_flags'",
+        )
+        self.assertRegex(
+            content,
+            r"--auto",
+            "skills/implement-spec/SKILL.md must document the '--auto' flag",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)advances?\s+without\s+pausing\s+at\s+Checkpoint\s+1|without\s+pausing|bypasses?\s+Checkpoint\s+1",
+            "skills/implement-spec/SKILL.md must document advancing past Checkpoint 1 without pausing",
+        )
+        self.assertRegex(
+            content,
+            r"/code-review",
+            "skills/implement-spec/SKILL.md must document executing /code-review",
+        )
+        self.assertRegex(
+            content,
+            r"/security-audit",
+            "skills/implement-spec/SKILL.md must document executing /security-audit",
+        )
+        self.assertRegex(
+            content,
+            r"scripts/verify-spec\.sh\s+--reconcile",
+            "skills/implement-spec/SKILL.md must document reconciling living specifications via scripts/verify-spec.sh --reconcile",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Checkpoint\s+2.*?(?:Pre-PR|Release\s+Gate)",
+            "skills/implement-spec/SKILL.md must document pausing at Checkpoint 2 (Pre-PR Release Gate)",
+        )
+
+    def test_check_03_skill_documentation(self) -> None:
+        """
+        // Scenario: [CHECK-03] Single-step ticket execution under step flag
+        documented in skills/implement-spec/SKILL.md at seam id="execution_flags".
+        """
+        content = self.implement_spec_content
+        self.assertIn(
+            "[CHECK-03]",
+            content,
+            "skills/implement-spec/SKILL.md must reference scenario [CHECK-03]",
+        )
+        self.assertRegex(
+            content,
+            r"--step",
+            "skills/implement-spec/SKILL.md must document the '--step' flag",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)exactly\s+1\s+(?:unblocked\s+)?ticket|single[- ]step",
+            "skills/implement-spec/SKILL.md must document single ticket execution under --step",
+        )
+        self.assertRegex(
+            content,
+            r"scripts/resolve-ticket\.sh",
+            "skills/implement-spec/SKILL.md must document resolving ticket on disk via scripts/resolve-ticket.sh",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Recommend-and-Stop",
+            "skills/implement-spec/SKILL.md must document concluding with Recommend-and-Stop",
+        )
+
+    def test_check_02_auto_advancement_bypasses_checkpoint_1_pause(self) -> None:
+        """
+        // Scenario: [CHECK-02] evaluate_checkpoint_1_post_implementation with auto_advance=True
+        advances past Checkpoint 1 without pausing when 100% DAG tickets are resolved.
+        """
+        self.assertIsNotNone(evaluate_checkpoint_1_post_implementation)
+        scratch_dir = self._create_feature_scratch({"01": "resolved", "02": "resolved"})
+        repo_dir, base_branch = self._create_git_repo()
+
+        paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=scratch_dir,
+            git_root=repo_dir,
+            base_ref=base_branch,
+            auto_advance=True,
+        )
+
+        self.assertFalse(paused, "Must not pause at Checkpoint 1 when auto_advance is True")
+        self.assertEqual(payload.get("status"), "AUTO_ADVANCED")
+        self.assertTrue(payload.get("advance_permitted"))
+        self.assertTrue(payload.get("auto_advance"))
+        self.assertEqual(payload.get("next_phase"), "code-review")
+        self.assertIn("[CHECK-02]", diag)
+        self.assertIn("--auto", diag)
+
+        session_data = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("checkpoint1", {}).get("status"), "AUTO_ADVANCED")
+        self.assertTrue(session_data.get("checkpoint1", {}).get("autoAdvanced"))
+
+    def test_check_02_checkpoint_2_pre_pr_pauses_for_confirmation(self) -> None:
+        """
+        // Scenario: [CHECK-02] Checkpoint 2 (Pre-PR Release Gate) pauses execution awaiting
+        operator confirmation before gh pr create.
+        """
+        self.assertIsNotNone(
+            evaluate_checkpoint_2_pre_pr,
+            "evaluate_checkpoint_2_pre_pr must be implemented in scripts/internal/execution_state.py",
+        )
+        scratch_dir = self._create_feature_scratch({"01": "resolved", "02": "resolved"})
+
+        paused, payload, diag = evaluate_checkpoint_2_pre_pr(
+            scratch_dir=scratch_dir,
+            pr_title="feat: implement guarded pipeline",
+            pr_body="Detailed PR description",
+            operator_approved=None,
+        )
+
+        self.assertTrue(paused, "Checkpoint 2 must pause awaiting operator sign-off")
+        self.assertEqual(payload.get("checkpoint"), 2)
+        self.assertEqual(payload.get("status"), "PAUSED_AWAITING_PR_SIGNOFF")
+        self.assertFalse(payload.get("ready_for_pr"))
+        self.assertIn("Checkpoint 2", diag)
+        self.assertIn("Pre-PR Release Gate", diag)
+
+        # Operator approval clears Checkpoint 2
+        paused_app, payload_app, diag_app = evaluate_checkpoint_2_pre_pr(
+            scratch_dir=scratch_dir,
+            pr_title="feat: implement guarded pipeline",
+            operator_approved=True,
+        )
+        self.assertFalse(paused_app, "Checkpoint 2 does not pause once approved")
+        self.assertEqual(payload_app.get("status"), "OPERATOR_APPROVED")
+        self.assertTrue(payload_app.get("ready_for_pr"))
+        self.assertTrue(payload_app.get("advance_permitted"))
+
+    def test_check_03_single_step_execution_halts_with_recommend_and_stop(self) -> None:
+        """
+        // Scenario: [CHECK-03] Single-step execution under --step halts execution immediately
+        with Recommend-and-Stop after completing exactly 1 ticket.
+        """
+        self.assertIsNotNone(
+            evaluate_step_execution,
+            "evaluate_step_execution must be implemented in scripts/internal/execution_state.py",
+        )
+
+        # Step mode active: must halt immediately
+        can_continue, payload, diag = evaluate_step_execution("01", step_mode=True)
+        self.assertFalse(can_continue, "Step mode must halt continuation to subsequent tickets")
+        self.assertTrue(payload.get("step_mode"))
+        self.assertTrue(payload.get("halt_required"))
+        self.assertEqual(payload.get("status"), "STEP_COMPLETED")
+        self.assertTrue(payload.get("recommend_and_stop"))
+        self.assertIn("[CHECK-03]", diag)
+        self.assertIn("Recommend-and-Stop", diag)
+
+        # Non-step mode (continuous): does not halt
+        can_continue_cont, payload_cont, diag_cont = evaluate_step_execution("01", step_mode=False)
+        self.assertTrue(can_continue_cont)
+        self.assertFalse(payload_cont.get("halt_required"))
+
+    def test_check_03_can_advance_to_next_ticket_step_mode(self) -> None:
+        """
+        // Scenario: [CHECK-03] can_advance_to_next_ticket halts with Recommend-and-Stop under step_mode=True.
+        """
+        self.assertIsNotNone(can_advance_to_next_ticket)
+
+        can_adv, msg = can_advance_to_next_ticket(
+            current_ticket_id="01",
+            verified_clean=True,
+            committed_to_head=True,
+            step_mode=True,
+        )
+        self.assertFalse(can_adv, "can_advance_to_next_ticket must reject advancement under step_mode=True")
+        self.assertIn("[CHECK-03]", msg)
+        self.assertIn("Recommend-and-Stop", msg)
+
+        # Default continuous mode permits advancement
+        can_adv_def, msg_def = can_advance_to_next_ticket(
+            current_ticket_id="01",
+            verified_clean=True,
+            committed_to_head=True,
+            step_mode=False,
+        )
+        self.assertTrue(can_adv_def)
+        self.assertIn("[DRAIN-01]", msg_def)
+
+    def test_execution_flags_validation(self) -> None:
+        """
+        // Scenario: [CHECK-02] [CHECK-03] [ERR-CHECK-01] Validation of execution flags (--auto, --step).
+        """
+        self.assertIsNotNone(
+            validate_execution_flags,
+            "validate_execution_flags must be implemented in scripts/internal/execution_state.py",
+        )
+
+        # Auto only
+        ok, flags, diag = validate_execution_flags(auto=True, step=False)
+        self.assertTrue(ok)
+        self.assertTrue(flags.get("auto"))
+        self.assertFalse(flags.get("step"))
+        self.assertIn("[CHECK-02]", diag)
+
+        # Step only
+        ok, flags, diag = validate_execution_flags(auto=False, step=True)
+        self.assertTrue(ok)
+        self.assertFalse(flags.get("auto"))
+        self.assertTrue(flags.get("step"))
+        self.assertIn("[CHECK-03]", diag)
+
+        # Default (neither)
+        ok, flags, diag = validate_execution_flags(auto=False, step=False)
+        self.assertTrue(ok)
+        self.assertFalse(flags.get("auto"))
+        self.assertFalse(flags.get("step"))
+
+        # Mutually exclusive: both auto and step
+        ok, flags, diag = validate_execution_flags(auto=True, step=True)
+        self.assertFalse(ok)
+        self.assertIn("[ERR-CHECK-01]", diag)
+        self.assertIn("mutually exclusive", diag.lower())
+
+    def test_execution_flags_cli_mutex_rejection(self) -> None:
+        """
+        // Scenario: [ERR-CHECK-01] CLI flags evaluation rejects simultaneous --auto and --step.
+        """
+        script_path = REPO_ROOT / "scripts" / "internal" / "execution_state.py"
+
+        bad_proc = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "flags",
+                "--auto",
+                "--step",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(bad_proc.returncode, 1, "Must exit with code 1 on mutually exclusive flags")
+        self.assertIn("mutually exclusive", bad_proc.stderr.lower() + bad_proc.stdout.lower())
+
+        good_auto = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "flags",
+                "--auto",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(good_auto.returncode, 0)
+        self.assertIn('"auto": true', good_auto.stdout)
+
+        good_step = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "flags",
+                "--step",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(good_step.returncode, 0)
+        self.assertIn('"step": true', good_step.stdout)
+
+    def test_checkpoint_1_cli_auto_advancement(self) -> None:
+        """
+        // Scenario: [CHECK-02] CLI checkpoint-1 invocation supports --auto flag bypassing pause.
+        """
+        scratch_dir = self._create_feature_scratch({"01": "resolved", "02": "resolved"})
+        repo_dir, base_branch = self._create_git_repo()
+        script_path = REPO_ROOT / "scripts" / "internal" / "execution_state.py"
+
+        auto_proc = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "checkpoint-1",
+                str(scratch_dir),
+                "--git-root", str(repo_dir),
+                "--base-ref", base_branch,
+                "--auto",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(auto_proc.returncode, 0)
+        self.assertIn("AUTO_ADVANCED", auto_proc.stdout)
+        self.assertIn("[CHECK-02]", auto_proc.stdout)
+
+
+class TestLeanProgressStream(unittest.TestCase):
+    """
+    Unit test suite for Lean Progress Stream & On-Disk Task Graph Sync per Track 40 Guarded Swarm Pipeline.
+    Covers Ticket 15:
+    - [LEAN-01]: Bounded 2-line chat progress stream notifications emitted after each ticket resolution,
+      barring raw compiler dumps or Mermaid table dumps from transcripts.
+    - [LEAN-02]: Authoritative on-disk task graph synchronization without brain mirroring,
+      persisting updates directly to .scratch/<feature-slug>/task-graph.md.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.tmp_path = Path(self.tmp)
+        self.scratch_dir = self.tmp_path / ".scratch" / "guarded-pipeline"
+        self.issues_dir = self.scratch_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.task_graph_file = self.scratch_dir / "task-graph.md"
+        self.session_file = self.scratch_dir / "session.json"
+
+        self.task_graph_file.write_text(
+            "# Task Graph: Guarded Pipeline\n\n"
+            "```mermaid\n"
+            "flowchart TD\n"
+            "  T14[\"14: Checkpoint 2 (Resolved)\"]\n"
+            "  T15[\"15: Lean Progress Stream (In Progress)\"]\n"
+            "  T16[\"16: Filesystem Errors (Blocked)\"]\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            "| 14 | Checkpoint 2 | 13 | ✅ resolved | abc1234 |\n"
+            "| 15 | Lean Progress Stream | 14 | 🟡 in-progress | - |\n"
+            "| 16 | Filesystem Errors | 15 | ⬜ blocked | - |\n",
+            encoding="utf-8",
+        )
+        self.session_file.write_text(
+            json.dumps(
+                {
+                    "feature": "guarded-pipeline",
+                    "executionMode": "guarded-pipeline",
+                    "activePhase": "implementation",
+                    "reviewedCommits": ["abc1234"],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (self.scratch_dir / "execution-state.json").write_text(
+            json.dumps(
+                {
+                    "ticketId": "15",
+                    "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+                    "stages": {
+                        "1_preflight": "COMPLETED",
+                        "2_builder": "COMPLETED",
+                        "3_adaptive_review": "COMPLETED",
+                        "4_double_verification": "COMPLETED",
+                        "5_commit_and_resolve": "IN_PROGRESS",
+                    },
+                    "updatedAt": "2026-10-29T00:00:00Z",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (self.issues_dir / "14-checkpoint-2.md").write_text("# 14: Checkpoint 2\n\n**Status:** resolved\n", encoding="utf-8")
+        (self.issues_dir / "15-lean-progress-stream.md").write_text("# 15: Lean Progress Stream\n\n**Status:** in-progress\n", encoding="utf-8")
+        (self.issues_dir / "16-filesystem-errors.md").write_text("# 16: Filesystem Errors\n\n**Status:** ready-for-agent\n", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_lean_01_bounded_two_line_chat_progress_stream_notifications(self) -> None:
+        """
+        // Scenario: [LEAN-01] Bounded 2-line chat progress stream notifications emitted after each ticket resolution,
+        // barring raw compiler dumps, Markdown tables, or Mermaid diagrams from transcripts.
+        """
+        self.assertIsNotNone(format_lean_progress_stream)
+        assert format_lean_progress_stream is not None
+
+        output = format_lean_progress_stream(
+            ticket_id="15",
+            commit_sha="def5678",
+            task_graph_path=self.task_graph_file,
+            feature_dir=self.scratch_dir,
+            raw_output=(
+                "error TS2322: Type 'string' is not assignable to type 'number'.\n"
+                "  src/pipeline.ts:88:12\n\n"
+                "| ID | Status |\n"
+                "|---|---|\n"
+                "| 15 | resolved |\n\n"
+                "```mermaid\n"
+                "flowchart TD\n"
+                "  A --> B\n"
+                "```\n"
+            ),
+        )
+
+        lines = output.strip().splitlines()
+        self.assertEqual(len(lines), 2, f"Output must contain strictly 2 lines, got {len(lines)}: {output!r}")
+
+        line1 = lines[0]
+        self.assertIn("15", line1)
+        self.assertIn("def5678", line1)
+        self.assertTrue("resolved" in line1.lower() or "✅" in line1)
+
+        line2 = lines[1]
+        self.assertIn("file://", line2)
+        self.assertIn("task-graph.md", line2)
+
+        self.assertNotIn("error TS2322", output)
+        self.assertNotIn("src/pipeline.ts", output)
+        self.assertNotIn("| ID | Status |", output)
+        self.assertNotIn("flowchart TD", output)
+        self.assertNotIn("mermaid", output.lower())
+
+    def test_lean_01_atomic_resolution_cli_stream_flag(self) -> None:
+        """
+        // Scenario: [LEAN-01] CLI invocation with --stream/--lean-stream outputs strictly 2-line bounded progress stream.
+        """
+        script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "15",
+                "c0ffee1",
+                "--tracker-dir", str(self.issues_dir),
+                "--root", str(self.tmp_path),
+                "--stream",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"Process failed: {proc.stderr}")
+        lines = proc.stdout.strip().splitlines()
+        self.assertEqual(len(lines), 2, f"CLI output must contain strictly 2 lines, got {len(lines)}: {proc.stdout!r}")
+        self.assertIn("15", lines[0])
+        self.assertIn("c0ffee1", lines[0])
+        self.assertIn("file://", lines[1])
+
+    def test_lean_02_authoritative_on_disk_task_graph_sync_without_brain_mirroring(self) -> None:
+        """
+        // Scenario: [LEAN-02] Authoritative on-disk task graph synchronization without brain mirroring,
+        // persisting updates directly to .scratch/<feature-slug>/task-graph.md and session.json.
+        """
+        self.assertIsNotNone(format_lean_progress_stream)
+        assert format_lean_progress_stream is not None
+
+        brain_conv_dir = self.tmp_path / "appDataDir" / "brain" / "conv-stream-01"
+        brain_conv_dir.mkdir(parents=True, exist_ok=True)
+
+        output = format_lean_progress_stream(
+            ticket_id="15",
+            commit_sha="99feed9",
+            task_graph_path=self.task_graph_file,
+            feature_dir=self.scratch_dir,
+            sync_on_disk=True,
+            app_data_dir=brain_conv_dir,
+        )
+
+        lines = output.strip().splitlines()
+        self.assertEqual(len(lines), 2)
+
+        tg_disk_content = self.task_graph_file.read_text(encoding="utf-8")
+        self.assertIn("99feed9", tg_disk_content)
+        self.assertIn("✅ resolved", tg_disk_content)
+
+        session_disk_content = json.loads(self.session_file.read_text(encoding="utf-8"))
+        self.assertIn("99feed9", session_disk_content.get("reviewedCommits", []))
+
+        # Absolute ban on Brain UI Artifact mirroring ([BAN-01], [LEAN-02])
+        self.assertEqual(list(brain_conv_dir.iterdir()), [], "Brain directory must contain zero mirrored artifacts")
+
+    def test_lean_02_sync_task_graph_on_disk_helper(self) -> None:
+        """
+        // Scenario: [LEAN-02] sync_task_graph_on_disk helper directly updates on-disk files without brain mirroring.
+        """
+        self.assertIsNotNone(sync_task_graph_on_disk)
+        assert sync_task_graph_on_disk is not None
+
+        brain_conv_dir = self.tmp_path / "appDataDir" / "brain" / "conv-stream-02"
+        brain_conv_dir.mkdir(parents=True, exist_ok=True)
+
+        res_path = sync_task_graph_on_disk(
+            feature_dir_or_task_graph=self.task_graph_file,
+            ticket_id="15",
+            commit_sha="feed123",
+            status="✅ resolved",
+            app_data_dir=brain_conv_dir,
+        )
+
+        self.assertEqual(res_path, self.task_graph_file)
+        self.assertTrue(self.task_graph_file.is_file())
+        tg_disk_content = self.task_graph_file.read_text(encoding="utf-8")
+        self.assertIn("feed123", tg_disk_content)
+
+        self.assertEqual(list(brain_conv_dir.iterdir()), [])
+
+    def test_lean_01_idempotent_resolution_stream(self) -> None:
+        """
+        // Scenario: [LEAN-01] Idempotent ticket resolution with --stream outputs strictly 2-line bounded summary.
+        """
+        script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        # First resolution
+        proc1 = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "15",
+                "c0ffee1",
+                "--tracker-dir", str(self.issues_dir),
+                "--root", str(self.tmp_path),
+                "--stream",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc1.returncode, 0)
+        lines1 = proc1.stdout.strip().splitlines()
+        self.assertEqual(len(lines1), 2)
+
+        # Second (idempotent) resolution with --stream
+        proc2 = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "15",
+                "c0ffee1",
+                "--tracker-dir", str(self.issues_dir),
+                "--root", str(self.tmp_path),
+                "--stream",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc2.returncode, 0)
+        lines2 = proc2.stdout.strip().splitlines()
+        self.assertEqual(len(lines2), 2)
+        self.assertIn("15", lines2[0])
+        self.assertIn("c0ffee1", lines2[0])
+        self.assertIn("file://", lines2[1])
+
+    def test_lean_01_ticket_id_formats(self) -> None:
+        """
+        // Scenario: [LEAN-01] format_lean_progress_stream correctly formats int, #NN, and filename ticket references.
+        """
+        self.assertIsNotNone(format_lean_progress_stream)
+        assert format_lean_progress_stream is not None
+
+        out_int = format_lean_progress_stream(
+            ticket_id=15,
+            commit_sha="abc0001",
+            task_graph_path=self.task_graph_file,
+        )
+        lines_int = out_int.strip().splitlines()
+        self.assertEqual(len(lines_int), 2)
+        self.assertIn("15", lines_int[0])
+
+        out_hash = format_lean_progress_stream(
+            ticket_id="#15",
+            commit_sha="abc0002",
+            task_graph_path=self.task_graph_file,
+        )
+        lines_hash = out_hash.strip().splitlines()
+        self.assertEqual(len(lines_hash), 2)
+        self.assertIn("15", lines_hash[0])
+
+        out_file = format_lean_progress_stream(
+            ticket_id="15-lean-progress-stream.md",
+            commit_sha="abc0003",
+            task_graph_path=self.task_graph_file,
+        )
+        lines_file = out_file.strip().splitlines()
+        self.assertEqual(len(lines_file), 2)
+        self.assertIn("15", lines_file[0])
+
+
 if __name__ == "__main__":
     unittest.main()
+
 

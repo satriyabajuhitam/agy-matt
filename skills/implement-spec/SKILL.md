@@ -213,6 +213,30 @@ The `/implement-spec` engine governs post-implementation evaluation transitions 
    - The engine leaves the integration branch HEAD intact with all verified ticket commits preserved and task graph progress intact on disk.
    - The engine displays instructions for manual operator inspection (`git diff <base-ref>` or `git log -n 5`) or running targeted single-ticket hotfixes via `/implement <NN>`.
 
+### Execution Flags: Autonomous Advancement (--auto) and Single-Step (--step) <a id="execution_flags"></a>
+
+The `/implement-spec` engine provides execution control flags allowing operators to switch between supervised checkpoints, single-ticket step execution, and fully autonomous pipeline cruise control ([ADR 0036](../../docs/adr/0036-guarded-autonomous-pipeline.md)):
+
+1. **Full Autonomous Pipeline Advancement under `--auto` ([CHECK-02])**:
+   - GIVEN `/implement-spec --auto` is invoked by the operator,
+   - WHEN 100% of DAG tickets reach `Status: resolved` and pass the Double-Verification Gate,
+   - THEN the engine advances without pausing at Checkpoint 1 (Post-Implementation Gate).
+   - The engine automatically transitions to execute Two-Axis Code Review (`/code-review`).
+   - If the integrated diff touches public attack surfaces (per Trigger H), the engine automatically executes Semantic Security Audit (`/security-audit`).
+   - Upon successful evaluation clearance with zero blocking findings, the engine reconciles living specifications via `scripts/verify-spec.sh --reconcile`.
+   - The engine pauses at Checkpoint 2 (Pre-PR Release Gate), presenting the final PR proposal and awaiting operator sign-off before executing `gh pr create`.
+
+2. **Single-Step Ticket Execution under `--step` ([CHECK-03])**:
+   - GIVEN `/implement-spec --step` is invoked by the operator,
+   - WHEN the engine claims the next unblocked ticket from the active DAG frontier,
+   - THEN the engine executes the two-stage micro-swarm (Stage 1 Builder + Stage 2 Active Worker) and Double-Verification Gate for exactly 1 unblocked ticket.
+   - The engine commits verified changes to integration branch HEAD and atomically resolves the ticket on disk via `scripts/resolve-ticket.sh`.
+   - The engine concludes execution immediately with Recommend-and-Stop without claiming subsequent frontier tickets.
+
+3. **Mutually Exclusive CLI Flags Rejection ([ERR-CHECK-01])**:
+   - Invoking `/implement-spec --auto --step` is strictly prohibited.
+   - The argument parser validates flag combinations and rejects conflicting arguments with exit code 1, emitting an actionable diagnostic explaining that `--auto` (full lifecycle cruise control) and `--step` (single-ticket pause) are mutually exclusive.
+
 ### Step 5: Final Comprehensive Two-Axis Code Review
 
 Once every ticket in the DAG has been merged and committed into the integration branch:

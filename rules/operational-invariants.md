@@ -24,10 +24,11 @@
 ## 4. Ticket Ingestion & Command Center Ergonomics
 - **Ticket Ingestion & Metadata Extraction Protocol**: Explicit path or `/implement <NN>` extracts `Context`, `Seam`, `Verification`, `Guardrails`.
 - **Command Center Session [DASH-01] [DASH-02] [DASH-03]**: Mermaid DAGs ban prompt blocks (`[DASH-01]`); multi-frontier emits 1-line (`[DASH-02]`); in-progress filtering & standby notification (`[DASH-03]`).
-- **Autonomous Report-Back & Dashboard Refresh Loop ([REACT-01], [REACT-02], [REFRESH-01], [REFRESH-02])**: Rescans disk, updates `.scratch/<feature-slug>/task-graph.md` in-place with zero Brain UI Artifact mirroring ([BAN-01]), emits Lean 3-Line Summary with prohibition of transcript diagram dumps ([SUMM-01], [SUMM-02]), routes to `/code-review` or `/pr`.
+- **Autonomous Report-Back & Dashboard Refresh Loop ([REACT-01], [REACT-02], [REFRESH-01], [REFRESH-02])**: Rescans disk, updates `.scratch/<feature-slug>/task-graph.md` in-place with zero Brain UI Artifact mirroring ([BAN-01]), emits Lean 3-Line Summary with prohibition of transcript diagram dumps ([SUMM-01], [SUMM-02]), recommends next phase (`/code-review` or `/pr`) and stops immediately with Recommend-and-Stop ([STOP-01]).
 
 ## 5. Phase Boundaries & Settled Decisions
 - **Recommend-and-Stop Invariant**: Concludes turns without code edits.
+- **Phase 4 Completion Stop Gate ([STOP-01])**: Upon 100% resolution of all tickets in the task graph (`.scratch/<feature-slug>/task-graph.md`), the Pipeline Coordinator MUST NOT autonomously dispatch `/code-review`, `/pr`, or spawn review subagents. The coordinator MUST conclude the turn immediately with **Recommend-and-Stop**, presenting the completed task graph status and awaiting an explicit user prompt to proceed.
 - **Never Reopen Settled Plans**: Settled specs, ADRs, tickets cannot be relitigated.
 
 ## 6. Binding Rule Pointers

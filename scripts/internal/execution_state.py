@@ -627,11 +627,18 @@ def can_advance_to_next_ticket(
     current_ticket_id: str,
     verified_clean: bool,
     committed_to_head: bool,
+    step_mode: bool = False,
 ) -> tuple[bool, str]:
     """
     [DRAIN-01] Verifies that Ticket N+1 begins implementation strictly after Ticket N
     has verified clean exit code 0, executed Double-Verification, and committed its changes to HEAD.
+    [CHECK-03] Single-step execution under --step halts execution immediately with Recommend-and-Stop.
     """
+    if step_mode:
+        return (
+            False,
+            f"[CHECK-03] Single-step execution (--step): Ticket {current_ticket_id} resolved on disk. Halting execution immediately with Recommend-and-Stop without claiming subsequent frontier tickets.",
+        )
     if not verified_clean:
         return (
             False,
@@ -646,6 +653,65 @@ def can_advance_to_next_ticket(
         True,
         f"[DRAIN-01] Ticket {current_ticket_id} verified clean and committed to HEAD. Ready for sequential advancement.",
     )
+
+
+def evaluate_step_execution(
+    current_ticket_id: str,
+    step_mode: bool = True,
+) -> tuple[bool, Dict[str, Any], str]:
+    """
+    [CHECK-03] Evaluates single-step execution under --step flag.
+    When --step is active, claims and executes exactly 1 ticket, resolving on disk,
+    and concludes immediately with Recommend-and-Stop without claiming subsequent frontier tickets.
+    """
+    if not step_mode:
+        return True, {"step_mode": False, "halt_required": False}, "[CHECK-03] Continuous mode active: proceeding to subsequent frontier tickets."
+    payload: Dict[str, Any] = {
+        "step_mode": True,
+        "halt_required": True,
+        "ticket_id": str(current_ticket_id).strip(),
+        "status": "STEP_COMPLETED",
+        "recommend_and_stop": True,
+    }
+    diag = (
+        f"🛑 [CHECK-03] Single-step execution (--step): Ticket {current_ticket_id} resolved on disk.\n"
+        "Halting execution immediately with Recommend-and-Stop without claiming subsequent frontier tickets."
+    )
+    return False, payload, diag
+
+
+def validate_execution_flags(
+    auto: bool = False,
+    step: bool = False,
+) -> tuple[bool, Dict[str, bool], str]:
+    """
+    [CHECK-02] [CHECK-03] [ERR-CHECK-01] Validates mutually exclusive execution flags (--auto and --step).
+    """
+    flags = {"auto": bool(auto), "step": bool(step)}
+    if auto and step:
+        diag = (
+            "🛑 [ERR-CHECK-01] Mutually exclusive flags: '--auto' (full lifecycle cruise control) "
+            "and '--step' (single-ticket pause) cannot be used together. "
+            "Select either '--auto' for automated progression or '--step' for single-ticket step execution."
+        )
+        return False, flags, diag
+    if auto:
+        diag = "🚀 [CHECK-02] Autonomous advancement mode (--auto) active."
+        return True, flags, diag
+    if step:
+        diag = "🛑 [CHECK-03] Single-step execution mode (--step) active."
+        return True, flags, diag
+    return True, flags, "Default sequential execution mode active."
+
+
+def parse_execution_flags(argv: Optional[list[str]] = None) -> tuple[bool, Dict[str, bool], str]:
+    """Parses and validates CLI execution flags from argument list or sys.argv."""
+    args_list = sys.argv[1:] if argv is None else argv
+    parser = argparse.ArgumentParser(description="Parse execution flags", add_help=False)
+    parser.add_argument("--auto", action="store_true")
+    parser.add_argument("--step", action="store_true")
+    parsed, _ = parser.parse_known_args(args_list)
+    return validate_execution_flags(auto=parsed.auto, step=parsed.step)
 
 
 def build_in_band_stage1_builder_brief(
@@ -1628,6 +1694,7 @@ def evaluate_checkpoint_1_post_implementation(
     operator_approved: Optional[bool | str] = None,
     interactive: bool = False,
     prompt_func: Optional[Callable[[str], str]] = None,
+    auto_advance: bool = False,
 ) -> tuple[bool, Dict[str, Any], str]:
     """
     [CHECK-01] [EDGE-CHECK-01] Evaluates Checkpoint 1 (Post-Implementation Gate).
@@ -1800,6 +1867,42 @@ def evaluate_checkpoint_1_post_implementation(
         except Exception:
             session_data = {}
 
+    if auto_advance:
+        session_data["checkpoint1"] = {
+            "status": "AUTO_ADVANCED",
+            "autoAdvanced": True,
+            "nextPhase": "code-review",
+            "updatedAt": _get_utc_now_iso(),
+        }
+        try:
+            tmp = scratch_path / "session.json.tmp"
+            tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, session_file)
+        except Exception:
+            pass
+
+        payload = {
+            "checkpoint": 1,
+            "status": "AUTO_ADVANCED",
+            "dag_complete": True,
+            "advance_permitted": True,
+            "auto_advance": True,
+            "next_phase": "code-review",
+            "security_audit_required": True,
+            "spec_reconciliation_required": True,
+            "next_checkpoint": 2,
+            "diff_summary": diff_summary,
+            "untracked_files": untracked_files,
+            "uncommitted_changes": uncommitted_changes,
+        }
+        diag = (
+            "🚀 [CHECK-02] Checkpoint 1: Autonomous Advancement (--auto)\n"
+            f"100% DAG tickets completed ({len(resolved_tickets)}/{total_tickets} resolved).\n"
+            "Advancing past Checkpoint 1 without pausing to execute Two-Axis Code Review (/code-review).\n"
+            "Pipeline cruise control active: /code-review -> /security-audit -> living spec reconciliation -> Checkpoint 2 (Pre-PR Release Gate)."
+        )
+        return False, payload, diag
+
     if decision is False:
         session_data["checkpoint1"] = {
             "status": "OPERATOR_REJECTED",
@@ -1904,6 +2007,104 @@ def evaluate_checkpoint_1_post_implementation(
     return True, payload, diag
 
 
+def evaluate_checkpoint_2_pre_pr(
+    scratch_dir: Path | str,
+    pr_title: Optional[str] = None,
+    pr_body: Optional[str] = None,
+    operator_approved: Optional[bool | str] = None,
+) -> tuple[bool, Dict[str, Any], str]:
+    """
+    [CHECK-02] Checkpoint 2: Pre-PR Release Gate.
+    Pauses pipeline execution awaiting final operator sign-off before executing 'gh pr create'.
+    """
+    scratch_path = _resolve_feature_scratch_dir(scratch_dir)
+    decision = parse_operator_input(operator_approved)
+    session_file = scratch_path / "session.json"
+    session_data: Dict[str, Any] = {}
+    if session_file.is_file():
+        try:
+            session_data = json.loads(session_file.read_text(encoding="utf-8"))
+        except Exception:
+            session_data = {}
+
+    if decision is True:
+        session_data["checkpoint2"] = {
+            "status": "OPERATOR_APPROVED",
+            "operatorApproved": True,
+            "updatedAt": _get_utc_now_iso(),
+        }
+        try:
+            tmp = scratch_path / "session.json.tmp"
+            tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, session_file)
+        except Exception:
+            pass
+        payload = {
+            "checkpoint": 2,
+            "status": "OPERATOR_APPROVED",
+            "ready_for_pr": True,
+            "advance_permitted": True,
+            "pr_title": pr_title or "",
+            "pr_body": pr_body or "",
+        }
+        diag = (
+            "✅ [CHECK-02] Checkpoint 2 Sign-Off Confirmed\n"
+            "Operator release approval received. Ready for pull request publication (/pr or 'gh pr create')."
+        )
+        return False, payload, diag
+
+    if decision is False:
+        session_data["checkpoint2"] = {
+            "status": "OPERATOR_REJECTED",
+            "operatorApproved": False,
+            "updatedAt": _get_utc_now_iso(),
+        }
+        try:
+            tmp = scratch_path / "session.json.tmp"
+            tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, session_file)
+        except Exception:
+            pass
+        payload = {
+            "checkpoint": 2,
+            "status": "OPERATOR_REJECTED",
+            "ready_for_pr": False,
+            "advance_permitted": False,
+        }
+        diag = (
+            "🛑 Checkpoint 2: Operator Rejection\n"
+            "Pre-PR release sign-off rejected by operator. Pull request generation halted."
+        )
+        return False, payload, diag
+
+    session_data["checkpoint2"] = {
+        "status": "PAUSED_AWAITING_PR_SIGNOFF",
+        "updatedAt": _get_utc_now_iso(),
+    }
+    try:
+        tmp = scratch_path / "session.json.tmp"
+        tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, session_file)
+    except Exception:
+        pass
+
+    payload = {
+        "checkpoint": 2,
+        "status": "PAUSED_AWAITING_PR_SIGNOFF",
+        "ready_for_pr": False,
+        "advance_permitted": False,
+        "pr_title": pr_title or "",
+        "pr_body": pr_body or "",
+        "prompt": "Checkpoint 2 (Pre-PR Release Gate): Review, audit, and spec reconciliation complete. Operator confirmation requested before 'gh pr create'.",
+    }
+    diag = (
+        "⏸️ [CHECK-02] Checkpoint 2: Pre-PR Release Gate\n"
+        "Autonomous pipeline advancement complete (Two-Axis Review, Security Audit, Spec Reconciliation passed).\n"
+        "Paused awaiting final operator confirmation before pull request publication ('gh pr create')."
+    )
+    return True, payload, diag
+
+
 def main() -> None:
 
     parser = argparse.ArgumentParser(description="Ticket Execution State Machine Helper")
@@ -1962,6 +2163,19 @@ def main() -> None:
     cp1_group.add_argument("--approve", action="store_true", help="Operator approve sign-off")
     cp1_group.add_argument("--reject", action="store_true", help="Operator reject advancement")
     cp1_group.add_argument("--interactive", action="store_true", help="Prompt operator interactively for sign-off")
+    cp1_group.add_argument("--auto", action="store_true", help="Autonomous advancement bypassing pause")
+
+    cp2_parser = subparsers.add_parser("checkpoint-2", help="Evaluate Checkpoint 2 pre-PR release gate")
+    cp2_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
+    cp2_parser.add_argument("--title", default="", help="PR title")
+    cp2_parser.add_argument("--body", default="", help="PR body")
+    cp2_group = cp2_parser.add_mutually_exclusive_group()
+    cp2_group.add_argument("--approve", action="store_true", help="Operator approve release")
+    cp2_group.add_argument("--reject", action="store_true", help="Operator reject release")
+
+    flags_parser = subparsers.add_parser("flags", help="Validate and parse execution flags (--auto, --step)")
+    flags_parser.add_argument("--auto", action="store_true", help="Full autonomous pipeline advancement")
+    flags_parser.add_argument("--step", action="store_true", help="Single-step ticket execution")
 
     args = parser.parse_args()
 
@@ -2068,11 +2282,31 @@ def main() -> None:
             base_ref=args.base_ref,
             operator_approved=operator_approved,
             interactive=args.interactive,
+            auto_advance=args.auto,
         )
         print(diag)
         print(json.dumps(payload, indent=2))
         if paused or payload.get("status") == "OPERATOR_REJECTED":
             sys.exit(0)
+    elif args.command == "checkpoint-2":
+        operator_approved = True if args.approve else (False if args.reject else None)
+        paused, payload, diag = evaluate_checkpoint_2_pre_pr(
+            scratch_dir=args.scratch_dir,
+            pr_title=args.title,
+            pr_body=args.body,
+            operator_approved=operator_approved,
+        )
+        print(diag)
+        print(json.dumps(payload, indent=2))
+        if paused or payload.get("status") == "OPERATOR_REJECTED":
+            sys.exit(0)
+    elif args.command == "flags":
+        ok, flags, diag = validate_execution_flags(auto=args.auto, step=args.step)
+        if not ok:
+            print(diag, file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(flags, indent=2))
+        print(diag)
 
 
 if __name__ == "__main__":
