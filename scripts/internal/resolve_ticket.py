@@ -52,6 +52,144 @@ except ImportError:
         scan_scratch_tickets = None  # type: ignore[assignment]
 
 
+class CliFlagValidationResult:
+    """
+    [ERR-CHECK-01] Structured outcome of CLI flag validation for /implement-spec and resolve-ticket.
+    Validates mutually exclusive execution flags (--auto and --step) and provides actionable usage diagnostics.
+    """
+    is_valid: bool
+    exit_code: int
+    flags: dict[str, bool]
+    diagnostic: str
+
+    def __init__(
+        self,
+        is_valid: bool,
+        exit_code: int,
+        flags: dict[str, bool],
+        diagnostic: str,
+    ) -> None:
+        self.is_valid = is_valid
+        self.exit_code = exit_code
+        self.flags = flags
+        self.diagnostic = diagnostic
+
+    @property
+    def message(self) -> str:
+        return self.diagnostic
+
+    @property
+    def ok(self) -> bool:
+        return self.is_valid
+
+    def __bool__(self) -> bool:
+        return self.is_valid
+
+    def __iter__(self):
+        return iter((self.is_valid, self.flags, self.diagnostic))
+
+    def __getitem__(self, index: int) -> Any:
+        return (self.is_valid, self.flags, self.diagnostic)[index]
+
+    def __len__(self) -> int:
+        return 3
+
+    def __repr__(self) -> str:
+        return (
+            f"CliFlagValidationResult(is_valid={self.is_valid}, "
+            f"exit_code={self.exit_code}, flags={self.flags}, diagnostic={self.diagnostic!r})"
+        )
+
+
+def validate_cli_flags(
+    argv_or_args: Sequence[str] | argparse.Namespace | dict[str, Any] | None = None,
+    *,
+    auto: bool | None = None,
+    step: bool | None = None,
+    exit_on_error: bool = False,
+) -> CliFlagValidationResult:
+    """
+    [ERR-CHECK-01] Validates CLI execution flags for mutual exclusion.
+    Specifically rejects conflicting combinations (e.g. passing both --auto and --step)
+    with exit code 1 and actionable usage guidance.
+    """
+    auto_val: bool = False
+    step_val: bool = False
+
+    if auto is not None or step is not None:
+        auto_val = bool(auto)
+        step_val = bool(step)
+    elif argv_or_args is not None:
+        if isinstance(argv_or_args, argparse.Namespace):
+            auto_val = bool(getattr(argv_or_args, "auto", False))
+            step_val = bool(getattr(argv_or_args, "step", False))
+        elif isinstance(argv_or_args, dict):
+            auto_val = bool(argv_or_args.get("auto", False))
+            step_val = bool(argv_or_args.get("step", False))
+        elif isinstance(argv_or_args, (list, tuple)):
+            for item in argv_or_args:
+                if not isinstance(item, str):
+                    continue
+                if item == "--auto" or item.startswith("--auto="):
+                    auto_val = True
+                elif item == "--step" or item.startswith("--step="):
+                    step_val = True
+        elif isinstance(argv_or_args, str):
+            tokens = argv_or_args.split()
+            auto_val = "--auto" in tokens
+            step_val = "--step" in tokens
+    else:
+        for arg in sys.argv[1:]:
+            if arg == "--auto" or arg.startswith("--auto="):
+                auto_val = True
+            elif arg == "--step" or arg.startswith("--step="):
+                step_val = True
+
+    flags: dict[str, bool] = {"auto": auto_val, "step": step_val}
+
+    if auto_val and step_val:
+        diagnostic = (
+            "🛑 [ERR-CHECK-01] Mutually exclusive flags: '--auto' (full lifecycle cruise control) "
+            "and '--step' (single-ticket pause) cannot be used together. "
+            "Select either '--auto' for automated progression or '--step' for single-ticket step execution."
+        )
+        if exit_on_error:
+            sys.stderr.write(diagnostic + "\n")
+            sys.exit(1)
+        return CliFlagValidationResult(
+            is_valid=False,
+            exit_code=1,
+            flags=flags,
+            diagnostic=diagnostic,
+        )
+
+    if auto_val:
+        diagnostic = "🚀 [CHECK-02] Autonomous advancement mode (--auto) active."
+        return CliFlagValidationResult(
+            is_valid=True,
+            exit_code=0,
+            flags=flags,
+            diagnostic=diagnostic,
+        )
+
+    if step_val:
+        diagnostic = "🛑 [CHECK-03] Single-step execution mode (--step) active."
+        return CliFlagValidationResult(
+            is_valid=True,
+            exit_code=0,
+            flags=flags,
+            diagnostic=diagnostic,
+        )
+
+    diagnostic = "Default sequential execution mode active."
+    return CliFlagValidationResult(
+        is_valid=True,
+        exit_code=0,
+        flags=flags,
+        diagnostic=diagnostic,
+    )
+
+
 class DagCycleResult(NamedTuple):
     has_cycle: bool
     cycles: list[list[str]]
@@ -1037,7 +1175,7 @@ def sync_task_graph_on_disk(
     on the local workspace filesystem. Zero Brain UI artifact mirroring.
     """
     p = Path(feature_dir_or_task_graph).resolve()
-    if p.is_file():
+    if p.is_file() or p.suffix.lower() == ".md" or p.name.lower() == "task-graph.md":
         task_graph_file = p
         feature_dir = p.parent
     else:
@@ -1050,7 +1188,7 @@ def sync_task_graph_on_disk(
     m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", id_without_ext, re.IGNORECASE)
     canonical_id = f"{int(m.group(1)):02d}" if m else id_without_ext
 
-    clean_sha = str(commit_sha).strip()
+    clean_sha = str(commit_sha or "").strip()
     if clean_sha.startswith("commit:"):
         clean_sha = clean_sha.split(":", 1)[1].strip()
     clean_sha = clean_sha.strip("'\"")
@@ -1082,7 +1220,7 @@ def sync_task_graph_on_disk(
 
 def format_lean_progress_stream(
     ticket_id: str | int,
-    commit_sha: str,
+    commit_sha: str | None = "",
     task_graph_path: Path | str | None = None,
     *,
     feature_dir: Path | str | None = None,
@@ -1104,12 +1242,12 @@ def format_lean_progress_stream(
     Optionally synchronizes task graph on disk when sync_on_disk=True.
     """
     v = validator or ManifestValidator()
-    raw_id = str(ticket_id).strip()
+    raw_id = str(ticket_id).strip().replace("\n", "").replace("\r", "")
     id_without_ext = raw_id[:-3].strip() if raw_id.lower().endswith(".md") else raw_id
     m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", id_without_ext, re.IGNORECASE)
     canonical_id = f"{int(m.group(1)):02d}" if m else id_without_ext
 
-    clean_sha = str(commit_sha).strip()
+    clean_sha = str(commit_sha or "").strip().replace("\n", "").replace("\r", "")
     if clean_sha.startswith("commit:"):
         clean_sha = clean_sha.split(":", 1)[1].strip()
     clean_sha = clean_sha.strip("'\"")
@@ -1117,16 +1255,24 @@ def format_lean_progress_stream(
     tg_file: Path | None = None
     resolved_feature_dir: Path | None = None
 
+    if feature_dir:
+        resolved_feature_dir = Path(feature_dir).resolve()
+
     if task_graph_path:
         p = Path(task_graph_path).resolve()
-        if p.is_dir():
+        if p.is_file() or p.suffix.lower() == ".md" or p.name.lower() == "task-graph.md":
+            tg_file = p
+            if resolved_feature_dir is None:
+                resolved_feature_dir = p.parent
+        elif p.is_dir():
             tg_file = p / "task-graph.md"
-            resolved_feature_dir = p
+            if resolved_feature_dir is None:
+                resolved_feature_dir = p
         else:
             tg_file = p
-            resolved_feature_dir = p.parent
-    elif feature_dir:
-        resolved_feature_dir = Path(feature_dir).resolve()
+            if resolved_feature_dir is None:
+                resolved_feature_dir = p.parent
+    elif resolved_feature_dir:
         tg_file = resolved_feature_dir / "task-graph.md"
     elif feature_slug:
         resolved_feature_dir = REPO_ROOT / ".scratch" / feature_slug
@@ -1144,27 +1290,46 @@ def format_lean_progress_stream(
             resolved_feature_dir = REPO_ROOT / ".scratch"
             tg_file = resolved_feature_dir / "task-graph.md"
 
+    is_current_resolved = "resolved" in status.lower() or "✅" in status
+    sync_status = "✅ resolved" if is_current_resolved else (
+        "🟡 in-progress" if ("in-progress" in status.lower() or "🟡" in status) else status
+    )
+
     if sync_on_disk and resolved_feature_dir:
         sync_task_graph_on_disk(
             feature_dir_or_task_graph=tg_file,
             ticket_id=canonical_id,
             commit_sha=clean_sha,
-            status="✅ resolved",
+            status=sync_status,
             validator=v,
             app_data_dir=app_data_dir,
         )
 
     if total_tickets is None or resolved_tickets is None:
+        current_num = int(canonical_id) if canonical_id.isdigit() else None
         if tg_file.is_file():
             tg_parsed = parse_task_graph_tickets(tg_file)
             if tg_parsed:
                 if total_tickets is None:
                     total_tickets = len(tg_parsed)
                 if resolved_tickets is None:
-                    resolved_tickets = len([
-                        t for t in tg_parsed
-                        if "resolved" in str(t.get("status", "")).lower() or "✅" in str(t.get("status", ""))
-                    ])
+                    count = 0
+                    current_matched = False
+                    for t in tg_parsed:
+                        t_id = str(t.get("id", "")).strip()
+                        t_status = str(t.get("status", "")).lower()
+                        t_resolved = "resolved" in t_status or "✅" in t_status
+                        is_target = (t_id == canonical_id) or (current_num is not None and t_id.isdigit() and int(t_id) == current_num)
+                        if is_target:
+                            current_matched = True
+                            if is_current_resolved or t_resolved:
+                                count += 1
+                        elif t_resolved:
+                            count += 1
+                    if not current_matched and is_current_resolved:
+                        count += 1
+                        total_tickets += 1
+                    resolved_tickets = count
         elif resolved_feature_dir and (resolved_feature_dir / "issues").is_dir():
             try:
                 scanned = v.scan_tickets_from_tracker(resolved_feature_dir / "issues")
@@ -1172,15 +1337,38 @@ def format_lean_progress_stream(
                     if total_tickets is None:
                         total_tickets = len(scanned)
                     if resolved_tickets is None:
-                        resolved_tickets = len([
-                            t for t in scanned
-                            if "resolved" in str(t.get("status", "")).lower() or "✅" in str(t.get("status", ""))
-                        ])
+                        count = 0
+                        current_matched = False
+                        for t in scanned:
+                            t_id = str(t.get("id", "")).strip()
+                            t_status = str(t.get("status", "")).lower()
+                            t_resolved = v._is_status_resolved(t_status)
+                            is_target = (t_id == canonical_id) or (current_num is not None and t_id.isdigit() and int(t_id) == current_num)
+                            if is_target:
+                                current_matched = True
+                                if is_current_resolved or t_resolved:
+                                    count += 1
+                            elif t_resolved:
+                                count += 1
+                        if not current_matched and is_current_resolved:
+                            count += 1
+                            total_tickets += 1
+                        resolved_tickets = count
             except Exception:
                 pass
 
-    progress_prefix = f"[{resolved_tickets}/{total_tickets}] " if (total_tickets is not None and resolved_tickets is not None) else ""
-    line1 = f"{progress_prefix}✅ Ticket '{canonical_id}' resolved (commit: '{clean_sha}')"
+    if total_tickets is not None and total_tickets > 0 and resolved_tickets is not None:
+        resolved_tickets = min(resolved_tickets, total_tickets)
+        progress_prefix = f"[{resolved_tickets}/{total_tickets}] "
+    else:
+        progress_prefix = ""
+
+    if is_current_resolved:
+        line1 = f"{progress_prefix}✅ Ticket '{canonical_id}' resolved (commit: '{clean_sha}')"
+    elif "in-progress" in status.lower() or "🟡" in status:
+        line1 = f"{progress_prefix}🟡 Ticket '{canonical_id}' in-progress" + (f" (commit: '{clean_sha}')" if clean_sha else "")
+    else:
+        line1 = f"{progress_prefix}{status} Ticket '{canonical_id}'" + (f" (commit: '{clean_sha}')" if clean_sha else "")
 
     abs_tg = tg_file.resolve()
     abs_uri = abs_tg.as_uri()
@@ -1199,6 +1387,7 @@ def format_lean_progress_stream(
             except Exception:
                 rel_label = abs_tg.name
 
+    rel_label = rel_label.replace("\n", "").replace("\r", "")
     line2 = f"📁 **Task Graph**: [`{rel_label}`]({abs_uri})"
     return f"{line1}\n{line2}"
 
@@ -1531,6 +1720,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--tracker-dir", default="", help="Explicit path to issues tracker directory")
     parser.add_argument("--lean", "--lean-summary", dest="lean_summary", action="store_true", help="Format handoff under Lean 3-Line Summary Protocol")
     parser.add_argument("--stream", "--lean-stream", dest="lean_stream", action="store_true", help="Format handoff under Lean 2-Line Progress Stream Protocol ([LEAN-01])")
+    parser.add_argument("--auto", action="store_true", help="Autonomous advancement mode ([CHECK-02])")
+    parser.add_argument("--step", action="store_true", help="Single-step ticket execution mode ([CHECK-03])")
+    parser.add_argument("--validate-flags-only", action="store_true", help="Validate CLI flags mutual exclusion and exit")
     parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
     parser.add_argument("--claim", action="store_true", help="Claim a ticket atomically (mark in-progress on disk)")
@@ -1540,6 +1732,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--app-data-dir", default=None, help=argparse.SUPPRESS)
 
     args = parser.parse_args(argv)
+
+    flag_res = validate_cli_flags(args)
+    if not flag_res.is_valid:
+        sys.stderr.write(flag_res.diagnostic + "\n")
+        return flag_res.exit_code
+
+    if args.validate_flags_only:
+        sys.stdout.write(flag_res.diagnostic + "\n")
+        return flag_res.exit_code
 
     validator = ManifestValidator()
     root_arg = Path(args.root) if args.root else None

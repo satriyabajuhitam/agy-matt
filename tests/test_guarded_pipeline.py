@@ -78,15 +78,24 @@ except ImportError:
     parse_execution_flags = None  # type: ignore[assignment]
 
 try:
-    from scripts.internal.resolve_ticket import (
-        claim_ticket,
-        detect_dag_cycles,
-        resolve_ticket_atomic,
-    )
+    from scripts.internal.resolve_ticket import claim_ticket
+except ImportError:
+    claim_ticket = None  # type: ignore[assignment]
+
+try:
+    from scripts.internal.resolve_ticket import detect_dag_cycles
 except ImportError:
     detect_dag_cycles = None  # type: ignore[assignment]
-    claim_ticket = None  # type: ignore[assignment]
+
+try:
+    from scripts.internal.resolve_ticket import resolve_ticket_atomic
+except ImportError:
     resolve_ticket_atomic = None  # type: ignore[assignment]
+
+try:
+    from scripts.internal.resolve_ticket import validate_cli_flags
+except ImportError:
+    validate_cli_flags = None  # type: ignore[assignment]
 
 try:
     from scripts.internal.resolve_ticket import (
@@ -4155,6 +4164,176 @@ class TestExecutionFlags(unittest.TestCase):
         self.assertIn("[CHECK-02]", auto_proc.stdout)
 
 
+class TestFlagMutexValidation(unittest.TestCase):
+    """
+    Unit test suite for CLI Flag Mutex Validation & Error Handling per Track 40 Guarded Swarm Pipeline.
+    Covers Ticket 14:
+    - [ERR-CHECK-01]: Mutually exclusive CLI flag combination rejection, halting execution with exit code 1
+      and displaying clear flag usage diagnostics.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.tmp_path = Path(self.tmp)
+        self.script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+
+    def tear_down(self) -> None:
+        import shutil
+        if self.tmp_path.exists():
+            shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_err_check_01_seam_callable(self) -> None:
+        """
+        // Scenario: [ERR-CHECK-01] validate_cli_flags exists and is callable in scripts/internal/resolve_ticket.py.
+        """
+        self.assertIsNotNone(
+            validate_cli_flags,
+            "validate_cli_flags must be implemented in scripts/internal/resolve_ticket.py",
+        )
+
+    def test_err_check_01_mutex_rejection_direct_call(self) -> None:
+        """
+        // Scenario: [ERR-CHECK-01] Mutually exclusive flags (--auto and --step) are rejected with exit code 1.
+        """
+        self.assertIsNotNone(validate_cli_flags)
+        assert validate_cli_flags is not None
+
+        # Test via list/argv input
+        res_argv = validate_cli_flags(["--auto", "--step"])
+        self.assertFalse(res_argv.is_valid)
+        self.assertEqual(res_argv.exit_code, 1)
+        self.assertTrue(res_argv.flags.get("auto"))
+        self.assertTrue(res_argv.flags.get("step"))
+        self.assertIn("[ERR-CHECK-01]", res_argv.diagnostic)
+        self.assertIn("mutually exclusive", res_argv.diagnostic.lower())
+
+        # Test via keyword arguments
+        res_kwargs = validate_cli_flags(auto=True, step=True)
+        self.assertFalse(res_kwargs.is_valid)
+        self.assertEqual(res_kwargs.exit_code, 1)
+        self.assertIn("[ERR-CHECK-01]", res_kwargs.diagnostic)
+
+        # Test via dictionary input
+        res_dict = validate_cli_flags({"auto": True, "step": True})
+        self.assertFalse(res_dict.is_valid)
+        self.assertEqual(res_dict.exit_code, 1)
+        self.assertIn("[ERR-CHECK-01]", res_dict.diagnostic)
+
+        # Test via argparse.Namespace input
+        import argparse
+        ns = argparse.Namespace(auto=True, step=True)
+        res_ns = validate_cli_flags(ns)
+        self.assertFalse(res_ns.is_valid)
+        self.assertEqual(res_ns.exit_code, 1)
+        self.assertIn("[ERR-CHECK-01]", res_ns.diagnostic)
+
+    def test_err_check_01_mutex_rejection_exit_on_error(self) -> None:
+        """
+        // Scenario: [ERR-CHECK-01] validate_cli_flags with exit_on_error=True raises SystemExit(1).
+        """
+        self.assertIsNotNone(validate_cli_flags)
+        assert validate_cli_flags is not None
+
+        with self.assertRaises(SystemExit) as ctx:
+            validate_cli_flags(["--auto", "--step"], exit_on_error=True)
+        self.assertEqual(ctx.exception.code, 1)
+
+    def test_err_check_01_valid_flag_combinations(self) -> None:
+        """
+        // Scenario: [ERR-CHECK-01] Valid flag invocations (--auto only, --step only, or neither) succeed.
+        """
+        self.assertIsNotNone(validate_cli_flags)
+        assert validate_cli_flags is not None
+
+        # Auto only
+        res_auto = validate_cli_flags(["--auto"])
+        self.assertTrue(res_auto.is_valid)
+        self.assertEqual(res_auto.exit_code, 0)
+        self.assertTrue(res_auto.flags.get("auto"))
+        self.assertFalse(res_auto.flags.get("step"))
+        self.assertIn("[CHECK-02]", res_auto.diagnostic)
+
+        # Step only
+        res_step = validate_cli_flags(["--step"])
+        self.assertTrue(res_step.is_valid)
+        self.assertEqual(res_step.exit_code, 0)
+        self.assertFalse(res_step.flags.get("auto"))
+        self.assertTrue(res_step.flags.get("step"))
+        self.assertIn("[CHECK-03]", res_step.diagnostic)
+
+        # Default (neither)
+        res_none = validate_cli_flags([])
+        self.assertTrue(res_none.is_valid)
+        self.assertEqual(res_none.exit_code, 0)
+        self.assertFalse(res_none.flags.get("auto"))
+        self.assertFalse(res_none.flags.get("step"))
+
+    def test_err_check_01_cli_subprocess_mutex_rejection(self) -> None:
+        """
+        // Scenario: [ERR-CHECK-01] resolve_ticket.py subprocess rejects simultaneous --auto and --step with exit code 1.
+        """
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(self.script_path),
+                "--auto",
+                "--step",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1, "Must exit with code 1 when --auto and --step are both provided")
+        combined_err = proc.stderr.lower() + proc.stdout.lower()
+        self.assertIn("mutually exclusive", combined_err)
+        self.assertIn("[err-check-01]", combined_err)
+
+    def test_err_check_01_resolve_ticket_with_args_and_mutex_flags(self) -> None:
+        """
+        // Scenario: [ERR-CHECK-01] resolve_ticket.py with ticket arguments and conflicting flags halts immediately.
+        """
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(self.script_path),
+                "01",
+                "c0ffee1",
+                "--auto",
+                "--step",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        combined_err = proc.stderr.lower() + proc.stdout.lower()
+        self.assertIn("mutually exclusive", combined_err)
+        self.assertIn("[err-check-01]", combined_err)
+
+    def test_err_check_01_resolve_ticket_sh_mutex_rejection(self) -> None:
+        """
+        // Scenario: [ERR-CHECK-01] scripts/resolve-ticket.sh rejects simultaneous --auto and --step with exit code 1.
+        """
+        sh_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        if not sh_path.is_file():
+            self.skipTest("scripts/resolve-ticket.sh not found")
+
+        proc = subprocess.run(
+            [
+                "bash",
+                str(sh_path),
+                "01",
+                "c0ffee1",
+                "--auto",
+                "--step",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        combined_err = proc.stderr.lower() + proc.stdout.lower()
+        self.assertIn("mutually exclusive", combined_err)
+        self.assertIn("[err-check-01]", combined_err)
+
+
 class TestLeanProgressStream(unittest.TestCase):
     """
     Unit test suite for Lean Progress Stream & On-Disk Task Graph Sync per Track 40 Guarded Swarm Pipeline.
@@ -4362,7 +4541,6 @@ class TestLeanProgressStream(unittest.TestCase):
         // Scenario: [LEAN-01] Idempotent ticket resolution with --stream outputs strictly 2-line bounded summary.
         """
         script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
-        # First resolution
         proc1 = subprocess.run(
             [
                 sys.executable,
@@ -4380,7 +4558,6 @@ class TestLeanProgressStream(unittest.TestCase):
         lines1 = proc1.stdout.strip().splitlines()
         self.assertEqual(len(lines1), 2)
 
-        # Second (idempotent) resolution with --stream
         proc2 = subprocess.run(
             [
                 sys.executable,
@@ -4434,6 +4611,76 @@ class TestLeanProgressStream(unittest.TestCase):
         lines_file = out_file.strip().splitlines()
         self.assertEqual(len(lines_file), 2)
         self.assertIn("15", lines_file[0])
+
+    def test_lean_01_accurate_progress_ratio_deterministic(self) -> None:
+        """
+        // Scenario: [LEAN-01] Progress ratio is deterministic and accounts for resolving ticket across sync modes.
+        """
+        out_no_sync = format_lean_progress_stream(
+            ticket_id="15",
+            commit_sha="def1111",
+            task_graph_path=self.task_graph_file,
+            feature_dir=self.scratch_dir,
+            sync_on_disk=False,
+        )
+        line1_no_sync = out_no_sync.strip().splitlines()[0]
+        self.assertTrue(line1_no_sync.startswith("[2/3] ✅ Ticket '15' resolved (commit: 'def1111')"))
+
+        out_sync = format_lean_progress_stream(
+            ticket_id="15",
+            commit_sha="def2222",
+            task_graph_path=self.task_graph_file,
+            feature_dir=self.scratch_dir,
+            sync_on_disk=True,
+        )
+        line1_sync = out_sync.strip().splitlines()[0]
+        self.assertTrue(line1_sync.startswith("[2/3] ✅ Ticket '15' resolved (commit: 'def2222')"))
+
+    def test_lean_01_status_propagation_and_formatting(self) -> None:
+        """
+        // Scenario: [LEAN-01] [LEAN-02] Non-resolved status is accurately formatted and synchronized to task-graph.md.
+        """
+        output = format_lean_progress_stream(
+            ticket_id="15",
+            commit_sha="",
+            task_graph_path=self.task_graph_file,
+            feature_dir=self.scratch_dir,
+            status="🟡 in-progress",
+            sync_on_disk=True,
+        )
+        lines = output.strip().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn("🟡 Ticket '15' in-progress", lines[0])
+
+        tg_content = self.task_graph_file.read_text(encoding="utf-8")
+        self.assertIn("🟡 in-progress", tg_content)
+
+    def test_lean_02_nonexistent_task_graph_file_path_resolution(self) -> None:
+        """
+        // Scenario: [LEAN-02] sync_task_graph_on_disk resolves non-existent task-graph.md without path nesting.
+        """
+        nonexistent_path = self.tmp_path / "new_feature_dir" / "task-graph.md"
+        resolved_path = sync_task_graph_on_disk(
+            feature_dir_or_task_graph=nonexistent_path,
+            ticket_id="15",
+            commit_sha="abc9999",
+        )
+        self.assertEqual(resolved_path, nonexistent_path.resolve())
+        self.assertFalse(str(resolved_path).endswith("task-graph.md/task-graph.md"))
+
+    def test_lean_01_sanitization_and_none_commit_handling(self) -> None:
+        """
+        // Scenario: [LEAN-01] Sanitizes newlines in inputs and handles None commit_sha cleanly.
+        """
+        output = format_lean_progress_stream(
+            ticket_id="15\n",
+            commit_sha=None,
+            task_graph_path=self.task_graph_file,
+        )
+        lines = output.strip().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn("Ticket '15' resolved", lines[0])
+        self.assertNotIn("None", lines[0])
 
 
 if __name__ == "__main__":
