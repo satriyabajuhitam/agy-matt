@@ -728,8 +728,8 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - **Task Graph & Issues**:
   - Task Graph: [`.scratch/guarded-pipeline/task-graph.md`](./.scratch/guarded-pipeline/task-graph.md)
   - Issue Tracker: [`.scratch/guarded-pipeline/issues/`](./.scratch/guarded-pipeline/issues/) (17 tickets)
-  - Active Frontier: **Ticket 01 (`01-prune-legacy-connectrpc-and-parallel-worktrees.md`)** Ready for Implementation.
-- [ ] [**`01-prune-legacy-connectrpc-and-parallel-worktrees.md`**](./.scratch/guarded-pipeline/issues/01-prune-legacy-connectrpc-and-parallel-worktrees.md): Excise obsolete ConnectRPC and parallel worktree contracts.
+  - Active Frontier: **Ticket 02 (`02-command-center-ingestion-and-branch-initialization.md`)** Ready for Implementation.
+- [x] [**`01-prune-legacy-connectrpc-and-parallel-worktrees.md`**](./.scratch/guarded-pipeline/issues/01-prune-legacy-connectrpc-and-parallel-worktrees.md) *(Completed & Verified)*: Excised obsolete ConnectRPC signaling, socket coordination, and speculative parallel worktrees/pools ([POOL-01], [POOL-02]) from `skills/implement-spec/SKILL.md` and `rules/subagent-orchestration.md`, codifying Sequential Dependency Draining on integration branch HEAD per ADR 0036. Verified with 2 dedicated unit tests in `tests/test_guarded_pipeline.py` and 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`.
 - [ ] [**`02-command-center-ingestion-and-branch-initialization.md`**](./.scratch/guarded-pipeline/issues/02-command-center-ingestion-and-branch-initialization.md): Ingestion gate and integration branch initialization.
 - [ ] [**`03-ingestion-validation-and-anchor-error-handling.md`**](./.scratch/guarded-pipeline/issues/03-ingestion-validation-and-anchor-error-handling.md): Ingestion error handling and schema validation.
 - [ ] [**`04-sequential-dependency-draining-engine.md`**](./.scratch/guarded-pipeline/issues/04-sequential-dependency-draining-engine.md): Sequential dependency draining loop on HEAD.
