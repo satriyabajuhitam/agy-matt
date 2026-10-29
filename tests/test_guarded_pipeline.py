@@ -27,6 +27,7 @@ try:
         evaluate_evaluation_circuit_breaker,
         evaluate_git_collision_circuit_breaker,
         evaluate_verification_circuit_breaker,
+        handle_subagent_error,
         init_guarded_pipeline,
         is_pr_generation_prohibited,
         record_circuit_breaker_resumption,
@@ -52,6 +53,7 @@ except ImportError:
     is_pr_generation_prohibited = None  # type: ignore[assignment]
     record_circuit_breaker_resumption = None  # type: ignore[assignment]
     resume_guarded_pipeline = None  # type: ignore[assignment]
+    handle_subagent_error = None  # type: ignore[assignment]
 
 try:
     from scripts.internal.execution_state import (
@@ -114,12 +116,20 @@ except ImportError:
 
 try:
     from scripts.internal.verify_spec import (
+        AntiTautologyVerifier,
+        SpecASTParser,
+        SpecReconciler,
+        SpecValidator,
         reject_hallucinated_tags,
         validate_test_scenario_tags,
     )
 except ImportError:
     validate_test_scenario_tags = None  # type: ignore[assignment]
     reject_hallucinated_tags = None  # type: ignore[assignment]
+    SpecASTParser = None  # type: ignore[assignment]
+    SpecValidator = None  # type: ignore[assignment]
+    SpecReconciler = None  # type: ignore[assignment]
+    AntiTautologyVerifier = None  # type: ignore[assignment]
 
 
 
@@ -5080,6 +5090,741 @@ class TestFilesystemIoResilience(unittest.TestCase):
 
         current_content = self.task_graph_file.read_text(encoding="utf-8")
         self.assertEqual(current_content, original_content, "Original file content must not be truncated on write failure")
+
+
+
+
+
+class TestGuardedPipelineE2E(unittest.TestCase):
+    """
+    Comprehensive End-to-End integration test suite for the Guarded Autonomous Swarm Pipeline
+    and Living Specification Reconciliation per Track 40.
+    Covers Ticket 17:
+    - [E2E-01]: End-to-end validation of the Guarded Autonomous Swarm Pipeline executing sequential
+      draining, Double-Verification Gate, Anti-Tautology enforcement, and Checkpoint pauses across
+      all 24 delta specification scenarios.
+    - [E2E-02]: Full mechanical reconciliation of .scratch/guarded-pipeline/spec.md into living
+      specification docs/specs/implement-spec/spec.md with 100% scenario preservation via
+      scripts/verify-spec.sh --reconcile.
+    """
+
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmp_dir.name)
+        self.feature_slug = "test-e2e"
+        self.scratch_dir = self.tmp_path / ".scratch" / self.feature_slug
+        self.issues_dir = self.scratch_dir / "issues"
+        self.brain_dir = self.tmp_path / "brain"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.brain_dir.mkdir(parents=True, exist_ok=True)
+
+        self.session_file = self.scratch_dir / "session.json"
+        self.task_graph_file = self.scratch_dir / "task-graph.md"
+
+        self.session_file.write_text(
+            json.dumps(
+                {
+                    "feature": self.feature_slug,
+                    "activeSpec": "docs/specs/implement-spec/spec.md",
+                    "createdAt": "2026-10-30T00:00:00Z",
+                    "executionMode": "planning",
+                    "activePhase": "to-tickets",
+                    "git": {
+                        "baseBranch": "main",
+                        "integrationBranch": f"feat/spec-{self.feature_slug}",
+                    },
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        self.task_graph_file.write_text(
+            "# Task Graph: test-e2e\n\n"
+            "| ID | Title | Status | Blocked By | Verification |\n"
+            "|---|---|---|---|---|\n"
+            "| 01 | Core Setup | ⏳ ready-for-agent | none | python3 -m unittest -v |\n"
+            "| 02 | Auth Domain | 🔒 blocked | 01 | python3 -m unittest -v |\n"
+            "| 03 | API Gateway | 🔒 blocked | 02 | python3 -m unittest -v |\n\n"
+            "```mermaid\n"
+            "flowchart TD\n"
+            '    01["01: Core Setup"] --> 02["02: Auth Domain"]\n'
+            '    02 --> 03["03: API Gateway"]\n'
+            "```\n",
+            encoding="utf-8",
+        )
+
+        (self.issues_dir / "01-core-setup.md").write_text(
+            "# 01: Core Setup\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** none\n"
+            "**Context:** docs/specs/implement-spec/spec.md\n"
+            "**Seam:** src/core.py\n"
+            "**Verification:** python3 -m unittest -v\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[CORE-01]**: Core setup verification.\n",
+            encoding="utf-8",
+        )
+
+        (self.issues_dir / "02-auth-domain.md").write_text(
+            "# 02: Auth Domain\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** 01\n"
+            "**Context:** docs/specs/implement-spec/spec.md\n"
+            "**Seam:** src/auth.py\n"
+            "**Verification:** python3 -m unittest -v\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[AUTH-01]**: Auth verification.\n",
+            encoding="utf-8",
+        )
+
+        (self.issues_dir / "03-api-gateway.md").write_text(
+            "# 03: API Gateway\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** 02\n"
+            "**Context:** docs/specs/implement-spec/spec.md\n"
+            "**Seam:** src/gateway.py\n"
+            "**Verification:** python3 -m unittest -v\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[GATEWAY-01]**: Gateway verification.\n",
+            encoding="utf-8",
+        )
+
+        (self.scratch_dir / "execution-state.json").write_text(
+            json.dumps({"ticketId": "01", "activeStage": "STAGE_5_COMMIT_AND_RESOLVE"}),
+            encoding="utf-8",
+        )
+        (self.tmp_path / ".git").mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        self.tmp_dir.cleanup()
+
+    def test_e2e_01_full_pipeline_sequential_draining_and_checkpoints(self) -> None:
+        """
+        // Scenario: [E2E-01] End-to-end validation of the Guarded Autonomous Swarm Pipeline executing
+        // sequential draining, Double-Verification Gate, Anti-Tautology enforcement, and Checkpoint pauses.
+        """
+        self.assertIsNotNone(validate_session_anchor)
+        self.assertIsNotNone(init_guarded_pipeline)
+        self.assertIsNotNone(compute_sequential_frontier)
+        self.assertIsNotNone(claim_ticket)
+        self.assertIsNotNone(build_in_band_stage1_builder_brief)
+        self.assertIsNotNone(build_in_band_stage2_active_worker_brief)
+        self.assertIsNotNone(validate_coordinator_continuation)
+        self.assertIsNotNone(resolve_ticket_atomic)
+        self.assertIsNotNone(can_advance_to_next_ticket)
+        self.assertIsNotNone(evaluate_checkpoint_1_post_implementation)
+
+        # 1. Preflight rejection on uninspected specification or dirty git status [INGEST-02]
+        uninspected_dir = self.tmp_path / "uninspected"
+        uninspected_dir.mkdir(parents=True, exist_ok=True)
+        uninspected_ok, _, uninspected_diags = init_guarded_pipeline(uninspected_dir, allow_dirty=True)
+        self.assertFalse(uninspected_ok)
+        self.assertTrue(any("[INGEST-02]" in d for d in uninspected_diags))
+
+        from unittest.mock import patch
+        with patch("subprocess.run") as mock_subproc:
+            mock_subproc.return_value = unittest.mock.Mock(returncode=0, stdout=" M dirty_file.py\n")
+            dirty_ok, _, dirty_diags = init_guarded_pipeline(self.scratch_dir, git_root=self.tmp_path, allow_dirty=False)
+            self.assertFalse(dirty_ok)
+            self.assertTrue(any("[INGEST-02]" in d for d in dirty_diags))
+
+        # 2. Preflight rejection on malformed session anchor schema [ERR-INGEST-01]
+        corrupted_dir = self.tmp_path / "corrupted"
+        corrupted_dir.mkdir(parents=True, exist_ok=True)
+        corrupted_session = corrupted_dir / "session.json"
+        corrupted_session.write_text("{ broken: json", encoding="utf-8")
+        corrupt_valid, _, corrupt_diags = validate_session_anchor(corrupted_session)
+        self.assertFalse(corrupt_valid)
+        self.assertTrue(any("[ERR-INGEST-01]" in d for d in corrupt_diags))
+
+        # 3. Valid session anchor and pipeline initialization [INGEST-01]
+        valid_anchor, anchor_data, anchor_diags = validate_session_anchor(self.scratch_dir)
+        self.assertTrue(valid_anchor)
+        self.assertEqual(anchor_data.get("feature"), self.feature_slug)
+
+        init_ok, init_session, init_diags = init_guarded_pipeline(
+            self.scratch_dir,
+            allow_dirty=True,
+        )
+        self.assertTrue(init_ok)
+        self.assertEqual(init_session.get("executionMode"), "guarded-pipeline")
+        self.assertEqual(init_session.get("integrationBranch"), f"feat/spec-{self.feature_slug}")
+        self.assertTrue(any("[INGEST-01]" in d for d in init_diags))
+
+        # 4. Topological dependency ordering: Ticket 01 is candidate; 02 and 03 are locked [DRAIN-02]
+        frontier_1 = compute_sequential_frontier(self.scratch_dir)
+        self.assertEqual(frontier_1, ["01"])
+
+        # 5. Claim ticket 01 [SWARM-01]
+        claim_res_1 = claim_ticket("01", tracker_dir=self.issues_dir)
+        self.assertEqual(claim_res_1.exit_code, 0)
+        t1_content = (self.issues_dir / "01-core-setup.md").read_text(encoding="utf-8")
+        self.assertIn("in-progress", t1_content)
+
+        # 6. Formulate Stage 1 Builder brief with 6-field contract and pristine context [SWARM-01]
+        t1_meta = {
+            "id": "01",
+            "path": str(self.issues_dir / "01-core-setup.md"),
+            "context": "docs/specs/implement-spec/spec.md",
+            "seam": "src/core.py",
+            "verification": "python3 -m unittest -v",
+        }
+        b1_brief = build_in_band_stage1_builder_brief(t1_meta, feature_slug=self.feature_slug)
+        self.assertIn("<role_and_objective>", b1_brief["Prompt"])
+        self.assertIn("<context_pointers>", b1_brief["Prompt"])
+        self.assertIn("<architectural_seam>", b1_brief["Prompt"])
+        self.assertIn("<verification_gate>", b1_brief["Prompt"])
+        self.assertIn("<strict_guardrails>", b1_brief["Prompt"])
+        self.assertIn("<completion_protocol>", b1_brief["Prompt"])
+        self.assertEqual(b1_brief["Workspace"], "inherit")
+
+        # 7. Formulate Stage 2 Active Worker brief with Three-Tag Contract [SWARM-01]
+        stage1_report_1 = {
+            "ticket_id": "01",
+            "stage_status": "BUILDER_GREEN",
+            "summary": "Core setup implemented with strict public seams.",
+            "tests_added": ["tests/test_core.py"],
+            "verification_record": {"deep": ["test_core"], "shallow": [], "unverified": []},
+        }
+        b2_brief = build_in_band_stage2_active_worker_brief(
+            t1_meta,
+            stage1_report=stage1_report_1,
+            feature_slug=self.feature_slug,
+        )
+        self.assertIn("<original_task>", b2_brief["Prompt"])
+        self.assertIn("<prior_attempt>", b2_brief["Prompt"])
+        self.assertIn("<instructions>", b2_brief["Prompt"])
+
+        # 8. Coordinator Continuation Mandate: receiving completion does not conclude turn [SWARM-02]
+        coord_cont_fail, coord_msg_fail = validate_coordinator_continuation(
+            ticket_id="01",
+            worker_report={"ticket_id": "01", "status": "COMPLETED"},
+            double_verify_exit_code=1,
+            committed_to_head=False,
+        )
+        self.assertFalse(coord_cont_fail)
+        self.assertIn("[SWARM-02]", coord_msg_fail)
+        self.assertIn("Double-Verification Gate failed", coord_msg_fail)
+
+        coord_cont_uncommitted, coord_msg_uncommitted = validate_coordinator_continuation(
+            ticket_id="01",
+            worker_report={"ticket_id": "01", "status": "COMPLETED"},
+            double_verify_exit_code=0,
+            committed_to_head=False,
+        )
+        self.assertFalse(coord_cont_uncommitted)
+        self.assertIn("[SWARM-02]", coord_msg_uncommitted)
+        self.assertIn("have not been committed", coord_msg_uncommitted)
+
+        coord_cont_err, coord_msg_err = validate_coordinator_continuation(
+            ticket_id="01",
+            worker_report={"ticket_id": "01", "stage_status": "BUILDER_FAILED"},
+            double_verify_exit_code=0,
+            committed_to_head=True,
+        )
+        self.assertFalse(coord_cont_err)
+        self.assertIn("[SWARM-02]", coord_msg_err)
+
+        coord_cont_1, coord_msg_1 = validate_coordinator_continuation(
+            ticket_id="01",
+            worker_report={"ticket_id": "01", "status": "COMPLETED"},
+            double_verify_exit_code=0,
+            committed_to_head=True,
+        )
+        self.assertTrue(coord_cont_1)
+        self.assertIn("[SWARM-02]", coord_msg_1)
+
+        # 9. Atomic resolution & HEAD commit without Brain UI mirroring [DRAIN-01] [LEAN-01] [LEAN-02]
+        res_1 = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="aaa1111",
+            tracker_dir=self.issues_dir,
+            root_dir=self.tmp_path,
+            lean_stream=True,
+            app_data_dir=self.brain_dir,
+        )
+        self.assertEqual(res_1.exit_code, 0)
+        self.assertEqual(list(self.brain_dir.iterdir()), [])
+        self.assertIn("[1/3]", res_1.message)
+        self.assertIn("aaa1111", res_1.message)
+
+        # 10. Advance sequentially: Ticket 02 is now unblocked on the frontier [DRAIN-01] [DRAIN-02]
+        can_adv_1, _ = can_advance_to_next_ticket(
+            current_ticket_id="01",
+            verified_clean=True,
+            committed_to_head=True,
+        )
+        self.assertTrue(can_adv_1)
+        frontier_2 = compute_sequential_frontier(self.scratch_dir)
+        self.assertEqual(frontier_2, ["02"])
+
+        claim_ticket("02", tracker_dir=self.issues_dir)
+        (self.scratch_dir / "execution-state.json").write_text(
+            json.dumps({"ticketId": "02", "activeStage": "STAGE_5_COMMIT_AND_RESOLVE"}),
+            encoding="utf-8",
+        )
+        res_2 = resolve_ticket_atomic(
+            ticket_ref="02",
+            commit_sha="bbb2222",
+            tracker_dir=self.issues_dir,
+            root_dir=self.tmp_path,
+            lean_stream=True,
+            app_data_dir=self.brain_dir,
+        )
+        self.assertEqual(res_2.exit_code, 0)
+
+        can_adv_2, _ = can_advance_to_next_ticket(
+            current_ticket_id="02",
+            verified_clean=True,
+            committed_to_head=True,
+        )
+        self.assertTrue(can_adv_2)
+        frontier_3 = compute_sequential_frontier(self.scratch_dir)
+        self.assertEqual(frontier_3, ["03"])
+
+        claim_ticket("03", tracker_dir=self.issues_dir)
+        (self.scratch_dir / "execution-state.json").write_text(
+            json.dumps({"ticketId": "03", "activeStage": "STAGE_5_COMMIT_AND_RESOLVE"}),
+            encoding="utf-8",
+        )
+        res_3 = resolve_ticket_atomic(
+            ticket_ref="03",
+            commit_sha="ccc3333",
+            tracker_dir=self.issues_dir,
+            root_dir=self.tmp_path,
+            lean_stream=True,
+            app_data_dir=self.brain_dir,
+        )
+        self.assertEqual(res_3.exit_code, 0)
+
+        # 11. Frontier is completely drained (100% DAG tickets resolved)
+        frontier_final = compute_sequential_frontier(self.scratch_dir)
+        self.assertEqual(frontier_final, [])
+
+        # 12. Checkpoint 1 (Post-Implementation Gate) pause under default mode [CHECK-01]
+        cp1_paused, cp1_payload, cp1_diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=self.scratch_dir,
+            auto_advance=False,
+            operator_approved=None,
+        )
+        self.assertTrue(cp1_paused)
+        self.assertEqual(cp1_payload.get("status"), "PAUSED_AWAITING_SIGNOFF")
+        self.assertIn("[CHECK-01]", cp1_diag)
+
+        # 13. Operator rejection at Checkpoint 1 halts cleanly without advancing [EDGE-CHECK-01]
+        reject_paused, reject_payload, reject_diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=self.scratch_dir,
+            operator_approved=False,
+        )
+        self.assertFalse(reject_paused)
+        self.assertEqual(reject_payload.get("status"), "OPERATOR_REJECTED")
+        self.assertIn("[EDGE-CHECK-01]", reject_diag)
+        self.assertTrue(reject_payload.get("workspace_preserved"))
+
+    def test_e2e_01_execution_flags_autonomous_advance_and_single_step(self) -> None:
+        """
+        // Scenario: [E2E-01] End-to-end execution flag control under --auto and --step with mutex rejection.
+        """
+        self.assertIsNotNone(validate_execution_flags)
+        self.assertIsNotNone(evaluate_step_execution)
+        self.assertIsNotNone(evaluate_checkpoint_1_post_implementation)
+        self.assertIsNotNone(evaluate_checkpoint_2_pre_pr)
+
+        # 1. Mutually exclusive flag validation rejection [ERR-CHECK-01]
+        mutex_valid, _, mutex_diag = validate_execution_flags(auto=True, step=True)
+        self.assertFalse(mutex_valid)
+        self.assertIn("[ERR-CHECK-01]", mutex_diag)
+        self.assertIn("mutually exclusive", mutex_diag.lower())
+
+        # 2. Autonomous advancement cruise control (--auto) bypassing Checkpoint 1 [CHECK-02]
+        for tid in ["01", "02", "03"]:
+            matches = list(self.issues_dir.glob(f"{tid}*.md"))
+            if matches:
+                content = matches[0].read_text(encoding="utf-8")
+                content = re.sub(r"\*\*Status:\*\*.*", "**Status:** resolved", content)
+                matches[0].write_text(content, encoding="utf-8")
+
+        auto_paused, auto_payload, auto_diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=self.scratch_dir,
+            auto_advance=True,
+        )
+        self.assertFalse(auto_paused)
+        self.assertEqual(auto_payload.get("status"), "AUTO_ADVANCED")
+        self.assertTrue(auto_payload.get("advance_permitted"))
+        self.assertIn("[CHECK-02]", auto_diag)
+
+        # Checkpoint 2 (Pre-PR Release Gate) pauses awaiting final operator sign-off [CHECK-02]
+        cp2_paused, cp2_payload, cp2_diag = evaluate_checkpoint_2_pre_pr(
+            scratch_dir=self.scratch_dir,
+            pr_title="feat: implement test feature",
+            operator_approved=True,
+        )
+        self.assertEqual(cp2_payload.get("status"), "OPERATOR_APPROVED")
+        self.assertTrue(cp2_payload.get("ready_for_pr"))
+
+        # 3. Single-step execution under --step flag [CHECK-03]
+        step_cont, step_payload, step_diag = evaluate_step_execution(
+            current_ticket_id="01",
+            step_mode=True,
+        )
+        self.assertFalse(step_cont)
+        self.assertTrue(step_payload.get("halt_required"))
+        self.assertTrue(step_payload.get("recommend_and_stop"))
+        self.assertIn("[CHECK-03]", step_diag)
+
+    def test_e2e_01_anti_tautology_enforcement_and_scenario_traceability(self) -> None:
+        """
+        // Scenario: [E2E-01] Anti-Tautology enforcement and Living Spec scenario traceability in Double-Verification Gate.
+        """
+        self.assertIsNotNone(validate_test_scenario_tags)
+        self.assertIsNotNone(reject_hallucinated_tags)
+
+        sample_spec = (
+            "# Spec: Test Architecture\n\n"
+            "Domain: implement-spec\n"
+            "Status: ready-for-agent\n\n"
+            "## Requirements\n\n"
+            "### Requirement: Core Verification\n\n"
+            "#### Scenario: [CORE-01] Observable external contract\n"
+            "- GIVEN a public module seam\n"
+            "- WHEN invoked with parameters\n"
+            "- THEN returns expected output\n"
+        )
+
+        # 1. Valid scenario tag passing verification [TAUT-01]
+        valid_code = (
+            "import unittest\n\n"
+            "class TestSeam(unittest.TestCase):\n"
+            "    def test_core_contract(self):\n"
+            '        """\n'
+            "        // Scenario: [CORE-01] Observable external contract\n"
+            '        """\n'
+            "        self.assertEqual(1 + 1, 2)\n"
+        )
+        res_valid = validate_test_scenario_tags(
+            test_contents={"tests/test_valid.py": valid_code},
+            spec_content=sample_spec,
+            strict=True,
+        )
+        self.assertTrue(res_valid["valid"])
+        self.assertIn("CORE-01", res_valid.get("matched_tags", []))
+
+        # 2. Rejection of untagged test suites [TAUT-02]
+        untagged_code = (
+            "import unittest\n\n"
+            "class TestSeam(unittest.TestCase):\n"
+            "    def test_missing_tags(self):\n"
+            "        self.assertEqual(1 + 1, 2)\n"
+        )
+        res_untagged = validate_test_scenario_tags(
+            test_contents={"tests/test_untagged.py": untagged_code},
+            spec_content=sample_spec,
+            strict=True,
+        )
+        self.assertFalse(res_untagged["valid"])
+        self.assertTrue(any("untagged" in e.lower() for e in res_untagged.get("errors", [])))
+
+        # 3. Rejection of self-referential tautological tests [TAUT-02]
+        tautology_code = (
+            "import unittest\n\n"
+            "class TestSeam(unittest.TestCase):\n"
+            "    def test_tautology(self):\n"
+            '        """\n'
+            "        // Scenario: [CORE-01] Observable external contract\n"
+            '        """\n'
+            "        self.assertTrue(True)\n"
+        )
+        res_taut = validate_test_scenario_tags(
+            test_contents={"tests/test_taut.py": tautology_code},
+            spec_content=sample_spec,
+            strict=True,
+        )
+        self.assertFalse(res_taut["valid"])
+        self.assertTrue(any("tautology" in e.lower() for e in res_taut.get("errors", [])))
+
+        tautology_identical = (
+            "import unittest\n\n"
+            "class TestSeam(unittest.TestCase):\n"
+            "    def test_identical_comparison(self):\n"
+            '        """\n'
+            "        // Scenario: [CORE-01] Observable external contract\n"
+            '        """\n'
+            "        status_code = 200\n"
+            "        self.assertEqual(status_code, status_code)\n"
+        )
+        res_taut_identical = validate_test_scenario_tags(
+            test_contents={"tests/test_identical.py": tautology_identical},
+            spec_content=sample_spec,
+            strict=True,
+        )
+        self.assertFalse(res_taut_identical["valid"])
+        self.assertTrue(any("identical expressions" in e.lower() for e in res_taut_identical.get("errors", [])))
+
+        # 4. Rejection of hallucinated scenario tags not in specification AST [ERR-TAUT-01]
+        hallucinated_code = (
+            "import unittest\n\n"
+            "class TestSeam(unittest.TestCase):\n"
+            "    def test_hallucination(self):\n"
+            '        """\n'
+            "        // Scenario: [NONEXISTENT-99] Hallucinated scenario\n"
+            '        """\n'
+            "        self.assertEqual(2 * 2, 4)\n"
+        )
+        res_hallucinated = reject_hallucinated_tags(
+            test_contents={"tests/test_hallucinated.py": hallucinated_code},
+            spec_content=sample_spec,
+            strict=True,
+        )
+        self.assertFalse(res_hallucinated["valid"])
+        self.assertTrue(any("NONEXISTENT-99" in e for e in res_hallucinated.get("errors", [])))
+
+    def test_e2e_01_circuit_breakers_and_idempotent_resumption(self) -> None:
+        """
+        // Scenario: [E2E-01] Multi-tier circuit breaker protocol, transient fault handling, and idempotent resumption.
+        """
+        self.assertIsNotNone(detect_dag_cycles)
+        self.assertIsNotNone(handle_subagent_error)
+        self.assertIsNotNone(evaluate_verification_circuit_breaker)
+        self.assertIsNotNone(evaluate_git_collision_circuit_breaker)
+        self.assertIsNotNone(evaluate_evaluation_circuit_breaker)
+        self.assertIsNotNone(is_pr_generation_prohibited)
+        self.assertIsNotNone(resume_guarded_pipeline)
+        self.assertIsNotNone(handle_filesystem_io_error)
+
+        # 1. Circular dependency detection halting execution with exit code 1 [ERR-DRAIN-01]
+        cycle_tickets = [
+            {"id": "01", "status": "ready-for-agent", "blocked_by": []},
+            {"id": "02", "status": "ready-for-agent", "blocked_by": ["03"]},
+            {"id": "03", "status": "ready-for-agent", "blocked_by": ["02"]},
+        ]
+        cycle_res = detect_dag_cycles(cycle_tickets)
+        self.assertTrue(cycle_res.has_cycle)
+        self.assertIn("[ERR-DRAIN-01]", cycle_res.diagnostic)
+
+        # 2. Ephemeral subagent crash and index lock transient resilience [ERR-SWARM-01]
+        crash_res = handle_subagent_error(
+            git_root=self.tmp_path,
+            ticket_id="01",
+            stage="stage1_builder",
+            error_context={"reason": "Subagent process terminated unexpectedly with SIGTERM", "retry_count": 0},
+        )
+        self.assertTrue(crash_res["retry_eligible"])
+        self.assertIn("[ERR-SWARM-01]", crash_res["message"])
+
+        # 3. Circuit Breaker 1: Two consecutive verification failures trips breaker [BREAKER-01]
+        cb1_tripped, cb1_payload, cb1_diag = evaluate_verification_circuit_breaker(
+            scratch_dir=self.scratch_dir,
+            ticket_id="01",
+            cycle_count=2,
+            test_exit_code=1,
+            compiler_exit_code=0,
+            failure_output="AssertionError: Expected 200 OK, got 500 Internal Error",
+        )
+        self.assertTrue(cb1_tripped)
+        self.assertEqual(cb1_payload.get("breaker"), 1)
+        self.assertEqual(cb1_payload.get("reason"), "ESCALATION_VERIFICATION_FAILURE")
+        self.assertIn("[BREAKER-01]", cb1_diag)
+
+        # 4. Circuit Breaker 2: Git merge collision or dirty tree trips breaker [BREAKER-02]
+        fake_lock = self.tmp_path / ".git" / "index.lock"
+        fake_lock.parent.mkdir(parents=True, exist_ok=True)
+        fake_lock.write_text("lock", encoding="utf-8")
+        cb2_tripped, cb2_payload, cb2_diag = evaluate_git_collision_circuit_breaker(
+            git_root=self.tmp_path,
+            scratch_dir=self.scratch_dir,
+            allow_dirty=False,
+        )
+        self.assertTrue(cb2_tripped)
+        self.assertEqual(cb2_payload.get("breaker"), 2)
+        self.assertIn("[BREAKER-02]", cb2_diag)
+        fake_lock.unlink()
+
+        # 5. Circuit Breaker 3: Blocking evaluation findings halts progression and bars PR [BREAKER-03]
+        cb3_tripped, cb3_payload, cb3_diag = evaluate_evaluation_circuit_breaker(
+            scratch_dir=self.scratch_dir,
+            phase="security-audit",
+            verdict="FAIL",
+            findings=[{"severity": "CRITICAL", "description": "Unauthenticated Server Action IDOR vulnerability"}],
+        )
+        self.assertTrue(cb3_tripped)
+        self.assertEqual(cb3_payload.get("breaker"), 3)
+        self.assertIn("[BREAKER-03]", cb3_diag)
+        self.assertTrue(is_pr_generation_prohibited(self.scratch_dir))
+
+        # 6. Idempotent resumption from session anchor preserving resolved ticket SHAs [EDGE-BREAKER-01]
+        (self.scratch_dir / "execution-state.json").write_text(
+            json.dumps({"ticketId": "01", "activeStage": "STAGE_5_COMMIT_AND_RESOLVE"}),
+            encoding="utf-8",
+        )
+        resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha="a1b2c3d4",
+            tracker_dir=self.issues_dir,
+            root_dir=self.tmp_path,
+        )
+        resume_ok, resume_session, resume_diags = resume_guarded_pipeline(
+            scratch_dir=self.scratch_dir,
+            allow_dirty=True,
+            notes="Manual remediation applied for evaluation findings.",
+        )
+        self.assertTrue(resume_ok)
+        self.assertFalse(resume_session.get("circuitBreaker", {}).get("tripped"))
+        self.assertTrue(any("[EDGE-BREAKER-01]" in d for d in resume_diags))
+
+        resumed_frontier = compute_sequential_frontier(self.scratch_dir)
+        self.assertEqual(resumed_frontier, ["02"])
+
+        # 7. Filesystem I/O error resilience without Brain UI fallback [ERR-LEAN-01]
+        io_exc = PermissionError(13, f"Permission denied: '{self.task_graph_file}'")
+        io_res = handle_filesystem_io_error(
+            target_path=self.task_graph_file,
+            exc=io_exc,
+            ticket_id="02",
+            commit_sha="cafe5678",
+            feature_dir=self.scratch_dir,
+            app_data_dir=self.brain_dir,
+        )
+        self.assertEqual(io_res.exit_code, 1)
+        self.assertEqual(io_res.escalation, "ESCALATION_IO_ERROR")
+        self.assertEqual(io_res.target_path, self.task_graph_file)
+        self.assertIn("cafe5678", io_res.recovery_instructions)
+        self.assertEqual(list(self.brain_dir.iterdir()), [])
+
+    def test_e2e_02_mechanical_living_spec_reconciliation_preserves_all_24_scenarios(self) -> None:
+        """
+        // Scenario: [E2E-02] Full mechanical reconciliation of .scratch/guarded-pipeline/spec.md
+        // into living specification docs/specs/implement-spec/spec.md with 100% scenario preservation.
+        """
+        self.assertIsNotNone(SpecReconciler)
+        self.assertIsNotNone(SpecASTParser)
+        self.assertIsNotNone(SpecValidator)
+
+        delta_path = REPO_ROOT / ".scratch" / "guarded-pipeline" / "spec.md"
+        living_path = REPO_ROOT / "docs" / "specs" / "implement-spec" / "spec.md"
+        self.assertTrue(delta_path.is_file(), f"Delta specification must exist at {delta_path}")
+        self.assertTrue(living_path.is_file(), f"Living specification must exist at {living_path}")
+
+        reconciler = SpecReconciler()
+        reconciled_text = reconciler.reconcile_files(
+            delta_path=delta_path,
+            target_path=living_path,
+            dry_run=True,
+        )
+        self.assertGreater(len(reconciled_text), 0)
+
+        parser = SpecASTParser()
+        ast = parser.parse_string(reconciled_text)
+
+        all_tags: set[str] = set()
+        for r in ast.requirements + ast.added_requirements + ast.modified_requirements:
+            for sc in r.scenarios:
+                if sc.tag:
+                    all_tags.add(sc.tag.upper())
+
+        # Verify all 24 delta specification scenarios are 100% preserved [E2E-02]
+        expected_24_scenarios = {
+            "INGEST-01", "INGEST-02", "ERR-INGEST-01",
+            "SWARM-01", "SWARM-02", "ERR-SWARM-01",
+            "CHECK-01", "CHECK-02", "CHECK-03", "EDGE-CHECK-01", "ERR-CHECK-01",
+            "DRAIN-01", "DRAIN-02", "ERR-DRAIN-01",
+            "TAUT-01", "TAUT-02", "ERR-TAUT-01",
+            "BREAKER-01", "BREAKER-02", "BREAKER-03", "EDGE-BREAKER-01",
+            "LEAN-01", "LEAN-02", "ERR-LEAN-01",
+        }
+        missing_scenarios = expected_24_scenarios - all_tags
+        self.assertEqual(
+            missing_scenarios,
+            set(),
+            f"Reconciled living specification missed scenarios: {missing_scenarios}",
+        )
+
+        req_titles = [r.name.lower() for r in ast.requirements]
+        self.assertFalse(any("connectrpc" in t for t in req_titles))
+        self.assertFalse(any("parallel worktree fleet" in t for t in req_titles))
+        self.assertFalse(any("dynamic swarm worker pool" in t for t in req_titles))
+
+        validator = SpecValidator()
+        validation_report = validator.validate_string(reconciled_text, strict=True)
+        self.assertTrue(
+            validation_report["valid"],
+            f"Reconciled specification must pass strict validation: {validation_report.get('errors')}",
+        )
+
+        temp_living = self.tmp_path / "docs" / "specs" / "implement-spec" / "spec.md"
+        temp_living.parent.mkdir(parents=True, exist_ok=True)
+        temp_living.write_text(living_path.read_text(encoding="utf-8"), encoding="utf-8")
+        reconciler.reconcile_files(
+            delta_path=delta_path,
+            target_path=temp_living,
+            dry_run=False,
+        )
+        written_content = temp_living.read_text(encoding="utf-8")
+        self.assertEqual(written_content.strip(), reconciled_text.strip())
+        val_disk = validator.validate_file(temp_living, workspace_root=self.tmp_path, strict=True)
+        self.assertTrue(val_disk["valid"], f"On-disk reconciled spec must pass strict validation: {val_disk.get('errors')}")
+
+        reconciled_twice = reconciler.reconcile_strings(
+            delta_path.read_text(encoding="utf-8"),
+            reconciled_text,
+        )
+        self.assertEqual(
+            reconciled_text.strip(),
+            reconciled_twice.strip(),
+            "Reconciliation must be strictly idempotent with zero scenario loss or section duplication",
+        )
+
+    def test_e2e_02_cli_verify_spec_reconcile_integration(self) -> None:
+        """
+        // Scenario: [E2E-02] CLI verification of verify-spec.sh --reconcile and --validate entrypoints.
+        """
+        delta_path = REPO_ROOT / ".scratch" / "guarded-pipeline" / "spec.md"
+        living_path = REPO_ROOT / "docs" / "specs" / "implement-spec" / "spec.md"
+
+        reconcile_proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "internal" / "verify_spec.py"),
+                "reconcile",
+                str(delta_path),
+                "--dry-run",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(reconcile_proc.returncode, 0, f"Reconcile CLI failed: {reconcile_proc.stderr}")
+        self.assertIn("[INGEST-01]", reconcile_proc.stdout)
+        self.assertIn("[CHECK-01]", reconcile_proc.stdout)
+        self.assertIn("[DRAIN-01]", reconcile_proc.stdout)
+        self.assertIn("[BREAKER-01]", reconcile_proc.stdout)
+        self.assertIn("[LEAN-01]", reconcile_proc.stdout)
+
+        reconcile_flag_proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "internal" / "verify_spec.py"),
+                "--reconcile",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(reconcile_flag_proc.returncode, 0, f"Reconcile flag CLI failed: {reconcile_flag_proc.stderr}")
+        self.assertIn("Successfully reconciled", reconcile_flag_proc.stdout)
+
+        validate_proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "internal" / "verify_spec.py"),
+                "validate",
+                str(living_path),
+                "--strict",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(validate_proc.returncode, 0, f"Validate CLI failed: {validate_proc.stderr}")
+        self.assertIn("Valid Specification", validate_proc.stdout)
+        self.assertIn("implement-spec", validate_proc.stdout)
 
 
 if __name__ == "__main__":

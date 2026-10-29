@@ -276,3 +276,14 @@ Once every ticket in the DAG has been merged and committed into the integration 
    ```
    The utility automatically prunes dead worktree registrations (`git worktree prune`) and purges fully-merged swarm branches (`git branch -d`) while strictly preserving unmerged branches to prevent accidental data loss.
 4. Present the final completion report to the user.
+
+### Step 7: End-to-End Guarded Pipeline Verification & Living Spec Reconciliation <a id="guarded_pipeline_e2e"></a>
+
+The end-to-end integration of the Guarded Autonomous Swarm Pipeline coordinates:
+1. **Preflight Working Tree and Anchor Ingestion**: Validates clean working tree and task graph integrity before initializing `feat/spec-<feature-slug>` ([INGEST-01], [INGEST-02], [ERR-INGEST-01]).
+2. **Sequential Dependency Draining**: Evaluates topological DAG frontiers to drain tickets sequentially directly against integration branch HEAD without speculative parallel worktrees ([DRAIN-01], [DRAIN-02], [ERR-DRAIN-01]).
+3. **In-Band Two-Stage Micro-Swarms**: Dispatches ephemeral Stage 1 Builder (`spec-implementer`) and Stage 2 Active Worker (`code-reviewer`) via native `invoke_subagent`, maintaining strict context window hygiene ([SWARM-01], [ERR-SWARM-01]).
+4. **Coordinator Continuation & Double-Verification Gate**: The primary coordinator independently verifies exit 0, enforces living specification scenario tagging, rejects tautologies, and resolves tickets atomically via `resolve-ticket.sh` ([SWARM-02], [TAUT-01], [TAUT-02], [ERR-TAUT-01]).
+5. **Multi-Tier Circuit Breakers**: Halts autonomously upon 2-cycle verification failures, git collisions, or blocking evaluation findings, preserving state for idempotent operator resumption ([BREAKER-01], [BREAKER-02], [BREAKER-03], [EDGE-BREAKER-01]).
+6. **Milestone Checkpoints & Execution Flags**: Manages supervised pauses at Checkpoint 1 and Checkpoint 2, supporting full cruise control via `--auto` and single-ticket steps via `--step` ([CHECK-01], [CHECK-02], [CHECK-03], [EDGE-CHECK-01], [ERR-CHECK-01]).
+7. **Lean Progress Stream & Living Spec Reconciliation**: Emits token-bounded 2-line summaries directly from on-disk task graph updates without Brain UI mirroring, finalizing feature delivery by reconciling living specifications via `scripts/verify-spec.sh --reconcile` ([LEAN-01], [LEAN-02], [ERR-LEAN-01], [E2E-01], [E2E-02]).
