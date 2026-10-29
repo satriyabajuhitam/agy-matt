@@ -60,7 +60,7 @@ def _resolve_feature_scratch_dir(scratch_dir: Path | str) -> Path:
 
 def init_execution_state(scratch_dir: Path | str, ticket_id: str) -> Dict[str, Any]:
     """Initialize persistent execution state file on Turn 1 prior to subagent dispatch."""
-    scratch_path = Path(scratch_dir).resolve()
+    scratch_path = _resolve_feature_scratch_dir(scratch_dir)
     scratch_path.mkdir(parents=True, exist_ok=True)
     state_file = scratch_path / "execution-state.json"
 
@@ -97,7 +97,7 @@ def transition_execution_state(
     stage_updates: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Transition state machine to next active stage and update stage statuses."""
-    scratch_path = Path(scratch_dir).resolve()
+    scratch_path = _resolve_feature_scratch_dir(scratch_dir)
     state_file = scratch_path / "execution-state.json"
     current_state = load_execution_state(scratch_path)
     if not current_state:
@@ -134,7 +134,7 @@ def complete_execution_state(
     require_stage_5: bool = True,
 ) -> Dict[str, Any]:
     """[RUN-02] Marks 5_commit_and_resolve as COMPLETED and preserves the completed execution record for auditability."""
-    scratch_path = Path(scratch_dir).resolve()
+    scratch_path = _resolve_feature_scratch_dir(scratch_dir)
     state_file = scratch_path / "execution-state.json"
     current_state = load_execution_state(scratch_path)
     if not current_state:
@@ -166,7 +166,7 @@ def init_guarded_pipeline(
     and initializes the guarded autonomous pipeline recording executionMode: 'guarded-pipeline'.
     Implements [INGEST-01], [INGEST-02], and [ERR-INGEST-01] per ADR 0036.
     """
-    scratch_path = Path(scratch_dir).resolve()
+    scratch_path = _resolve_feature_scratch_dir(scratch_dir)
     feature_slug = scratch_path.name
 
     root_to_check: Optional[Path] = Path(git_root).resolve() if git_root else None
@@ -506,7 +506,7 @@ def is_ticket_resolved(status: str) -> bool:
 
 def scan_scratch_tickets(scratch_dir: Path | str) -> list[Dict[str, Any]]:
     """Scan all ticket markdown files in .scratch/<feature-slug>/issues/."""
-    scratch_path = Path(scratch_dir).resolve()
+    scratch_path = _resolve_feature_scratch_dir(scratch_dir)
     issues_dir = scratch_path / "issues"
     if not issues_dir.is_dir():
         if scratch_path.name == "issues":
@@ -1264,7 +1264,7 @@ def evaluate_evaluation_circuit_breaker(
     scratch_dir: Optional[Path | str] = None,
     phase: str = "code-review",
     verdict: str = "FAIL",
-    findings: Optional[list[Any]] = None,
+    findings: Optional[list[Dict[str, Any] | str]] = None,
     raw_report: str = "",
 ) -> tuple[bool, Dict[str, Any], str]:
     """
@@ -1275,40 +1275,105 @@ def evaluate_evaluation_circuit_breaker(
     clean_phase = str(phase or "code-review").strip().lower()
     clean_verdict = str(verdict or "FAIL").strip().upper()
 
+    scratch_path: Optional[Path] = _resolve_feature_scratch_dir(scratch_dir) if scratch_dir else None
+
+    if not raw_report and not findings and scratch_path:
+        for candidate_name in (f"{clean_phase}.md", "security-audit.md", "code-review.md"):
+            cand = scratch_path / candidate_name
+            if cand.is_file():
+                try:
+                    raw_report = cand.read_text(encoding="utf-8")
+                    break
+                except OSError:
+                    pass
+
+    if raw_report and "\n" not in raw_report:
+        report_path = Path(raw_report)
+        if report_path.is_file():
+            try:
+                raw_report = report_path.read_text(encoding="utf-8")
+            except OSError:
+                pass
+
+    if clean_verdict == "FAIL" and raw_report:
+        m_verdict = re.search(r"(?:^|\n)[#*\s]*Verdict\s*:\s*([A-Za-z_-]+)", raw_report, re.IGNORECASE)
+        if m_verdict:
+            clean_verdict = m_verdict.group(1).strip().upper()
+
     blocking_findings: list[Dict[str, Any]] = []
+
+    zero_desc_pat = re.compile(
+        r"^(?:0|none|none\s+detected|no\s+findings|no\s+vulnerabilities|not\s+detected|n/a|nil|false|zero|0\s+findings)[\s.]*$",
+        re.IGNORECASE,
+    )
+    negation_pat = re.compile(
+        r"\b(?:no|zero|0)\s+(?:critical|high|blocking)\b",
+        re.IGNORECASE,
+    )
+    raw_finding_pat = re.compile(
+        r"^(?:[\s*\-#>]|\d+\.)*\s*(?:\[\s*|\*\*|__)?(?:severity\s*:\s*)?(CRITICAL|HIGH|BLOCKING)(?:\s*\]|\*\*|__)?\s*[:\-–—]?\s*(.*)$",
+        re.IGNORECASE,
+    )
 
     if findings:
         for item in findings:
             if isinstance(item, dict):
                 sev = str(item.get("severity") or item.get("level") or item.get("priority") or "").strip().upper()
                 if sev in ("CRITICAL", "HIGH", "BLOCKING"):
-                    blocking_findings.append({
-                        "severity": sev,
-                        "description": str(item.get("description") or item.get("title") or item.get("message") or ""),
-                        "file": str(item.get("file") or item.get("path") or ""),
-                    })
+                    desc = str(item.get("description") or item.get("title") or item.get("message") or "").strip()
+                    if desc and not zero_desc_pat.match(desc):
+                        blocking_findings.append({
+                            "severity": sev,
+                            "description": desc,
+                            "file": str(item.get("file") or item.get("path") or ""),
+                        })
             elif isinstance(item, str):
                 item_str = item.strip()
-                m_sev = re.search(r"\b(CRITICAL|HIGH)\b", item_str, re.IGNORECASE)
-                if m_sev:
-                    blocking_findings.append({
-                        "severity": m_sev.group(1).upper(),
-                        "description": item_str,
-                    })
+                if negation_pat.search(item_str):
+                    continue
+                m_match = raw_finding_pat.match(item_str)
+                if m_match:
+                    sev = m_match.group(1).upper()
+                    desc = m_match.group(2).strip()
+                    if desc.startswith("]"):
+                        desc = desc.lstrip("] :-\t").strip()
+                    if desc and not zero_desc_pat.match(desc):
+                        blocking_findings.append({
+                            "severity": sev,
+                            "description": desc,
+                        })
+                else:
+                    m_sev = re.search(r"\b(CRITICAL|HIGH|BLOCKING)\b", item_str, re.IGNORECASE)
+                    if m_sev:
+                        blocking_findings.append({
+                            "severity": m_sev.group(1).upper(),
+                            "description": item_str,
+                        })
 
     if raw_report:
         lines = raw_report.splitlines()
         for line in lines:
-            m_raw = re.search(r"[*_`\s]*(?:severity\s*:\s*)?(CRITICAL|HIGH)[*_`\s]*[:\-]?\s*(.*)", line, re.IGNORECASE)
+            trimmed = line.strip()
+            if not trimmed or negation_pat.search(trimmed):
+                continue
+            m_raw = raw_finding_pat.match(trimmed)
             if m_raw:
-                desc = m_raw.group(2).strip() or line.strip()
-                blocking_findings.append({
-                    "severity": m_raw.group(1).upper(),
-                    "description": desc,
-                })
+                sev = m_raw.group(1).upper()
+                desc = m_raw.group(2).strip()
+                if desc.startswith("]"):
+                    desc = desc.lstrip("] :-\t").strip()
+                if desc and not zero_desc_pat.match(desc):
+                    blocking_findings.append({
+                        "severity": sev,
+                        "description": desc,
+                    })
 
     has_blocking = len(blocking_findings) > 0
-    is_failing_verdict = clean_verdict in ("FAIL", "FAILED", "REJECTED", "BLOCKING")
+    failing_verdicts = {
+        "FAIL", "FAILED", "REJECTED", "BLOCKING", "ACTION_REQUIRED", "BLOCKED",
+        "NON_CONFORMANT", "VIOLATIONS_DETECTED",
+    }
+    is_failing_verdict = clean_verdict in failing_verdicts or (clean_verdict not in ("PASS", "PASSED", "APPROVED", "CLEAN", "CONFORMANT") and has_blocking)
 
     if is_failing_verdict and has_blocking:
         details = {
@@ -1318,10 +1383,10 @@ def evaluate_evaluation_circuit_breaker(
             "blocking_count": len(blocking_findings),
             "prohibit_pr": True,
         }
-        if scratch_dir:
+        if scratch_path:
             try:
                 record_circuit_breaker_trip(
-                    scratch_dir=scratch_dir,
+                    scratch_dir=scratch_path,
                     breaker_type=3,
                     reason="ESCALATION_BLOCKING_FINDINGS",
                     details=details,
@@ -1356,7 +1421,7 @@ def evaluate_evaluation_circuit_breaker(
             diag,
         )
 
-    if clean_verdict in ("PASS", "PASSED", "APPROVED"):
+    if clean_verdict in ("PASS", "PASSED", "APPROVED", "CLEAN", "CONFORMANT"):
         return (
             False,
             {
@@ -1385,21 +1450,22 @@ def is_pr_generation_prohibited(scratch_dir: Path | str) -> tuple[bool, str]:
     [BREAKER-03] Evaluates whether pull request generation is prohibited due to
     an active circuit breaker trip (specifically Circuit Breaker 3 or any tripped breaker).
     """
-    scratch_path = Path(scratch_dir).resolve()
-    session_file = scratch_path / "session.json" if scratch_path.is_dir() else scratch_path
+    scratch_path = _resolve_feature_scratch_dir(scratch_dir)
+    session_file = scratch_path / "session.json"
     if not session_file.is_file():
         return False, "No active session anchor found; PR generation not prohibited."
 
     try:
         session_data = json.loads(session_file.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
-        return False, "Session anchor could not be read."
+        return True, f"Pull request generation prohibited: Session anchor at '{session_file}' is invalid or unreadable."
 
     cb = session_data.get("circuitBreaker", {})
-    if cb.get("tripped"):
-        breaker_num = cb.get("breaker", 0)
-        reason = cb.get("reason", "CIRCUIT_BREAKER_TRIPPED")
-        if breaker_num == 3 or cb.get("prohibit_pr"):
+    escalation = session_data.get("escalation", "")
+    if cb.get("tripped") or escalation == "ESCALATION_BLOCKING_FINDINGS":
+        breaker_num = cb.get("breaker", 3 if escalation == "ESCALATION_BLOCKING_FINDINGS" else 0)
+        reason = cb.get("reason", escalation or "CIRCUIT_BREAKER_TRIPPED")
+        if breaker_num == 3 or cb.get("prohibit_pr") or escalation == "ESCALATION_BLOCKING_FINDINGS":
             return (
                 True,
                 f"Pull request generation prohibited: Circuit Breaker 3 is active due to un-remediated CRITICAL/HIGH evaluation findings ({reason}).",
@@ -1420,8 +1486,7 @@ def record_circuit_breaker_resumption(
     [EDGE-BREAKER-01] Atomically records idempotent circuit breaker resumption in session.json.
     Resets tripped flag, clears active escalation, preserves audit lineage and resolved tickets.
     """
-    target = Path(scratch_dir).resolve()
-    scratch_path = target if target.is_dir() else target.parent
+    scratch_path = _resolve_feature_scratch_dir(scratch_dir)
     session_file = scratch_path / "session.json"
 
     if not session_file.is_file():
@@ -1457,6 +1522,11 @@ def record_circuit_breaker_resumption(
         "notes": notes,
     }
     session_data["resumption"] = resumption_payload
+
+    history = session_data.setdefault("resumptionHistory", [])
+    if isinstance(history, list):
+        history.append(dict(resumption_payload))
+
     session_data["updatedAt"] = _get_utc_now_iso()
 
     temp_file = scratch_path / "session.json.tmp"
@@ -1476,8 +1546,7 @@ def resume_guarded_pipeline(
     Validates workspace hygiene, updates session resumption state, and resumes draining strictly
     from unresolved frontier tickets without re-executing resolved tickets.
     """
-    scratch_path = Path(scratch_dir).resolve()
-    target_dir = scratch_path if scratch_path.is_dir() else scratch_path.parent
+    target_dir = _resolve_feature_scratch_dir(scratch_dir)
 
     root_to_check: Optional[Path] = Path(git_root).resolve() if git_root else None
     if not root_to_check:
@@ -1569,7 +1638,7 @@ def evaluate_checkpoint_1_post_implementation(
     workspace state and task graph progress, and displaying instructions for inspection
     or running /implement <NN> hotfixes.
     """
-    scratch_path = Path(scratch_dir).resolve()
+    scratch_path = _resolve_feature_scratch_dir(scratch_dir)
     tickets = scan_scratch_tickets(scratch_path)
     if not tickets:
         return False, {

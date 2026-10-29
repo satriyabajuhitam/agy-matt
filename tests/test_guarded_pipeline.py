@@ -2455,7 +2455,6 @@ class TestCircuitBreakerResumption(unittest.TestCase):
 
         session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
 
-        # Create task graph markdown
         task_graph_file = scratch_dir / "task-graph.md"
         tg_lines = [
             "# Task Graph: guarded-feature\n",
@@ -2603,7 +2602,6 @@ class TestCircuitBreakerResumption(unittest.TestCase):
         self.assertEqual(session_data.get("circuitBreaker", {}).get("breaker"), 3)
         self.assertTrue(session_data.get("circuitBreaker", {}).get("prohibit_pr"))
 
-        # Verify PR generation prohibition helper
         prohibited, reason = is_pr_generation_prohibited(scratch_dir)
         self.assertTrue(prohibited, "PR generation must be prohibited when Circuit Breaker 3 is tripped")
         self.assertIn("Circuit Breaker 3", reason)
@@ -2651,6 +2649,87 @@ class TestCircuitBreakerResumption(unittest.TestCase):
         self.assertFalse(payload.get("tripped"))
         self.assertEqual(payload.get("blocking_count"), 0)
 
+    def test_breaker_03_false_positive_rejection_for_zero_or_negated_findings(self) -> None:
+        """
+        // Scenario: [BREAKER-03] Reports mentioning 0 Critical/High findings or asserting absence must not trip Breaker 3.
+        """
+        self.assertIsNotNone(evaluate_evaluation_circuit_breaker)
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        raw_report = """
+# Code Review Report
+Verdict: FAIL (due to missing docstrings)
+Findings:
+- Critical: 0
+- High: None
+- No CRITICAL or HIGH vulnerabilities detected.
+- Low: Missing docstring in helper.ts
+"""
+        tripped, payload, diag = evaluate_evaluation_circuit_breaker(
+            scratch_dir=scratch_dir,
+            phase="code-review",
+            verdict="FAIL",
+            raw_report=raw_report,
+        )
+        self.assertFalse(tripped, "Circuit Breaker 3 must not trip on zero/negated critical findings")
+        self.assertEqual(payload.get("blocking_count"), 0)
+
+    def test_breaker_03_security_audit_verdicts_action_required_and_blocked(self) -> None:
+        """
+        // Scenario: [BREAKER-03] Security audit verdicts ACTION_REQUIRED and BLOCKED trip Circuit Breaker 3 on critical findings.
+        """
+        self.assertIsNotNone(evaluate_evaluation_circuit_breaker)
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        raw_report = """
+# Security Audit Report
+Verdict: ACTION_REQUIRED
+Findings:
+- **CRITICAL**: IDOR vulnerability detected in /api/user/delete
+"""
+        tripped, payload, diag = evaluate_evaluation_circuit_breaker(
+            scratch_dir=scratch_dir,
+            phase="security-audit",
+            verdict="ACTION_REQUIRED",
+            raw_report=raw_report,
+        )
+        self.assertTrue(tripped, "Circuit Breaker 3 must trip on ACTION_REQUIRED verdict with critical findings")
+        self.assertEqual(payload.get("breaker"), 3)
+        self.assertTrue(payload.get("prohibit_pr"))
+
+        tripped_b, payload_b, _ = evaluate_evaluation_circuit_breaker(
+            scratch_dir=scratch_dir,
+            phase="security-audit",
+            verdict="BLOCKED",
+            findings=[{"severity": "CRITICAL", "description": "RCE vulnerability in deserializer"}],
+        )
+        self.assertTrue(tripped_b, "Circuit Breaker 3 must trip on BLOCKED verdict with critical findings")
+
+    def test_breaker_03_bracket_and_markdown_formatting_in_findings(self) -> None:
+        """
+        // Scenario: [BREAKER-03] Markdown brackets and bullet variations parse clean descriptions without leading punctuation.
+        """
+        self.assertIsNotNone(evaluate_evaluation_circuit_breaker)
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        raw_report = """
+# Review Findings
+Verdict: FAIL
+- [CRITICAL] Remote Code Execution in API parser
+1. [HIGH] Missing CSRF protection on mutation routes
+* [BLOCKING] Cross-tenant leak in reporting query
+"""
+        tripped, payload, diag = evaluate_evaluation_circuit_breaker(
+            scratch_dir=scratch_dir,
+            phase="code-review",
+            verdict="FAIL",
+            raw_report=raw_report,
+        )
+        self.assertTrue(tripped)
+        self.assertEqual(payload.get("blocking_count"), 3)
+        descriptions = [f["description"] for f in payload.get("blocking_findings", [])]
+        self.assertIn("Remote Code Execution in API parser", descriptions)
+        self.assertIn("Missing CSRF protection on mutation routes", descriptions)
+        self.assertIn("Cross-tenant leak in reporting query", descriptions)
+        self.assertFalse(any(d.startswith("]") for d in descriptions), "Descriptions must not contain leading brackets")
+
     def test_breaker_03_raw_text_report_with_critical_findings(self) -> None:
         """
         // Scenario: [BREAKER-03] Raw text audit report containing CRITICAL findings trips Circuit Breaker 3.
@@ -2677,6 +2756,27 @@ Findings:
         self.assertGreaterEqual(payload.get("blocking_count", 0), 1)
         self.assertTrue(payload.get("prohibit_pr"))
 
+    def test_is_pr_generation_prohibited_with_subdirectories_and_corrupted_session(self) -> None:
+        """
+        // Scenario: [BREAKER-03] PR generation prohibition resolves subdirectories and safely rejects corrupted session anchors.
+        """
+        scratch_dir = self._create_feature_scratch({"01": "resolved"}, tripped_breaker=3)
+        issues_dir = scratch_dir / "issues"
+        ticket_file = issues_dir / "01-task.md"
+
+        prohibited_sub, reason_sub = is_pr_generation_prohibited(issues_dir)
+        self.assertTrue(prohibited_sub, "is_pr_generation_prohibited must resolve parent feature scratch dir from issues/")
+        self.assertIn("Circuit Breaker 3", reason_sub)
+
+        prohibited_file, _ = is_pr_generation_prohibited(ticket_file)
+        self.assertTrue(prohibited_file, "is_pr_generation_prohibited must resolve parent feature scratch dir from ticket file")
+
+        # Corrupted session anchor safety: prohibit PR generation
+        (scratch_dir / "session.json").write_text("{ malformed json ", encoding="utf-8")
+        prohibited_corrupt, reason_corrupt = is_pr_generation_prohibited(scratch_dir)
+        self.assertTrue(prohibited_corrupt, "Corrupted session anchor must prohibit PR generation")
+        self.assertIn("invalid or unreadable", reason_corrupt.lower())
+
     def test_edge_breaker_01_idempotent_state_preservation_and_resumption(self) -> None:
         """
         // Scenario: [EDGE-BREAKER-01] Idempotent state preservation and resumption on circuit breaker trip,
@@ -2695,12 +2795,10 @@ Findings:
             tripped_breaker=3,
         )
 
-        # Confirm session begins in tripped state
         session_data_before = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
         self.assertTrue(session_data_before.get("circuitBreaker", {}).get("tripped"))
         self.assertEqual(session_data_before.get("circuitBreaker", {}).get("breaker"), 3)
 
-        # Operator fixes issues and resumes pipeline
         success, resumed_session, diags = resume_guarded_pipeline(
             scratch_dir=scratch_dir,
             allow_dirty=True,
@@ -2714,21 +2812,57 @@ Findings:
         self.assertIn("resumption", resumed_session, "session.json must record resumption metadata")
         self.assertEqual(resumed_session["resumption"]["priorBreaker"], 3)
 
-        # PR generation prohibition must be lifted on resumption
         prohibited, _ = is_pr_generation_prohibited(scratch_dir)
         self.assertFalse(prohibited, "PR generation must no longer be prohibited after clean resumption")
 
-        # Compute frontier: strictly Ticket 02 (unresolved). Ticket 01 MUST NOT be re-executed.
         frontier = compute_sequential_frontier(scratch_dir)
         self.assertEqual(frontier, ["02", "03"], "Frontier must contain only unresolved tickets; resolved 01 must not re-execute")
 
-        # Test idempotence: calling resume_guarded_pipeline a second time remains clean and valid
         success_2, resumed_session_2, _ = resume_guarded_pipeline(
             scratch_dir=scratch_dir,
             allow_dirty=True,
         )
         self.assertTrue(success_2, "Repeated resumption must be completely idempotent")
         self.assertFalse(resumed_session_2.get("circuitBreaker", {}).get("tripped"))
+
+    def test_edge_breaker_01_resumption_with_subdirectories_and_lineage_preservation(self) -> None:
+        """
+        // Scenario: [EDGE-BREAKER-01] Resumption resolves subdirectories and preserves audit history across multiple events.
+        """
+        scratch_dir = self._create_feature_scratch({"01": "resolved", "02": "ready-for-agent"}, tripped_breaker=3)
+        issues_dir = scratch_dir / "issues"
+
+        resumed = record_circuit_breaker_resumption(issues_dir, notes="First fix")
+        self.assertFalse(resumed.get("circuitBreaker", {}).get("tripped"))
+        self.assertEqual(len(resumed.get("resumptionHistory", [])), 1)
+
+        record_circuit_breaker_trip(scratch_dir, 1, "ESCALATION_VERIFICATION_FAILURE")
+        resumed_2 = record_circuit_breaker_resumption(scratch_dir, notes="Second fix")
+        self.assertFalse(resumed_2.get("circuitBreaker", {}).get("tripped"))
+        self.assertEqual(len(resumed_2.get("resumptionHistory", [])), 2)
+        self.assertEqual(resumed_2["resumptionHistory"][0]["priorBreaker"], 3)
+        self.assertEqual(resumed_2["resumptionHistory"][1]["priorBreaker"], 1)
+
+    def test_breaker_03_automatic_report_file_resolution_from_scratch_dir(self) -> None:
+        """
+        // Scenario: [BREAKER-03] Automatic report discovery from .scratch/<feature-slug>/<phase>.md on disk.
+        """
+        self.assertIsNotNone(evaluate_evaluation_circuit_breaker)
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        report_file = scratch_dir / "security-audit.md"
+        report_file.write_text(
+            "# Security Audit Report\n\nVerdict: ACTION_REQUIRED\n\n- **CRITICAL**: SQL injection vulnerability in search\n",
+            encoding="utf-8",
+        )
+
+        tripped, payload, diag = evaluate_evaluation_circuit_breaker(
+            scratch_dir=scratch_dir,
+            phase="security-audit",
+        )
+        self.assertTrue(tripped, "Must automatically discover and parse security-audit.md from scratch dir")
+        self.assertEqual(payload.get("breaker"), 3)
+        self.assertEqual(payload.get("blocking_count"), 1)
+        self.assertTrue(payload.get("prohibit_pr"))
 
     def test_edge_breaker_01_preserves_git_head_commits_on_resumption(self) -> None:
         """
@@ -2768,7 +2902,6 @@ Findings:
         scratch_dir = self._create_feature_scratch({"01": "resolved"})
         script_path = REPO_ROOT / "scripts" / "internal" / "execution_state.py"
 
-        # 1. Trigger Circuit Breaker 3 via CLI
         cb_proc = subprocess.run(
             [
                 sys.executable,
@@ -2789,7 +2922,6 @@ Findings:
         session_data = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
         self.assertTrue(session_data.get("circuitBreaker", {}).get("tripped"))
 
-        # 2. Resume pipeline via CLI
         resume_proc = subprocess.run(
             [
                 sys.executable,
