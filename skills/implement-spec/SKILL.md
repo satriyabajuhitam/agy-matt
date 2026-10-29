@@ -160,20 +160,29 @@ When Stage 2 Active Worker finishes, it sends a structured completion message vi
    - Verify that all living specification anti-tautology scenario tags exist and pass in the test suites.
    - If tests fail, the coordinator halt-escalates to the operator or triggers the failure circuit breaker.
 
-3. **Atomic Ticket Resolution & Integration Branch Commit ([SWARM-02])**:
+3. **Multi-Tier Circuit Breaker Protocol ([BREAKER-01], [BREAKER-02])** <a id="circuit_breaker_protocol"></a>:
+   - **Circuit Breaker 1: Two-Cycle Verification Failure ([BREAKER-01])**:
+     - GIVEN a ticket executing within the in-band swarm, WHEN the ticket fails the Double-Verification Gate after 2 consecutive cycles (Stage 1 Builder and Stage 2 Active Worker), THEN the engine activates Circuit Breaker 1 and halts the pipeline immediately.
+     - The engine records `ESCALATION_VERIFICATION_FAILURE` and detailed failure metadata in `session.json`.
+     - The engine outputs an error diagnostic detailing the compiler or test failure and surrenders control to the operator for manual investigation.
+   - **Circuit Breaker 2: Git Collision & Conflict Protocol ([BREAKER-02])**:
+     - GIVEN the pipeline running ticket execution or rebase operations, WHEN an unexpected git merge conflict, dirty working tree collision, or index lock is detected, THEN the engine activates Circuit Breaker 2 and halts immediately without attempting speculative rebases.
+     - The engine preserves local workspace state (unmerged files and working tree edits remain intact on disk) and prompts manual operator resolution to resolve git conflicts before re-invoking the pipeline.
+
+4. **Atomic Ticket Resolution & Integration Branch Commit ([SWARM-02])**:
    - Once verified clean with exit code 0, the coordinator commits changes to the integration branch HEAD and executes:
      ```bash
      ./scripts/resolve-ticket.sh <ticket-id> <commit-sha>
      ```
    - This atomically updates ticket frontmatter status to `resolved` and marks the task graph table (`✅ resolved`) and Mermaid diagram on disk at `.scratch/<feature-slug>/task-graph.md`.
 
-4. **Draft PR Milestone**:
+5. **Draft PR Milestone**:
    - If this is the *first* resolved ticket and the tracker closes work via pull requests, open a draft PR:
      ```bash
      gh pr create --draft --title "feat: implement <spec-title>" --body "Closes spec and tracked tickets."
      ```
 
-5. **DAG Update & Sequential Frontier Draining**:
+6. **DAG Update & Sequential Frontier Draining**:
    - Evaluate all remaining `BLOCKED` tickets. If all dependencies of a blocked ticket are now `resolved`, promote it to **The Frontier**.
    - Sequentially drain newly unblocked tickets directly on HEAD.
    - Repeat until all tickets in the task graph are `resolved`.

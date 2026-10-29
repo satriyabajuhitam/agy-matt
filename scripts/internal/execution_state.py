@@ -920,6 +920,321 @@ def handle_subagent_error(
     }
 
 
+def record_circuit_breaker_trip(
+    scratch_dir: Path | str,
+    breaker_type: int | str,
+    reason: str,
+    details: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    [BREAKER-01] [BREAKER-02] Atomically records a tripped circuit breaker in session.json.
+    Halts autonomous execution, updates escalation state, and preserves session context.
+    """
+    target = Path(scratch_dir).resolve()
+    if target.is_file() and target.name == "session.json":
+        session_file = target
+        scratch_path = target.parent
+    elif target.is_dir():
+        scratch_path = target
+        session_file = scratch_path / "session.json"
+    else:
+        if target.name == "session.json":
+            session_file = target
+            scratch_path = target.parent
+        else:
+            scratch_path = target
+            session_file = scratch_path / "session.json"
+
+    if session_file.is_file():
+        try:
+            session_data = json.loads(session_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            session_data = {
+                "feature": scratch_path.name,
+                "executionMode": "guarded-pipeline",
+                "createdAt": _get_utc_now_iso(),
+            }
+    else:
+        scratch_path.mkdir(parents=True, exist_ok=True)
+        session_data = {
+            "feature": scratch_path.name,
+            "executionMode": "guarded-pipeline",
+            "createdAt": _get_utc_now_iso(),
+        }
+
+    clean_breaker = int(breaker_type) if str(breaker_type).isdigit() else breaker_type
+
+    circuit_breaker_payload: Dict[str, Any] = {
+        "tripped": True,
+        "breaker": clean_breaker,
+        "reason": reason,
+        "trippedAt": _get_utc_now_iso(),
+        "details": details or {},
+    }
+
+    session_data["circuitBreaker"] = circuit_breaker_payload
+    session_data["escalation"] = reason
+    session_data["lastEscalation"] = reason
+    session_data["updatedAt"] = _get_utc_now_iso()
+
+    # In-place atomic rename prevents corrupted session state on abrupt process termination.
+    temp_file = scratch_path / "session.json.tmp"
+    temp_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+    os.replace(temp_file, session_file)
+    return session_data
+
+
+def evaluate_verification_circuit_breaker(
+    scratch_dir: Optional[Path | str] = None,
+    ticket_id: str = "",
+    cycle_count: int = 1,
+    test_exit_code: int = 0,
+    compiler_exit_code: int = 0,
+    failure_output: str = "",
+) -> tuple[bool, Dict[str, Any], str]:
+    """
+    [BREAKER-01] Evaluates two-cycle verification failure circuit breaker (Circuit Breaker 1).
+    Halts pipeline and records ESCALATION_VERIFICATION_FAILURE in session.json when
+    cycle_count >= 2 and either test or compiler verification failed (exit code != 0).
+    """
+    clean_id = str(ticket_id or "unknown").strip().lstrip("#")
+    if clean_id.isdigit():
+        clean_id = f"{int(clean_id):02d}"
+
+    failed = (test_exit_code != 0) or (compiler_exit_code != 0)
+    if not failed:
+        return (
+            False,
+            {
+                "tripped": False,
+                "ticket_id": clean_id,
+                "cycle_count": cycle_count,
+                "test_exit_code": test_exit_code,
+                "compiler_exit_code": compiler_exit_code,
+            },
+            f"[BREAKER-01] Verification clean for ticket {clean_id}: tests and compiler exited 0.",
+        )
+
+    # Circuit Breaker 1 activates strictly after 2 consecutive cycles (Builder + Active Worker).
+    if cycle_count >= 2:
+        details: Dict[str, Any] = {
+            "ticket_id": clean_id,
+            "cycle_count": cycle_count,
+            "test_exit_code": test_exit_code,
+            "compiler_exit_code": compiler_exit_code,
+            "failure_output": failure_output,
+        }
+        if scratch_dir:
+            try:
+                record_circuit_breaker_trip(
+                    scratch_dir=scratch_dir,
+                    breaker_type=1,
+                    reason="ESCALATION_VERIFICATION_FAILURE",
+                    details=details,
+                )
+            except Exception:
+                pass
+        diag = (
+            f"🚨 [BREAKER-01] Circuit Breaker 1 Activated: Ticket {clean_id} failed Double-Verification Gate "
+            f"after {cycle_count} consecutive cycles (test exit {test_exit_code}, compiler exit {compiler_exit_code}). "
+            f"Autonomous pipeline halted. Escalation 'ESCALATION_VERIFICATION_FAILURE' recorded in session.json.\n"
+            f"Failure Details:\n{failure_output}\n"
+            f"Control surrendered to operator for manual investigation."
+        )
+        return (
+            True,
+            {
+                "tripped": True,
+                "breaker": 1,
+                "reason": "ESCALATION_VERIFICATION_FAILURE",
+                "ticket_id": clean_id,
+                "cycle_count": cycle_count,
+                "test_exit_code": test_exit_code,
+                "compiler_exit_code": compiler_exit_code,
+                "details": details,
+            },
+            diag,
+        )
+
+    return (
+        False,
+        {
+            "tripped": False,
+            "ticket_id": clean_id,
+            "cycle_count": cycle_count,
+            "test_exit_code": test_exit_code,
+            "compiler_exit_code": compiler_exit_code,
+            "retry_eligible": True,
+        },
+        f"[BREAKER-01] Ticket {clean_id} failed cycle {cycle_count}. Eligible for Stage 2 Active Worker patch.",
+    )
+
+
+def evaluate_git_collision_circuit_breaker(
+    git_root: Path | str,
+    scratch_dir: Optional[Path | str] = None,
+    allow_dirty: bool = False,
+) -> tuple[bool, Dict[str, Any], str]:
+    """
+    [BREAKER-02] Evaluates git merge collision, uncommitted dirty working tree, and index lock (Circuit Breaker 2).
+    Halts immediately on conflict detection, preserves local workspace state, and prompts manual operator resolution.
+    """
+    root = Path(git_root).resolve()
+
+    # Detect git index lock in both standard git repositories and isolated worktrees.
+    lock_file = root / ".git" / "index.lock"
+    if not lock_file.is_file():
+        try:
+            lock_proc = subprocess.run(
+                ["git", "rev-parse", "--git-path", "index.lock"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if lock_proc.returncode == 0 and lock_proc.stdout.strip():
+                candidate = Path(lock_proc.stdout.strip())
+                if not candidate.is_absolute():
+                    candidate = root / candidate
+                if candidate.is_file():
+                    lock_file = candidate
+        except OSError:
+            pass
+
+    if lock_file.is_file():
+        details = {
+            "type": "index_lock",
+            "lock_file": str(lock_file),
+            "message": f"Git index lock detected ({lock_file})",
+        }
+        if scratch_dir:
+            try:
+                record_circuit_breaker_trip(
+                    scratch_dir=scratch_dir,
+                    breaker_type=2,
+                    reason="ESCALATION_GIT_COLLISION",
+                    details=details,
+                )
+            except Exception:
+                pass
+        diag = (
+            f"🚨 [BREAKER-02] Circuit Breaker 2 Activated: Git index lock detected at '{lock_file}'. "
+            "Pipeline halted immediately. Workspace state preserved. "
+            "Operator action required: verify no concurrent git processes and remove stale index lock."
+        )
+        return True, {"tripped": True, "breaker": 2, "collision_type": "index_lock", "details": details}, diag
+
+    try:
+        status_proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if status_proc.returncode != 0:
+            err_msg = status_proc.stderr.strip() or f"git status exited with code {status_proc.returncode}"
+            details = {
+                "type": "git_error",
+                "message": err_msg,
+            }
+            if scratch_dir:
+                try:
+                    record_circuit_breaker_trip(
+                        scratch_dir=scratch_dir,
+                        breaker_type=2,
+                        reason="ESCALATION_GIT_COLLISION",
+                        details=details,
+                    )
+                except Exception:
+                    pass
+            diag = (
+                f"🚨 [BREAKER-02] Circuit Breaker 2 Activated: Git error encountered in '{root}': {err_msg}. "
+                "Pipeline halted immediately. Workspace state preserved. "
+                "Operator action required: inspect git repository status."
+            )
+            return True, {"tripped": True, "breaker": 2, "collision_type": "git_error", "details": details}, diag
+
+        porcelain_lines = [line for line in status_proc.stdout.splitlines() if line.strip()]
+
+        # Git porcelain 2-character prefix detects all unmerged/conflict statuses (UU, AA, DD, AU, UA, UD, DU).
+        unmerged_files = []
+        for line in porcelain_lines:
+            status_code = line[:2]
+            if "U" in status_code or status_code in ("AA", "DD"):
+                unmerged_files.append(line[3:].strip().strip('"'))
+
+        if unmerged_files:
+            details = {
+                "type": "merge_conflict",
+                "unmerged_files": unmerged_files,
+                "message": f"Git merge conflict detected across {len(unmerged_files)} file(s)",
+            }
+            if scratch_dir:
+                try:
+                    record_circuit_breaker_trip(
+                        scratch_dir=scratch_dir,
+                        breaker_type=2,
+                        reason="ESCALATION_GIT_COLLISION",
+                        details=details,
+                    )
+                except Exception:
+                    pass
+            diag = (
+                f"🚨 [BREAKER-02] Circuit Breaker 2 Activated: Unresolved git merge conflict detected in files: "
+                f"{', '.join(unmerged_files)}. Pipeline halted immediately without speculative rebases. "
+                "Workspace state preserved. Operator action required: resolve merge conflicts manually."
+            )
+            return True, {"tripped": True, "breaker": 2, "collision_type": "merge_conflict", "details": details}, diag
+
+        if not allow_dirty and porcelain_lines:
+            dirty_files = [line[3:].strip().strip('"') for line in porcelain_lines]
+            details = {
+                "type": "dirty_working_tree",
+                "dirty_files": dirty_files,
+                "message": f"Uncommitted working tree collision detected ({len(dirty_files)} modified file(s))",
+            }
+            if scratch_dir:
+                try:
+                    record_circuit_breaker_trip(
+                        scratch_dir=scratch_dir,
+                        breaker_type=2,
+                        reason="ESCALATION_GIT_COLLISION",
+                        details=details,
+                    )
+                except Exception:
+                    pass
+            diag = (
+                f"🚨 [BREAKER-02] Circuit Breaker 2 Activated: Dirty working tree collision detected: "
+                f"{len(dirty_files)} uncommitted file(s) present in workspace. "
+                "Pipeline halted immediately. Workspace state preserved. "
+                "Operator action required: commit or stash changes before continuing."
+            )
+            return True, {"tripped": True, "breaker": 2, "collision_type": "dirty_working_tree", "details": details}, diag
+    except OSError as exc:
+        details = {
+            "type": "os_error",
+            "message": str(exc),
+        }
+        if scratch_dir:
+            try:
+                record_circuit_breaker_trip(
+                    scratch_dir=scratch_dir,
+                    breaker_type=2,
+                    reason="ESCALATION_GIT_COLLISION",
+                    details=details,
+                )
+            except Exception:
+                pass
+        diag = (
+            f"🚨 [BREAKER-02] Circuit Breaker 2 Activated: OS error executing git in '{root}': {exc}. "
+            "Pipeline halted immediately. Workspace state preserved."
+        )
+        return True, {"tripped": True, "breaker": 2, "collision_type": "os_error", "details": details}, diag
+
+    return False, {"tripped": False}, "Clean git working tree: no collisions or conflicts detected."
+
+
 def main() -> None:
 
     parser = argparse.ArgumentParser(description="Ticket Execution State Machine Helper")
@@ -948,6 +1263,17 @@ def main() -> None:
 
     frontier_parser = subparsers.add_parser("frontier", help="Compute active unblocked frontier tickets")
     frontier_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
+
+    cb_parser = subparsers.add_parser("circuit-breaker", help="Evaluate or record circuit breaker trip")
+    cb_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
+    cb_parser.add_argument("--breaker", choices=["1", "2"], default="1", help="Circuit breaker tier")
+    cb_parser.add_argument("--ticket", default="", help="Ticket ID")
+    cb_parser.add_argument("--cycles", type=int, default=2, help="Failed cycle count")
+    cb_parser.add_argument("--test-exit", type=int, default=1, help="Test exit code")
+    cb_parser.add_argument("--compiler-exit", type=int, default=0, help="Compiler exit code")
+    cb_parser.add_argument("--output", default="", help="Failure output trace")
+    cb_parser.add_argument("--git-root", default=".", help="Path to git root for breaker 2")
+    cb_parser.add_argument("--allow-dirty", action="store_true", help="Allow dirty working tree for breaker 2")
 
     args = parser.parse_args()
 
@@ -986,6 +1312,30 @@ def main() -> None:
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             sys.exit(1)
+    elif args.command == "circuit-breaker":
+        if args.breaker == "1":
+            tripped, payload, diag = evaluate_verification_circuit_breaker(
+                scratch_dir=args.scratch_dir,
+                ticket_id=args.ticket,
+                cycle_count=args.cycles,
+                test_exit_code=args.test_exit,
+                compiler_exit_code=args.compiler_exit,
+                failure_output=args.output,
+            )
+            print(diag)
+            print(json.dumps(payload, indent=2))
+            if tripped:
+                sys.exit(1)
+        elif args.breaker == "2":
+            tripped, payload, diag = evaluate_git_collision_circuit_breaker(
+                git_root=args.git_root,
+                scratch_dir=args.scratch_dir,
+                allow_dirty=args.allow_dirty,
+            )
+            print(diag)
+            print(json.dumps(payload, indent=2))
+            if tripped:
+                sys.exit(1)
 
 
 if __name__ == "__main__":

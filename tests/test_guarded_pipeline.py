@@ -24,7 +24,10 @@ try:
         build_in_band_stage2_active_worker_brief,
         can_advance_to_next_ticket,
         compute_sequential_frontier,
+        evaluate_git_collision_circuit_breaker,
+        evaluate_verification_circuit_breaker,
         init_guarded_pipeline,
+        record_circuit_breaker_trip,
         select_next_sequential_ticket,
         validate_coordinator_continuation,
         validate_session_anchor,
@@ -38,6 +41,9 @@ except ImportError:
     build_in_band_stage1_builder_brief = None  # type: ignore[assignment]
     build_in_band_stage2_active_worker_brief = None  # type: ignore[assignment]
     validate_coordinator_continuation = None  # type: ignore[assignment]
+    record_circuit_breaker_trip = None  # type: ignore[assignment]
+    evaluate_verification_circuit_breaker = None  # type: ignore[assignment]
+    evaluate_git_collision_circuit_breaker = None  # type: ignore[assignment]
 
 try:
     from scripts.internal.resolve_ticket import (
@@ -50,10 +56,12 @@ except ImportError:
 
 try:
     from scripts.internal.verify_spec import (
+        reject_hallucinated_tags,
         validate_test_scenario_tags,
     )
 except ImportError:
     validate_test_scenario_tags = None  # type: ignore[assignment]
+    reject_hallucinated_tags = None  # type: ignore[assignment]
 
 
 
@@ -1964,6 +1972,618 @@ class TestHallucination(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(proc_sh.returncode, 0, f"verify-spec.sh wrapper must exit 0: {proc_sh.stderr}")
+
+class TestCircuitBreakerEngine(unittest.TestCase):
+    """
+    Unit test suite for Multi-Tier Circuit Breaker Engine per Track 40 Guarded Swarm Pipeline.
+    Covers Ticket 10:
+    - [BREAKER-01]: Two-cycle verification failure circuit breaker, halting the pipeline,
+      recording ESCALATION_VERIFICATION_FAILURE in session.json, and detailing compiler/test failures.
+    - [BREAKER-02]: Git merge collision and dirty working tree circuit breaker, halting immediately
+      on conflict detection, preserving workspace state, and prompting manual operator resolution.
+    """
+
+    def setUp(self) -> None:
+        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
+        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
+        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
+        self.tmp = tempfile.mkdtemp()
+        self.tmp_path = Path(self.tmp)
+
+    def tearDown(self) -> None:
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _create_session_scratch(self) -> Path:
+        scratch_dir = self.tmp_path / ".scratch" / "guarded-feature"
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+        session_file = scratch_dir / "session.json"
+        session_file.write_text(
+            json.dumps(
+                {
+                    "feature": "guarded-feature",
+                    "executionMode": "guarded-pipeline",
+                    "integrationBranch": "feat/spec-guarded-feature",
+                    "updatedAt": "2026-10-29T00:00:00Z",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return scratch_dir
+
+    def _create_git_repo(self) -> Path:
+        repo_dir = self.tmp_path / "repo"
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "breaker@test.local"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Breaker Test"], cwd=repo_dir, check=True, capture_output=True)
+        readme = repo_dir / "README.md"
+        readme.write_text("# Initial\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "initial"], cwd=repo_dir, check=True, capture_output=True)
+        return repo_dir
+
+    def test_breaker_01_skill_documentation(self) -> None:
+        """
+        // Scenario: [BREAKER-01] Two-cycle verification failure circuit breaker
+        documented in skills/implement-spec/SKILL.md at seam id="circuit_breaker_protocol".
+        """
+        content = self.implement_spec_content
+        self.assertIn(
+            "[BREAKER-01]",
+            content,
+            "skills/implement-spec/SKILL.md must reference scenario [BREAKER-01]",
+        )
+        self.assertRegex(
+            content,
+            r'id="circuit_breaker_protocol"|#circuit_breaker_protocol',
+            "skills/implement-spec/SKILL.md must contain seam anchor 'circuit_breaker_protocol'",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Circuit\s+Breaker\s+1",
+            "skills/implement-spec/SKILL.md must document Circuit Breaker 1",
+        )
+        self.assertIn(
+            "ESCALATION_VERIFICATION_FAILURE",
+            content,
+            "skills/implement-spec/SKILL.md must reference 'ESCALATION_VERIFICATION_FAILURE'",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Double-Verification\s+Gate.*?2\s+(?:consecutive\s+)?cycles",
+            "skills/implement-spec/SKILL.md must document halting after 2 consecutive verification failure cycles",
+        )
+
+    def test_breaker_01_two_cycle_failure_trips_circuit_breaker(self) -> None:
+        """
+        // Scenario: [BREAKER-01] Two-cycle verification failure circuit breaker
+        trips when ticket fails Double-Verification Gate after 2 consecutive cycles,
+        halting pipeline, recording ESCALATION_VERIFICATION_FAILURE in session.json,
+        and returning detailed compiler/test diagnostics.
+        """
+        self.assertIsNotNone(
+            evaluate_verification_circuit_breaker,
+            "evaluate_verification_circuit_breaker must be implemented in scripts/internal/execution_state.py",
+        )
+        scratch_dir = self._create_session_scratch()
+        failure_trace = "AssertionError: Expected exit 0 but got 1 in tests/test_core.py"
+
+        tripped, payload, diag = evaluate_verification_circuit_breaker(
+            scratch_dir=scratch_dir,
+            ticket_id="10",
+            cycle_count=2,
+            test_exit_code=1,
+            compiler_exit_code=0,
+            failure_output=failure_trace,
+        )
+
+        self.assertTrue(tripped, "Circuit Breaker 1 must trip after 2 consecutive verification failures")
+        self.assertEqual(payload.get("breaker"), 1)
+        self.assertEqual(payload.get("reason"), "ESCALATION_VERIFICATION_FAILURE")
+        self.assertIn("AssertionError", diag)
+        self.assertIn("ESCALATION_VERIFICATION_FAILURE", diag)
+
+        # Verify session.json updated on disk
+        session_data = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("escalation"), "ESCALATION_VERIFICATION_FAILURE")
+        self.assertTrue(session_data.get("circuitBreaker", {}).get("tripped"))
+        self.assertEqual(session_data.get("circuitBreaker", {}).get("breaker"), 1)
+        self.assertEqual(
+            session_data.get("circuitBreaker", {}).get("details", {}).get("failure_output"),
+            failure_trace,
+        )
+
+    def test_breaker_01_single_cycle_failure_does_not_trip_circuit_breaker(self) -> None:
+        """
+        // Scenario: [BREAKER-01] Verification failure on cycle 1 does not trip
+        Circuit Breaker 1 and signals retry eligibility for Stage 2 Active Worker.
+        """
+        self.assertIsNotNone(evaluate_verification_circuit_breaker)
+        scratch_dir = self._create_session_scratch()
+
+        tripped, payload, diag = evaluate_verification_circuit_breaker(
+            scratch_dir=scratch_dir,
+            ticket_id="10",
+            cycle_count=1,
+            test_exit_code=1,
+            compiler_exit_code=0,
+            failure_output="Test failed on cycle 1",
+        )
+
+        self.assertFalse(tripped, "Circuit Breaker 1 must not trip on single cycle failure (count 1 < 2)")
+        self.assertTrue(payload.get("retry_eligible"), "Single cycle failure must remain retry-eligible")
+        session_data = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertNotIn("circuitBreaker", session_data, "session.json must not record tripped breaker on cycle 1")
+
+    def test_breaker_01_clean_verification_does_not_trip(self) -> None:
+        """
+        // Scenario: [BREAKER-01] Clean verification exit code 0 does not trip Circuit Breaker 1.
+        """
+        self.assertIsNotNone(evaluate_verification_circuit_breaker)
+        scratch_dir = self._create_session_scratch()
+
+        tripped, payload, diag = evaluate_verification_circuit_breaker(
+            scratch_dir=scratch_dir,
+            ticket_id="10",
+            cycle_count=2,
+            test_exit_code=0,
+            compiler_exit_code=0,
+        )
+
+        self.assertFalse(tripped, "Clean verification must not trip circuit breaker")
+        self.assertFalse(payload.get("tripped"))
+
+    def test_breaker_02_skill_documentation(self) -> None:
+        """
+        // Scenario: [BREAKER-02] Git merge collision and dirty working tree circuit breaker
+        documented in skills/implement-spec/SKILL.md at seam id="circuit_breaker_protocol".
+        """
+        content = self.implement_spec_content
+        self.assertIn(
+            "[BREAKER-02]",
+            content,
+            "skills/implement-spec/SKILL.md must reference scenario [BREAKER-02]",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Circuit\s+Breaker\s+2",
+            "skills/implement-spec/SKILL.md must document Circuit Breaker 2",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)merge\s+conflict|dirty\s+working\s+tree|index\s+lock",
+            "skills/implement-spec/SKILL.md must document merge conflict, dirty working tree, or index lock triggers",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)preserve[s]?\s+(?:local\s+)?workspace\s+state",
+            "skills/implement-spec/SKILL.md must mandate preserving local workspace state",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)prompt[s]?\s+.*?(?:manual\s+)?operator\s+resolution",
+            "skills/implement-spec/SKILL.md must prompt manual operator resolution",
+        )
+
+    def test_breaker_02_git_merge_conflict_halts_pipeline(self) -> None:
+        """
+        // Scenario: [BREAKER-02] Unresolved git merge conflict activates Circuit Breaker 2,
+        preserves workspace state with conflict markers intact, and prompts manual operator resolution.
+        """
+        self.assertIsNotNone(
+            evaluate_git_collision_circuit_breaker,
+            "evaluate_git_collision_circuit_breaker must be implemented in scripts/internal/execution_state.py",
+        )
+        repo_dir = self._create_git_repo()
+        scratch_dir = self._create_session_scratch()
+
+        # Create a conflicting branch and merge conflict
+        subprocess.run(["git", "checkout", "-b", "conflict-branch"], cwd=repo_dir, check=True, capture_output=True)
+        conflicted_file = repo_dir / "conflict.txt"
+        conflicted_file.write_text("branch edit\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "branch commit"], cwd=repo_dir, check=True, capture_output=True)
+
+        branch_proc = subprocess.run(["git", "branch"], cwd=repo_dir, capture_output=True, text=True)
+        main_branch = "master" if "master" in branch_proc.stdout else "main"
+        subprocess.run(["git", "checkout", main_branch], cwd=repo_dir, check=True, capture_output=True)
+        conflicted_file.write_text("main edit\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "main commit"], cwd=repo_dir, check=True, capture_output=True)
+
+        # Trigger merge conflict
+        subprocess.run(["git", "merge", "conflict-branch"], cwd=repo_dir, capture_output=True)
+
+        tripped, payload, diag = evaluate_git_collision_circuit_breaker(
+            git_root=repo_dir,
+            scratch_dir=scratch_dir,
+        )
+
+        self.assertTrue(tripped, "Circuit Breaker 2 must trip on git merge conflict")
+        self.assertEqual(payload.get("breaker"), 2)
+        self.assertEqual(payload.get("collision_type"), "merge_conflict")
+        self.assertIn("merge conflict", diag.lower())
+        self.assertIn("operator", diag.lower())
+
+        # Local workspace state must be preserved
+        self.assertTrue(conflicted_file.is_file(), "Conflicted file must remain in workspace")
+        self.assertIn("<<<<<<<", conflicted_file.read_text(encoding="utf-8"), "Conflict markers must be preserved")
+
+        # session.json must record Circuit Breaker 2
+        session_data = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertTrue(session_data.get("circuitBreaker", {}).get("tripped"))
+        self.assertEqual(session_data.get("circuitBreaker", {}).get("breaker"), 2)
+
+    def test_breaker_02_dirty_working_tree_collision_halts_pipeline(self) -> None:
+        """
+        // Scenario: [BREAKER-02] Uncommitted working tree collision activates Circuit Breaker 2
+        and preserves uncommitted files on disk.
+        """
+        self.assertIsNotNone(evaluate_git_collision_circuit_breaker)
+        repo_dir = self._create_git_repo()
+        scratch_dir = self._create_session_scratch()
+
+        uncommitted = repo_dir / "uncommitted.txt"
+        uncommitted.write_text("dirty edits in workspace\n", encoding="utf-8")
+
+        tripped, payload, diag = evaluate_git_collision_circuit_breaker(
+            git_root=repo_dir,
+            scratch_dir=scratch_dir,
+            allow_dirty=False,
+        )
+
+        self.assertTrue(tripped, "Circuit Breaker 2 must trip on dirty working tree")
+        self.assertEqual(payload.get("breaker"), 2)
+        self.assertEqual(payload.get("collision_type"), "dirty_working_tree")
+        self.assertIn("dirty", diag.lower())
+        self.assertTrue(uncommitted.is_file(), "Uncommitted file must remain preserved in working tree")
+
+    def test_breaker_02_index_lock_collision_halts_pipeline(self) -> None:
+        """
+        // Scenario: [BREAKER-02] Git index lock collision activates Circuit Breaker 2
+        and prompts operator resolution.
+        """
+        self.assertIsNotNone(evaluate_git_collision_circuit_breaker)
+        repo_dir = self._create_git_repo()
+        scratch_dir = self._create_session_scratch()
+
+        lock_file = repo_dir / ".git" / "index.lock"
+        lock_file.write_text("LOCKED\n", encoding="utf-8")
+
+        tripped, payload, diag = evaluate_git_collision_circuit_breaker(
+            git_root=repo_dir,
+            scratch_dir=scratch_dir,
+        )
+
+        self.assertTrue(tripped, "Circuit Breaker 2 must trip on index.lock")
+        self.assertEqual(payload.get("breaker"), 2)
+        self.assertEqual(payload.get("collision_type"), "index_lock")
+        self.assertTrue(lock_file.is_file(), "Lock file state preserved for operator inspection")
+
+    def test_breaker_02_clean_working_tree_passes(self) -> None:
+        """
+        // Scenario: [BREAKER-02] Clean working tree with no conflicts or uncommitted changes does not trip Circuit Breaker 2.
+        """
+        self.assertIsNotNone(evaluate_git_collision_circuit_breaker)
+        repo_dir = self._create_git_repo()
+        scratch_dir = self._create_session_scratch()
+
+        tripped, payload, diag = evaluate_git_collision_circuit_breaker(
+            git_root=repo_dir,
+            scratch_dir=scratch_dir,
+        )
+
+        self.assertFalse(tripped, "Clean working tree must not trip circuit breaker")
+        self.assertFalse(payload.get("tripped"))
+
+    def test_breaker_02_worktree_index_lock_halts_pipeline(self) -> None:
+        """
+        // Scenario: [BREAKER-02] Git index lock in isolated git worktree activates Circuit Breaker 2.
+        """
+        self.assertIsNotNone(evaluate_git_collision_circuit_breaker)
+        repo_dir = self._create_git_repo()
+        scratch_dir = self._create_session_scratch()
+
+        worktree_dir = self.tmp_path / "wt-isolated"
+        subprocess.run(
+            ["git", "worktree", "add", "-b", "wt-isolated-branch", str(worktree_dir)],
+            cwd=repo_dir,
+            check=True,
+            capture_output=True,
+        )
+        self.assertTrue((worktree_dir / ".git").is_file(), "Worktree .git must be a file reference")
+
+        # Resolve worktree index.lock location via git rev-parse
+        git_path_proc = subprocess.run(
+            ["git", "rev-parse", "--git-path", "index.lock"],
+            cwd=worktree_dir,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        lock_file = Path(git_path_proc.stdout.strip())
+        if not lock_file.is_absolute():
+            lock_file = worktree_dir / lock_file
+        lock_file.write_text("WORKTREE_LOCKED\n", encoding="utf-8")
+
+        tripped, payload, diag = evaluate_git_collision_circuit_breaker(
+            git_root=worktree_dir,
+            scratch_dir=scratch_dir,
+        )
+
+        self.assertTrue(tripped, "Circuit Breaker 2 must trip on worktree index.lock")
+        self.assertEqual(payload.get("breaker"), 2)
+        self.assertEqual(payload.get("collision_type"), "index_lock")
+        self.assertTrue(lock_file.is_file(), "Worktree lock file state preserved for operator inspection")
+
+    def test_breaker_02_git_error_halts_pipeline(self) -> None:
+        """
+        // Scenario: [BREAKER-02] Fatal git repository failure trips Circuit Breaker 2 rather than falsely reporting clean.
+        """
+        self.assertIsNotNone(evaluate_git_collision_circuit_breaker)
+        non_git_dir = self.tmp_path / "not-a-git-repo"
+        non_git_dir.mkdir(parents=True, exist_ok=True)
+        scratch_dir = self._create_session_scratch()
+
+        tripped, payload, diag = evaluate_git_collision_circuit_breaker(
+            git_root=non_git_dir,
+            scratch_dir=scratch_dir,
+        )
+
+        self.assertTrue(tripped, "Circuit Breaker 2 must trip when git status encounters fatal error")
+        self.assertEqual(payload.get("breaker"), 2)
+        self.assertEqual(payload.get("collision_type"), "git_error")
+        self.assertIn("error", diag.lower())
+
+    def test_breaker_02_allow_dirty_flag_permits_uncommitted_changes(self) -> None:
+        """
+        // Scenario: [BREAKER-02] allow_dirty flag permits uncommitted workspace changes without tripping Circuit Breaker 2.
+        """
+        self.assertIsNotNone(evaluate_git_collision_circuit_breaker)
+        repo_dir = self._create_git_repo()
+        scratch_dir = self._create_session_scratch()
+
+        dirty_file = repo_dir / "allowed_dirty.txt"
+        dirty_file.write_text("allowed dirty edits\n", encoding="utf-8")
+
+        tripped, payload, diag = evaluate_git_collision_circuit_breaker(
+            git_root=repo_dir,
+            scratch_dir=scratch_dir,
+            allow_dirty=True,
+        )
+
+        self.assertFalse(tripped, "allow_dirty=True must not trip Circuit Breaker 2 on dirty working tree")
+        self.assertFalse(payload.get("tripped"))
+
+    def test_breaker_01_missing_session_creates_minimal_anchor_and_records_escalation(self) -> None:
+        """
+        // Scenario: [BREAKER-01] Missing session.json creates minimal session anchor and records escalation without FileNotFoundError.
+        """
+        self.assertIsNotNone(evaluate_verification_circuit_breaker)
+        scratch_dir = self.tmp_path / ".scratch" / "fresh-feature"
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+
+        tripped, payload, diag = evaluate_verification_circuit_breaker(
+            scratch_dir=scratch_dir,
+            ticket_id="10",
+            cycle_count=2,
+            test_exit_code=1,
+            compiler_exit_code=0,
+            failure_output="Test failed on cycle 2",
+        )
+
+        self.assertTrue(tripped)
+        session_file = scratch_dir / "session.json"
+        self.assertTrue(session_file.is_file(), "Minimal session.json must be created")
+        session_data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("escalation"), "ESCALATION_VERIFICATION_FAILURE")
+        self.assertTrue(session_data.get("circuitBreaker", {}).get("tripped"))
+
+
+class TestHallucinatedTagRejection(unittest.TestCase):
+    """
+    Unit test suite for Hallucinated Tag Rejection & Syntax Enforcement.
+    Covers Ticket 09: [ERR-TAUT-01].
+    """
+
+    def setUp(self) -> None:
+        self.assertIsNotNone(
+            reject_hallucinated_tags,
+            "scripts/internal/verify_spec.py#reject_hallucinated_tags must be defined and importable",
+        )
+        self.spec_file = REPO_ROOT / ".scratch" / "guarded-pipeline" / "spec.md"
+        self.assertTrue(self.spec_file.is_file(), "guarded-pipeline spec.md must exist")
+
+    def test_err_taut_01_reject_hallucinated_scenario_tag_python(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies that Python tests referencing non-existent tags are rejected with line-specific diagnostics.
+        """
+        hallucinated_code = '''import unittest
+
+class TestSample(unittest.TestCase):
+    def test_something(self):
+        """
+        // Scenario: [NONEXISTENT-99] This tag does not exist
+        """
+        self.assertEqual(1, 1)
+'''
+        result = reject_hallucinated_tags(
+            test_contents={"tests/test_hallucinated.py": hallucinated_code},
+            spec_file=self.spec_file,
+        )
+
+        self.assertFalse(result["valid"], "Must reject hallucinated scenario tag")
+        self.assertGreaterEqual(len(result["invalid_tags"]), 1)
+        invalid_entry = result["invalid_tags"][0]
+        self.assertEqual(invalid_entry["tag"], "NONEXISTENT-99")
+        self.assertEqual(invalid_entry["line"], 6, "Line number must pinpoint the exact line of the hallucinated tag")
+        self.assertIn("NONEXISTENT-99", result["unmatched_tags"])
+        self.assertTrue(
+            any("NONEXISTENT-99" in err and "6" in err for err in result["errors"]),
+            f"Diagnostic must include tag and line number: {result['errors']}",
+        )
+
+    def test_err_taut_01_reject_hallucinated_scenario_tag_typescript(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies that TypeScript tests referencing non-existent tags are rejected with line-specific diagnostics.
+        """
+        hallucinated_ts = '''import { it, expect } from 'vitest';
+
+// Line 3 comment
+// Scenario: [HALLUCINATED-42] Unknown tag
+it('runs behavior', () => {
+    expect(1 + 1).toBe(2);
+});
+'''
+        result = reject_hallucinated_tags(
+            test_contents={"src/__tests__/sample.test.ts": hallucinated_ts},
+            spec_file=self.spec_file,
+        )
+
+        self.assertFalse(result["valid"], "Must reject hallucinated scenario tag in TypeScript")
+        self.assertGreaterEqual(len(result["invalid_tags"]), 1)
+        invalid_entry = result["invalid_tags"][0]
+        self.assertEqual(invalid_entry["tag"], "HALLUCINATED-42")
+        self.assertEqual(invalid_entry["line"], 4, "Must pinpoint exact line of the tag comment")
+        self.assertIn("HALLUCINATED-42", result["unmatched_tags"])
+
+    def test_err_taut_01_syntax_enforcement_malformed_tags(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies that malformed scenario tags (missing brackets, lowercase, empty brackets,
+        spaces, underscores) violate syntax enforcement and are rejected.
+        """
+        malformed_cases = [
+            ("tests/test_no_brackets.py", 'def test_a():\n    # Scenario: MISSING-BRACKETS\n    pass\n', "brackets"),
+            ("tests/test_lowercase.py", 'def test_b():\n    # Scenario: [lowercase-tag]\n    pass\n', "uppercase"),
+            ("tests/test_empty.py", 'def test_c():\n    # Scenario: []\n    pass\n', "empty"),
+            ("tests/test_spaces.py", 'def test_d():\n    # Scenario: [TAG WITH SPACES]\n    pass\n', "whitespace"),
+            ("tests/test_underscores.py", 'def test_e():\n    # Scenario: [TAUT_01]\n    pass\n', "underscore"),
+        ]
+
+        for fname, code, error_needle in malformed_cases:
+            result = reject_hallucinated_tags(
+                test_contents={fname: code},
+                spec_file=self.spec_file,
+            )
+            self.assertFalse(
+                result["valid"],
+                f"File {fname} with malformed tag must be rejected: {result}",
+            )
+            all_errors_str = " ".join(result["errors"]) + " " + str(result.get("invalid_tags", []))
+            self.assertTrue(
+                any(error_needle in all_errors_str.lower() for _ in [1]),
+                f"Expected '{error_needle}' error in diagnostics for {fname}: {all_errors_str}",
+            )
+
+    def test_err_taut_01_accept_valid_living_spec_tags(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies that test cases citing valid tags present in the target specification AST pass validation.
+        """
+        valid_code = '''import unittest
+
+class TestValid(unittest.TestCase):
+    def test_first(self):
+        """
+        // Scenario: [TAUT-01]
+        """
+        self.assertEqual(2, 2)
+
+    # Scenario: [ERR-TAUT-01]
+    def test_second(self):
+        self.assertEqual(3, 3)
+'''
+        result = reject_hallucinated_tags(
+            test_contents={"tests/test_valid.py": valid_code},
+            spec_file=self.spec_file,
+        )
+
+        self.assertTrue(result["valid"], f"Valid tags must pass validation: {result.get('errors')}")
+        self.assertEqual(len(result["invalid_tags"]), 0)
+        self.assertEqual(len(result["unmatched_tags"]), 0)
+        self.assertIn("TAUT-01", result["matched_tags"])
+        self.assertIn("ERR-TAUT-01", result["matched_tags"])
+
+    def test_err_taut_01_seam_callable_directly_and_via_verifier(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies public seam parity: reject_hallucinated_tags is callable at top-level
+        and as a method on AntiTautologyVerifier.
+        """
+        from scripts.internal.verify_spec import AntiTautologyVerifier
+
+        verifier = AntiTautologyVerifier()
+        self.assertTrue(hasattr(verifier, "reject_hallucinated_tags"))
+
+        code = 'def test_foo():\n    # Scenario: [NONEXISTENT-99]\n    pass\n'
+        res1 = reject_hallucinated_tags(
+            test_contents={"test_a.py": code},
+            spec_file=self.spec_file,
+        )
+        res2 = verifier.reject_hallucinated_tags(
+            test_contents={"test_a.py": code},
+            spec_file=self.spec_file,
+        )
+
+        self.assertEqual(res1["valid"], res2["valid"])
+        self.assertEqual(res1["unmatched_tags"], res2["unmatched_tags"])
+
+    def test_err_taut_01_cli_rejection_and_diagnostics(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies CLI exits code 1 and outputs line-specific diagnostics when hallucinated tags are present.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            hallucinated_file = tmp_path / "test_hallucinated.py"
+            hallucinated_file.write_text(
+                'import unittest\nclass T(unittest.TestCase):\n    # Scenario: [NONEXISTENT-99]\n    def test_x(self):\n        self.assertEqual(1, 1)\n',
+                encoding="utf-8",
+            )
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "internal" / "verify_spec.py"),
+                    "validate-tags",
+                    str(hallucinated_file),
+                    "--spec",
+                    str(self.spec_file),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1, "CLI must exit code 1 for hallucinated tags")
+            self.assertIn("NONEXISTENT-99", proc.stderr)
+            self.assertIn("3", proc.stderr, "CLI output must include the line number of the tag")
+
+            proc_json = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "internal" / "verify_spec.py"),
+                    "validate-tags",
+                    str(hallucinated_file),
+                    "--spec",
+                    str(self.spec_file),
+                    "--json",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_json.returncode, 1)
+            payload = json.loads(proc_json.stdout)
+            self.assertFalse(payload["valid"])
+            self.assertIn("invalid_tags", payload)
+            self.assertEqual(payload["invalid_tags"][0]["tag"], "NONEXISTENT-99")
+            self.assertEqual(payload["invalid_tags"][0]["line"], 3)
 
 
 if __name__ == "__main__":
