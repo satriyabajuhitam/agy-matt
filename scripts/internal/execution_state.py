@@ -12,6 +12,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any, Dict, Optional
@@ -186,12 +187,8 @@ def init_guarded_pipeline(
         except OSError:
             pass
 
-    task_graph_file = scratch_path / "task-graph.md"
     issues_dir = scratch_path / "issues"
-    session_file = scratch_path / "session.json"
-
-    # Enforce task graph and issues directory existence
-    if not task_graph_file.is_file() or not issues_dir.is_dir():
+    if not issues_dir.is_dir():
         return (
             False,
             {},
@@ -202,74 +199,11 @@ def init_guarded_pipeline(
             ],
         )
 
-    # Enforce session anchor existence
-    if not session_file.is_file():
-        return (
-            False,
-            {},
-            [
-                f"[INGEST-02] Missing session anchor '{session_file}'. "
-                "Run /to-tickets first to initialize the Command Center session."
-            ],
-        )
+    valid, session_data, diags = validate_session_anchor(scratch_path)
+    if not valid:
+        return False, {}, diags
 
-    # Validate session anchor schema integrity
-    try:
-        raw_content = session_file.read_text(encoding="utf-8")
-        session_data = json.loads(raw_content)
-    except (json.JSONDecodeError, OSError) as exc:
-        return (
-            False,
-            {},
-            [
-                f"[ERR-INGEST-01] Malformed session anchor JSON in '{session_file}': {exc}. "
-                "Schema validation diagnostic: invalid JSON syntax pinpointed. Aborting execution."
-            ],
-        )
-
-    if not isinstance(session_data, dict):
-        return (
-            False,
-            {},
-            [
-                f"[ERR-INGEST-01] Session anchor in '{session_file}' must be a JSON dictionary. "
-                "Schema validation diagnostic: root is not an object. Aborting execution."
-            ],
-        )
-
-    required_keys = ("feature", "createdAt")
-    for req in required_keys:
-        if req not in session_data or not session_data[req]:
-            return (
-                False,
-                {},
-                [
-                    f"[ERR-INGEST-01] Malformed session anchor schema in '{session_file}': missing required key '{req}'. "
-                    "Schema validation diagnostic: required anchor field omitted. Aborting execution."
-                ],
-            )
-
-    # Verify task graph is non-empty and readable
-    try:
-        tg_content = task_graph_file.read_text(encoding="utf-8")
-        if not tg_content.strip():
-            return (
-                False,
-                {},
-                [
-                    f"[ERR-INGEST-01] Corrupted task graph in '{task_graph_file}': file is empty. "
-                    "Schema validation diagnostic: empty task graph. Aborting execution."
-                ],
-            )
-    except OSError as exc:
-        return (
-            False,
-            {},
-            [
-                f"[ERR-INGEST-01] Corrupted task graph in '{task_graph_file}': {exc}. Aborting execution."
-            ],
-        )
-
+    session_file = scratch_path / "session.json"
     feature_name = str(session_data.get("feature") or feature_slug).strip()
     integration_branch = f"feat/spec-{feature_name}"
 
@@ -287,6 +221,205 @@ def init_guarded_pipeline(
         session_data,
         [f"[INGEST-01] Guarded pipeline initialized for '{feature_name}' on branch '{integration_branch}'."],
     )
+
+
+def validate_session_anchor(
+    scratch_dir_or_session_file: Path | str,
+    task_graph_path: Optional[Path | str] = None,
+) -> tuple[bool, Dict[str, Any], list[str]]:
+    """
+    Validates session anchor (.scratch/<feature-slug>/session.json) and
+    task graph (.scratch/<feature-slug>/task-graph.md) schema integrity.
+    Implements [ERR-INGEST-01] per ADR 0036 and Track 40 Guarded Pipeline.
+    """
+    target = Path(scratch_dir_or_session_file).resolve()
+    if target.is_file() and target.name == "session.json":
+        session_file = target
+        scratch_path = target.parent
+    elif target.is_dir():
+        scratch_path = target
+        session_file = scratch_path / "session.json"
+    else:
+        if target.name == "session.json":
+            session_file = target
+            scratch_path = target.parent
+        else:
+            scratch_path = target
+            session_file = scratch_path / "session.json"
+
+    if task_graph_path:
+        task_graph_file = Path(task_graph_path).resolve()
+    else:
+        task_graph_file = scratch_path / "task-graph.md"
+
+    if not session_file.is_file():
+        return (
+            False,
+            {},
+            [
+                f"[INGEST-02] Missing session anchor '{session_file}'. "
+                "Run /to-tickets first to initialize the Command Center session."
+            ],
+        )
+
+    try:
+        raw_content = session_file.read_text(encoding="utf-8")
+    except OSError as exc:
+        return (
+            False,
+            {},
+            [
+                f"[ERR-INGEST-01] Corrupted session anchor in '{session_file}': {exc}. Aborting execution."
+            ],
+        )
+
+    if not raw_content.strip():
+        return (
+            False,
+            {},
+            [
+                f"[ERR-INGEST-01] Malformed session anchor JSON in '{session_file}': file is empty. "
+                "Schema validation diagnostic: empty session anchor file at line 1, column 1. Aborting execution."
+            ],
+        )
+
+    try:
+        session_data = json.loads(raw_content)
+    except json.JSONDecodeError as exc:
+        return (
+            False,
+            {},
+            [
+                f"[ERR-INGEST-01] Malformed session anchor JSON in '{session_file}' at line {exc.lineno}, column {exc.colno}: {exc.msg}. "
+                f"Schema validation diagnostic: invalid JSON syntax pinpointed at line {exc.lineno}, column {exc.colno}. Aborting execution."
+            ],
+        )
+
+    if not isinstance(session_data, dict):
+        return (
+            False,
+            {},
+            [
+                f"[ERR-INGEST-01] Session anchor in '{session_file}' must be a JSON dictionary object, got {type(session_data).__name__}. "
+                "Schema validation diagnostic: root is not an object. Aborting execution."
+            ],
+        )
+
+    required_keys = ("feature", "createdAt")
+    for req in required_keys:
+        if req not in session_data:
+            return (
+                False,
+                {},
+                [
+                    f"[ERR-INGEST-01] Malformed session anchor schema in '{session_file}': missing required key '{req}'. "
+                    f"Schema validation diagnostic: required anchor field '{req}' omitted. Aborting execution."
+                ],
+            )
+        val = session_data[req]
+        if not isinstance(val, str) or not val.strip():
+            return (
+                False,
+                {},
+                [
+                    f"[ERR-INGEST-01] Malformed session anchor schema in '{session_file}': field '{req}' must be a non-empty string. "
+                    f"Schema validation diagnostic: required anchor field '{req}' is empty or invalid. Aborting execution."
+                ],
+            )
+
+    if "commandCenterConversationId" in session_data:
+        return (
+            False,
+            {},
+            [
+                f"[ERR-INGEST-01] Malformed session anchor schema in '{session_file}': legacy key 'commandCenterConversationId' is forbidden. "
+                "Schema validation diagnostic: obsolete ConnectRPC signaling key present per ADR 0036. Aborting execution."
+            ],
+        )
+
+    if not task_graph_file.is_file():
+        return (
+            False,
+            {},
+            [
+                f"[INGEST-02] No active task graph found at '{task_graph_file}'. "
+                "Direct execution on uninspected specifications is barred. "
+                "Run /to-tickets first to deconstruct the specification into tickets before launching /implement-spec."
+            ],
+        )
+
+    try:
+        tg_content = task_graph_file.read_text(encoding="utf-8")
+    except OSError as exc:
+        return (
+            False,
+            {},
+            [
+                f"[ERR-INGEST-01] Corrupted task graph in '{task_graph_file}': {exc}. Aborting execution."
+            ],
+        )
+
+    if not tg_content.strip():
+        return (
+            False,
+            {},
+            [
+                f"[ERR-INGEST-01] Corrupted task graph in '{task_graph_file}': file is empty. "
+                "Schema validation diagnostic: empty task graph at line 1. Aborting execution."
+            ],
+        )
+
+    lines = tg_content.splitlines()
+    in_fence = False
+    fence_start_line: Optional[int] = None
+    fence_pattern = ""
+    mermaid_block_lines: list[tuple[int, str]] = []
+    in_mermaid = False
+
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            m = re.match(r"^(`{3,})", stripped)
+            if m:
+                backticks = m.group(1)
+                tag = stripped[len(backticks):].strip().lower()
+                if not in_fence:
+                    in_fence = True
+                    fence_start_line = idx
+                    fence_pattern = backticks
+                    if tag == "mermaid":
+                        in_mermaid = True
+                        mermaid_block_lines = []
+                elif stripped.startswith(fence_pattern):
+                    in_fence = False
+                    fence_start_line = None
+                    if in_mermaid:
+                        in_mermaid = False
+                        non_empty_m_lines = [l.strip() for _, l in mermaid_block_lines if l.strip()]
+                        if not non_empty_m_lines:
+                            return (
+                                False,
+                                {},
+                                [
+                                    f"[ERR-INGEST-01] Corrupted task graph in '{task_graph_file}': empty mermaid diagram block. "
+                                    f"Schema validation diagnostic: mermaid block opened at line {idx - len(mermaid_block_lines) - 1} contains no diagram definition. Aborting execution."
+                                ],
+                            )
+        elif in_mermaid:
+            mermaid_block_lines.append((idx, line))
+
+    if in_fence and fence_start_line is not None:
+        return (
+            False,
+            {},
+            [
+                f"[ERR-INGEST-01] Corrupted task graph in '{task_graph_file}' at line {fence_start_line}: unclosed code fence block. "
+                f"Schema validation diagnostic: unclosed markdown code fence opened at line {fence_start_line} without terminating fence. Aborting execution."
+            ],
+        )
+
+    return True, session_data, [f"[INGEST-01] Session anchor and task graph verified in '{scratch_path}'."]
+
 
 
 def main() -> None:
@@ -311,6 +444,9 @@ def main() -> None:
     ingest_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
     ingest_parser.add_argument("--allow-dirty", action="store_true", help="Allow dirty working tree")
 
+    validate_parser = subparsers.add_parser("validate", help="Validate session anchor and task graph schema")
+    validate_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
+
     args = parser.parse_args()
 
     if args.command == "init":
@@ -329,6 +465,13 @@ def main() -> None:
         print(json.dumps(state, indent=2))
     elif args.command == "ingest":
         success, state, diag = init_guarded_pipeline(args.scratch_dir, allow_dirty=args.allow_dirty)
+        if not success:
+            for d in diag:
+                print(d, file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(state, indent=2))
+    elif args.command == "validate":
+        success, state, diag = validate_session_anchor(args.scratch_dir)
         if not success:
             for d in diag:
                 print(d, file=sys.stderr)

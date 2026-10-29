@@ -19,9 +19,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 try:
-    from scripts.internal.execution_state import init_guarded_pipeline
+    from scripts.internal.execution_state import init_guarded_pipeline, validate_session_anchor
 except ImportError:
     init_guarded_pipeline = None  # type: ignore[assignment]
+    validate_session_anchor = None  # type: ignore[assignment]
+
 
 
 
@@ -344,6 +346,241 @@ class TestCommandCenterIngestion(unittest.TestCase):
             self.assertTrue(any("schema" in d.lower() or "json" in d.lower() or "parse" in d.lower() for d in diag))
 
 
+class TestIngestionValidationErrors(unittest.TestCase):
+    """
+    Verifies Ticket 03 Ingestion Validation and Anchor Error Handling
+    per Scenario [ERR-INGEST-01] and ADR 0036.
+    """
+
+    def setUp(self):
+        self.execution_state_script = REPO_ROOT / "scripts" / "internal" / "execution_state.py"
+        self.assertTrue(self.execution_state_script.is_file(), "scripts/internal/execution_state.py must exist")
+
+    def test_err_ingest_01_seam_callable(self):
+        """
+        // Scenario: [ERR-INGEST-01] Architectural seam validate_session_anchor exists and is callable.
+        """
+        self.assertIsNotNone(validate_session_anchor, "validate_session_anchor must be implemented and callable")
+
+    def test_err_ingest_01_malformed_json_syntax_rejection(self):
+        """
+        // Scenario: [ERR-INGEST-01] Malformed session anchor JSON syntax rejection with line/column diagnostic and zero git mutations.
+        """
+        self.assertIsNotNone(validate_session_anchor, "validate_session_anchor must be implemented")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "agent@antigravity.test"], cwd=tmp_path, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Agent Tester"], cwd=tmp_path, check=True, capture_output=True)
+
+            scratch_feat = tmp_path / ".scratch" / "broken-syntax"
+            scratch_feat.mkdir(parents=True)
+            issues_dir = scratch_feat / "issues"
+            issues_dir.mkdir()
+            (issues_dir / "01-test.md").write_text("# 01: Test\nStatus: ready-for-agent\n", encoding="utf-8")
+            (scratch_feat / "task-graph.md").write_text("# Task Graph\n```mermaid\ngraph TD\n01[Test]\n```\n", encoding="utf-8")
+
+            # Commit clean baseline
+            subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "Initial commit"], cwd=tmp_path, check=True, capture_output=True)
+
+            # Write malformed JSON with syntax error on line 2
+            malformed_json = '{\n  "feature": "broken-syntax",\n  "createdAt": \n}'
+            (scratch_feat / "session.json").write_text(malformed_json, encoding="utf-8")
+
+            # Direct seam validation
+            success, state, diag = validate_session_anchor(scratch_feat)
+            self.assertFalse(success)
+            self.assertEqual(state, {})
+            self.assertTrue(any("[ERR-INGEST-01]" in d for d in diag), f"Diagnostic must contain [ERR-INGEST-01]: {diag}")
+            self.assertTrue(any("line" in d.lower() and "column" in d.lower() for d in diag), f"Must pinpoint line and column: {diag}")
+
+            # CLI execution via ingest subcommand
+            res_ingest = subprocess.run(
+                [sys.executable, str(self.execution_state_script), "ingest", str(scratch_feat), "--allow-dirty"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_ingest.returncode, 1)
+            self.assertIn("[ERR-INGEST-01]", res_ingest.stderr)
+
+            # CLI execution via validate subcommand
+            res_val = subprocess.run(
+                [sys.executable, str(self.execution_state_script), "validate", str(scratch_feat)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_val.returncode, 1)
+            self.assertIn("[ERR-INGEST-01]", res_val.stderr)
+
+            # Assert zero git branch creations or git mutations
+            branches_res = subprocess.run(["git", "branch"], cwd=tmp_path, capture_output=True, text=True, check=True)
+            self.assertNotIn("feat/spec-broken-syntax", branches_res.stdout)
+
+    def test_err_ingest_01_missing_required_schema_fields(self):
+        """
+        // Scenario: [ERR-INGEST-01] Rejects session anchor missing required fields (feature, createdAt) or root non-dict.
+        """
+        self.assertIsNotNone(validate_session_anchor, "validate_session_anchor must be implemented")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            scratch_feat = tmp_path / ".scratch" / "missing-fields"
+            scratch_feat.mkdir(parents=True)
+            (scratch_feat / "issues").mkdir()
+            (scratch_feat / "task-graph.md").write_text("# Task Graph\n```mermaid\ngraph TD\n01[Test]\n```\n", encoding="utf-8")
+
+            # Case 1: missing createdAt
+            (scratch_feat / "session.json").write_text(json.dumps({"feature": "missing-fields"}), encoding="utf-8")
+            success, _, diag = validate_session_anchor(scratch_feat)
+            self.assertFalse(success)
+            self.assertTrue(any("[ERR-INGEST-01]" in d for d in diag))
+            self.assertTrue(any("createdAt" in d for d in diag))
+
+            # Case 2: missing feature
+            (scratch_feat / "session.json").write_text(json.dumps({"createdAt": "2026-10-29T00:00:00Z"}), encoding="utf-8")
+            success, _, diag = validate_session_anchor(scratch_feat)
+            self.assertFalse(success)
+            self.assertTrue(any("[ERR-INGEST-01]" in d for d in diag))
+            self.assertTrue(any("feature" in d for d in diag))
+
+            # Case 3: root is a JSON list
+            (scratch_feat / "session.json").write_text(json.dumps(["feature", "createdAt"]), encoding="utf-8")
+            success, _, diag = validate_session_anchor(scratch_feat)
+            self.assertFalse(success)
+            self.assertTrue(any("[ERR-INGEST-01]" in d for d in diag))
+            self.assertTrue(any("object" in d.lower() or "dictionary" in d.lower() for d in diag))
+
+            # Case 4: legacy forbidden key commandCenterConversationId
+            (scratch_feat / "session.json").write_text(
+                json.dumps({
+                    "feature": "missing-fields",
+                    "createdAt": "2026-10-29T00:00:00Z",
+                    "commandCenterConversationId": "legacy-session-id",
+                }),
+                encoding="utf-8",
+            )
+            success, _, diag = validate_session_anchor(scratch_feat)
+            self.assertFalse(success)
+            self.assertTrue(any("[ERR-INGEST-01]" in d for d in diag))
+            self.assertTrue(any("commandCenterConversationId" in d for d in diag))
+
+    def test_err_ingest_01_corrupted_empty_task_graph(self):
+        """
+        // Scenario: [ERR-INGEST-01] Aborts when task-graph.md is empty or whitespace-only.
+        """
+        self.assertIsNotNone(validate_session_anchor, "validate_session_anchor must be implemented")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            scratch_feat = tmp_path / ".scratch" / "empty-tg"
+            scratch_feat.mkdir(parents=True)
+            (scratch_feat / "issues").mkdir()
+            (scratch_feat / "session.json").write_text(
+                json.dumps({"feature": "empty-tg", "createdAt": "2026-10-29T00:00:00Z"}),
+                encoding="utf-8",
+            )
+
+            # Empty file
+            (scratch_feat / "task-graph.md").write_text("", encoding="utf-8")
+            success, _, diag = validate_session_anchor(scratch_feat)
+            self.assertFalse(success)
+            self.assertTrue(any("[ERR-INGEST-01]" in d for d in diag))
+            self.assertTrue(any("empty" in d.lower() for d in diag))
+
+            # Whitespace only
+            (scratch_feat / "task-graph.md").write_text("   \n\t  \n  ", encoding="utf-8")
+            success, _, diag = validate_session_anchor(scratch_feat)
+            self.assertFalse(success)
+            self.assertTrue(any("[ERR-INGEST-01]" in d for d in diag))
+            self.assertTrue(any("empty" in d.lower() for d in diag))
+
+    def test_err_ingest_01_unclosed_markdown_fence_in_task_graph(self):
+        """
+        // Scenario: [ERR-INGEST-01] Pinpoints unclosed markdown code fence in task-graph.md.
+        """
+        self.assertIsNotNone(validate_session_anchor, "validate_session_anchor must be implemented")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            scratch_feat = tmp_path / ".scratch" / "unclosed-fence"
+            scratch_feat.mkdir(parents=True)
+            (scratch_feat / "issues").mkdir()
+            (scratch_feat / "session.json").write_text(
+                json.dumps({"feature": "unclosed-fence", "createdAt": "2026-10-29T00:00:00Z"}),
+                encoding="utf-8",
+            )
+
+            unclosed_content = "# Task Graph\n\n```mermaid\ngraph TD\n  01[Test]\n"
+            (scratch_feat / "task-graph.md").write_text(unclosed_content, encoding="utf-8")
+
+            success, _, diag = validate_session_anchor(scratch_feat)
+            self.assertFalse(success)
+            self.assertTrue(any("[ERR-INGEST-01]" in d for d in diag))
+            self.assertTrue(any("unclosed" in d.lower() and "line 3" in d.lower() for d in diag), f"Must pinpoint line 3: {diag}")
+
+    def test_err_ingest_01_empty_mermaid_block_in_task_graph(self):
+        """
+        // Scenario: [ERR-INGEST-01] Rejects empty or corrupt mermaid block in task-graph.md.
+        """
+        self.assertIsNotNone(validate_session_anchor, "validate_session_anchor must be implemented")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            scratch_feat = tmp_path / ".scratch" / "empty-mermaid"
+            scratch_feat.mkdir(parents=True)
+            (scratch_feat / "issues").mkdir()
+            (scratch_feat / "session.json").write_text(
+                json.dumps({"feature": "empty-mermaid", "createdAt": "2026-10-29T00:00:00Z"}),
+                encoding="utf-8",
+            )
+
+            empty_mermaid_content = "# Task Graph\n\n```mermaid\n```\n"
+            (scratch_feat / "task-graph.md").write_text(empty_mermaid_content, encoding="utf-8")
+
+            success, _, diag = validate_session_anchor(scratch_feat)
+            self.assertFalse(success)
+            self.assertTrue(any("[ERR-INGEST-01]" in d for d in diag))
+            self.assertTrue(any("mermaid" in d.lower() for d in diag))
+
+    def test_err_ingest_01_valid_session_anchor_and_task_graph_succeeds(self):
+        """
+        // Scenario: [ERR-INGEST-01] Valid session anchor and task graph pass schema verification.
+        """
+        self.assertIsNotNone(validate_session_anchor, "validate_session_anchor must be implemented")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            scratch_feat = tmp_path / ".scratch" / "valid-feature"
+            scratch_feat.mkdir(parents=True)
+            (scratch_feat / "issues").mkdir()
+            session_payload = {
+                "feature": "valid-feature",
+                "createdAt": "2026-10-29T00:00:00Z",
+                "activePhase": "implementation",
+                "fixLoopCount": 0,
+                "reviewedCommits": [],
+            }
+            (scratch_feat / "session.json").write_text(json.dumps(session_payload, indent=2), encoding="utf-8")
+
+            valid_tg = (
+                "# Task Graph: Valid Feature\n\n"
+                "## Dependency DAG\n"
+                "```mermaid\n"
+                "graph TD\n"
+                "  01[01: Test]\n"
+                "```\n\n"
+                "## Status Progress Table\n"
+                "| Ticket | Title | Blockers | Status |\n"
+                "| :--- | :--- | :--- | :--- |\n"
+                "| 01 | Test | None | ready-for-agent |\n"
+            )
+            (scratch_feat / "task-graph.md").write_text(valid_tg, encoding="utf-8")
+
+            success, data, diag = validate_session_anchor(scratch_feat)
+            self.assertTrue(success, f"Validation should succeed: {diag}")
+            self.assertEqual(data.get("feature"), "valid-feature")
+            self.assertEqual(data.get("createdAt"), "2026-10-29T00:00:00Z")
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
