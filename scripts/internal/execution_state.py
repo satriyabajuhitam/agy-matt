@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 
 STAGE_1_PREFLIGHT = "STAGE_1_PREFLIGHT"
@@ -43,6 +43,19 @@ DEFAULT_STAGE_STATUSES = {
 
 def _get_utc_now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _resolve_feature_scratch_dir(scratch_dir: Path | str) -> Path:
+    """
+    Resolves the canonical feature scratch directory root (.scratch/<feature-slug>).
+    Gracefully handles paths pointing to session.json, task-graph.md, tickets, or subdirectories like issues/.
+    """
+    target = Path(scratch_dir).resolve()
+    if target.is_file():
+        target = target.parent
+    if target.name in ("issues", "reports"):
+        target = target.parent
+    return target
 
 
 def init_execution_state(scratch_dir: Path | str, ticket_id: str) -> Dict[str, Any]:
@@ -211,7 +224,30 @@ def init_guarded_pipeline(
     session_data["integrationBranch"] = integration_branch
     session_data["updatedAt"] = _get_utc_now_iso()
 
-    # Atomically persist updated session anchor
+    init_diags = [f"[INGEST-01] Guarded pipeline initialized for '{feature_name}' on branch '{integration_branch}'."]
+    if session_data.get("circuitBreaker", {}).get("tripped"):
+        cb = session_data["circuitBreaker"]
+        prior_breaker = cb.get("breaker", 0)
+        prior_reason = cb.get("reason", session_data.get("escalation", ""))
+        cb["tripped"] = False
+        cb["resumed"] = True
+        cb["resumedAt"] = _get_utc_now_iso()
+        cb["prohibit_pr"] = False
+        session_data.pop("escalation", None)
+        resumption_record = {
+            "resumed": True,
+            "resumedAt": _get_utc_now_iso(),
+            "priorBreaker": prior_breaker,
+            "priorReason": prior_reason,
+        }
+        session_data["resumption"] = resumption_record
+        history = session_data.setdefault("resumptionHistory", [])
+        if isinstance(history, list):
+            history.append(dict(resumption_record))
+        init_diags.append(
+            f"[EDGE-BREAKER-01] Resuming pipeline from prior Circuit Breaker {prior_breaker} ({prior_reason})."
+        )
+
     temp_file = scratch_path / "session.json.tmp"
     temp_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
     os.replace(temp_file, session_file)
@@ -219,7 +255,7 @@ def init_guarded_pipeline(
     return (
         True,
         session_data,
-        [f"[INGEST-01] Guarded pipeline initialized for '{feature_name}' on branch '{integration_branch}'."],
+        init_diags,
     )
 
 
@@ -927,23 +963,11 @@ def record_circuit_breaker_trip(
     details: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
-    [BREAKER-01] [BREAKER-02] Atomically records a tripped circuit breaker in session.json.
+    [BREAKER-01] [BREAKER-02] [BREAKER-03] Atomically records a tripped circuit breaker in session.json.
     Halts autonomous execution, updates escalation state, and preserves session context.
     """
-    target = Path(scratch_dir).resolve()
-    if target.is_file() and target.name == "session.json":
-        session_file = target
-        scratch_path = target.parent
-    elif target.is_dir():
-        scratch_path = target
-        session_file = scratch_path / "session.json"
-    else:
-        if target.name == "session.json":
-            session_file = target
-            scratch_path = target.parent
-        else:
-            scratch_path = target
-            session_file = scratch_path / "session.json"
+    scratch_path = _resolve_feature_scratch_dir(scratch_dir)
+    session_file = scratch_path / "session.json"
 
     if session_file.is_file():
         try:
@@ -969,6 +993,7 @@ def record_circuit_breaker_trip(
         "breaker": clean_breaker,
         "reason": reason,
         "trippedAt": _get_utc_now_iso(),
+        "prohibit_pr": details.get("prohibit_pr", True if clean_breaker == 3 else False) if details else (clean_breaker == 3),
         "details": details or {},
     }
 
@@ -1235,6 +1260,581 @@ def evaluate_git_collision_circuit_breaker(
     return False, {"tripped": False}, "Clean git working tree: no collisions or conflicts detected."
 
 
+def evaluate_evaluation_circuit_breaker(
+    scratch_dir: Optional[Path | str] = None,
+    phase: str = "code-review",
+    verdict: str = "FAIL",
+    findings: Optional[list[Any]] = None,
+    raw_report: str = "",
+) -> tuple[bool, Dict[str, Any], str]:
+    """
+    [BREAKER-03] Evaluates blocking evaluation findings circuit breaker (Circuit Breaker 3).
+    Halts feature progression and prohibits pull request generation when post-implementation
+    review or audit reports a FAIL verdict with un-remediated CRITICAL or HIGH findings.
+    """
+    clean_phase = str(phase or "code-review").strip().lower()
+    clean_verdict = str(verdict or "FAIL").strip().upper()
+
+    blocking_findings: list[Dict[str, Any]] = []
+
+    if findings:
+        for item in findings:
+            if isinstance(item, dict):
+                sev = str(item.get("severity") or item.get("level") or item.get("priority") or "").strip().upper()
+                if sev in ("CRITICAL", "HIGH", "BLOCKING"):
+                    blocking_findings.append({
+                        "severity": sev,
+                        "description": str(item.get("description") or item.get("title") or item.get("message") or ""),
+                        "file": str(item.get("file") or item.get("path") or ""),
+                    })
+            elif isinstance(item, str):
+                item_str = item.strip()
+                m_sev = re.search(r"\b(CRITICAL|HIGH)\b", item_str, re.IGNORECASE)
+                if m_sev:
+                    blocking_findings.append({
+                        "severity": m_sev.group(1).upper(),
+                        "description": item_str,
+                    })
+
+    if raw_report:
+        lines = raw_report.splitlines()
+        for line in lines:
+            m_raw = re.search(r"[*_`\s]*(?:severity\s*:\s*)?(CRITICAL|HIGH)[*_`\s]*[:\-]?\s*(.*)", line, re.IGNORECASE)
+            if m_raw:
+                desc = m_raw.group(2).strip() or line.strip()
+                blocking_findings.append({
+                    "severity": m_raw.group(1).upper(),
+                    "description": desc,
+                })
+
+    has_blocking = len(blocking_findings) > 0
+    is_failing_verdict = clean_verdict in ("FAIL", "FAILED", "REJECTED", "BLOCKING")
+
+    if is_failing_verdict and has_blocking:
+        details = {
+            "phase": clean_phase,
+            "verdict": clean_verdict,
+            "blocking_findings": blocking_findings,
+            "blocking_count": len(blocking_findings),
+            "prohibit_pr": True,
+        }
+        if scratch_dir:
+            try:
+                record_circuit_breaker_trip(
+                    scratch_dir=scratch_dir,
+                    breaker_type=3,
+                    reason="ESCALATION_BLOCKING_FINDINGS",
+                    details=details,
+                )
+            except Exception:
+                pass
+
+        findings_bullets = "\n".join(
+            f"  - [{f.get('severity')}] {f.get('description')}" + (f" ({f.get('file')})" if f.get('file') else "")
+            for f in blocking_findings
+        )
+        diag = (
+            f"🚨 [BREAKER-03] Circuit Breaker 3 Activated: Un-remediated CRITICAL/HIGH findings detected in {clean_phase} "
+            f"(verdict: {clean_verdict}). Pipeline progression halted. Pull request generation (gh pr create) prohibited. "
+            f"Escalation 'ESCALATION_BLOCKING_FINDINGS' recorded in session.json.\n"
+            f"Blocking Findings ({len(blocking_findings)}):\n{findings_bullets}\n"
+            f"Control surrendered to operator for manual remediation."
+        )
+        return (
+            True,
+            {
+                "tripped": True,
+                "breaker": 3,
+                "reason": "ESCALATION_BLOCKING_FINDINGS",
+                "phase": clean_phase,
+                "verdict": clean_verdict,
+                "blocking_count": len(blocking_findings),
+                "blocking_findings": blocking_findings,
+                "prohibit_pr": True,
+                "details": details,
+            },
+            diag,
+        )
+
+    if clean_verdict in ("PASS", "PASSED", "APPROVED"):
+        return (
+            False,
+            {
+                "tripped": False,
+                "phase": clean_phase,
+                "verdict": clean_verdict,
+                "blocking_count": 0,
+            },
+            f"[BREAKER-03] Clean evaluation pass: {clean_phase} passed with verdict {clean_verdict}.",
+        )
+
+    return (
+        False,
+        {
+            "tripped": False,
+            "phase": clean_phase,
+            "verdict": clean_verdict,
+            "blocking_count": len(blocking_findings),
+        },
+        f"[BREAKER-03] Evaluation verdict {clean_verdict} contains no un-remediated CRITICAL or HIGH severity findings.",
+    )
+
+
+def is_pr_generation_prohibited(scratch_dir: Path | str) -> tuple[bool, str]:
+    """
+    [BREAKER-03] Evaluates whether pull request generation is prohibited due to
+    an active circuit breaker trip (specifically Circuit Breaker 3 or any tripped breaker).
+    """
+    scratch_path = Path(scratch_dir).resolve()
+    session_file = scratch_path / "session.json" if scratch_path.is_dir() else scratch_path
+    if not session_file.is_file():
+        return False, "No active session anchor found; PR generation not prohibited."
+
+    try:
+        session_data = json.loads(session_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return False, "Session anchor could not be read."
+
+    cb = session_data.get("circuitBreaker", {})
+    if cb.get("tripped"):
+        breaker_num = cb.get("breaker", 0)
+        reason = cb.get("reason", "CIRCUIT_BREAKER_TRIPPED")
+        if breaker_num == 3 or cb.get("prohibit_pr"):
+            return (
+                True,
+                f"Pull request generation prohibited: Circuit Breaker 3 is active due to un-remediated CRITICAL/HIGH evaluation findings ({reason}).",
+            )
+        return (
+            True,
+            f"Pull request generation prohibited: Circuit Breaker {breaker_num} is active ({reason}).",
+        )
+
+    return False, "Pull request generation is eligible."
+
+
+def record_circuit_breaker_resumption(
+    scratch_dir: Path | str,
+    notes: str = "",
+) -> Dict[str, Any]:
+    """
+    [EDGE-BREAKER-01] Atomically records idempotent circuit breaker resumption in session.json.
+    Resets tripped flag, clears active escalation, preserves audit lineage and resolved tickets.
+    """
+    target = Path(scratch_dir).resolve()
+    scratch_path = target if target.is_dir() else target.parent
+    session_file = scratch_path / "session.json"
+
+    if not session_file.is_file():
+        init_data = init_execution_state(scratch_path, "resumption")
+        return init_data
+
+    try:
+        session_data = json.loads(session_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        session_data = {
+            "feature": scratch_path.name,
+            "executionMode": "guarded-pipeline",
+            "createdAt": _get_utc_now_iso(),
+        }
+
+    cb = session_data.get("circuitBreaker", {})
+    prior_breaker = cb.get("breaker", 0)
+    prior_reason = cb.get("reason", session_data.get("escalation", ""))
+
+    cb["tripped"] = False
+    cb["resumed"] = True
+    cb["resumedAt"] = _get_utc_now_iso()
+    cb["prohibit_pr"] = False
+    session_data["circuitBreaker"] = cb
+
+    session_data.pop("escalation", None)
+
+    resumption_payload = {
+        "resumed": True,
+        "resumedAt": _get_utc_now_iso(),
+        "priorBreaker": prior_breaker,
+        "priorReason": prior_reason,
+        "notes": notes,
+    }
+    session_data["resumption"] = resumption_payload
+    session_data["updatedAt"] = _get_utc_now_iso()
+
+    temp_file = scratch_path / "session.json.tmp"
+    temp_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+    os.replace(temp_file, session_file)
+    return session_data
+
+
+def resume_guarded_pipeline(
+    scratch_dir: Path | str,
+    git_root: Optional[Path | str] = None,
+    allow_dirty: bool = False,
+    notes: str = "",
+) -> tuple[bool, Dict[str, Any], list[str]]:
+    """
+    [EDGE-BREAKER-01] Resumes guarded autonomous pipeline execution following a circuit breaker halt.
+    Validates workspace hygiene, updates session resumption state, and resumes draining strictly
+    from unresolved frontier tickets without re-executing resolved tickets.
+    """
+    scratch_path = Path(scratch_dir).resolve()
+    target_dir = scratch_path if scratch_path.is_dir() else scratch_path.parent
+
+    root_to_check: Optional[Path] = Path(git_root).resolve() if git_root else None
+    if not root_to_check:
+        cur = target_dir
+        while cur != cur.parent:
+            if (cur / ".git").exists():
+                root_to_check = cur
+                break
+            cur = cur.parent
+
+    if not allow_dirty and root_to_check and (root_to_check / ".git").exists():
+        tripped, collision_payload, diag = evaluate_git_collision_circuit_breaker(
+            git_root=root_to_check,
+            scratch_dir=target_dir,
+            allow_dirty=False,
+        )
+        if tripped:
+            return False, collision_payload, [diag]
+
+    valid, session_data, diags = validate_session_anchor(target_dir)
+    if not valid:
+        return False, {}, diags
+
+    resumed_session = record_circuit_breaker_resumption(target_dir, notes=notes)
+
+    frontier = compute_sequential_frontier(target_dir)
+    diags_out = [
+        f"[EDGE-BREAKER-01] Guarded pipeline successfully resumed for '{target_dir.name}'.",
+        f"Prior breaker cleared. Unresolved frontier tickets to drain: {frontier}.",
+    ]
+    return True, resumed_session, diags_out
+
+
+def parse_operator_input(val: Any) -> Optional[bool]:
+    """Normalize boolean or string operator responses for gate transitions."""
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        v = val.strip().lower()
+        if v in ("true", "1", "yes", "y", "approve", "approved", "ok", "confirm"):
+            return True
+        if v in ("false", "0", "no", "n", "reject", "rejected", "deny", "halt", "quit", "q"):
+            return False
+    return None
+
+
+def prompt_operator_checkpoint_1(
+    prompt_text: str = "Checkpoint 1 Sign-Off: Approve advancement to review and audit? [y/N]: ",
+    input_func: Optional[Callable[[str], str]] = None,
+    max_attempts: int = 3,
+) -> Optional[bool]:
+    """
+    Prompt operator interactively for Checkpoint 1 sign-off.
+    Gracefully handles EOFError and KeyboardInterrupt with a clean False (rejection/halt).
+    """
+    fn = input_func if input_func is not None else input
+    current_prompt = prompt_text
+    for _ in range(max_attempts):
+        try:
+            raw = fn(current_prompt)
+            parsed = parse_operator_input(raw)
+            if parsed is not None:
+                return parsed
+            current_prompt = "Please enter 'yes' (y) to approve or 'no' (n) to reject: "
+        except (EOFError, KeyboardInterrupt):
+            # Non-interactive stdin or SIGINT terminates advancement cleanly.
+            return False
+    return None
+
+
+def evaluate_checkpoint_1_post_implementation(
+    scratch_dir: Path | str,
+    git_root: Optional[Path | str] = None,
+    base_ref: Optional[str] = None,
+    operator_approved: Optional[bool | str] = None,
+    interactive: bool = False,
+    prompt_func: Optional[Callable[[str], str]] = None,
+) -> tuple[bool, Dict[str, Any], str]:
+    """
+    [CHECK-01] [EDGE-CHECK-01] Evaluates Checkpoint 1 (Post-Implementation Gate).
+    Triggers when 100% of DAG tickets reach Status: resolved.
+    Displays cumulative diff statistics and pauses for operator sign-off before advancing
+    to /code-review and /security-audit.
+    Gracefully handles operator rejection by halting execution cleanly, preserving
+    workspace state and task graph progress, and displaying instructions for inspection
+    or running /implement <NN> hotfixes.
+    """
+    scratch_path = Path(scratch_dir).resolve()
+    tickets = scan_scratch_tickets(scratch_path)
+    if not tickets:
+        return False, {
+            "checkpoint": 1,
+            "status": "NO_TICKETS",
+            "dag_complete": False,
+            "total_tickets": 0,
+            "resolved_tickets": 0,
+        }, "No tickets found in scratch directory."
+
+    total_tickets = len(tickets)
+    resolved_tickets = [t for t in tickets if is_ticket_resolved(str(t.get("status", "")))]
+    dag_complete = (len(resolved_tickets) == total_tickets and total_tickets > 0)
+
+    if not dag_complete:
+        remaining = [t.get("id") for t in tickets if not is_ticket_resolved(str(t.get("status", "")))]
+        payload = {
+            "checkpoint": 1,
+            "status": "DAG_INCOMPLETE",
+            "dag_complete": False,
+            "total_tickets": total_tickets,
+            "resolved_tickets": len(resolved_tickets),
+            "remaining_tickets": remaining,
+        }
+        diag = f"DAG implementation in progress: {len(resolved_tickets)}/{total_tickets} tickets resolved. Checkpoint 1 inactive."
+        return False, payload, diag
+
+    root: Optional[Path] = Path(git_root).resolve() if git_root else None
+    if not root:
+        cur = scratch_path
+        while cur != cur.parent:
+            if (cur / ".git").exists():
+                root = cur
+                break
+            cur = cur.parent
+        if not root and Path(".git").exists():
+            root = Path.cwd().resolve()
+
+    diff_summary = ""
+    untracked_files: list[str] = []
+    uncommitted_changes = False
+    git_error_detail = ""
+
+    if root and (root / ".git").exists():
+        try:
+            status_proc = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+            )
+            if status_proc.returncode == 0 and status_proc.stdout.strip():
+                for line in status_proc.stdout.splitlines():
+                    cleaned_line = line.strip()
+                    if cleaned_line.startswith("??"):
+                        untracked_files.append(cleaned_line[2:].strip())
+                    elif cleaned_line:
+                        uncommitted_changes = True
+        except (subprocess.SubprocessError, OSError):
+            pass
+
+        target_base = base_ref.strip() if (base_ref and str(base_ref).strip()) else None
+        if not target_base:
+            session_file = scratch_path / "session.json"
+            if session_file.is_file():
+                try:
+                    sdata = json.loads(session_file.read_text(encoding="utf-8"))
+                    cand_base = sdata.get("baseBranch") or sdata.get("baseRef")
+                    if cand_base and str(cand_base).strip():
+                        target_base = str(cand_base).strip()
+                except Exception:
+                    pass
+
+        if not target_base:
+            try:
+                branch_proc = subprocess.run(["git", "branch"], cwd=root, capture_output=True, text=True)
+                if branch_proc.returncode == 0:
+                    branches = [b.strip("* ").strip() for b in branch_proc.stdout.splitlines()]
+                    for cand in ("master", "main", "trunk", "develop", "dev"):
+                        if cand in branches:
+                            target_base = cand
+                            break
+                    if not target_base and branches:
+                        target_base = branches[0]
+            except (subprocess.SubprocessError, OSError):
+                pass
+
+        if not target_base:
+            target_base = "main"
+
+        try:
+            diff_proc = subprocess.run(
+                ["git", "diff", "--stat", f"{target_base}...HEAD"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+            )
+            if diff_proc.returncode == 0:
+                diff_summary = diff_proc.stdout.strip()
+            else:
+                diff_proc2 = subprocess.run(
+                    ["git", "diff", "--stat", target_base],
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                )
+                if diff_proc2.returncode == 0:
+                    diff_summary = diff_proc2.stdout.strip()
+                else:
+                    diff_proc3 = subprocess.run(
+                        ["git", "diff", "--stat", f"HEAD~{len(resolved_tickets)}"],
+                        cwd=root,
+                        capture_output=True,
+                        text=True,
+                    )
+                    if diff_proc3.returncode == 0:
+                        diff_summary = diff_proc3.stdout.strip()
+                    else:
+                        root_rev_proc = subprocess.run(
+                            ["git", "rev-list", "--max-parents=0", "HEAD"],
+                            cwd=root,
+                            capture_output=True,
+                            text=True,
+                        )
+                        if root_rev_proc.returncode == 0 and root_rev_proc.stdout.strip():
+                            root_sha = root_rev_proc.stdout.splitlines()[-1].strip()
+                            diff_proc4 = subprocess.run(
+                                ["git", "diff", "--stat", root_sha, "HEAD"],
+                                cwd=root,
+                                capture_output=True,
+                                text=True,
+                            )
+                            if diff_proc4.returncode == 0:
+                                diff_summary = diff_proc4.stdout.strip()
+                            else:
+                                git_error_detail = diff_proc.stderr.strip() or diff_proc3.stderr.strip() or "git diff command failed"
+                        else:
+                            git_error_detail = diff_proc.stderr.strip() or diff_proc3.stderr.strip() or f"unknown base revision '{target_base}'"
+        except (subprocess.SubprocessError, OSError) as e:
+            git_error_detail = str(e)
+
+    if git_error_detail:
+        diff_summary = f"Diff statistics unavailable (git diff error: {git_error_detail})."
+    elif not diff_summary:
+        diff_summary = "(No file diff detected against base ref)"
+
+    if untracked_files:
+        diff_summary += f"\n\nUntracked files ({len(untracked_files)} uncommitted):\n" + "\n".join(f"  ?? {u}" for u in untracked_files)
+
+    decision = parse_operator_input(operator_approved)
+    if decision is None and interactive:
+        decision = prompt_operator_checkpoint_1(input_func=prompt_func)
+
+    session_file = scratch_path / "session.json"
+    session_data: Dict[str, Any] = {}
+    if session_file.is_file():
+        try:
+            session_data = json.loads(session_file.read_text(encoding="utf-8"))
+        except Exception:
+            session_data = {}
+
+    if decision is False:
+        session_data["checkpoint1"] = {
+            "status": "OPERATOR_REJECTED",
+            "operatorApproved": False,
+            "updatedAt": _get_utc_now_iso(),
+        }
+        try:
+            tmp = scratch_path / "session.json.tmp"
+            tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, session_file)
+        except Exception:
+            pass
+
+        instructions = (
+            "Execution halted cleanly per operator rejection at Checkpoint 1.\n"
+            "Integration branch HEAD and verified commits are preserved intact.\n"
+            "Options:\n"
+            "1. Inspect changes manually: git diff <base_ref> or git log -n 5\n"
+            "2. Execute targeted single-ticket hotfixes: /implement <NN>\n"
+            "3. Re-launch pipeline when ready: /implement-spec"
+        )
+        payload = {
+            "checkpoint": 1,
+            "status": "OPERATOR_REJECTED",
+            "dag_complete": True,
+            "advance_permitted": False,
+            "workspace_preserved": True,
+            "instructions": instructions,
+            "untracked_files": untracked_files,
+            "uncommitted_changes": uncommitted_changes,
+        }
+        diag = (
+            "🛑 [EDGE-CHECK-01] Checkpoint 1: Operator Rejection\n"
+            "Pipeline halted cleanly without advancing to /code-review or /security-audit.\n"
+            "Integration branch HEAD intact; verified ticket commits and task graph progress preserved.\n\n"
+            f"{instructions}"
+        )
+        return False, payload, diag
+
+    if decision is True:
+        session_data["checkpoint1"] = {
+            "status": "OPERATOR_APPROVED",
+            "operatorApproved": True,
+            "updatedAt": _get_utc_now_iso(),
+        }
+        try:
+            tmp = scratch_path / "session.json.tmp"
+            tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, session_file)
+        except Exception:
+            pass
+
+        payload = {
+            "checkpoint": 1,
+            "status": "OPERATOR_APPROVED",
+            "dag_complete": True,
+            "advance_permitted": True,
+            "next_phase": "code-review",
+            "untracked_files": untracked_files,
+            "uncommitted_changes": uncommitted_changes,
+        }
+        diag = (
+            "✅ [CHECK-01] Checkpoint 1 Sign-Off Confirmed\n"
+            "Operator sign-off received. Advancing pipeline to /code-review and /security-audit."
+        )
+        return False, payload, diag
+
+    session_data["checkpoint1"] = {
+        "status": "PAUSED_AWAITING_SIGNOFF",
+        "totalTickets": total_tickets,
+        "resolvedTickets": len(resolved_tickets),
+        "updatedAt": _get_utc_now_iso(),
+    }
+    try:
+        tmp = scratch_path / "session.json.tmp"
+        tmp.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, session_file)
+    except Exception:
+        pass
+
+    payload = {
+        "checkpoint": 1,
+        "status": "PAUSED_AWAITING_SIGNOFF",
+        "dag_complete": True,
+        "total_tickets": total_tickets,
+        "resolved_tickets": len(resolved_tickets),
+        "diff_summary": diff_summary,
+        "untracked_files": untracked_files,
+        "uncommitted_changes": uncommitted_changes,
+        "prompt": (
+            "Checkpoint 1 (Post-Implementation Gate): 100% DAG completed. "
+            "Operator sign-off requested before advancing to /code-review and /security-audit."
+        ),
+    }
+    diag = (
+        "⏸️ [CHECK-01] Checkpoint 1: Post-Implementation Gate\n"
+        f"100% DAG tickets completed ({len(resolved_tickets)}/{total_tickets} resolved).\n\n"
+        "Cumulative Diff Summary:\n"
+        f"{diff_summary}\n\n"
+        "Action Required: Operator sign-off requested before advancing to /code-review and /security-audit."
+    )
+    return True, payload, diag
+
+
 def main() -> None:
 
     parser = argparse.ArgumentParser(description="Ticket Execution State Machine Helper")
@@ -1266,7 +1866,7 @@ def main() -> None:
 
     cb_parser = subparsers.add_parser("circuit-breaker", help="Evaluate or record circuit breaker trip")
     cb_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
-    cb_parser.add_argument("--breaker", choices=["1", "2"], default="1", help="Circuit breaker tier")
+    cb_parser.add_argument("--breaker", choices=["1", "2", "3"], default="1", help="Circuit breaker tier")
     cb_parser.add_argument("--ticket", default="", help="Ticket ID")
     cb_parser.add_argument("--cycles", type=int, default=2, help="Failed cycle count")
     cb_parser.add_argument("--test-exit", type=int, default=1, help="Test exit code")
@@ -1274,6 +1874,25 @@ def main() -> None:
     cb_parser.add_argument("--output", default="", help="Failure output trace")
     cb_parser.add_argument("--git-root", default=".", help="Path to git root for breaker 2")
     cb_parser.add_argument("--allow-dirty", action="store_true", help="Allow dirty working tree for breaker 2")
+    cb_parser.add_argument("--phase", default="code-review", help="Evaluation phase for breaker 3")
+    cb_parser.add_argument("--verdict", default="FAIL", help="Audit verdict for breaker 3")
+    cb_parser.add_argument("--findings", default="", help="JSON string or finding description for breaker 3")
+    cb_parser.add_argument("--report", default="", help="Raw report text for breaker 3")
+
+    resume_parser = subparsers.add_parser("resume", help="Resume pipeline from circuit breaker trip")
+    resume_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
+    resume_parser.add_argument("--git-root", default=None, help="Path to git root repository")
+    resume_parser.add_argument("--allow-dirty", action="store_true", help="Allow dirty working tree")
+    resume_parser.add_argument("--notes", default="", help="Resumption notes")
+
+    cp1_parser = subparsers.add_parser("checkpoint-1", help="Evaluate Checkpoint 1 post-implementation gate")
+    cp1_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
+    cp1_parser.add_argument("--git-root", default=None, help="Path to git root repository")
+    cp1_parser.add_argument("--base-ref", default=None, help="Base git ref for diff summary")
+    cp1_group = cp1_parser.add_mutually_exclusive_group()
+    cp1_group.add_argument("--approve", action="store_true", help="Operator approve sign-off")
+    cp1_group.add_argument("--reject", action="store_true", help="Operator reject advancement")
+    cp1_group.add_argument("--interactive", action="store_true", help="Prompt operator interactively for sign-off")
 
     args = parser.parse_args()
 
@@ -1336,6 +1955,55 @@ def main() -> None:
             print(json.dumps(payload, indent=2))
             if tripped:
                 sys.exit(1)
+        elif args.breaker == "3":
+            findings_data = []
+            if args.findings:
+                try:
+                    loaded = json.loads(args.findings)
+                    if isinstance(loaded, list):
+                        findings_data = loaded
+                    elif isinstance(loaded, dict):
+                        findings_data = [loaded]
+                    else:
+                        findings_data = [str(loaded)]
+                except json.JSONDecodeError:
+                    findings_data = [args.findings]
+            tripped, payload, diag = evaluate_evaluation_circuit_breaker(
+                scratch_dir=args.scratch_dir,
+                phase=args.phase,
+                verdict=args.verdict,
+                findings=findings_data,
+                raw_report=args.report,
+            )
+            print(diag)
+            print(json.dumps(payload, indent=2))
+            if tripped:
+                sys.exit(1)
+    elif args.command == "resume":
+        success, state, diags = resume_guarded_pipeline(
+            scratch_dir=args.scratch_dir,
+            git_root=args.git_root,
+            allow_dirty=args.allow_dirty,
+            notes=args.notes,
+        )
+        for d in diags:
+            print(d)
+        print(json.dumps(state, indent=2))
+        if not success:
+            sys.exit(1)
+    elif args.command == "checkpoint-1":
+        operator_approved = True if args.approve else (False if args.reject else None)
+        paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=args.scratch_dir,
+            git_root=args.git_root,
+            base_ref=args.base_ref,
+            operator_approved=operator_approved,
+            interactive=args.interactive,
+        )
+        print(diag)
+        print(json.dumps(payload, indent=2))
+        if paused or payload.get("status") == "OPERATOR_REJECTED":
+            sys.exit(0)
 
 
 if __name__ == "__main__":

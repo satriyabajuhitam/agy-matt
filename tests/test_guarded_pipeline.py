@@ -24,10 +24,14 @@ try:
         build_in_band_stage2_active_worker_brief,
         can_advance_to_next_ticket,
         compute_sequential_frontier,
+        evaluate_evaluation_circuit_breaker,
         evaluate_git_collision_circuit_breaker,
         evaluate_verification_circuit_breaker,
         init_guarded_pipeline,
+        is_pr_generation_prohibited,
+        record_circuit_breaker_resumption,
         record_circuit_breaker_trip,
+        resume_guarded_pipeline,
         select_next_sequential_ticket,
         validate_coordinator_continuation,
         validate_session_anchor,
@@ -44,6 +48,21 @@ except ImportError:
     record_circuit_breaker_trip = None  # type: ignore[assignment]
     evaluate_verification_circuit_breaker = None  # type: ignore[assignment]
     evaluate_git_collision_circuit_breaker = None  # type: ignore[assignment]
+    evaluate_evaluation_circuit_breaker = None  # type: ignore[assignment]
+    is_pr_generation_prohibited = None  # type: ignore[assignment]
+    record_circuit_breaker_resumption = None  # type: ignore[assignment]
+    resume_guarded_pipeline = None  # type: ignore[assignment]
+
+try:
+    from scripts.internal.execution_state import (
+        evaluate_checkpoint_1_post_implementation,
+        parse_operator_input,
+        prompt_operator_checkpoint_1,
+    )
+except ImportError:
+    evaluate_checkpoint_1_post_implementation = None  # type: ignore[assignment]
+    parse_operator_input = None  # type: ignore[assignment]
+    prompt_operator_checkpoint_1 = None  # type: ignore[assignment]
 
 try:
     from scripts.internal.resolve_ticket import (
@@ -2383,6 +2402,413 @@ class TestCircuitBreakerEngine(unittest.TestCase):
         self.assertTrue(session_data.get("circuitBreaker", {}).get("tripped"))
 
 
+class TestCircuitBreakerResumption(unittest.TestCase):
+    """
+    Unit test suite for Circuit Breaker 3 (Blocking Evaluation Findings) and
+    Idempotent Resumption State per Track 40 Guarded Swarm Pipeline.
+    Covers Ticket 11:
+    - [BREAKER-03]: Blocking evaluation findings circuit breaker, halting feature progression
+      and prohibiting PR generation when audit reports un-remediated Critical or High findings.
+    - [EDGE-BREAKER-01]: Idempotent state preservation and resumption on circuit breaker trip,
+      allowing the operator to fix issues and resume /implement-spec without re-executing resolved tickets.
+    """
+
+    def setUp(self) -> None:
+        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
+        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
+        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
+        self.tmp = tempfile.mkdtemp()
+        self.tmp_path = Path(self.tmp)
+
+    def tearDown(self) -> None:
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _create_feature_scratch(self, tickets_status: Dict[str, str], tripped_breaker: Optional[int] = None) -> Path:
+        scratch_dir = self.tmp_path / ".scratch" / "guarded-feature"
+        issues_dir = scratch_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        session_file = scratch_dir / "session.json"
+        session_data: Dict[str, Any] = {
+            "feature": "guarded-feature",
+            "executionMode": "guarded-pipeline",
+            "integrationBranch": "feat/spec-guarded-feature",
+            "createdAt": "2026-10-29T00:00:00Z",
+            "updatedAt": "2026-10-29T00:00:00Z",
+        }
+        if tripped_breaker is not None:
+            reason = (
+                "ESCALATION_BLOCKING_FINDINGS"
+                if tripped_breaker == 3
+                else ("ESCALATION_VERIFICATION_FAILURE" if tripped_breaker == 1 else "ESCALATION_GIT_COLLISION")
+            )
+            session_data["circuitBreaker"] = {
+                "tripped": True,
+                "breaker": tripped_breaker,
+                "reason": reason,
+                "trippedAt": "2026-10-29T01:00:00Z",
+                "prohibit_pr": (tripped_breaker == 3),
+                "details": {"test": True},
+            }
+            session_data["escalation"] = reason
+
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        # Create task graph markdown
+        task_graph_file = scratch_dir / "task-graph.md"
+        tg_lines = [
+            "# Task Graph: guarded-feature\n",
+            "```mermaid",
+            "flowchart TD",
+        ]
+        for tid, status in tickets_status.items():
+            tg_lines.append(f"    T{tid}[\"Ticket {tid}\"]")
+            t_file = issues_dir / f"{tid}-task.md"
+            t_content = f"# {tid}: Task {tid}\n\n**Status:** {status}\n**Blocked by:** none\n"
+            t_file.write_text(t_content, encoding="utf-8")
+        tg_lines.append("```\n")
+        task_graph_file.write_text("\n".join(tg_lines), encoding="utf-8")
+
+        return scratch_dir
+
+    def _create_git_repo(self) -> tuple[Path, str]:
+        repo_dir = self.tmp_path / "repo"
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "breaker@test.local"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Breaker Test"], cwd=repo_dir, check=True, capture_output=True)
+
+        readme = repo_dir / "README.md"
+        readme.write_text("# Initial Repo\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "initial base commit"], cwd=repo_dir, check=True, capture_output=True)
+
+        branch_proc = subprocess.run(["git", "branch"], cwd=repo_dir, capture_output=True, text=True)
+        base_branch = "master" if "master" in branch_proc.stdout else "main"
+
+        subprocess.run(["git", "checkout", "-b", "feat/spec-guarded-feature"], cwd=repo_dir, check=True, capture_output=True)
+        feature_file = repo_dir / "feature.py"
+        feature_file.write_text("def ticket_01(): return 'verified'\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "feat: ticket 01 verified commit"], cwd=repo_dir, check=True, capture_output=True)
+
+        return repo_dir, base_branch
+
+    def test_breaker_03_skill_documentation(self) -> None:
+        """
+        // Scenario: [BREAKER-03] Blocking evaluation findings circuit breaker
+        documented in skills/implement-spec/SKILL.md at seam id="circuit_breaker_protocol".
+        """
+        content = self.implement_spec_content
+        self.assertIn(
+            "[BREAKER-03]",
+            content,
+            "skills/implement-spec/SKILL.md must reference scenario [BREAKER-03]",
+        )
+        self.assertRegex(
+            content,
+            r'id="circuit_breaker_protocol"|#circuit_breaker_protocol',
+            "skills/implement-spec/SKILL.md must contain seam anchor 'circuit_breaker_protocol'",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Circuit\s+Breaker\s+3",
+            "skills/implement-spec/SKILL.md must document Circuit Breaker 3",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)CRITICAL|HIGH",
+            "skills/implement-spec/SKILL.md must specify CRITICAL or HIGH severity findings",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)prohibit[s]?\s+(?:pull\s+request|PR)\s+generation|gh\s+pr\s+create",
+            "skills/implement-spec/SKILL.md must document prohibiting pull request generation",
+        )
+        self.assertIn(
+            "ESCALATION_BLOCKING_FINDINGS",
+            content,
+            "skills/implement-spec/SKILL.md must specify ESCALATION_BLOCKING_FINDINGS escalation key",
+        )
+
+    def test_edge_breaker_01_skill_documentation(self) -> None:
+        """
+        // Scenario: [EDGE-BREAKER-01] Idempotent state preservation and resumption on circuit breaker trip
+        documented in skills/implement-spec/SKILL.md.
+        """
+        content = self.implement_spec_content
+        self.assertIn(
+            "[EDGE-BREAKER-01]",
+            content,
+            "skills/implement-spec/SKILL.md must reference scenario [EDGE-BREAKER-01]",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)resum(?:e|ption)",
+            "skills/implement-spec/SKILL.md must document resumption protocol",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)session\.json",
+            "skills/implement-spec/SKILL.md must document inspecting session.json on resumption",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)task-graph\.md",
+            "skills/implement-spec/SKILL.md must document inspecting task-graph.md on resumption",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)without\s+re-executing|strictly\s+from\s+the\s+remaining",
+            "skills/implement-spec/SKILL.md must mandate resuming without re-executing resolved tickets",
+        )
+
+    def test_breaker_03_blocking_critical_or_high_findings_trips_circuit_breaker(self) -> None:
+        """
+        // Scenario: [BREAKER-03] Blocking evaluation findings circuit breaker
+        trips when review/audit reports FAIL with un-remediated CRITICAL or HIGH findings,
+        halting feature progression, prohibiting PR generation, and recording ESCALATION_BLOCKING_FINDINGS in session.json.
+        """
+        self.assertIsNotNone(
+            evaluate_evaluation_circuit_breaker,
+            "evaluate_evaluation_circuit_breaker must be implemented in scripts/internal/execution_state.py",
+        )
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        findings = [
+            {"severity": "CRITICAL", "description": "Unauthenticated server action allows IDOR", "file": "actions.ts"},
+            {"severity": "HIGH", "description": "Client secret exposed in frontend bundle", "file": "config.ts"},
+        ]
+
+        tripped, payload, diag = evaluate_evaluation_circuit_breaker(
+            scratch_dir=scratch_dir,
+            phase="security-audit",
+            verdict="FAIL",
+            findings=findings,
+        )
+
+        self.assertTrue(tripped, "Circuit Breaker 3 must trip on FAIL verdict with CRITICAL/HIGH findings")
+        self.assertEqual(payload.get("breaker"), 3)
+        self.assertEqual(payload.get("reason"), "ESCALATION_BLOCKING_FINDINGS")
+        self.assertTrue(payload.get("prohibit_pr"))
+        self.assertEqual(payload.get("blocking_count"), 2)
+        self.assertIn("CRITICAL", diag)
+        self.assertIn("prohibited", diag.lower())
+        self.assertIn("ESCALATION_BLOCKING_FINDINGS", diag)
+
+        # Inspect session.json updated on disk
+        session_data = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("escalation"), "ESCALATION_BLOCKING_FINDINGS")
+        self.assertTrue(session_data.get("circuitBreaker", {}).get("tripped"))
+        self.assertEqual(session_data.get("circuitBreaker", {}).get("breaker"), 3)
+        self.assertTrue(session_data.get("circuitBreaker", {}).get("prohibit_pr"))
+
+        # Verify PR generation prohibition helper
+        prohibited, reason = is_pr_generation_prohibited(scratch_dir)
+        self.assertTrue(prohibited, "PR generation must be prohibited when Circuit Breaker 3 is tripped")
+        self.assertIn("Circuit Breaker 3", reason)
+
+    def test_breaker_03_pass_verdict_does_not_trip_circuit_breaker(self) -> None:
+        """
+        // Scenario: [BREAKER-03] Clean PASS verdict with no blocking findings does not trip Circuit Breaker 3.
+        """
+        self.assertIsNotNone(evaluate_evaluation_circuit_breaker)
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+
+        tripped, payload, diag = evaluate_evaluation_circuit_breaker(
+            scratch_dir=scratch_dir,
+            phase="code-review",
+            verdict="PASS",
+            findings=[],
+        )
+
+        self.assertFalse(tripped, "Circuit Breaker 3 must not trip on PASS verdict")
+        self.assertFalse(payload.get("tripped"))
+        self.assertIn("clean", diag.lower())
+
+        prohibited, _ = is_pr_generation_prohibited(scratch_dir)
+        self.assertFalse(prohibited, "PR generation must not be prohibited on clean session")
+
+    def test_breaker_03_low_severity_findings_do_not_trip_circuit_breaker(self) -> None:
+        """
+        // Scenario: [BREAKER-03] FAIL verdict containing only LOW/INFO findings does not trip Circuit Breaker 3.
+        """
+        self.assertIsNotNone(evaluate_evaluation_circuit_breaker)
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        low_findings = [
+            {"severity": "LOW", "description": "Naming convention nitpick in helper.ts"},
+            {"severity": "INFO", "description": "Consider adding docstring"},
+        ]
+
+        tripped, payload, diag = evaluate_evaluation_circuit_breaker(
+            scratch_dir=scratch_dir,
+            phase="code-review",
+            verdict="FAIL",
+            findings=low_findings,
+        )
+
+        self.assertFalse(tripped, "Circuit Breaker 3 must not trip when findings lack CRITICAL or HIGH severity")
+        self.assertFalse(payload.get("tripped"))
+        self.assertEqual(payload.get("blocking_count"), 0)
+
+    def test_breaker_03_raw_text_report_with_critical_findings(self) -> None:
+        """
+        // Scenario: [BREAKER-03] Raw text audit report containing CRITICAL findings trips Circuit Breaker 3.
+        """
+        self.assertIsNotNone(evaluate_evaluation_circuit_breaker)
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        raw_report = """
+# Security Audit Report
+Verdict: FAIL
+Findings:
+- **CRITICAL**: IDOR vulnerability detected in /api/user/delete endpoint
+- **HIGH**: Missing CSRF protection on mutation routes
+"""
+
+        tripped, payload, diag = evaluate_evaluation_circuit_breaker(
+            scratch_dir=scratch_dir,
+            phase="security-audit",
+            verdict="FAIL",
+            raw_report=raw_report,
+        )
+
+        self.assertTrue(tripped, "Circuit Breaker 3 must trip on raw report containing CRITICAL/HIGH findings")
+        self.assertEqual(payload.get("breaker"), 3)
+        self.assertGreaterEqual(payload.get("blocking_count", 0), 1)
+        self.assertTrue(payload.get("prohibit_pr"))
+
+    def test_edge_breaker_01_idempotent_state_preservation_and_resumption(self) -> None:
+        """
+        // Scenario: [EDGE-BREAKER-01] Idempotent state preservation and resumption on circuit breaker trip,
+        allowing the operator to fix issues and resume /implement-spec without re-executing resolved tickets.
+        """
+        self.assertIsNotNone(
+            record_circuit_breaker_resumption,
+            "record_circuit_breaker_resumption must be implemented in scripts/internal/execution_state.py",
+        )
+        self.assertIsNotNone(
+            resume_guarded_pipeline,
+            "resume_guarded_pipeline must be implemented in scripts/internal/execution_state.py",
+        )
+        scratch_dir = self._create_feature_scratch(
+            tickets_status={"01": "resolved", "02": "ready-for-agent", "03": "ready-for-agent"},
+            tripped_breaker=3,
+        )
+
+        # Confirm session begins in tripped state
+        session_data_before = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertTrue(session_data_before.get("circuitBreaker", {}).get("tripped"))
+        self.assertEqual(session_data_before.get("circuitBreaker", {}).get("breaker"), 3)
+
+        # Operator fixes issues and resumes pipeline
+        success, resumed_session, diags = resume_guarded_pipeline(
+            scratch_dir=scratch_dir,
+            allow_dirty=True,
+            notes="Operator resolved blocking findings manually",
+        )
+
+        self.assertTrue(success, f"Resumption must succeed: {diags}")
+        self.assertFalse(resumed_session.get("circuitBreaker", {}).get("tripped"), "circuitBreaker.tripped must be False after resumption")
+        self.assertTrue(resumed_session.get("circuitBreaker", {}).get("resumed"), "circuitBreaker.resumed must be True")
+        self.assertNotIn("escalation", resumed_session, "session.json escalation must be cleared on resumption")
+        self.assertIn("resumption", resumed_session, "session.json must record resumption metadata")
+        self.assertEqual(resumed_session["resumption"]["priorBreaker"], 3)
+
+        # PR generation prohibition must be lifted on resumption
+        prohibited, _ = is_pr_generation_prohibited(scratch_dir)
+        self.assertFalse(prohibited, "PR generation must no longer be prohibited after clean resumption")
+
+        # Compute frontier: strictly Ticket 02 (unresolved). Ticket 01 MUST NOT be re-executed.
+        frontier = compute_sequential_frontier(scratch_dir)
+        self.assertEqual(frontier, ["02", "03"], "Frontier must contain only unresolved tickets; resolved 01 must not re-execute")
+
+        # Test idempotence: calling resume_guarded_pipeline a second time remains clean and valid
+        success_2, resumed_session_2, _ = resume_guarded_pipeline(
+            scratch_dir=scratch_dir,
+            allow_dirty=True,
+        )
+        self.assertTrue(success_2, "Repeated resumption must be completely idempotent")
+        self.assertFalse(resumed_session_2.get("circuitBreaker", {}).get("tripped"))
+
+    def test_edge_breaker_01_preserves_git_head_commits_on_resumption(self) -> None:
+        """
+        // Scenario: [EDGE-BREAKER-01] Resumption preserves all existing commit SHAs on integration branch HEAD.
+        """
+        repo_dir, base_branch = self._create_git_repo()
+        head_sha_before = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=repo_dir, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+        scratch_dir = self._create_feature_scratch(
+            tickets_status={"01": "resolved", "02": "ready-for-agent"},
+            tripped_breaker=1,
+        )
+
+        success, _, diags = resume_guarded_pipeline(
+            scratch_dir=scratch_dir,
+            git_root=repo_dir,
+            allow_dirty=False,
+        )
+
+        self.assertTrue(success, f"Resumption must succeed: {diags}")
+        head_sha_after = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=repo_dir, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+        self.assertEqual(
+            head_sha_before,
+            head_sha_after,
+            "Resumption must preserve all previously committed ticket SHAs on integration branch HEAD intact",
+        )
+
+    def test_breaker_03_cli_circuit_breaker_and_resume(self) -> None:
+        """
+        // Scenario: [BREAKER-03] [EDGE-BREAKER-01] CLI circuit-breaker evaluation and resume commands.
+        """
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        script_path = REPO_ROOT / "scripts" / "internal" / "execution_state.py"
+
+        # 1. Trigger Circuit Breaker 3 via CLI
+        cb_proc = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "circuit-breaker",
+                str(scratch_dir),
+                "--breaker", "3",
+                "--phase", "security-audit",
+                "--verdict", "FAIL",
+                "--findings", '[{"severity": "CRITICAL", "description": "SQL injection"}]',
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(cb_proc.returncode, 1, "Tripped circuit breaker CLI must exit 1")
+        self.assertIn("Circuit Breaker 3 Activated", cb_proc.stdout)
+
+        session_data = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertTrue(session_data.get("circuitBreaker", {}).get("tripped"))
+
+        # 2. Resume pipeline via CLI
+        resume_proc = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "resume",
+                str(scratch_dir),
+                "--notes", "Manual fix applied",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(resume_proc.returncode, 0, f"Resume CLI must exit 0: {resume_proc.stderr}")
+        self.assertIn("resumed", resume_proc.stdout.lower())
+
+        session_resumed = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertFalse(session_resumed.get("circuitBreaker", {}).get("tripped"))
+        self.assertTrue(session_resumed.get("circuitBreaker", {}).get("resumed"))
+
+
 class TestHallucinatedTagRejection(unittest.TestCase):
     """
     Unit test suite for Hallucinated Tag Rejection & Syntax Enforcement.
@@ -2727,9 +3153,483 @@ it('second_test', () => {
         self.assertIn("NONEXISTENT-99", result_invalid["unmatched_tags"])
 
 
+
+class TestCheckpointPostImplementation(unittest.TestCase):
+    """
+    Unit test suite for Checkpoint 1 (Post-Implementation Gate) per Track 40 Guarded Swarm Pipeline.
+    Covers Ticket 12:
+    - [CHECK-01]: Checkpoint 1 post-implementation gate pause upon 100% DAG completion,
+      displaying cumulative diff summaries and requesting operator sign-off before advancing.
+    - [EDGE-CHECK-01]: Operator rejection at Checkpoint 1 post-implementation gate,
+      pausing pipeline progression cleanly without corrupting task graph progress.
+    """
+
+    def setUp(self) -> None:
+        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
+        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
+        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
+        self.tmp = tempfile.mkdtemp()
+        self.tmp_path = Path(self.tmp)
+
+    def tearDown(self) -> None:
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _create_feature_scratch(self, tickets_status: Dict[str, str]) -> Path:
+        scratch_dir = self.tmp_path / ".scratch" / "guarded-feature"
+        issues_dir = scratch_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        session_file = scratch_dir / "session.json"
+        session_file.write_text(
+            json.dumps(
+                {
+                    "feature": "guarded-feature",
+                    "executionMode": "guarded-pipeline",
+                    "integrationBranch": "feat/spec-guarded-feature",
+                    "updatedAt": "2026-10-29T00:00:00Z",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        for tid, status in tickets_status.items():
+            t_file = issues_dir / f"{tid}-task.md"
+            t_file.write_text(
+                f"# {tid}: Task {tid}\n\n**Status:** {status}\n**Blocked by:** none\n",
+                encoding="utf-8",
+            )
+        return scratch_dir
+
+    def _create_git_repo(self) -> tuple[Path, str]:
+        repo_dir = self.tmp_path / "repo"
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "checkpoint@test.local"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Checkpoint Test"], cwd=repo_dir, check=True, capture_output=True)
+
+        readme = repo_dir / "README.md"
+        readme.write_text("# Initial Repo\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "initial base commit"], cwd=repo_dir, check=True, capture_output=True)
+
+        branch_proc = subprocess.run(["git", "branch"], cwd=repo_dir, capture_output=True, text=True)
+        base_branch = "master" if "master" in branch_proc.stdout else "main"
+
+        subprocess.run(["git", "checkout", "-b", "feat/spec-guarded-feature"], cwd=repo_dir, check=True, capture_output=True)
+        feature_file = repo_dir / "feature.py"
+        feature_file.write_text("def feature(): return 42\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "feat: ticket 01 implementation"], cwd=repo_dir, check=True, capture_output=True)
+
+        return repo_dir, base_branch
+
+    def test_check_01_skill_documentation(self) -> None:
+        """
+        // Scenario: [CHECK-01] Checkpoint 1 post-implementation gate pause
+        documented in skills/implement-spec/SKILL.md at seam id="checkpoint_1_post_implementation".
+        """
+        content = self.implement_spec_content
+        self.assertIn(
+            "[CHECK-01]",
+            content,
+            "skills/implement-spec/SKILL.md must reference scenario [CHECK-01]",
+        )
+        self.assertRegex(
+            content,
+            r'id="checkpoint_1_post_implementation"|#checkpoint_1_post_implementation',
+            "skills/implement-spec/SKILL.md must contain seam anchor 'checkpoint_1_post_implementation'",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Checkpoint\s+1.*?(?:Post-Implementation|Gate)",
+            "skills/implement-spec/SKILL.md must document Checkpoint 1 (Post-Implementation Gate)",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)100%\s+DAG|all\s+tickets.*?resolved",
+            "skills/implement-spec/SKILL.md must specify trigger upon 100% DAG completion",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)diff\s+summar(?:y|ies)|diff\s+stat(?:istics)?",
+            "skills/implement-spec/SKILL.md must document displaying cumulative diff summaries",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)operator\s+sign-off",
+            "skills/implement-spec/SKILL.md must document requesting operator sign-off",
+        )
+        self.assertRegex(
+            content,
+            r"/code-review.*?/security-audit",
+            "skills/implement-spec/SKILL.md must document advancing to /code-review and /security-audit",
+        )
+
+    def test_edge_check_01_skill_documentation(self) -> None:
+        """
+        // Scenario: [EDGE-CHECK-01] Operator rejection at Checkpoint 1 post-implementation gate
+        documented in skills/implement-spec/SKILL.md.
+        """
+        content = self.implement_spec_content
+        self.assertIn(
+            "[EDGE-CHECK-01]",
+            content,
+            "skills/implement-spec/SKILL.md must reference scenario [EDGE-CHECK-01]",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)operator\s+reject(?:ion|s)",
+            "skills/implement-spec/SKILL.md must document operator rejection handling",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)halt[s]?\s+execution\s+cleanly|clean\s+halt",
+            "skills/implement-spec/SKILL.md must document halting execution cleanly on rejection",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)leaves\s+the\s+integration\s+branch\s+HEAD\s+intact|HEAD\s+intact",
+            "skills/implement-spec/SKILL.md must document preserving integration branch HEAD intact",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)/implement\s+<NN>|manual.*?inspect",
+            "skills/implement-spec/SKILL.md must document instructions for manual inspection or running /implement <NN> hotfixes",
+        )
+
+    def test_check_01_dag_completion_pauses_at_checkpoint_1_with_diff(self) -> None:
+        """
+        // Scenario: [CHECK-01] Checkpoint 1 post-implementation gate pause upon 100% DAG completion,
+        displaying cumulative diff summaries and requesting operator sign-off before advancing.
+        """
+        self.assertIsNotNone(
+            evaluate_checkpoint_1_post_implementation,
+            "evaluate_checkpoint_1_post_implementation must be implemented in scripts/internal/execution_state.py",
+        )
+        scratch_dir = self._create_feature_scratch({"01": "resolved", "02": "resolved"})
+        repo_dir, base_branch = self._create_git_repo()
+
+        paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=scratch_dir,
+            git_root=repo_dir,
+            base_ref=base_branch,
+            operator_approved=None,
+        )
+
+        self.assertTrue(paused, "Must pause at Checkpoint 1 when 100% DAG tickets are resolved")
+        self.assertEqual(payload.get("status"), "PAUSED_AWAITING_SIGNOFF")
+        self.assertEqual(payload.get("checkpoint"), 1)
+        self.assertTrue(payload.get("dag_complete"))
+        self.assertEqual(payload.get("total_tickets"), 2)
+        self.assertEqual(payload.get("resolved_tickets"), 2)
+        self.assertIn("feature.py", payload.get("diff_summary", ""))
+        self.assertIn("feature.py", diag)
+        self.assertIn("sign-off", diag.lower())
+        self.assertIn("/code-review", diag)
+        self.assertIn("/security-audit", diag)
+
+        session_data = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("checkpoint1", {}).get("status"), "PAUSED_AWAITING_SIGNOFF")
+
+    def test_check_01_dag_incomplete_does_not_trigger_checkpoint_1_pause(self) -> None:
+        """
+        // Scenario: [CHECK-01] Checkpoint 1 post-implementation gate does not pause
+        if DAG still contains unresolved tickets (e.g. in-progress or ready-for-agent).
+        """
+        self.assertIsNotNone(evaluate_checkpoint_1_post_implementation)
+        scratch_dir = self._create_feature_scratch({"01": "resolved", "02": "in-progress"})
+        repo_dir, base_branch = self._create_git_repo()
+
+        paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=scratch_dir,
+            git_root=repo_dir,
+            base_ref=base_branch,
+        )
+
+        self.assertFalse(paused, "Checkpoint 1 must not pause while DAG is incomplete")
+        self.assertEqual(payload.get("status"), "DAG_INCOMPLETE")
+        self.assertFalse(payload.get("dag_complete"))
+        self.assertEqual(payload.get("resolved_tickets"), 1)
+        self.assertEqual(payload.get("total_tickets"), 2)
+
+    def test_edge_check_01_operator_rejection_halts_cleanly_and_preserves_workspace(self) -> None:
+        """
+        // Scenario: [EDGE-CHECK-01] Operator rejection at Checkpoint 1 post-implementation gate,
+        pausing pipeline progression cleanly without corrupting task graph progress.
+        """
+        self.assertIsNotNone(evaluate_checkpoint_1_post_implementation)
+        scratch_dir = self._create_feature_scratch({"01": "resolved", "02": "resolved"})
+        repo_dir, base_branch = self._create_git_repo()
+
+        head_proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_dir, capture_output=True, text=True, check=True)
+        head_sha_before = head_proc.stdout.strip()
+
+        paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=scratch_dir,
+            git_root=repo_dir,
+            base_ref=base_branch,
+            operator_approved=False,
+        )
+
+        self.assertFalse(paused, "Pipeline should halt execution when operator rejects")
+        self.assertEqual(payload.get("status"), "OPERATOR_REJECTED")
+        self.assertFalse(payload.get("advance_permitted"))
+        self.assertTrue(payload.get("workspace_preserved"))
+        self.assertIn("halt", diag.lower())
+        self.assertIn("/implement <NN>", payload.get("instructions", ""))
+        self.assertIn("/implement <NN>", diag)
+
+        head_proc_after = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_dir, capture_output=True, text=True, check=True)
+        self.assertEqual(head_sha_before, head_proc_after.stdout.strip(), "Integration branch HEAD must remain intact")
+
+        t1_content = (scratch_dir / "issues" / "01-task.md").read_text(encoding="utf-8")
+        self.assertIn("resolved", t1_content)
+        t2_content = (scratch_dir / "issues" / "02-task.md").read_text(encoding="utf-8")
+        self.assertIn("resolved", t2_content)
+
+        session_data = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("checkpoint1", {}).get("status"), "OPERATOR_REJECTED")
+        self.assertFalse(session_data.get("checkpoint1", {}).get("operatorApproved"))
+
+    def test_check_01_operator_approval_advances_pipeline(self) -> None:
+        """
+        // Scenario: [CHECK-01] Operator approval at Checkpoint 1 allows advancing to /code-review and /security-audit.
+        """
+        self.assertIsNotNone(evaluate_checkpoint_1_post_implementation)
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        repo_dir, base_branch = self._create_git_repo()
+
+        paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=scratch_dir,
+            git_root=repo_dir,
+            base_ref=base_branch,
+            operator_approved=True,
+        )
+
+        self.assertFalse(paused, "Pipeline does not pause once operator approved")
+        self.assertEqual(payload.get("status"), "OPERATOR_APPROVED")
+        self.assertTrue(payload.get("advance_permitted"))
+        self.assertEqual(payload.get("next_phase"), "code-review")
+        self.assertIn("code-review", diag.lower())
+
+        session_data = json.loads((scratch_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("checkpoint1", {}).get("status"), "OPERATOR_APPROVED")
+        self.assertTrue(session_data.get("checkpoint1", {}).get("operatorApproved"))
+
+    def test_check_01_cli_checkpoint_pause_and_rejection(self) -> None:
+        """
+        // Scenario: [CHECK-01] [EDGE-CHECK-01] CLI checkpoint-1 invocation supports pause and rejection.
+        """
+        scratch_dir = self._create_feature_scratch({"01": "resolved", "02": "resolved"})
+        repo_dir, base_branch = self._create_git_repo()
+        script_path = REPO_ROOT / "scripts" / "internal" / "execution_state.py"
+
+        pause_proc = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "checkpoint-1",
+                str(scratch_dir),
+                "--git-root", str(repo_dir),
+                "--base-ref", base_branch,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(pause_proc.returncode, 0)
+        self.assertIn("PAUSED_AWAITING_SIGNOFF", pause_proc.stdout)
+        self.assertIn("feature.py", pause_proc.stdout)
+
+        reject_proc = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "checkpoint-1",
+                str(scratch_dir),
+                "--git-root", str(repo_dir),
+                "--base-ref", base_branch,
+                "--reject",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(reject_proc.returncode, 0)
+        self.assertIn("OPERATOR_REJECTED", reject_proc.stdout)
+        self.assertIn("/implement <NN>", reject_proc.stdout)
+
+    def test_check_01_auto_discovers_git_root_when_git_root_is_none(self) -> None:
+        """
+        // Scenario: [CHECK-01] Auto-discovery of git repository root when git_root parameter is omitted.
+        """
+        self.assertIsNotNone(evaluate_checkpoint_1_post_implementation)
+        repo_dir, base_branch = self._create_git_repo()
+        scratch_dir = repo_dir / ".scratch" / "guarded-feature"
+        issues_dir = scratch_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+        (issues_dir / "01-task.md").write_text("# 01: Task\n\n**Status:** resolved\n", encoding="utf-8")
+
+        paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=scratch_dir,
+            git_root=None,
+            base_ref=base_branch,
+        )
+
+        self.assertTrue(paused)
+        self.assertEqual(payload.get("status"), "PAUSED_AWAITING_SIGNOFF")
+        self.assertIn("feature.py", payload.get("diff_summary", ""))
+
+    def test_check_01_git_diff_error_reported_accurately_without_zero_diff_misrepresentation(self) -> None:
+        """
+        // Scenario: [CHECK-01] Accurate git diff error diagnostics preventing false zero-diff reporting.
+        """
+        self.assertIsNotNone(evaluate_checkpoint_1_post_implementation)
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        repo_dir, _ = self._create_git_repo()
+
+        paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=scratch_dir,
+            git_root=repo_dir,
+            base_ref="nonexistent-branch-xyz",
+        )
+
+        self.assertTrue(paused)
+        diff_summary = payload.get("diff_summary", "")
+        self.assertNotIn("(No file diff detected against base ref)", diff_summary)
+        self.assertIn("feature.py", diff_summary)
+
+    def test_check_01_detects_untracked_files_in_checkpoint_payload_and_summary(self) -> None:
+        """
+        // Scenario: [CHECK-01] Untracked files detection and display in Checkpoint 1 summary.
+        """
+        self.assertIsNotNone(evaluate_checkpoint_1_post_implementation)
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        repo_dir, base_branch = self._create_git_repo()
+
+        untracked_file = repo_dir / "untracked_work.py"
+        untracked_file.write_text("print('untracked')\n", encoding="utf-8")
+
+        paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=scratch_dir,
+            git_root=repo_dir,
+            base_ref=base_branch,
+        )
+
+        self.assertTrue(paused)
+        self.assertIn("untracked_work.py", payload.get("untracked_files", []))
+        self.assertIn("untracked_work.py", payload.get("diff_summary", ""))
+        self.assertIn("untracked", diag.lower())
+
+    def test_check_01_operator_approved_string_and_type_normalization(self) -> None:
+        """
+        // Scenario: [CHECK-01] [EDGE-CHECK-01] Type-safe operator approval normalization for string variants.
+        """
+        self.assertIsNotNone(evaluate_checkpoint_1_post_implementation)
+        self.assertIsNotNone(parse_operator_input)
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        repo_dir, base_branch = self._create_git_repo()
+
+        for approve_input in ("yes", "approve", "true", "1", "Y", "APPROVED"):
+            paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+                scratch_dir=scratch_dir,
+                git_root=repo_dir,
+                base_ref=base_branch,
+                operator_approved=approve_input,
+            )
+            self.assertFalse(paused)
+            self.assertEqual(payload.get("status"), "OPERATOR_APPROVED")
+            self.assertTrue(payload.get("advance_permitted"))
+
+        for reject_input in ("no", "reject", "false", "0", "N", "REJECTED"):
+            paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+                scratch_dir=scratch_dir,
+                git_root=repo_dir,
+                base_ref=base_branch,
+                operator_approved=reject_input,
+            )
+            self.assertFalse(paused)
+            self.assertEqual(payload.get("status"), "OPERATOR_REJECTED")
+            self.assertFalse(payload.get("advance_permitted"))
+
+    def test_check_01_interactive_prompt_loop_and_eof_handling(self) -> None:
+        """
+        // Scenario: [CHECK-01] [EDGE-CHECK-01] Interactive operator prompt loop with input normalization and safe EOF halt.
+        """
+        self.assertIsNotNone(prompt_operator_checkpoint_1)
+
+        simulated_inputs = iter(["invalid-response", "yes"])
+        res_approved = prompt_operator_checkpoint_1(input_func=lambda _: next(simulated_inputs))
+        self.assertTrue(res_approved)
+
+        def raise_eof(_: str) -> str:
+            raise EOFError("simulated terminal disconnect")
+
+        res_eof = prompt_operator_checkpoint_1(input_func=raise_eof)
+        self.assertFalse(res_eof)
+
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        repo_dir, base_branch = self._create_git_repo()
+        paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=scratch_dir,
+            git_root=repo_dir,
+            base_ref=base_branch,
+            interactive=True,
+            prompt_func=raise_eof,
+        )
+        self.assertFalse(paused)
+        self.assertEqual(payload.get("status"), "OPERATOR_REJECTED")
+
+    def test_check_01_creates_session_json_if_missing(self) -> None:
+        """
+        // Scenario: [CHECK-01] Idempotent creation of session.json when absent during Checkpoint 1 evaluation.
+        """
+        self.assertIsNotNone(evaluate_checkpoint_1_post_implementation)
+        scratch_dir = self.tmp_path / ".scratch" / "missing-session-feature"
+        issues_dir = scratch_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+        (issues_dir / "01-task.md").write_text("# 01: Task\n\n**Status:** resolved\n", encoding="utf-8")
+        repo_dir, base_branch = self._create_git_repo()
+
+        session_file = scratch_dir / "session.json"
+        self.assertFalse(session_file.exists())
+
+        paused, payload, diag = evaluate_checkpoint_1_post_implementation(
+            scratch_dir=scratch_dir,
+            git_root=repo_dir,
+            base_ref=base_branch,
+        )
+
+        self.assertTrue(paused)
+        self.assertTrue(session_file.is_file())
+        session_data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("checkpoint1", {}).get("status"), "PAUSED_AWAITING_SIGNOFF")
+
+    def test_check_01_cli_mutually_exclusive_flags(self) -> None:
+        """
+        // Scenario: [CHECK-01] Mutually exclusive CLI flag enforcement for --approve, --reject, and --interactive.
+        """
+        scratch_dir = self._create_feature_scratch({"01": "resolved"})
+        repo_dir, base_branch = self._create_git_repo()
+        script_path = REPO_ROOT / "scripts" / "internal" / "execution_state.py"
+
+        bad_proc = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "checkpoint-1",
+                str(scratch_dir),
+                "--approve",
+                "--reject",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(bad_proc.returncode, 0)
+        self.assertIn("not allowed with", bad_proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
-
-
-
 

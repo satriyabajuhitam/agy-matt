@@ -48,11 +48,12 @@ flowchart TD
         REMAIN -- No (100% DAG Done) --> CP1{"Checkpoint 1: Post-Implementation Gate<br/>Default: Pause for User Sign-Off<br/>--auto: Advance to Review"}
         
         CP1 --> CR["6. Two-Axis Code Review (/code-review)"]
-        CR -->|Blocking Findings| CB2["🚨 Circuit Breaker 2: HALT<br/>Review Findings & Escalate"]
+        CR -->|Blocking Findings| CB3["🚨 Circuit Breaker 3: HALT<br/>Review Findings & Escalate"]
         CR -->|Pass / Clean| SEC{"Trigger H: Attack Surface Changed?"}
         
         SEC -- Yes --> SA["7. Semantic Security Audit (/security-audit)"]
         SEC -- No --> RECON
+        SA -->|Blocking Findings| CB3
         SA -->|Pass / Clean| RECON["8. Living Spec Reconciliation<br/>scripts/verify-spec.sh --reconcile"]
         
         RECON --> CP2{"Checkpoint 2: Pre-PR Release Gate<br/>Present Draft PR Proposal & Await Sign-Off"}
@@ -160,7 +161,7 @@ When Stage 2 Active Worker finishes, it sends a structured completion message vi
    - Verify that all living specification anti-tautology scenario tags exist and pass in the test suites.
    - If tests fail, the coordinator halt-escalates to the operator or triggers the failure circuit breaker.
 
-3. **Multi-Tier Circuit Breaker Protocol ([BREAKER-01], [BREAKER-02])** <a id="circuit_breaker_protocol"></a>:
+3. **Multi-Tier Circuit Breaker Protocol ([BREAKER-01], [BREAKER-02], [BREAKER-03], [EDGE-BREAKER-01])** <a id="circuit_breaker_protocol"></a>:
    - **Circuit Breaker 1: Two-Cycle Verification Failure ([BREAKER-01])**:
      - GIVEN a ticket executing within the in-band swarm, WHEN the ticket fails the Double-Verification Gate after 2 consecutive cycles (Stage 1 Builder and Stage 2 Active Worker), THEN the engine activates Circuit Breaker 1 and halts the pipeline immediately.
      - The engine records `ESCALATION_VERIFICATION_FAILURE` and detailed failure metadata in `session.json`.
@@ -168,6 +169,12 @@ When Stage 2 Active Worker finishes, it sends a structured completion message vi
    - **Circuit Breaker 2: Git Collision & Conflict Protocol ([BREAKER-02])**:
      - GIVEN the pipeline running ticket execution or rebase operations, WHEN an unexpected git merge conflict, dirty working tree collision, or index lock is detected, THEN the engine activates Circuit Breaker 2 and halts immediately without attempting speculative rebases.
      - The engine preserves local workspace state (unmerged files and working tree edits remain intact on disk) and prompts manual operator resolution to resolve git conflicts before re-invoking the pipeline.
+   - **Circuit Breaker 3: Blocking Evaluation Findings Protocol ([BREAKER-03])**:
+     - GIVEN post-implementation `/code-review` or `/security-audit` phases, WHEN the audit reports a `FAIL` verdict containing un-remediated `CRITICAL` or `HIGH` severity findings after the bounded fix loop, THEN the engine activates Circuit Breaker 3 and halts feature progression.
+     - The engine records `ESCALATION_BLOCKING_FINDINGS` in `session.json`, prohibits pull request generation (`gh pr create`), and presents blocking findings to the operator for manual remediation.
+   - **Idempotent Resumption State Protocol ([EDGE-BREAKER-01])**:
+     - GIVEN the pipeline halts due to an activated circuit breaker (Circuit Breaker 1, 2, or 3), WHEN the operator investigates the failure, resolves the blocker, and re-invokes `/implement-spec`, THEN the engine inspects `.scratch/<feature-slug>/session.json` and `.scratch/<feature-slug>/task-graph.md`.
+     - The engine resumes draining strictly from the remaining unresolved frontier tickets without re-executing or re-verifying already resolved tickets, preserving all previously committed ticket SHAs on the integration branch HEAD intact.
 
 4. **Atomic Ticket Resolution & Integration Branch Commit ([SWARM-02])**:
    - Once verified clean with exit code 0, the coordinator commits changes to the integration branch HEAD and executes:
@@ -186,6 +193,25 @@ When Stage 2 Active Worker finishes, it sends a structured completion message vi
    - Evaluate all remaining `BLOCKED` tickets. If all dependencies of a blocked ticket are now `resolved`, promote it to **The Frontier**.
    - Sequentially drain newly unblocked tickets directly on HEAD.
    - Repeat until all tickets in the task graph are `resolved`.
+
+### Checkpoint 1: Post-Implementation Evaluation Gate <a id="checkpoint_1_post_implementation"></a>
+
+The `/implement-spec` engine governs post-implementation evaluation transitions through interactive milestone checkpoints ([ADR 0036](../../docs/adr/0036-guarded-autonomous-pipeline.md)).
+
+1. **Pause upon 100% DAG Completion ([CHECK-01])**:
+   - GIVEN all tickets in the task graph reach `Status: resolved` under default `/implement-spec` invocation,
+   - WHEN the final ticket commits to the integration branch HEAD,
+   - THEN the engine pauses execution at Checkpoint 1 (Post-Implementation Gate).
+   - The engine displays a concise diff summary of cumulative changes and diff statistics across all resolved tickets against the base branch (`git diff --stat <base-ref>...HEAD`).
+   - The engine requests operator sign-off before advancing to `/code-review` and `/security-audit`.
+   - In default mode (without `--auto`), execution concludes with Recommend-and-Stop awaiting operator confirmation or direction.
+
+2. **Operator Rejection Clean Halt ([EDGE-CHECK-01])**:
+   - GIVEN the pipeline pauses at Checkpoint 1 (Post-Implementation Gate) presenting cumulative diff statistics,
+   - WHEN the operator rejects the implementation or requests manual architectural revisions,
+   - THEN the engine halts execution cleanly without advancing to `/code-review` or `/security-audit`.
+   - The engine leaves the integration branch HEAD intact with all verified ticket commits preserved and task graph progress intact on disk.
+   - The engine displays instructions for manual operator inspection (`git diff <base-ref>` or `git log -n 5`) or running targeted single-ticket hotfixes via `/implement <NN>`.
 
 ### Step 5: Final Comprehensive Two-Axis Code Review
 
