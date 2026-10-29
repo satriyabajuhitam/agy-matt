@@ -15,7 +15,7 @@ import re
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, NamedTuple, Sequence
 
 # Ensure repository root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -32,6 +32,8 @@ try:
         STAGE_5_COMMIT_AND_RESOLVE,
         complete_execution_state,
         load_execution_state,
+        parse_ticket_blockers,
+        scan_scratch_tickets,
     )
 except ImportError:
     try:
@@ -39,11 +41,142 @@ except ImportError:
             STAGE_5_COMMIT_AND_RESOLVE,
             complete_execution_state,
             load_execution_state,
+            parse_ticket_blockers,
+            scan_scratch_tickets,
         )
     except ImportError:
         STAGE_5_COMMIT_AND_RESOLVE = "STAGE_5_COMMIT_AND_RESOLVE"
         load_execution_state = None  # type: ignore[assignment]
         complete_execution_state = None  # type: ignore[assignment]
+        parse_ticket_blockers = None  # type: ignore[assignment]
+        scan_scratch_tickets = None  # type: ignore[assignment]
+
+
+class DagCycleResult(NamedTuple):
+    has_cycle: bool
+    cycles: list[list[str]]
+    diagnostic: str
+
+    def __bool__(self) -> bool:
+        return self.has_cycle
+
+
+def detect_dag_cycles(
+    target: Path | str | Sequence[dict[str, Any]] | None = None,
+    ignore_resolved: bool = False,
+) -> DagCycleResult:
+    """
+    [ERR-DRAIN-01] Deterministic DAG cycle detection for task graphs.
+    Identifies dependency cycles and returns structured DagCycleResult with actionable
+    cycle trace diagnostics.
+    """
+    tickets: list[dict[str, Any]] = []
+    if target is None:
+        target = REPO_ROOT
+
+    if isinstance(target, (list, tuple)):
+        tickets = [dict(t) for t in target if isinstance(t, dict)]
+    else:
+        p = Path(target).resolve()
+        if p.is_file():
+            tg_tickets = parse_task_graph_tickets(p)
+            if tg_tickets:
+                tickets = tg_tickets
+            elif (p.parent / "issues").is_dir() and scan_scratch_tickets is not None:
+                tickets = scan_scratch_tickets(p.parent)
+        elif p.is_dir():
+            if (p / "issues").is_dir() and scan_scratch_tickets is not None:
+                tickets = scan_scratch_tickets(p)
+            elif p.name == "issues" and scan_scratch_tickets is not None:
+                tickets = scan_scratch_tickets(p.parent)
+            elif (p / "task-graph.md").is_file():
+                tg_tickets = parse_task_graph_tickets(p / "task-graph.md")
+                if tg_tickets:
+                    tickets = tg_tickets
+            elif (p / ".scratch").is_dir() and scan_scratch_tickets is not None:
+                for feat_issues in sorted((p / ".scratch").glob("*/issues")):
+                    if feat_issues.is_dir():
+                        scanned = scan_scratch_tickets(feat_issues.parent)
+                        if scanned:
+                            tickets.extend(scanned)
+
+    graph: dict[str, list[str]] = {}
+    for t in tickets:
+        raw_id = str(t.get("id", "")).strip().lstrip("#")
+        tid = f"{int(raw_id):02d}" if raw_id.isdigit() else raw_id
+        if not tid:
+            continue
+        status = str(t.get("status", "")).strip().lower().replace(" ", "-")
+        if ignore_resolved and ("resolved" in status or "completed" in status):
+            continue
+
+        raw_blockers = t.get("blockers")
+        if raw_blockers is None:
+            raw_blockers = t.get("blocked_by")
+        if raw_blockers is None:
+            raw_blockers = []
+
+        if parse_ticket_blockers is not None:
+            clean_blockers = parse_ticket_blockers(raw_blockers)
+        elif isinstance(raw_blockers, list):
+            clean_blockers = [str(b).strip() for b in raw_blockers]
+        else:
+            clean_blockers = [str(raw_blockers).strip()]
+
+        normalized_blockers: list[str] = []
+        for b in clean_blockers:
+            b_clean = str(b).strip().lstrip("#")
+            if b_clean.isdigit():
+                b_clean = f"{int(b_clean):02d}"
+            if b_clean:
+                normalized_blockers.append(b_clean)
+
+        graph[tid] = normalized_blockers
+
+    for node, edges in list(graph.items()):
+        for target_node in edges:
+            if target_node not in graph:
+                graph[target_node] = []
+
+    visited: set[str] = set()
+    rec_stack: list[str] = []
+    rec_set: set[str] = set()
+    detected_cycles: list[list[str]] = []
+    seen_cycle_signatures: set[frozenset[str]] = set()
+
+    def dfs(node: str) -> None:
+        visited.add(node)
+        rec_stack.append(node)
+        rec_set.add(node)
+
+        for neighbor in sorted(graph.get(node, [])):
+            if neighbor in rec_set:
+                cycle_start = rec_stack.index(neighbor)
+                cycle_path = rec_stack[cycle_start:] + [neighbor]
+                sig = frozenset(rec_stack[cycle_start:])
+                if sig not in seen_cycle_signatures:
+                    seen_cycle_signatures.add(sig)
+                    detected_cycles.append(cycle_path)
+            elif neighbor not in visited:
+                dfs(neighbor)
+
+        rec_stack.pop()
+        rec_set.remove(node)
+
+    for start_node in sorted(graph.keys()):
+        if start_node not in visited:
+            dfs(start_node)
+
+    if detected_cycles:
+        traces = [" -> ".join(c) for c in detected_cycles]
+        trace_msg = ", ".join(traces)
+        diag = (
+            f"[ERR-DRAIN-01] Circular dependency detected in task graph DAG: "
+            f"cycle found along path ({trace_msg}). Aborting execution."
+        )
+        return DagCycleResult(True, detected_cycles, diag)
+
+    return DagCycleResult(False, [], "")
 
 
 def is_dag_completed(
@@ -936,6 +1069,11 @@ def claim_ticket(
 
     issues_dir = ticket_path.parent
     feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    # [ERR-DRAIN-01] Detect circular dependencies in task graph DAG before claiming
+    cycle_check = detect_dag_cycles(feature_dir)
+    if cycle_check.has_cycle:
+        return ResolutionResult(1, cycle_check.diagnostic, dispatched=False, suppressed=False)
 
     try:
         validator.update_ticket_status(ticket_path, "in-progress")

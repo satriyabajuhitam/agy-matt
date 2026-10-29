@@ -33,6 +33,15 @@ except ImportError:
     select_next_sequential_ticket = None  # type: ignore[assignment]
     can_advance_to_next_ticket = None  # type: ignore[assignment]
 
+try:
+    from scripts.internal.resolve_ticket import (
+        claim_ticket,
+        detect_dag_cycles,
+    )
+except ImportError:
+    detect_dag_cycles = None  # type: ignore[assignment]
+    claim_ticket = None  # type: ignore[assignment]
+
 
 
 
@@ -779,6 +788,240 @@ class TestSequentialDraining(unittest.TestCase):
             self.assertIsNotNone(next_ticket)
             self.assertEqual(next_ticket.get("id"), "01")
             self.assertEqual(next_ticket.get("title"), "First Ticket")
+
+
+class TestCircularDependencyDetection(unittest.TestCase):
+    """
+    Verifies DAG Circular Dependency Detection Engine in scripts/internal/resolve_ticket.py
+    per Track 40 Guarded Autonomous Swarm Pipeline ([ERR-DRAIN-01]).
+    """
+
+    def setUp(self):
+        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
+        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
+        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
+
+    def test_err_drain_01_skill_docs_cycle_detection(self):
+        """
+        // Scenario: [ERR-DRAIN-01] Circular dependency detection in task graph DAG
+        documented in skills/implement-spec/SKILL.md.
+        """
+        self.assertIn(
+            "[ERR-DRAIN-01]",
+            self.implement_spec_content,
+            "skills/implement-spec/SKILL.md must reference scenario [ERR-DRAIN-01]",
+        )
+        self.assertRegex(
+            self.implement_spec_content,
+            r"(?i)circular\s+dependency.*(?:cycle|detect)",
+            "skills/implement-spec/SKILL.md must document circular dependency detection",
+        )
+        self.assertRegex(
+            self.implement_spec_content,
+            r"(?i)halt.*(?:exit\s+code\s+1|diagnostics?)",
+            "skills/implement-spec/SKILL.md must document halting on detected cycles",
+        )
+
+    def test_err_drain_01_detect_dag_cycles_mutual_loop(self):
+        """
+        // Scenario: [ERR-DRAIN-01] Circular dependency detection identifies mutual blocking loop
+        between Ticket 02 and Ticket 03 with actionable cycle trace diagnostics.
+        """
+        self.assertIsNotNone(detect_dag_cycles, "detect_dag_cycles must be implemented in resolve_ticket.py")
+
+        tickets = [
+            {"id": "01", "blockers": []},
+            {"id": "02", "blockers": ["03"]},
+            {"id": "03", "blockers": ["02"]},
+            {"id": "04", "blockers": ["01"]},
+        ]
+        result = detect_dag_cycles(tickets)
+        self.assertTrue(result.has_cycle, "detect_dag_cycles must flag mutual loop as a cycle")
+        self.assertTrue(bool(result), "detect_dag_cycles result must evaluate to truthy when cycle exists")
+        self.assertTrue(len(result.cycles) > 0, "detect_dag_cycles must return identified cycle path")
+
+        flat_cycle = [node for cycle in result.cycles for node in cycle]
+        self.assertIn("02", flat_cycle)
+        self.assertIn("03", flat_cycle)
+
+        self.assertIn("[ERR-DRAIN-01]", result.diagnostic)
+        self.assertIn("02", result.diagnostic)
+        self.assertIn("03", result.diagnostic)
+
+    def test_err_drain_01_detect_dag_cycles_multihop_loop(self):
+        """
+        // Scenario: [ERR-DRAIN-01] Circular dependency detection identifies 3-node dependency loop
+        (01 -> 02 -> 03 -> 01).
+        """
+        self.assertIsNotNone(detect_dag_cycles, "detect_dag_cycles must be implemented in resolve_ticket.py")
+
+        tickets = [
+            {"id": "01", "blockers": ["03"]},
+            {"id": "02", "blockers": ["01"]},
+            {"id": "03", "blockers": ["02"]},
+        ]
+        result = detect_dag_cycles(tickets)
+        self.assertTrue(result.has_cycle)
+        self.assertIn("[ERR-DRAIN-01]", result.diagnostic)
+
+        flat_cycle = [node for cycle in result.cycles for node in cycle]
+        self.assertTrue(all(node in flat_cycle for node in ("01", "02", "03")))
+
+    def test_err_drain_01_detect_dag_cycles_self_loop(self):
+        """
+        // Scenario: [ERR-DRAIN-01] Circular dependency detection identifies self-blocking ticket loop.
+        """
+        self.assertIsNotNone(detect_dag_cycles, "detect_dag_cycles must be implemented in resolve_ticket.py")
+
+        tickets = [
+            {"id": "01", "blockers": ["01"]},
+        ]
+        result = detect_dag_cycles(tickets)
+        self.assertTrue(result.has_cycle)
+        self.assertIn("[ERR-DRAIN-01]", result.diagnostic)
+        self.assertIn("01", result.diagnostic)
+
+    def test_err_drain_01_detect_dag_cycles_clean_dag(self):
+        """
+        // Scenario: [ERR-DRAIN-01] Valid acyclic DAG returns clean status with zero cycles.
+        """
+        self.assertIsNotNone(detect_dag_cycles, "detect_dag_cycles must be implemented in resolve_ticket.py")
+
+        tickets = [
+            {"id": "01", "blockers": []},
+            {"id": "02", "blockers": ["01"]},
+            {"id": "03", "blockers": ["01", "02"]},
+            {"id": "04", "blockers": []},
+        ]
+        result = detect_dag_cycles(tickets)
+        self.assertFalse(result.has_cycle)
+        self.assertFalse(bool(result))
+        self.assertEqual(result.cycles, [])
+        self.assertEqual(result.diagnostic, "")
+
+    def test_err_drain_01_detect_dag_cycles_from_scratch_directory(self):
+        """
+        // Scenario: [ERR-DRAIN-01] detect_dag_cycles directly scans scratch feature directory
+        and identifies circular dependency from ticket markdown files.
+        """
+        self.assertIsNotNone(detect_dag_cycles, "detect_dag_cycles must be implemented in resolve_ticket.py")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            scratch_feat = tmp_path / ".scratch" / "cycle-feat"
+            issues_dir = scratch_feat / "issues"
+            issues_dir.mkdir(parents=True)
+
+            (issues_dir / "01-root.md").write_text(
+                "# 01: Root\n\n**Status:** ready-for-agent\n**Blocked by:** 02\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-child.md").write_text(
+                "# 02: Child\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n",
+                encoding="utf-8",
+            )
+
+            result = detect_dag_cycles(scratch_feat)
+            self.assertTrue(result.has_cycle)
+            self.assertIn("[ERR-DRAIN-01]", result.diagnostic)
+            self.assertIn("01", result.diagnostic)
+            self.assertIn("02", result.diagnostic)
+
+    def test_err_drain_01_init_guarded_pipeline_halts_on_cycle(self):
+        """
+        // Scenario: [ERR-DRAIN-01] init_guarded_pipeline halts initialization immediately
+        with exit code 1 and actionable cycle diagnostic when task graph DAG contains cycles.
+        """
+        self.assertIsNotNone(init_guarded_pipeline, "init_guarded_pipeline must be implemented")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            scratch_feat = tmp_path / ".scratch" / "cycle-feat"
+            issues_dir = scratch_feat / "issues"
+            issues_dir.mkdir(parents=True)
+
+            session_file = scratch_feat / "session.json"
+            session_file.write_text(
+                json.dumps({
+                    "feature": "cycle-feat",
+                    "createdAt": "2026-10-29T00:00:00Z",
+                    "executionMode": "guarded-pipeline",
+                }),
+                encoding="utf-8",
+            )
+
+            task_graph_file = scratch_feat / "task-graph.md"
+            task_graph_file.write_text(
+                "# Task Graph\n\n"
+                "| Ticket | Title | Blocked by | Status |\n"
+                "|---|---|---|---|\n"
+                "| 01 | Setup | 02 | ⚪ ready-for-agent |\n"
+                "| 02 | Core | 01 | ⚪ ready-for-agent |\n",
+                encoding="utf-8",
+            )
+
+            (issues_dir / "01-setup.md").write_text(
+                "# 01: Setup\n\n**Status:** ready-for-agent\n**Blocked by:** 02\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-core.md").write_text(
+                "# 02: Core\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n",
+                encoding="utf-8",
+            )
+
+            success, state, diagnostics = init_guarded_pipeline(scratch_feat, allow_dirty=True)
+            self.assertFalse(success, "init_guarded_pipeline must halt when DAG has cycles")
+            self.assertTrue(any("[ERR-DRAIN-01]" in d for d in diagnostics), "Diagnostics must include [ERR-DRAIN-01]")
+            self.assertTrue(any("cycle" in d.lower() for d in diagnostics), "Diagnostics must mention cycle")
+
+    def test_err_drain_01_claim_ticket_halts_on_cycle(self):
+        """
+        // Scenario: [ERR-DRAIN-01] claim_ticket refuses to claim tickets and leaves status
+        unmodified when a circular dependency exists in the DAG.
+        """
+        self.assertIsNotNone(claim_ticket, "claim_ticket must be implemented in resolve_ticket.py")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            scratch_feat = tmp_path / ".scratch" / "cycle-claim"
+            issues_dir = scratch_feat / "issues"
+            issues_dir.mkdir(parents=True)
+
+            t1 = issues_dir / "01-alpha.md"
+            t1.write_text(
+                "# 01: Alpha\n\n**Status:** ready-for-agent\n**Blocked by:** 02\n",
+                encoding="utf-8",
+            )
+            t2 = issues_dir / "02-beta.md"
+            t2.write_text(
+                "# 02: Beta\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n",
+                encoding="utf-8",
+            )
+
+            res = claim_ticket("01", tracker_dir=issues_dir)
+            self.assertEqual(res.exit_code, 1, "claim_ticket must exit with code 1 on circular dependency")
+            self.assertIn("[ERR-DRAIN-01]", res.message)
+
+            t1_after = t1.read_text(encoding="utf-8")
+            self.assertIn("**Status:** ready-for-agent", t1_after)
+            self.assertNotIn("in-progress", t1_after)
+
+    def test_err_drain_01_compute_sequential_frontier_halts_on_cycle(self):
+        """
+        // Scenario: [ERR-DRAIN-01] compute_sequential_frontier halts with ValueError
+        and actionable diagnostic when cycles are present in the DAG.
+        """
+        self.assertIsNotNone(compute_sequential_frontier, "compute_sequential_frontier must be implemented")
+
+        cyclical_tickets = [
+            {"id": "01", "blockers": ["02"]},
+            {"id": "02", "blockers": ["01"]},
+        ]
+        with self.assertRaises(ValueError) as ctx:
+            compute_sequential_frontier(cyclical_tickets)
+        self.assertIn("[ERR-DRAIN-01]", str(ctx.exception))
+        self.assertIn("01", str(ctx.exception))
+        self.assertIn("02", str(ctx.exception))
 
 
 if __name__ == "__main__":

@@ -107,6 +107,7 @@ If the specification requires broad external API research or deep exploration ac
 1. **Topological Dependency Ordering & Frontier Identification ([DRAIN-02])**:
    - The engine evaluates candidate tickets against the active task graph DAG and issues on disk.
    - **Topological Locking Invariant ([DRAIN-02])**: Dependent tickets remain locked in `BLOCKED` status until all prerequisite tickets have reached `Status: resolved` on disk. The engine never dispatches or claims a ticket whose dependencies are unresolved.
+   - **Deterministic DAG Cycle Detection ([ERR-DRAIN-01])**: When computing topological order or initializing the pipeline, the engine evaluates the task graph DAG for circular dependency loops (e.g. Ticket A blocked by B, Ticket B blocked by A). If a circular dependency is detected, the engine halts immediately with exit code 1, emitting an actionable cycle diagnostic detailing the involved ticket nodes, and zero tickets are claimed or executed.
    - Candidate tickets with zero uncompleted dependencies (all prerequisites resolved or zero blockers) form **The Frontier**.
 
 2. **Sequential Dependency Draining Loop directly on Integration Branch HEAD ([DRAIN-01])**:
@@ -115,6 +116,7 @@ If the specification requires broad external API research or deep exploration ac
      - **Sequential Execution Invariant ([DRAIN-01])**: Ticket $N+1$ begins implementation strictly after Ticket $N$ has verified clean exit code 0, executed the Double-Verification Gate, and committed its verified changes to HEAD.
      - The engine provisions zero parallel worktrees or speculative divergent branches (`.worktrees/` barred to eliminate git merge conflicts and worktree index contention).
    - **Atomic Ticket Claiming ([CLAIM-01])**: Before dispatching worker subagents for Ticket $N$, the engine atomically claims the ticket on disk by executing `./scripts/claim-ticket.sh <ticket-id>`, updating status to `in-progress` in ticket frontmatter and `task-graph.md`.
+   - If runtime environment files or test database configurations must be provisioned, invoke [`scripts/setup-worktree-env.sh`](../../scripts/setup-worktree-env.sh).
    - Dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using Antigravity's `invoke_subagent` configured with `Workspace: "inherit"` (Fast Workspace Mode) formatted with the **Structured Subagent Brief**:
      ```json
      {

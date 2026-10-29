@@ -418,6 +418,23 @@ def validate_session_anchor(
             ],
         )
 
+    try:
+        from scripts.internal.resolve_ticket import detect_dag_cycles
+    except ImportError:
+        try:
+            from resolve_ticket import detect_dag_cycles  # type: ignore[no-redef]
+        except ImportError:
+            detect_dag_cycles = None  # type: ignore[assignment]
+
+    if detect_dag_cycles is not None:
+        cycle_res = detect_dag_cycles(scratch_path)
+        if cycle_res.has_cycle:
+            return (
+                False,
+                {},
+                [cycle_res.diagnostic],
+            )
+
     return True, session_data, [f"[INGEST-01] Session anchor and task graph verified in '{scratch_path}'."]
 
 
@@ -511,6 +528,19 @@ def compute_sequential_frontier(scratch_dir_or_tickets: Path | str | list[Dict[s
         tickets = scratch_dir_or_tickets
     else:
         tickets = scan_scratch_tickets(scratch_dir_or_tickets)
+
+    try:
+        from scripts.internal.resolve_ticket import detect_dag_cycles
+    except ImportError:
+        try:
+            from resolve_ticket import detect_dag_cycles  # type: ignore[no-redef]
+        except ImportError:
+            detect_dag_cycles = None  # type: ignore[assignment]
+
+    if detect_dag_cycles is not None:
+        cycle_res = detect_dag_cycles(tickets, ignore_resolved=True)
+        if cycle_res.has_cycle:
+            raise ValueError(cycle_res.diagnostic)
 
     resolved_ids: set[str] = set()
     for t in tickets:
@@ -642,8 +672,12 @@ def main() -> None:
             sys.exit(1)
         print(json.dumps(state, indent=2))
     elif args.command == "frontier":
-        frontier = compute_sequential_frontier(args.scratch_dir)
-        print(json.dumps(frontier, indent=2))
+        try:
+            frontier = compute_sequential_frontier(args.scratch_dir)
+            print(json.dumps(frontier, indent=2))
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
 
 
 if __name__ == "__main__":
