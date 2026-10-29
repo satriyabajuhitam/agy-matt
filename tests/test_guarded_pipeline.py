@@ -48,6 +48,13 @@ except ImportError:
     detect_dag_cycles = None  # type: ignore[assignment]
     claim_ticket = None  # type: ignore[assignment]
 
+try:
+    from scripts.internal.verify_spec import (
+        validate_test_scenario_tags,
+    )
+except ImportError:
+    validate_test_scenario_tags = None  # type: ignore[assignment]
+
 
 
 
@@ -1668,6 +1675,295 @@ class TestSubagentCrashResilience(unittest.TestCase):
         self.assertIsInstance(result["retry_eligible"], bool)
         self.assertIsInstance(result["index_lock_removed"], bool)
         self.assertIsInstance(result["message"], str)
+
+
+class TestAntiTautologyGate(unittest.TestCase):
+    """
+    Unit test suite for Anti-Tautology Invariant & Scenario Traceability Gate.
+    Covers Ticket 08: [TAUT-01], [TAUT-02], and [ERR-TAUT-01].
+    """
+
+    def setUp(self) -> None:
+        self.assertIsNotNone(
+            validate_test_scenario_tags,
+            "scripts/internal/verify_spec.py#validate_test_scenario_tags must be defined and importable",
+        )
+        self.spec_file = REPO_ROOT / ".scratch" / "guarded-pipeline" / "spec.md"
+        self.assertTrue(self.spec_file.is_file(), "guarded-pipeline spec.md must exist")
+
+    def test_taut_01_mandatory_scenario_tagging_in_test_cases(self) -> None:
+        """
+        // Scenario: [TAUT-01] Mandatory living spec scenario tagging in test implementations
+        Verifies that test cases explicitly citing valid Living Spec scenario tags
+        pass validation with valid: True and matched tags.
+        """
+        valid_python_test = '''
+import unittest
+
+class TestFeature(unittest.TestCase):
+    def test_first_behavior(self):
+        """
+        // Scenario: [TAUT-01] Mandatory living spec scenario tagging in test implementations
+        """
+        result = 2 + 2
+        self.assertEqual(result, 4)
+
+    # Scenario: [TAUT-02]
+    def test_second_behavior(self):
+        output = str(123)
+        self.assertEqual(output, "123")
+'''
+        result = validate_test_scenario_tags(
+            test_contents={"tests/test_sample.py": valid_python_test},
+            spec_file=self.spec_file,
+        )
+
+        self.assertIsInstance(result, dict)
+        self.assertTrue(result["valid"], f"Validation failed unexpectedly: {result.get('errors')}")
+        self.assertEqual(len(result["untagged_cases"]), 0)
+        self.assertEqual(len(result["invalid_tags"]), 0)
+        self.assertEqual(len(result["tautological_assertions"]), 0)
+        self.assertIn("TAUT-01", result["matched_tags"])
+        self.assertIn("TAUT-02", result["matched_tags"])
+
+    def test_taut_01_supports_python_and_typescript_comment_styles(self) -> None:
+        """
+        // Scenario: [TAUT-01] Mandatory living spec scenario tagging in test implementations
+        Verifies that both Python and TypeScript comment syntax (// Scenario, # Scenario,
+        docstrings, and test descriptions) are recognized.
+        """
+        valid_ts_test = '''
+import { describe, it, expect } from 'vitest';
+
+describe('Feature Suite', () => {
+    // Scenario: [TAUT-01]
+    it('exercises external behavior correctly', () => {
+        const val = 10 * 2;
+        expect(val).toBe(20);
+    });
+
+    it('[TAUT-02] Rejection of untagged or tautological suites', () => {
+        const flag = false;
+        expect(flag).toBe(false);
+    });
+});
+'''
+        result = validate_test_scenario_tags(
+            test_contents={"src/__tests__/feature.test.ts": valid_ts_test},
+            spec_file=self.spec_file,
+        )
+
+        self.assertTrue(result["valid"], f"TypeScript test validation failed: {result.get('errors')}")
+        self.assertIn("TAUT-01", result["matched_tags"])
+        self.assertIn("TAUT-02", result["matched_tags"])
+
+    def test_taut_02_rejection_of_untagged_test_suite(self) -> None:
+        """
+        // Scenario: [TAUT-02] Double-Verification Gate rejection of untagged or tautological test suites
+        Verifies that any test suite containing an untagged test case is rejected with valid: False
+        and untagged_cases details.
+        """
+        untagged_python_test = '''
+import unittest
+
+class TestUntagged(unittest.TestCase):
+    def test_tagged(self):
+        """
+        // Scenario: [TAUT-01]
+        """
+        self.assertEqual(1 + 1, 2)
+
+    def test_unanchored_omission(self):
+        self.assertEqual(2 * 3, 6)
+'''
+        result = validate_test_scenario_tags(
+            test_contents={"tests/test_untagged.py": untagged_python_test},
+            spec_file=self.spec_file,
+        )
+
+        self.assertFalse(result["valid"], "Must reject test suite containing untagged test cases")
+        self.assertGreaterEqual(len(result["untagged_cases"]), 1)
+        untagged_entry = result["untagged_cases"][0]
+        self.assertEqual(untagged_entry["test_name"], "test_unanchored_omission")
+        self.assertIn("test_untagged.py", untagged_entry["file"])
+        self.assertTrue(any("Untagged" in err for err in result["errors"]))
+
+    def test_taut_02_rejection_of_tautological_assertions_python(self) -> None:
+        """
+        // Scenario: [TAUT-02] Double-Verification Gate rejection of untagged or tautological test suites
+        Verifies that self-referential tautological assertions (e.g. assertEqual(x, x),
+        assertTrue(True), assert True) in Python test files are rejected.
+        """
+        tautological_test = '''
+import unittest
+
+class TestTautology(unittest.TestCase):
+    def test_tautological_assert_equal(self):
+        """
+        // Scenario: [TAUT-01]
+        """
+        x = 42
+        self.assertEqual(x, x)
+
+    def test_tautological_assert_true(self):
+        """
+        // Scenario: [TAUT-02]
+        """
+        self.assertTrue(True)
+'''
+        result = validate_test_scenario_tags(
+            test_contents={"tests/test_tautology.py": tautological_test},
+            spec_file=self.spec_file,
+        )
+
+        self.assertFalse(result["valid"], "Must reject test suite containing tautological assertions")
+        self.assertGreaterEqual(len(result["tautological_assertions"]), 2)
+        reasons = [item["reason"] for item in result["tautological_assertions"]]
+        self.assertTrue(any("identical" in r.lower() or "tautolog" in r.lower() for r in reasons))
+
+    def test_taut_02_rejection_of_tautological_assertions_typescript(self) -> None:
+        """
+        // Scenario: [TAUT-02] Double-Verification Gate rejection of untagged or tautological test suites
+        Verifies that self-referential assertions in TypeScript test files (e.g. expect(x).toBe(x),
+        expect(true).toBe(true)) are rejected.
+        """
+        tautological_ts = '''
+import { it, expect } from 'vitest';
+
+it('[TAUT-01] tautological test', () => {
+    const status = 'ok';
+    expect(status).toBe(status);
+});
+
+it('[TAUT-02] constant boolean tautology', () => {
+    expect(true).toBe(true);
+});
+'''
+        result = validate_test_scenario_tags(
+            test_contents={"tests/tautology.test.ts": tautological_ts},
+            spec_file=self.spec_file,
+        )
+
+        self.assertFalse(result["valid"], "Must reject TypeScript tests containing tautological assertions")
+        self.assertGreaterEqual(len(result["tautological_assertions"]), 2)
+
+    def test_err_taut_01_rejection_of_hallucinated_scenario_tags(self) -> None:
+        """
+        // Scenario: [ERR-TAUT-01] Rejection of hallucinated or non-existent living spec scenario tags
+        Verifies that test cases citing scenario tags that do not exist in the target specification
+        are flagged as invalid traceability references and rejected.
+        """
+        hallucinated_test = '''
+import unittest
+
+class TestHallucination(unittest.TestCase):
+    def test_invented_tag(self):
+        """
+        // Scenario: [NONEXISTENT-99] Hallucinated scenario
+        """
+        self.assertEqual(len([]), 0)
+'''
+        result = validate_test_scenario_tags(
+            test_contents={"tests/test_hallucinated.py": hallucinated_test},
+            spec_file=self.spec_file,
+        )
+
+        self.assertFalse(result["valid"], "Must reject unrecognized scenario tags")
+        self.assertGreaterEqual(len(result["invalid_tags"]), 1)
+        invalid_entry = result["invalid_tags"][0]
+        self.assertEqual(invalid_entry["tag"], "NONEXISTENT-99")
+        self.assertIn("spec.md", invalid_entry["reason"])
+        self.assertIn("NONEXISTENT-99", result["unmatched_tags"])
+        self.assertTrue(any("NONEXISTENT-99" in err for err in result["errors"]))
+
+    def test_taut_02_cli_interface_exit_codes(self) -> None:
+        """
+        // Scenario: [TAUT-02] Double-Verification Gate rejection of untagged or tautological test suites
+        Verifies that the CLI entrypoints (python3 scripts/internal/verify_spec.py validate-tags
+        and scripts/verify-spec.sh --validate-tags) return exit code 0 for valid suites, exit code 1
+        for invalid suites, and emit structured JSON with --json.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            valid_file = tmp_path / "test_valid.py"
+            valid_file.write_text(
+                'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        """\n        // Scenario: [TAUT-01]\n        """\n        self.assertEqual(1, 1 + 0)\n',
+                encoding="utf-8",
+            )
+            invalid_file = tmp_path / "test_invalid.py"
+            invalid_file.write_text(
+                'import unittest\nclass T(unittest.TestCase):\n    def test_b(self):\n        self.assertEqual(1, 1 + 0)\n',
+                encoding="utf-8",
+            )
+
+            # Test 1: Valid test file exits 0
+            proc_valid = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "internal" / "verify_spec.py"),
+                    "validate-tags",
+                    str(valid_file),
+                    "--spec",
+                    str(self.spec_file),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_valid.returncode, 0, f"Valid test must exit 0: {proc_valid.stderr}")
+            self.assertIn("Passed", proc_valid.stdout)
+
+            # Test 2: Invalid untagged file exits 1
+            proc_invalid = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "internal" / "verify_spec.py"),
+                    "validate-tags",
+                    str(invalid_file),
+                    "--spec",
+                    str(self.spec_file),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_invalid.returncode, 1, "Untagged test must exit 1")
+            self.assertIn("Untagged", proc_invalid.stderr)
+
+            # Test 3: Structured JSON payload with --json
+            proc_json = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "internal" / "verify_spec.py"),
+                    "validate-tags",
+                    str(invalid_file),
+                    "--spec",
+                    str(self.spec_file),
+                    "--json",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_json.returncode, 1)
+            payload = json.loads(proc_json.stdout)
+            self.assertFalse(payload["valid"])
+            self.assertIn("untagged_cases", payload)
+
+            # Test 4: scripts/verify-spec.sh wrapper forwarding --validate-tags
+            proc_sh = subprocess.run(
+                [
+                    str(REPO_ROOT / "scripts" / "verify-spec.sh"),
+                    "--validate-tags",
+                    str(valid_file),
+                    "--spec",
+                    str(self.spec_file),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_sh.returncode, 0, f"verify-spec.sh wrapper must exit 0: {proc_sh.stderr}")
 
 
 if __name__ == "__main__":
