@@ -20,10 +20,13 @@ if str(REPO_ROOT) not in sys.path:
 
 try:
     from scripts.internal.execution_state import (
+        build_in_band_stage1_builder_brief,
+        build_in_band_stage2_active_worker_brief,
         can_advance_to_next_ticket,
         compute_sequential_frontier,
         init_guarded_pipeline,
         select_next_sequential_ticket,
+        validate_coordinator_continuation,
         validate_session_anchor,
     )
 except ImportError:
@@ -32,6 +35,9 @@ except ImportError:
     compute_sequential_frontier = None  # type: ignore[assignment]
     select_next_sequential_ticket = None  # type: ignore[assignment]
     can_advance_to_next_ticket = None  # type: ignore[assignment]
+    build_in_band_stage1_builder_brief = None  # type: ignore[assignment]
+    build_in_band_stage2_active_worker_brief = None  # type: ignore[assignment]
+    validate_coordinator_continuation = None  # type: ignore[assignment]
 
 try:
     from scripts.internal.resolve_ticket import (
@@ -1024,7 +1030,480 @@ class TestCircularDependencyDetection(unittest.TestCase):
         self.assertIn("02", str(ctx.exception))
 
 
+
+class TestInBandMicroSwarm(unittest.TestCase):
+    """
+    Verifies In-Band Two-Stage Micro-Swarm Dispatch and Coordinator Continuation Mandate
+    per Track 40 Guarded Autonomous Swarm Pipeline ([SWARM-01], [SWARM-02]).
+    """
+
+    def setUp(self):
+        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
+        self.subagent_rules = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
+        self.assertTrue(self.subagent_rules.is_file(), "rules/subagent-orchestration.md must exist")
+        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
+        self.subagent_rules_content = self.subagent_rules.read_text(encoding="utf-8")
+
+    def test_swarm_01_skill_docs_two_stage_swarm_dispatch(self):
+        """
+        // Scenario: [SWARM-01] In-band two-stage micro-swarm ticket execution
+        documented in skills/implement-spec/SKILL.md at seam id="two_stage_swarm_dispatch".
+        """
+        content = self.implement_spec_content
+        self.assertIn(
+            "[SWARM-01]",
+            content,
+            "skills/implement-spec/SKILL.md must reference scenario [SWARM-01]",
+        )
+        self.assertRegex(
+            content,
+            r'id="two_stage_swarm_dispatch"|#two_stage_swarm_dispatch',
+            "skills/implement-spec/SKILL.md must contain seam anchor 'two_stage_swarm_dispatch'",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Stage\s+1.*?(?:Builder|spec-implementer)",
+            "skills/implement-spec/SKILL.md must document Stage 1 Builder (spec-implementer)",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Stage\s+2.*?(?:Active\s+(?:Improvement\s+)?Worker|code-reviewer)",
+            "skills/implement-spec/SKILL.md must document Stage 2 Active Worker (code-reviewer)",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)pristine\s+context\s+window|0\s+prior\s+tokens",
+            "skills/implement-spec/SKILL.md must mandate pristine context window (0 prior tokens)",
+        )
+        self.assertIn(
+            "<original_task>",
+            content,
+            "skills/implement-spec/SKILL.md must document Three-Tag Contract <original_task>",
+        )
+        self.assertIn(
+            "<prior_attempt>",
+            content,
+            "skills/implement-spec/SKILL.md must document Three-Tag Contract <prior_attempt>",
+        )
+        self.assertIn(
+            "<instructions>",
+            content,
+            "skills/implement-spec/SKILL.md must document Three-Tag Contract <instructions>",
+        )
+        self.assertIn(
+            "send_message",
+            content,
+            "skills/implement-spec/SKILL.md must mandate send_message communication",
+        )
+        self.assertNotIn(
+            "agentapi_client.py send",
+            content,
+            "skills/implement-spec/SKILL.md must not use obsolete agentapi_client.py send",
+        )
+
+    def test_swarm_01_subagent_rules_two_stage_micro_swarm(self):
+        """
+        // Scenario: [SWARM-01] rules/subagent-orchestration.md Sub-Trigger A1
+        mandates ephemeral two-stage micro-swarm per claimed ticket.
+        """
+        sub_trigger_a1_match = re.search(
+            r"#### Sub-Trigger A1:.*?(?=#### Sub-Trigger A2:|\Z)",
+            self.subagent_rules_content,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(sub_trigger_a1_match, "Sub-Trigger A1 must exist in rules/subagent-orchestration.md")
+        a1_text = sub_trigger_a1_match.group(0)
+
+        self.assertRegex(
+            a1_text,
+            r"(?i)two-stage\s+micro-swarm|Stage\s+1.*?Stage\s+2",
+            "Sub-Trigger A1 must document two-stage micro-swarm execution",
+        )
+        self.assertIn("spec-implementer", a1_text)
+        self.assertIn("code-reviewer", a1_text)
+        self.assertIn("<original_task>", a1_text)
+        self.assertIn("<prior_attempt>", a1_text)
+        self.assertIn("<instructions>", a1_text)
+
+    def test_swarm_01_functional_stage1_builder_brief(self):
+        """
+        // Scenario: [SWARM-01] Functional generation of Stage 1 Builder Structured Subagent Brief
+        with pristine context, Workspace: 'inherit', zero cross-conversation IPC, and send_message protocol.
+        """
+        self.assertIsNotNone(
+            build_in_band_stage1_builder_brief,
+            "build_in_band_stage1_builder_brief must be implemented in execution_state.py",
+        )
+
+        ticket = {
+            "id": "06",
+            "title": "In-Band Two-Stage Micro-Swarm Dispatch",
+            "context": ".scratch/guarded-pipeline/spec.md#L61-L84",
+            "seam": "skills/implement-spec/SKILL.md#two_stage_swarm_dispatch",
+            "verification": 'python3 -m unittest tests/test_guarded_pipeline.py -k "TestInBandMicroSwarm" -v',
+            "guardrails": "Strict TDD, zero any, host execution protocol",
+            "path": ".scratch/guarded-pipeline/issues/06-in-band-two-stage-micro-swarm-dispatch.md",
+        }
+
+        brief = build_in_band_stage1_builder_brief(ticket, feature_slug="guarded-pipeline", branch="feat/spec-guarded-pipeline")
+        self.assertEqual(brief.get("TypeName"), "self")
+        self.assertIn("06", brief.get("Role", ""))
+        self.assertIn("Implementer", brief.get("Role", ""))
+        self.assertEqual(brief.get("Workspace"), "inherit")
+
+        prompt = brief.get("Prompt", "")
+        self.assertIn("<role_and_objective>", prompt)
+        self.assertIn("<context_pointers>", prompt)
+        self.assertIn("<architectural_seam>", prompt)
+        self.assertIn("<verification_gate>", prompt)
+        self.assertIn("<strict_guardrails>", prompt)
+        self.assertIn("<completion_protocol>", prompt)
+
+        self.assertIn(".scratch/guarded-pipeline/spec.md#L61-L84", prompt)
+        self.assertIn("skills/implement-spec/SKILL.md#two_stage_swarm_dispatch", prompt)
+        self.assertIn("BUILDER_GREEN", prompt)
+        self.assertIn("send_message", prompt)
+        self.assertNotIn("agentapi_client", prompt)
+        self.assertNotIn("connectrpc", prompt.lower())
+
+    def test_swarm_01_functional_stage2_active_worker_brief(self):
+        """
+        // Scenario: [SWARM-01] Functional generation of Stage 2 Active Worker Brief
+        with Three-Tag Contract (<original_task>, <prior_attempt>, <instructions>), pristine context, and zero IPC.
+        """
+        self.assertIsNotNone(
+            build_in_band_stage2_active_worker_brief,
+            "build_in_band_stage2_active_worker_brief must be implemented in execution_state.py",
+        )
+
+        ticket = {
+            "id": "06",
+            "title": "In-Band Two-Stage Micro-Swarm Dispatch",
+            "context": ".scratch/guarded-pipeline/spec.md#L61-L84",
+            "seam": "skills/implement-spec/SKILL.md#two_stage_swarm_dispatch",
+            "verification": 'python3 -m unittest tests/test_guarded_pipeline.py -k "TestInBandMicroSwarm" -v',
+            "path": ".scratch/guarded-pipeline/issues/06-in-band-two-stage-micro-swarm-dispatch.md",
+        }
+
+        stage1_report = {
+            "ticket_id": "06",
+            "stage_status": "BUILDER_GREEN",
+            "summary": "Implemented in-band two-stage swarm dispatch in skills/implement-spec/SKILL.md",
+            "tests_added": ["tests/test_guarded_pipeline.py"],
+            "verification_record": {
+                "deep": ["TestInBandMicroSwarm passing exit 0"],
+                "shallow": [],
+                "unverified": [],
+            },
+        }
+
+        brief = build_in_band_stage2_active_worker_brief(ticket, stage1_report, feature_slug="guarded-pipeline")
+        self.assertEqual(brief.get("TypeName"), "self")
+        self.assertIn("06", brief.get("Role", ""))
+        self.assertIn("Active Improvement Worker", brief.get("Role", ""))
+        self.assertEqual(brief.get("Workspace"), "inherit")
+
+        prompt = brief.get("Prompt", "")
+        self.assertIn("<original_task>", prompt)
+        self.assertIn("<prior_attempt>", prompt)
+        self.assertIn("<instructions>", prompt)
+
+        self.assertIn(stage1_report["summary"], prompt)
+        self.assertRegex(prompt, r"(?i)break\s+the\s+prior\s+attempt|patch.*?in-place")
+        self.assertIn("send_message", prompt)
+        self.assertNotIn("agentapi_client", prompt)
+        self.assertNotIn("connectrpc", prompt.lower())
+
+    def test_swarm_02_skill_docs_coordinator_continuation_and_atomic_resolution(self):
+        """
+        // Scenario: [SWARM-02] Coordinator continuation mandate and atomic ticket resolution
+        documented in skills/implement-spec/SKILL.md.
+        """
+        content = self.implement_spec_content
+        self.assertIn(
+            "[SWARM-02]",
+            content,
+            "skills/implement-spec/SKILL.md must reference scenario [SWARM-02]",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)coordinator\s+continuation\s+mandate",
+            "skills/implement-spec/SKILL.md must document Coordinator Continuation Mandate",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Double-Verification\s+Gate",
+            "skills/implement-spec/SKILL.md must document Double-Verification Gate",
+        )
+        self.assertRegex(
+            content,
+            r"scripts/resolve-ticket\.sh\s+<ticket-id>\s+<commit-sha>|\./scripts/resolve-ticket\.sh",
+            "skills/implement-spec/SKILL.md must mandate resolve-ticket.sh execution",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)not\s+conclude.*?prematurely|does\s+not\s+conclude\s+its\s+turn",
+            "skills/implement-spec/SKILL.md must state coordinator does not conclude turn on worker send_message",
+        )
+
+    def test_swarm_02_functional_coordinator_continuation_gate(self):
+        """
+        // Scenario: [SWARM-02] validate_coordinator_continuation enforces coordinator continuation:
+        refuses resolution if double-verification failed or changes not committed to HEAD.
+        """
+        self.assertIsNotNone(
+            validate_coordinator_continuation,
+            "validate_coordinator_continuation must be implemented in execution_state.py",
+        )
+
+        worker_report = {
+            "ticket_id": "06",
+            "status": "GREEN",
+            "summary": "Completed review and stress testing",
+        }
+
+        can_resolve, diag = validate_coordinator_continuation(
+            ticket_id="06",
+            worker_report=worker_report,
+            double_verify_exit_code=1,
+            committed_to_head=False,
+        )
+        self.assertFalse(can_resolve, "Must not allow resolution if Double-Verification Gate fails")
+        self.assertIn("[SWARM-02]", diag)
+        self.assertIn("Double-Verification", diag)
+
+        can_resolve, diag = validate_coordinator_continuation(
+            ticket_id="06",
+            worker_report=worker_report,
+            double_verify_exit_code=0,
+            committed_to_head=False,
+        )
+        self.assertFalse(can_resolve, "Must not allow resolution if verified changes not committed to HEAD")
+        self.assertIn("[SWARM-02]", diag)
+        self.assertIn("commit", diag.lower())
+
+        can_resolve, diag = validate_coordinator_continuation(
+            ticket_id="06",
+            worker_report=worker_report,
+            double_verify_exit_code=0,
+            committed_to_head=True,
+        )
+        self.assertTrue(can_resolve, "Must allow resolution when Double-Verification passed and committed to HEAD")
+        self.assertIn("[SWARM-02]", diag)
+
+    def test_swarm_02_coordinator_continuation_rejects_worker_failure(self):
+        """
+        // Scenario: [SWARM-02] validate_coordinator_continuation refuses resolution if worker
+        reported failure, an error status, or unhandled exceptions.
+        """
+        self.assertIsNotNone(
+            validate_coordinator_continuation,
+            "validate_coordinator_continuation must be implemented in execution_state.py",
+        )
+
+        failed_report = {
+            "ticket_id": "06",
+            "status": "FAILED",
+            "error": "Unhandled assertion error during stress testing",
+        }
+        can_resolve, diag = validate_coordinator_continuation(
+            ticket_id="06",
+            worker_report=failed_report,
+            double_verify_exit_code=0,
+            committed_to_head=True,
+        )
+        self.assertFalse(can_resolve, "Must not allow resolution if worker reported failure")
+        self.assertIn("[SWARM-02]", diag)
+        self.assertIn("failure", diag.lower())
+
+    def test_swarm_02_coordinator_continuation_rejects_mismatched_or_invalid_report(self):
+        """
+        // Scenario: [SWARM-02] validate_coordinator_continuation refuses resolution for
+        mismatched ticket IDs, empty ticket IDs, or invalid worker reports.
+        """
+        valid_report = {
+            "ticket_id": "05",
+            "status": "GREEN",
+            "summary": "Completed review for ticket 05",
+        }
+        can_resolve, diag = validate_coordinator_continuation(
+            ticket_id="06",
+            worker_report=valid_report,
+            double_verify_exit_code=0,
+            committed_to_head=True,
+        )
+        self.assertFalse(can_resolve, "Must not allow resolution when worker report is for a different ticket")
+        self.assertIn("[SWARM-02]", diag)
+        self.assertIn("does not match", diag.lower())
+
+        can_resolve, diag = validate_coordinator_continuation(
+            ticket_id="",
+            worker_report={"status": "GREEN"},
+            double_verify_exit_code=0,
+            committed_to_head=True,
+        )
+        self.assertFalse(can_resolve, "Must not allow resolution with empty ticket ID")
+        self.assertIn("[SWARM-02]", diag)
+
+        can_resolve, diag = validate_coordinator_continuation(
+            ticket_id="06",
+            worker_report={},
+            double_verify_exit_code=0,
+            committed_to_head=True,
+        )
+        self.assertFalse(can_resolve, "Must not allow resolution with empty worker report")
+        self.assertIn("[SWARM-02]", diag)
+
+    def test_swarm_01_brief_builder_validations(self):
+        """
+        // Scenario: [SWARM-01] Brief builders validate dictionary inputs and non-empty ticket identifiers.
+        """
+        self.assertIsNotNone(build_in_band_stage1_builder_brief)
+        self.assertIsNotNone(build_in_band_stage2_active_worker_brief)
+
+        with self.assertRaises(ValueError):
+            build_in_band_stage1_builder_brief({}, feature_slug="test")
+
+        with self.assertRaises(ValueError):
+            build_in_band_stage1_builder_brief({"id": ""}, feature_slug="test")
+
+        with self.assertRaises(ValueError):
+            build_in_band_stage1_builder_brief({"id": "01"}, feature_slug="")
+
+        with self.assertRaises(TypeError):
+            build_in_band_stage1_builder_brief("not-a-dict", feature_slug="test")  # type: ignore[arg-type]
+
+        with self.assertRaises(ValueError):
+            build_in_band_stage2_active_worker_brief({}, {"status": "GREEN"}, feature_slug="test")
+
+        with self.assertRaises(ValueError):
+            build_in_band_stage2_active_worker_brief({"id": "01"}, {}, feature_slug="test")
+
+        with self.assertRaises(TypeError):
+            build_in_band_stage2_active_worker_brief({"id": "01"}, "not-a-dict", feature_slug="test")  # type: ignore[arg-type]
+
+    def test_swarm_01_stage2_brief_handles_non_dict_verification_record(self):
+        """
+        // Scenario: [SWARM-01] build_in_band_stage2_active_worker_brief safely handles
+        verification_record whether provided as dict, string, or omitted.
+        """
+        ticket = {
+            "id": "06",
+            "context": "spec.md#L61-L84",
+            "seam": "skills/implement-spec/SKILL.md",
+            "verification": "python3 -m unittest",
+        }
+        string_vrec_report = {
+            "ticket_id": "06",
+            "stage_status": "BUILDER_GREEN",
+            "summary": "Builder finished cleanly",
+            "tests_added": ["tests/test_x.py"],
+            "verification_record": "Deep: passed 10 tests, Shallow: none, Unverified: none",
+        }
+        brief = build_in_band_stage2_active_worker_brief(ticket, string_vrec_report, feature_slug="test")
+        self.assertIn("Deep: passed 10 tests", brief["Prompt"])
+
+    def test_swarm_01_customizable_type_name(self):
+        """
+        // Scenario: [SWARM-01] Brief builders support caller-specified TypeName while
+        defaulting to 'self'.
+        """
+        ticket = {
+            "id": "06",
+            "context": "spec.md",
+            "seam": "skills/implement-spec/SKILL.md",
+            "verification": "python3 -m unittest",
+        }
+        b1 = build_in_band_stage1_builder_brief(ticket, feature_slug="test", type_name="spec-implementer")
+        self.assertEqual(b1["TypeName"], "spec-implementer")
+
+        b2 = build_in_band_stage2_active_worker_brief(
+            ticket,
+            {"ticket_id": "06", "summary": "ok"},
+            feature_slug="test",
+            type_name="code-reviewer",
+        )
+        self.assertEqual(b2["TypeName"], "code-reviewer")
+
+    def test_swarm_02_atomic_resolution_execution(self):
+        """
+        // Scenario: [SWARM-02] scripts/resolve-ticket.sh atomically updates ticket status
+        to 'resolved' on disk and updates task-graph.md.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            scratch_feat = tmp_path / ".scratch" / "atomic-resolve"
+            issues_dir = scratch_feat / "issues"
+            issues_dir.mkdir(parents=True)
+
+            t1 = issues_dir / "06-swarm-dispatch.md"
+            t1.write_text(
+                "# 06: In-Band Two-Stage Micro-Swarm Dispatch\n\n**Status:** in-progress\n**Blocked by:** 04\n",
+                encoding="utf-8",
+            )
+
+            task_graph = scratch_feat / "task-graph.md"
+            task_graph.write_text(
+                "# Task Graph\n\n"
+                "| Ticket | Title | Blocked by | Status |\n"
+                "|---|---|---|---|\n"
+                "| 06 | In-Band Two-Stage Micro-Swarm Dispatch | 04 | 🟡 in-progress |\n\n"
+                "```mermaid\ngraph TD\n  04 --> 06\n  class 06 in-progress;\n```\n",
+                encoding="utf-8",
+            )
+
+            session_file = scratch_feat / "session.json"
+            session_file.write_text(
+                json.dumps({
+                    "feature": "atomic-resolve",
+                    "createdAt": "2026-10-29T00:00:00Z",
+                    "executionMode": "guarded-pipeline",
+                }),
+                encoding="utf-8",
+            )
+
+            state_file = scratch_feat / "execution-state.json"
+            state_file.write_text(
+                json.dumps({
+                    "ticketId": "06",
+                    "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+                    "stages": {
+                        "1_preflight": "COMPLETED",
+                        "2_builder": "COMPLETED",
+                        "3_adaptive_review": "COMPLETED",
+                        "4_double_verification": "COMPLETED",
+                        "5_commit_and_resolve": "IN_PROGRESS",
+                    },
+                    "updatedAt": "2026-10-29T00:00:00Z",
+                }),
+                encoding="utf-8",
+            )
+
+            res = subprocess.run(
+                [
+                    "python3",
+                    str(REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"),
+                    "06",
+                    "commit_abc123",
+                    "--tracker-dir",
+                    str(issues_dir),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"resolve_ticket must succeed: {res.stderr}")
+
+            t1_after = t1.read_text(encoding="utf-8")
+            self.assertIn("**Status:** resolved", t1_after)
+            self.assertNotIn("in-progress", t1_after)
+
+            tg_after = task_graph.read_text(encoding="utf-8")
+            self.assertIn("✅ resolved", tg_after)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 

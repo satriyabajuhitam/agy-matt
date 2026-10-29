@@ -30,42 +30,16 @@ The primary agent must evaluate user requests against these triggers and autonom
   1. Do NOT write ticket implementation code directly in the primary session.
   2. Create or verify the integration branch (`feat/spec-<name>`).
   3. Compute the active **Frontier** (tickets with zero unfinished dependencies).
-  4. Process frontier tickets sequentially via **Sequential Dependency Draining** directly on the **integration branch HEAD**:
+  4. Process frontier tickets sequentially via **Sequential Dependency Draining** directly on the **integration branch HEAD** ([DRAIN-01], [DRAIN-02]):
      - Retires speculative parallel worktree allocations (`.worktrees/ticket-<NN>`) and multi-tab worker pools (`[POOL-01]`, `[POOL-02]`).
-     - Dispatches ephemeral subagents using `invoke_subagent`:
-       - **TypeName**: `"self"` (or `spec-implementer`)
-       - **Role**: `"Ticket Implementer (<ticket-id>)"`
-       - **Workspace**: `"share"` or `"inherit"`
-       - **Prompt**: Structured with the 6-field **Structured Subagent Brief**:
-         ```markdown
-         <role_and_objective>
-         Implement ticket <ticket-id> adhering strictly to agents/spec-implementer.md and TDD red-green-refactor loop.
-         </role_and_objective>
-
-         <context_pointers>
-         - Ticket: docs/tickets/<id>.md
-         - Spec Section: docs/specs/<spec>.md#Lxx-Lyy
-         - Branch: feat/spec-<name>
-         - Shared Notes: .scratch/exploration-notes.md
-         </context_pointers>
-
-         <architectural_seam>
-         Target module public API or route handler specified in ticket execution notes.
-         </architectural_seam>
-
-         <verification_gate>
-         Deterministic test command and compiler check (tsc --noEmit && npm test).
-         </verification_gate>
-
-         <strict_guardrails>
-         Strict TDD Red-Green-Refactor, zero unconstrained any, no internal mocking, preserve settled architecture, no lazy truncation, scenario tagging // Scenario: [<TAG-xx>]. Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved, and NEVER attempt cross-conversation ConnectRPC signaling or invoke agentapi_client. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status. Prohibition of Intermediate Commits [PRUNE-01]: Subagents MUST NOT execute git commit; report completion via send_message with changes staged or in the working tree without committing to HEAD. Host environment invariant: execute terminal commands with BypassSandbox: true.
-         </strict_guardrails>
-
-         <completion_protocol>
-         Report via send_message: status (BUILDER_GREEN), summary, tests added, and verification output (without committing to HEAD).
-         </completion_protocol>
-         ```
-  5. Upon receiving completion via `send_message`, execute the Double-Verification Gate, commit to the integration branch HEAD, resolve the ticket via `scripts/resolve-ticket.sh`, update the DAG frontier, and sequentially drain the next unblocked tickets.
+     - Executes each claimed ticket through an ephemeral **in-band two-stage micro-swarm** ([SWARM-01]) via native `invoke_subagent`:
+       - **Stage 1 (Builder)**: Dispatches `spec-implementer` (`Workspace: "inherit"`) with a pristine context window (0 prior tokens) formatted with the 6-field **Structured Subagent Brief** (`<role_and_objective>`, `<context_pointers>`, `<architectural_seam>`, `<verification_gate>`, `<strict_guardrails>`, `<completion_protocol>`). The builder drives the TDD Red-Green-Refactor loop in the background and reports stage completion (`BUILDER_GREEN`) strictly via `send_message` without committing to HEAD.
+       - **Stage 2 (Active Worker)**: Dispatches `code-reviewer` (`Workspace: "inherit"`) with a pristine context window (0 prior tokens from Stage 1) formatted with the **Three-Tag Contract** ([TAG-01], [TAG-02]): `<original_task>`, `<prior_attempt>`, `<instructions>`. The active worker stress-tests the prior attempt, patches issues in-place on the workspace, re-verifies tests, and reports stage completion strictly via `send_message`.
+       - **Zero Cross-Conversation IPC**: Subagents communicate strictly via native `send_message` to the Command Center; cross-conversation sockets and external signals are retired ([PRUNE-01]).
+  5. **Coordinator Continuation Mandate & Atomic Resolution ([SWARM-02])**:
+     - Upon receiving Stage 2 completion via `send_message`, the primary coordinator does NOT conclude its turn prematurely.
+     - The coordinator independently executes the Double-Verification Gate (`tsc --noEmit && npm test` or `./scripts/verify-build.sh`) directly on HEAD.
+     - Upon clean exit code 0, the coordinator commits verified changes to HEAD and executes `scripts/resolve-ticket.sh <ticket-id> <commit-sha>` to atomically update ticket status and `task-graph.md` on disk, recalculates the unblocked DAG frontier, and sequentially drains the next ticket.
 
 #### Sub-Trigger A2: Single-Ticket Two-Stage Micro-Swarm (`/implement <ticket-ref>`)
 - **Scope & Context**: Single implementation ticket execution under `/implement` (or single-ticket tasks).

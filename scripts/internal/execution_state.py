@@ -612,6 +612,260 @@ def can_advance_to_next_ticket(
     )
 
 
+def build_in_band_stage1_builder_brief(
+    ticket: Dict[str, Any],
+    feature_slug: str,
+    branch: Optional[str] = None,
+    shared_notes_path: Optional[str] = None,
+    type_name: str = "self",
+) -> Dict[str, Any]:
+    """
+    [SWARM-01] Generates Structured Subagent Brief for Stage 1 Builder (spec-implementer)
+    with pristine context window (0 prior tokens), Fast Workspace Mode (Workspace: 'inherit'),
+    and strict send_message completion protocol without cross-conversation IPC.
+    """
+    if not isinstance(ticket, dict):
+        raise TypeError(f"ticket must be a dictionary, got {type(ticket).__name__}")
+    if not feature_slug or not str(feature_slug).strip():
+        raise ValueError("feature_slug must be a non-empty string")
+
+    ticket_id = str(ticket.get("id", "")).strip().lstrip("#")
+    if ticket_id.isdigit():
+        ticket_id = f"{int(ticket_id):02d}"
+    if not ticket_id:
+        raise ValueError("Ticket dictionary must contain a non-empty 'id'")
+
+    ticket_path = str(ticket.get("path") or f".scratch/{feature_slug}/issues/{ticket_id}.md")
+    context_anchor = str(ticket.get("context") or f".scratch/{feature_slug}/spec.md")
+    seam = str(ticket.get("seam") or "Specified in ticket execution notes")
+    verification = str(ticket.get("verification") or "npm test || pytest || python3 -m unittest")
+    guardrails = str(ticket.get("guardrails") or "Strict TDD, zero any, host execution protocol")
+    branch_name = branch or f"feat/spec-{feature_slug}"
+    notes = shared_notes_path or f".scratch/{feature_slug}/exploration-notes.md"
+
+    prompt = f"""<role_and_objective>
+Implement ticket {ticket_id} adhering strictly to agents/spec-implementer.md and the vertical slice TDD Red-Green-Refactor loop.
+</role_and_objective>
+
+<context_pointers>
+- Ticket: {ticket_path}
+- Spec Section: {context_anchor}
+- Branch: {branch_name}
+- Shared Notes: {notes}
+</context_pointers>
+
+<architectural_seam>
+{seam}
+</architectural_seam>
+
+<verification_gate>
+Deterministic test command and compiler check: {verification}. Exit code 0 required.
+</verification_gate>
+
+<strict_guardrails>
+- Zero tolerance on `any` and blind type assertions (`as TargetType`).
+- No mocking internals; stub only external I/O boundaries.
+- Given/When/Then Scenario Binding: Every scenario tagged in the ticket MUST map 1:1 to an automated behavior test.
+- Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
+- Zero Cross-Conversation IPC: All communication flows strictly via native send_message; cross-conversation IPC is strictly prohibited.
+- Subagents report stage completion without ticket-level resolution status.
+- Prohibition of Intermediate Commits [PRUNE-01]: Subagents MUST NOT execute git add or git commit; report stage completion via send_message with changes staged or in the working tree without committing to HEAD.
+- Anti-Lazy-Truncation: Full file replacements only.
+- Terminal output hygiene: observe [HYG-01] (targeted test runs) and [HYG-02] (line-bounded file inspection).
+- Host execution protocol: Run terminal commands with `BypassSandbox: true`.
+- Guardrails summary: {guardrails}.
+</strict_guardrails>
+
+<completion_protocol>
+Report via send_message strictly to Command Center:
+{{
+  "ticket_id": "{ticket_id}",
+  "stage_status": "BUILDER_GREEN",
+  "summary": "<1-2 sentence summary of implemented behavior>",
+  "tests_added": ["<path-to-test-file>"]
+}}
+Include mandatory Skepticism Disclaimer and 3-Tier Verification Record (Deep, Shallow, Unverified).
+</completion_protocol>"""
+
+    return {
+        "TypeName": type_name,
+        "Role": f"Ticket Implementer ({ticket_id})",
+        "Workspace": "inherit",
+        "Prompt": prompt.strip(),
+    }
+
+
+def build_in_band_stage2_active_worker_brief(
+    ticket: Dict[str, Any],
+    stage1_report: Dict[str, Any],
+    feature_slug: str,
+    type_name: str = "self",
+) -> Dict[str, Any]:
+    """
+    [SWARM-01] Generates Three-Tag Contract brief for Stage 2 Active Improvement Worker (code-reviewer)
+    with pristine context window (0 prior tokens from Stage 1), break-and-fix directives,
+    and strict send_message completion protocol without cross-conversation IPC.
+    """
+    if not isinstance(ticket, dict):
+        raise TypeError(f"ticket must be a dictionary, got {type(ticket).__name__}")
+    if not isinstance(stage1_report, dict):
+        raise TypeError(f"stage1_report must be a dictionary, got {type(stage1_report).__name__}")
+    if not feature_slug or not str(feature_slug).strip():
+        raise ValueError("feature_slug must be a non-empty string")
+
+    ticket_id = str(ticket.get("id", "")).strip().lstrip("#")
+    if ticket_id.isdigit():
+        ticket_id = f"{int(ticket_id):02d}"
+    if not ticket_id:
+        raise ValueError("Ticket dictionary must contain a non-empty 'id'")
+    if not stage1_report:
+        raise ValueError("stage1_report must be a non-empty dictionary")
+
+    ticket_path = str(ticket.get("path") or f".scratch/{feature_slug}/issues/{ticket_id}.md")
+    context_anchor = str(ticket.get("context") or f".scratch/{feature_slug}/spec.md")
+    seam = str(ticket.get("seam") or "Specified in ticket execution notes")
+    verification = str(ticket.get("verification") or "npm test || pytest || python3 -m unittest")
+
+    stage1_summary = str(stage1_report.get("summary") or "Stage 1 Builder completed implementation.")
+    tests_added = stage1_report.get("tests_added", [])
+    tests_str = ", ".join(tests_added) if isinstance(tests_added, list) else str(tests_added)
+
+    v_rec = stage1_report.get("verification_record")
+    if isinstance(v_rec, dict):
+        deep_v = v_rec.get("deep", [])
+        shallow_v = v_rec.get("shallow", [])
+        unverified_v = v_rec.get("unverified", [])
+        v_rec_str = f"Deep: {deep_v}, Shallow: {shallow_v}, Unverified: {unverified_v}"
+    elif v_rec is not None:
+        v_rec_str = str(v_rec)
+    else:
+        v_rec_str = "Deep: [], Shallow: [], Unverified: []"
+
+    prompt = f"""<role_and_objective>
+Act as an Active Improvement Worker for ticket {ticket_id}. Understand independently, break the prior attempt, patch defects and code smells in-place on the active workspace, and re-verify the test suite.
+</role_and_objective>
+
+<original_task>
+- Ticket: {ticket_path}
+- Context & Seam: {context_anchor} | Seam: {seam}
+- Verification: {verification}
+- Guardrails: Strict TDD, zero any, host execution protocol
+</original_task>
+
+<prior_attempt>
+- Builder Completion Summary: {stage1_summary}
+- Tests Added by Builder: {tests_str}
+- Modified Files: Inspect git diff in the workspace
+- Skepticism Disclaimer & 3-Tier Record: {v_rec_str}
+</prior_attempt>
+
+<instructions>
+A prior worker attempted this task. Its code changes are already present on disk, and its report is provided in the <prior_attempt> tag. Follow your Step 1–4 workflow ([IMPR-01]):
+1. Understand independently: Comprehend the required public seam behavior from <original_task> without assuming the Stage 1 implementation is correct.
+2. Break the prior attempt: Actively test hypotheses and write new edge-case tests to break the prior attempt, exposing unhandled boundary conditions, race conditions, type flaws (`any`, loose casts), or Fowler code smells (especially Smell #13 Obvious Comments).
+3. Fix in-place: Directly modify code, tests, and types in-place on the active workspace (Workspace: "inherit") to remediate discovered defects.
+4. Re-verify: Re-execute the test suite and compiler checks ({verification}) to confirm all tests pass cleanly with exit code 0 before reporting completion.
+
+Passing constraints:
+- Pass only structured markdown summaries and file pointers ([TAG-02]).
+- Strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs.
+</instructions>
+
+<strict_guardrails>
+- Zero tolerance on `any` and blind type assertions (`as TargetType`).
+- No mocking internals; stub only external I/O boundaries.
+- Anti-Lazy-Truncation: Full file replacements only.
+- Clean comment discipline (Fowler Smell #13 ban): Never write "What-comments" repeating syntax or narrating code.
+- Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
+- Zero Cross-Conversation IPC: All communication flows strictly via native send_message; cross-conversation IPC is strictly prohibited.
+- Subagents report stage completion without ticket-level resolution status.
+- Prohibition of Intermediate Commits [PRUNE-01]: Subagents MUST NOT execute git add or git commit; report stage completion via send_message with changes staged or in the working tree without committing to HEAD.
+- Terminal output hygiene: observe [HYG-01] (targeted test runs) and [HYG-02] (line-bounded file inspection).
+- Host execution protocol: Run terminal commands with `BypassSandbox: true`.
+</strict_guardrails>
+
+<completion_protocol>
+Report via send_message strictly to Command Center adhering to structured failure lineage:
+- What the prior attempt got wrong (Input, Expected, Actual)
+- Summary of improvements and patches made
+- Verification status and exit code 0
+</completion_protocol>"""
+
+    return {
+        "TypeName": type_name,
+        "Role": f"Active Improvement Worker ({ticket_id})",
+        "Workspace": "inherit",
+        "Prompt": prompt.strip(),
+    }
+
+
+def validate_coordinator_continuation(
+    ticket_id: str,
+    worker_report: Dict[str, Any],
+    double_verify_exit_code: int,
+    committed_to_head: bool,
+) -> tuple[bool, str]:
+    """
+    [SWARM-02] Enforces Coordinator Continuation Mandate and Atomic Ticket Resolution.
+    Receiving worker send_message report does NOT conclude the turn or resolve the ticket.
+    The primary coordinator must independently run Double-Verification Gate (exit code 0 required)
+    and commit verified changes to HEAD via scripts/resolve-ticket.sh.
+    """
+    clean_id = str(ticket_id or "").strip().lstrip("#")
+    if clean_id.isdigit():
+        clean_id = f"{int(clean_id):02d}"
+    if not clean_id:
+        return (
+            False,
+            "[SWARM-02] Coordinator continuation required: Invalid or empty ticket ID.",
+        )
+
+    if not isinstance(worker_report, dict) or not worker_report:
+        return (
+            False,
+            f"[SWARM-02] Coordinator continuation required: Missing or invalid worker report for ticket {clean_id}.",
+        )
+
+    raw_report_tid = worker_report.get("ticket_id")
+    if raw_report_tid is not None:
+        report_tid = str(raw_report_tid).strip().lstrip("#")
+        if report_tid.isdigit():
+            report_tid = f"{int(report_tid):02d}"
+        if report_tid and report_tid != clean_id:
+            return (
+                False,
+                f"[SWARM-02] Coordinator continuation required: Worker report ticket ID '{report_tid}' does not match target ticket '{clean_id}'.",
+            )
+
+    status_val = str(worker_report.get("status", "")).strip().upper()
+    stage_status_val = str(worker_report.get("stage_status", "")).strip().upper()
+    error_val = worker_report.get("error")
+
+    if error_val or status_val in ("FAILED", "ERROR") or stage_status_val in ("FAILED", "ERROR", "BUILDER_FAILED"):
+        detail = error_val or status_val or stage_status_val
+        return (
+            False,
+            f"[SWARM-02] Coordinator continuation required: Worker report indicates failure ({detail}). Ticket {clean_id} cannot be resolved.",
+        )
+
+    if double_verify_exit_code != 0:
+        return (
+            False,
+            f"[SWARM-02] Coordinator continuation required: Double-Verification Gate failed with exit code {double_verify_exit_code}. Ticket {clean_id} cannot be resolved.",
+        )
+
+    if not committed_to_head:
+        return (
+            False,
+            f"[SWARM-02] Coordinator continuation required: Double-Verification passed, but verified changes for ticket {clean_id} have not been committed to integration branch HEAD via scripts/resolve-ticket.sh.",
+        )
+
+    return (
+        True,
+        f"[SWARM-02] Ticket {clean_id} passed Double-Verification Gate with exit code 0 and committed to HEAD via scripts/resolve-ticket.sh.",
+    )
+
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Ticket Execution State Machine Helper")

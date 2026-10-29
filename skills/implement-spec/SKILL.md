@@ -102,7 +102,7 @@ If the specification requires broad external API research or deep exploration ac
 2. Direct the subagent to write its notes into a shared directory outside the repo or in `.scratch/exploration-notes.md`.
 3. This allows downstream `spec-implementer` subagents to focus purely on TDD implementation rather than repetitive codebase discovery.
 
-### Step 3: Compute Frontier & Dispatch Worker Swarm <a id="step_3_frontier_dispatch"></a>
+### Step 3: Compute Frontier & Dispatch Worker Swarm <a id="step_3_frontier_dispatch"></a><a id="two_stage_swarm_dispatch"></a>
 
 1. **Topological Dependency Ordering & Frontier Identification ([DRAIN-02])**:
    - The engine evaluates candidate tickets against the active task graph DAG and issues on disk.
@@ -117,54 +117,66 @@ If the specification requires broad external API research or deep exploration ac
      - The engine provisions zero parallel worktrees or speculative divergent branches (`.worktrees/` barred to eliminate git merge conflicts and worktree index contention).
    - **Atomic Ticket Claiming ([CLAIM-01])**: Before dispatching worker subagents for Ticket $N$, the engine atomically claims the ticket on disk by executing `./scripts/claim-ticket.sh <ticket-id>`, updating status to `in-progress` in ticket frontmatter and `task-graph.md`.
    - If runtime environment files or test database configurations must be provisioned, invoke [`scripts/setup-worktree-env.sh`](../../scripts/setup-worktree-env.sh).
-   - Dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using Antigravity's `invoke_subagent` configured with `Workspace: "inherit"` (Fast Workspace Mode) formatted with the **Structured Subagent Brief**:
-     ```json
-     {
-       "Subagents": [
-         {
-           "TypeName": "self",
-           "Role": "Ticket Implementer (<ticket-id>)",
-           "Workspace": "inherit",
-           "Prompt": "<role_and_objective>\nImplement ticket <ticket-id> adhering strictly to agents/spec-implementer.md and TDD red-green-refactor loop.\n</role_and_objective>\n\n<context_pointers>\n- Ticket: docs/tickets/<ticket-file>.md\n- Spec Section: docs/specs/<spec-name>.md#L<start>-L<end>\n- Branch: feat/spec-<spec-name>\n- Shared Notes: .scratch/exploration-notes.md\n</context_pointers>\n\n<architectural_seam>\nTarget module public API or route handler specified in ticket execution notes.\n</architectural_seam>\n\n<verification_gate>\nDeterministic test command and compiler check (tsc --noEmit && npm test).\n</verification_gate>\n\n<strict_guardrails>\nStrict TDD Red-Green-Refactor, zero unconstrained any, no internal mocking, preserve settled architecture, no lazy truncation, scenario tagging // Scenario: [<TAG-xx>].\n</strict_guardrails>\n\n<completion_protocol>\nReport via send_message: status (BUILDER_GREEN), summary, tests added, and verification output (without committing to HEAD).\n</completion_protocol>"
-         }
-       ]
-     }
-     ```
-3. **Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
-   - **Silent Dispatch**: When invoking `invoke_subagent`, execute the tool call silently without pre-call chat announcements or speculative progress commentary.
-   - **Post-Dispatch Milestone**: Once `invoke_subagent` returns confirmed subagent IDs, emit exactly one concise single-line blockquote notification:
+
+3. **In-Band Two-Stage Micro-Swarm Dispatch ([SWARM-01])**:
+   Each frontier ticket executes through an ephemeral, two-stage micro-swarm using native `invoke_subagent` configured with `Workspace: "inherit"` (Fast Workspace Mode), maintaining strict context window hygiene (0 prior tokens) across stages, communicating strictly via native `send_message` to the Command Center without cross-conversation IPC:
+   - **Stage 1: Builder Subagent Dispatch (`spec-implementer`) ([SWARM-01])**:
+     - The Command Center invokes Stage 1 Builder (`spec-implementer`) via native `invoke_subagent` with `Workspace: "inherit"` and a **pristine context window (0 prior tokens)**.
+     - The subagent brief is formatted with the canonical 6-field **Structured Subagent Brief**: `<role_and_objective>`, `<context_pointers>`, `<architectural_seam>`, `<verification_gate>`, `<strict_guardrails>`, `<completion_protocol>`.
+     - The builder executes the vertical slice TDD Red-Green-Refactor loop in the background, enforcing scenario tagging (`// Scenario: [<TAG-xx>]`).
+     - Upon completing implementation and compiler verification, the builder reports stage completion (`stage_status: "BUILDER_GREEN"`) strictly via `send_message` without committing to HEAD.
+   - **Stage 2: Active Improvement Worker Dispatch (`code-reviewer`) ([SWARM-01])**:
+     - Upon Stage 1 completion, the Command Center dispatches Stage 2 Active Worker (`code-reviewer`) as a brand-new subagent instance via native `invoke_subagent` with `Workspace: "inherit"` and a **pristine context window (0 prior tokens from Stage 1)**.
+     - The brief adheres strictly to the **Standardized Three-Tag Worker Handoff Contract** ([TAG-01], [TAG-02]):
+       - `<original_task>`: Ticket specifications, architectural seam, verification command, and guardrails verbatim.
+       - `<prior_attempt>`: Builder completion summary, added test paths, and Skepticism Disclaimer with 3-tier verification record (without raw execution log dumps).
+       - `<instructions>`: Directives to understand independently, break the prior attempt with edge-case assertions, patch defects and code smells in-place on the active workspace, and re-verify the test suite.
+     - The active worker reports stage completion strictly via `send_message` to the Command Center without cross-conversation IPC.
+
+4. **Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
+   - **Silent Dispatch**: When invoking `invoke_subagent`, execute the tool call silently without pre-call chat announcements or speculative progress commentary during Turn 1.
+   - **Post-Dispatch Milestone**: Once `invoke_subagent` returns confirmed subagent IDs, emit exactly one concise single-line blockquote notification on Turn 2:
      ```markdown
-     > 🚀 **Frontier Batch**: Worker subagent active in background. Standing by for completion...
+     > 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...
+     ```
+     ```markdown
+     > 🔍 **Stage 2 (Active Worker)**: Subagent `code-reviewer` active in background. Standing by for audit...
      ```
    - **Ban on Conversational Preambles**: Conversational introductions or polite narration are strictly prohibited. Conclude the turn immediately in reactive standby.
-4. Mark dispatched tickets as `IN_PROGRESS`.
 
-### Step 4: Reactive Wakeup & Integration Merge Loop
+### Step 4: Reactive Wakeup, Coordinator Continuation Mandate & Integration Commit Loop
 
-When a worker subagent finishes, it sends a structured completion message via `send_message`:
+When Stage 2 Active Worker finishes, it sends a structured completion message via `send_message`:
 
-1. **Double-Verification Gate**:
-   - Run the compiler check and regression test suite directly against integration branch HEAD:
+1. **Coordinator Continuation Mandate ([SWARM-02])**:
+   - GIVEN Stage 2 Active Worker reports completion via `send_message`, WHEN the Command Center receives the worker report, THEN the primary coordinator **does NOT conclude its turn prematurely**.
+   - Subagents are strictly barred from updating ticket status on disk or executing `resolve-ticket.sh`. Receiving `send_message` is an intermediate milestone trigger; the primary coordinator continues turn execution immediately into the Double-Verification Gate.
+
+2. **Double-Verification Gate ([SWARM-02])**:
+   - The coordinator independently executes the compiler check and regression test suite directly against integration branch HEAD in the primary terminal:
      ```bash
      tsc --noEmit && npm test
      ```
-   - Verify anti-tautology living specification scenario tags exist in test suites.
-   - If tests fail, send feedback to the subagent or active reviewer to fix the regression before proceeding.
-2. **Commit & Ticket Resolution**:
-   - Once verified clean with exit code 0, commit changes to the integration branch HEAD and execute:
+   - Verify that all living specification anti-tautology scenario tags exist and pass in the test suites.
+   - If tests fail, the coordinator halt-escalates to the operator or triggers the failure circuit breaker.
+
+3. **Atomic Ticket Resolution & Integration Branch Commit ([SWARM-02])**:
+   - Once verified clean with exit code 0, the coordinator commits changes to the integration branch HEAD and executes:
      ```bash
      ./scripts/resolve-ticket.sh <ticket-id> <commit-sha>
      ```
-3. **Draft PR Milestone**:
+   - This atomically updates ticket frontmatter status to `resolved` and marks the task graph table (`✅ resolved`) and Mermaid diagram on disk at `.scratch/<feature-slug>/task-graph.md`.
+
+4. **Draft PR Milestone**:
    - If this is the *first* resolved ticket and the tracker closes work via pull requests, open a draft PR:
      ```bash
      gh pr create --draft --title "feat: implement <spec-title>" --body "Closes spec and tracked tickets."
      ```
-4. **DAG Update & Frontier Recalculation**:
-   - Mark the completed ticket as `COMPLETED`.
-   - Evaluate all remaining `BLOCKED` tickets. If all dependencies of a blocked ticket are now `COMPLETED`, promote it to `THE FRONTIER`.
+
+5. **DAG Update & Sequential Frontier Draining**:
+   - Evaluate all remaining `BLOCKED` tickets. If all dependencies of a blocked ticket are now `resolved`, promote it to **The Frontier**.
    - Sequentially drain newly unblocked tickets directly on HEAD.
-5. Repeat until all tickets in the task graph are `COMPLETED`.
+   - Repeat until all tickets in the task graph are `resolved`.
 
 ### Step 5: Final Comprehensive Two-Axis Code Review
 
