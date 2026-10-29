@@ -102,20 +102,27 @@ If the specification requires broad external API research or deep exploration ac
 2. Direct the subagent to write its notes into a shared directory outside the repo or in `.scratch/exploration-notes.md`.
 3. This allows downstream `spec-implementer` subagents to focus purely on TDD implementation rather than repetitive codebase discovery.
 
-### Step 3: Compute Frontier & Dispatch Worker Swarm
+### Step 3: Compute Frontier & Dispatch Worker Swarm <a id="step_3_frontier_dispatch"></a>
 
-1. Identify all tickets currently in `UNBLOCKED` state (all prerequisites met or no dependencies). This forms **The Frontier**.
-2. Process frontier tickets via **Sequential Dependency Draining** directly on the **integration branch HEAD** per [ADR 0036](../../docs/adr/0036-guarded-autonomous-pipeline.md):
-   - Speculative parallel worktree allocations and multi-tab worker pools are retired to eliminate git merge conflicts and file contention.
-   - If test database configurations or environment files must be provisioned for the ticket, invoke [`scripts/setup-worktree-env.sh`](../../scripts/setup-worktree-env.sh).
-   - Dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using Antigravity's `invoke_subagent` formatted with the **Structured Subagent Brief**:
+1. **Topological Dependency Ordering & Frontier Identification ([DRAIN-02])**:
+   - The engine evaluates candidate tickets against the active task graph DAG and issues on disk.
+   - **Topological Locking Invariant ([DRAIN-02])**: Dependent tickets remain locked in `BLOCKED` status until all prerequisite tickets have reached `Status: resolved` on disk. The engine never dispatches or claims a ticket whose dependencies are unresolved.
+   - Candidate tickets with zero uncompleted dependencies (all prerequisites resolved or zero blockers) form **The Frontier**.
+
+2. **Sequential Dependency Draining Loop directly on Integration Branch HEAD ([DRAIN-01])**:
+   - Process frontier tickets via **Sequential Dependency Draining** directly on the **integration branch HEAD** per [ADR 0036](../../docs/adr/0036-guarded-autonomous-pipeline.md):
+     - The engine selects tickets sequentially along the frontier and executes Ticket $N$ directly on the integration branch HEAD.
+     - **Sequential Execution Invariant ([DRAIN-01])**: Ticket $N+1$ begins implementation strictly after Ticket $N$ has verified clean exit code 0, executed the Double-Verification Gate, and committed its verified changes to HEAD.
+     - The engine provisions zero parallel worktrees or speculative divergent branches (`.worktrees/` barred to eliminate git merge conflicts and worktree index contention).
+   - **Atomic Ticket Claiming ([CLAIM-01])**: Before dispatching worker subagents for Ticket $N$, the engine atomically claims the ticket on disk by executing `./scripts/claim-ticket.sh <ticket-id>`, updating status to `in-progress` in ticket frontmatter and `task-graph.md`.
+   - Dispatch the [`agents/spec-implementer.md`](../../agents/spec-implementer.md) subagent using Antigravity's `invoke_subagent` configured with `Workspace: "inherit"` (Fast Workspace Mode) formatted with the **Structured Subagent Brief**:
      ```json
      {
        "Subagents": [
          {
            "TypeName": "self",
            "Role": "Ticket Implementer (<ticket-id>)",
-           "Workspace": "share",
+           "Workspace": "inherit",
            "Prompt": "<role_and_objective>\nImplement ticket <ticket-id> adhering strictly to agents/spec-implementer.md and TDD red-green-refactor loop.\n</role_and_objective>\n\n<context_pointers>\n- Ticket: docs/tickets/<ticket-file>.md\n- Spec Section: docs/specs/<spec-name>.md#L<start>-L<end>\n- Branch: feat/spec-<spec-name>\n- Shared Notes: .scratch/exploration-notes.md\n</context_pointers>\n\n<architectural_seam>\nTarget module public API or route handler specified in ticket execution notes.\n</architectural_seam>\n\n<verification_gate>\nDeterministic test command and compiler check (tsc --noEmit && npm test).\n</verification_gate>\n\n<strict_guardrails>\nStrict TDD Red-Green-Refactor, zero unconstrained any, no internal mocking, preserve settled architecture, no lazy truncation, scenario tagging // Scenario: [<TAG-xx>].\n</strict_guardrails>\n\n<completion_protocol>\nReport via send_message: status (BUILDER_GREEN), summary, tests added, and verification output (without committing to HEAD).\n</completion_protocol>"
          }
        ]

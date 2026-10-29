@@ -19,10 +19,19 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 try:
-    from scripts.internal.execution_state import init_guarded_pipeline, validate_session_anchor
+    from scripts.internal.execution_state import (
+        can_advance_to_next_ticket,
+        compute_sequential_frontier,
+        init_guarded_pipeline,
+        select_next_sequential_ticket,
+        validate_session_anchor,
+    )
 except ImportError:
     init_guarded_pipeline = None  # type: ignore[assignment]
     validate_session_anchor = None  # type: ignore[assignment]
+    compute_sequential_frontier = None  # type: ignore[assignment]
+    select_next_sequential_ticket = None  # type: ignore[assignment]
+    can_advance_to_next_ticket = None  # type: ignore[assignment]
 
 
 
@@ -578,6 +587,198 @@ class TestIngestionValidationErrors(unittest.TestCase):
             self.assertTrue(success, f"Validation should succeed: {diag}")
             self.assertEqual(data.get("feature"), "valid-feature")
             self.assertEqual(data.get("createdAt"), "2026-10-29T00:00:00Z")
+
+
+class TestSequentialDraining(unittest.TestCase):
+    """
+    Verifies Sequential Dependency Draining Engine directly on integration branch HEAD
+    per Track 40 Guarded Pipeline ([DRAIN-01], [DRAIN-02]).
+    """
+
+    def setUp(self):
+        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
+        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
+        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
+
+    def test_drain_01_skill_docs_sequential_draining_invariants(self):
+        """
+        // Scenario: [DRAIN-01] Sequential ticket execution directly on integration branch HEAD
+        documented in skills/implement-spec/SKILL.md.
+        """
+        self.assertIn(
+            "[DRAIN-01]",
+            self.implement_spec_content,
+            "skills/implement-spec/SKILL.md must reference scenario [DRAIN-01]",
+        )
+        self.assertIn(
+            'id="step_3_frontier_dispatch"',
+            self.implement_spec_content,
+            "skills/implement-spec/SKILL.md must contain anchor 'step_3_frontier_dispatch'",
+        )
+        self.assertRegex(
+            self.implement_spec_content,
+            r"(?i)sequential(?:ly)?.*(?:integration\s+branch\s+HEAD|on\s+HEAD)",
+            "skills/implement-spec/SKILL.md must document sequential execution on integration branch HEAD",
+        )
+        self.assertRegex(
+            self.implement_spec_content,
+            r"(?i)Ticket\s+\$?(?:N\+1|N\s*\+\s*1)\$?.*strictly\s+after.*Ticket\s+\$?N\$?.*(?:commit|verified)",
+            "skills/implement-spec/SKILL.md must mandate Ticket N+1 strictly after Ticket N verifies and commits to HEAD",
+        )
+        self.assertRegex(
+            self.implement_spec_content,
+            r"(?i)zero\s+parallel\s+worktree",
+            "skills/implement-spec/SKILL.md must specify zero parallel worktrees",
+        )
+
+    def test_drain_02_skill_docs_topological_dependency_ordering(self):
+        """
+        // Scenario: [DRAIN-02] Topological dependency ordering enforcement
+        documented in skills/implement-spec/SKILL.md.
+        """
+        self.assertIn(
+            "[DRAIN-02]",
+            self.implement_spec_content,
+            "skills/implement-spec/SKILL.md must reference scenario [DRAIN-02]",
+        )
+        self.assertRegex(
+            self.implement_spec_content,
+            r"(?i)locked\s+in\s+`?BLOCKED`?\s+status\s+until.*(?:Status:\s*resolved|prerequisites.*resolved)",
+            "skills/implement-spec/SKILL.md must specify dependent tickets locked in BLOCKED status until prerequisites reach Status: resolved",
+        )
+        self.assertRegex(
+            self.implement_spec_content,
+            r"(?i)never\s+(?:dispatches|claims|dispatches\s+or\s+claims)\s+a\s+ticket\s+whose\s+dependencies\s+are\s+unresolved",
+            "skills/implement-spec/SKILL.md must forbid dispatching tickets with unresolved dependencies",
+        )
+        self.assertRegex(
+            self.implement_spec_content,
+            r"(?i)claim-ticket\.sh",
+            "skills/implement-spec/SKILL.md must document claiming tickets via claim-ticket.sh",
+        )
+
+    def test_drain_01_functional_sequential_execution_gate(self):
+        """
+        // Scenario: [DRAIN-01] Functional gate enforces Ticket N+1 begins strictly after
+        Ticket N has verified clean exit code 0 and committed to HEAD.
+        """
+        self.assertIsNotNone(can_advance_to_next_ticket, "can_advance_to_next_ticket must be implemented")
+
+        # Case 1: unverified ticket blocks advancement
+        can_adv, diag = can_advance_to_next_ticket("01", verified_clean=False, committed_to_head=True)
+        self.assertFalse(can_adv)
+        self.assertIn("[DRAIN-01]", diag)
+        self.assertIn("Double-Verification Gate", diag)
+
+        # Case 2: uncommitted ticket blocks advancement
+        can_adv, diag = can_advance_to_next_ticket("01", verified_clean=True, committed_to_head=False)
+        self.assertFalse(can_adv)
+        self.assertIn("[DRAIN-01]", diag)
+        self.assertIn("committed", diag)
+
+        # Case 3: verified clean and committed to HEAD allows advancement
+        can_adv, diag = can_advance_to_next_ticket("01", verified_clean=True, committed_to_head=True)
+        self.assertTrue(can_adv)
+        self.assertIn("[DRAIN-01]", diag)
+        self.assertIn("Ready", diag)
+
+    def test_drain_02_functional_topological_dependency_locking(self):
+        """
+        // Scenario: [DRAIN-02] Functional topological dependency ordering locking dependent
+        tickets in BLOCKED status until all prerequisites reach Status: resolved.
+        """
+        self.assertIsNotNone(compute_sequential_frontier, "compute_sequential_frontier must be implemented")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            scratch_feat = tmp_path / ".scratch" / "dag-feature"
+            issues_dir = scratch_feat / "issues"
+            issues_dir.mkdir(parents=True)
+
+            # Ticket 01: no blockers (frontier)
+            (issues_dir / "01-root.md").write_text(
+                "# 01: Root Setup\n\n**Status:** ready-for-agent\n**Blocked by:** None\n",
+                encoding="utf-8",
+            )
+            # Ticket 02: blocked by 01
+            (issues_dir / "02-service.md").write_text(
+                "# 02: Service Layer\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n",
+                encoding="utf-8",
+            )
+            # Ticket 03: blocked by 02
+            (issues_dir / "03-endpoint.md").write_text(
+                "# 03: Endpoint Layer\n\n**Status:** ready-for-agent\n**Blocked by:** 02\n",
+                encoding="utf-8",
+            )
+            # Ticket 04: independent leaf (frontier)
+            (issues_dir / "04-docs.md").write_text(
+                "# 04: Documentation\n\n**Status:** ready-for-agent\n**Blocked by:** None\n",
+                encoding="utf-8",
+            )
+
+            # Initial state: only 01 and 04 are unblocked, 02 and 03 are locked in BLOCKED status
+            frontier = compute_sequential_frontier(scratch_feat)
+            self.assertEqual(frontier, ["01", "04"])
+
+            # Resolve Ticket 01
+            (issues_dir / "01-root.md").write_text(
+                "# 01: Root Setup\n\n**Status:** resolved\n**Blocked by:** None\n",
+                encoding="utf-8",
+            )
+
+            # Next state: 02 is now unblocked; 03 remains locked in BLOCKED status
+            frontier = compute_sequential_frontier(scratch_feat)
+            self.assertEqual(frontier, ["02", "04"])
+
+            # Resolve Ticket 04
+            (issues_dir / "04-docs.md").write_text(
+                "# 04: Documentation\n\n**Status:** resolved\n**Blocked by:** None\n",
+                encoding="utf-8",
+            )
+            frontier = compute_sequential_frontier(scratch_feat)
+            self.assertEqual(frontier, ["02"])
+
+            # Resolve Ticket 02 -> now 03 is unlocked
+            (issues_dir / "02-service.md").write_text(
+                "# 02: Service Layer\n\n**Status:** resolved\n**Blocked by:** 01\n",
+                encoding="utf-8",
+            )
+            frontier = compute_sequential_frontier(scratch_feat)
+            self.assertEqual(frontier, ["03"])
+
+            # Resolve Ticket 03 -> frontier is empty
+            (issues_dir / "03-endpoint.md").write_text(
+                "# 03: Endpoint Layer\n\n**Status:** resolved\n**Blocked by:** 02\n",
+                encoding="utf-8",
+            )
+            frontier = compute_sequential_frontier(scratch_feat)
+            self.assertEqual(frontier, [])
+
+    def test_drain_01_functional_select_next_sequential_ticket(self):
+        """
+        // Scenario: [DRAIN-01] Functional selection of next sequential frontier ticket
+        for integration branch HEAD execution with zero parallel worktree allocations.
+        """
+        self.assertIsNotNone(select_next_sequential_ticket, "select_next_sequential_ticket must be implemented")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            scratch_feat = tmp_path / ".scratch" / "select-feature"
+            issues_dir = scratch_feat / "issues"
+            issues_dir.mkdir(parents=True)
+
+            (issues_dir / "02-second.md").write_text(
+                "# 02: Second Ticket\n\n**Status:** ready-for-agent\n**Blocked by:** None\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "01-first.md").write_text(
+                "# 01: First Ticket\n\n**Status:** ready-for-agent\n**Blocked by:** None\n",
+                encoding="utf-8",
+            )
+
+            # Must select the first ticket in canonical order (Ticket 01)
+            next_ticket = select_next_sequential_ticket(scratch_feat)
+            self.assertIsNotNone(next_ticket)
+            self.assertEqual(next_ticket.get("id"), "01")
+            self.assertEqual(next_ticket.get("title"), "First Ticket")
 
 
 if __name__ == "__main__":

@@ -421,6 +421,167 @@ def validate_session_anchor(
     return True, session_data, [f"[INGEST-01] Session anchor and task graph verified in '{scratch_path}'."]
 
 
+def parse_ticket_blockers(blocked_by_raw: Any) -> list[str]:
+    """Parse blocker ticket IDs from raw 'Blocked by' field string or list."""
+    if isinstance(blocked_by_raw, list):
+        items = blocked_by_raw
+    else:
+        raw_str = str(blocked_by_raw or "").strip()
+        if not raw_str or raw_str.lower() in ("none", "none (frontier - can start immediately)", "[]"):
+            return []
+        if raw_str.startswith("[") and raw_str.endswith("]"):
+            raw_str = raw_str[1:-1]
+        items = [p.strip() for p in raw_str.split(",") if p.strip()]
+
+    clean_ids: list[str] = []
+    for item in items:
+        match = re.match(r"^(?:ticket-)?#?(\d+)", str(item).strip(), re.IGNORECASE)
+        if match:
+            clean_ids.append(f"{int(match.group(1)):02d}")
+        else:
+            clean_val = str(item).split(":")[0].strip().lstrip("#")
+            if clean_val and clean_val.lower() != "none":
+                clean_ids.append(clean_val)
+    return clean_ids
+
+
+def is_ticket_resolved(status: str) -> bool:
+    """Check if a ticket status represents resolved/completed."""
+    clean = str(status).strip().lower().replace(" ", "-")
+    return clean in ("resolved", "closed", "completed", "done", "status:-resolved")
+
+
+def scan_scratch_tickets(scratch_dir: Path | str) -> list[Dict[str, Any]]:
+    """Scan all ticket markdown files in .scratch/<feature-slug>/issues/."""
+    scratch_path = Path(scratch_dir).resolve()
+    issues_dir = scratch_path / "issues"
+    if not issues_dir.is_dir():
+        if scratch_path.name == "issues":
+            issues_dir = scratch_path
+        else:
+            return []
+
+    tickets: list[Dict[str, Any]] = []
+    for f in sorted(issues_dir.glob("*.md")):
+        if not f.is_file():
+            continue
+        try:
+            content = f.read_text(encoding="utf-8")
+        except OSError:
+            continue
+
+        m_id = re.match(r"^(\d+)", f.name)
+        ticket_id = f"{int(m_id.group(1)):02d}" if m_id else f.stem
+
+        status = "ready-for-agent"
+        m_status = re.search(r"\*\*Status:\*\*\s*([^\n\r]+)", content, re.IGNORECASE)
+        if not m_status:
+            m_status = re.search(r"^status:\s*([^\n\r]+)", content, re.IGNORECASE | re.MULTILINE)
+        if m_status:
+            status = m_status.group(1).strip()
+
+        blocked_by: list[str] = []
+        m_block = re.search(r"\*\*Blocked by:\*\*\s*([^\n\r]+)", content, re.IGNORECASE)
+        if not m_block:
+            m_block = re.search(r"^blocked[-_]by:\s*([^\n\r]+)", content, re.IGNORECASE | re.MULTILINE)
+        if m_block:
+            blocked_by = parse_ticket_blockers(m_block.group(1))
+
+        title = f.stem
+        m_title = re.search(r"^#\s+(?:(\d+):?\s*)?([^\n\r]+)", content, re.MULTILINE)
+        if m_title:
+            title = m_title.group(2).strip()
+
+        tickets.append({
+            "id": ticket_id,
+            "title": title,
+            "status": status,
+            "blockers": blocked_by,
+            "path": str(f),
+        })
+    return tickets
+
+
+def compute_sequential_frontier(scratch_dir_or_tickets: Path | str | list[Dict[str, Any]]) -> list[str]:
+    """
+    [DRAIN-01] [DRAIN-02] Computes active unblocked frontier tickets in topological dependency order.
+    Dependent tickets remain locked in BLOCKED status until all prerequisite tickets have reached Status: resolved.
+    """
+    if isinstance(scratch_dir_or_tickets, list):
+        tickets = scratch_dir_or_tickets
+    else:
+        tickets = scan_scratch_tickets(scratch_dir_or_tickets)
+
+    resolved_ids: set[str] = set()
+    for t in tickets:
+        tid = str(t.get("id", "")).strip().lstrip("#")
+        if tid.isdigit():
+            tid = f"{int(tid):02d}"
+        if is_ticket_resolved(str(t.get("status", ""))):
+            resolved_ids.add(tid)
+
+    frontier: list[str] = []
+    for t in tickets:
+        tid = str(t.get("id", "")).strip().lstrip("#")
+        if tid.isdigit():
+            tid = f"{int(tid):02d}"
+        if is_ticket_resolved(str(t.get("status", ""))):
+            continue
+
+        raw_blockers = t.get("blockers") or t.get("blocked_by") or []
+        blockers = parse_ticket_blockers(raw_blockers)
+        # [DRAIN-02] Topological dependency ordering: all blockers must be resolved
+        if all(b in resolved_ids for b in blockers):
+            frontier.append(tid)
+
+    return sorted(frontier)
+
+
+def select_next_sequential_ticket(scratch_dir: Path | str) -> Optional[Dict[str, Any]]:
+    """
+    [DRAIN-01] Selects the next unblocked ticket along the DAG frontier for execution
+    directly on integration branch HEAD. Returns None if all tickets are resolved or blocked.
+    """
+    tickets = scan_scratch_tickets(scratch_dir)
+    frontier_ids = compute_sequential_frontier(tickets)
+    if not frontier_ids:
+        return None
+
+    next_id = frontier_ids[0]
+    for t in tickets:
+        tid = str(t.get("id", "")).strip().lstrip("#")
+        if tid.isdigit():
+            tid = f"{int(tid):02d}"
+        if tid == next_id:
+            return t
+    return None
+
+
+def can_advance_to_next_ticket(
+    current_ticket_id: str,
+    verified_clean: bool,
+    committed_to_head: bool,
+) -> tuple[bool, str]:
+    """
+    [DRAIN-01] Verifies that Ticket N+1 begins implementation strictly after Ticket N
+    has verified clean exit code 0, executed Double-Verification, and committed its changes to HEAD.
+    """
+    if not verified_clean:
+        return (
+            False,
+            f"[DRAIN-01] Cannot advance past ticket {current_ticket_id}: ticket has not passed Double-Verification Gate with exit code 0.",
+        )
+    if not committed_to_head:
+        return (
+            False,
+            f"[DRAIN-01] Cannot advance past ticket {current_ticket_id}: verified changes have not been committed to integration branch HEAD.",
+        )
+    return (
+        True,
+        f"[DRAIN-01] Ticket {current_ticket_id} verified clean and committed to HEAD. Ready for sequential advancement.",
+    )
+
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Ticket Execution State Machine Helper")
@@ -446,6 +607,9 @@ def main() -> None:
 
     validate_parser = subparsers.add_parser("validate", help="Validate session anchor and task graph schema")
     validate_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
+
+    frontier_parser = subparsers.add_parser("frontier", help="Compute active unblocked frontier tickets")
+    frontier_parser.add_argument("scratch_dir", help="Path to feature scratch directory")
 
     args = parser.parse_args()
 
@@ -477,6 +641,9 @@ def main() -> None:
                 print(d, file=sys.stderr)
             sys.exit(1)
         print(json.dumps(state, indent=2))
+    elif args.command == "frontier":
+        frontier = compute_sequential_frontier(args.scratch_dir)
+        print(json.dumps(frontier, indent=2))
 
 
 if __name__ == "__main__":
