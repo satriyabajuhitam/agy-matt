@@ -17,7 +17,7 @@ import unittest
 import unittest.mock
 import uuid
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TypedDict
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -141,6 +141,7 @@ def init_diagnostic_workspace(
                 probes_path.write_text("[]\n", encoding="utf-8")
 
             patch_path = ws_dir / "remediation.patch"
+            seam_path = ws_dir / "seam-finding.md"
 
             return {
                 "workspace": ws_dir,
@@ -148,6 +149,7 @@ def init_diagnostic_workspace(
                 "diagnosis_md": diag_path,
                 "probes_json": probes_path,
                 "remediation_patch": patch_path,
+                "seam_finding_md": seam_path,
             }
         except (OSError, PermissionError) as exc:
             raise DiagnosticWorkspaceError(
@@ -2138,6 +2140,890 @@ class TestPROBEBugDiagnoserRegistryProtocol(unittest.TestCase):
         self.assertNotEqual(probes1[0]["tag"], probes2[0]["tag"])
 
 
+class SeamValidationError(ValueError):
+    """Raised when a regression test attempts shallow private function mocking ([ERR-SEAM-01], [SEAM-01])."""
+    pass
+
+
+class ArchitecturalSeamFindingValidationError(ValueError):
+    """Raised when an Architectural Seam Finding artifact is malformed or incomplete ([ERR-SEAM-02], [SEAM-02])."""
+    pass
+
+
+class CircularDependencySeamError(RuntimeError, ValueError):
+    """Raised when an unresolvable circular dependency blocks public seam access ([ERR-SEAM-03])."""
+    pass
+
+
+class RegressionSeamValidationResult(TypedDict):
+    status: str
+    is_public_seam: bool
+    private_mocks_detected: bool
+    boundary_type: str
+    public_exports_verified: bool
+    violations: list[str]
+
+
+class ArchitecturalSeamFinding(TypedDict):
+    bug_id: str
+    status: str
+    shallow_module_analysis: str
+    private_mock_justification: str
+    proposed_deep_module_seam: str
+    escalate_to: str
+    recommend_and_stop: bool
+
+
+class GreenfieldSeamResult(TypedDict):
+    status: str
+    module_name: str
+    test_file: str
+    contract: str
+
+
+class CircularDependencyResult(TypedDict):
+    circular_dependency_detected: bool
+    missing_barrel_detected: bool
+    cycle: list[str]
+    entrypoint: str
+    action: str
+    prohibit_private_mock: bool
+    detail: str
+
+
+class BoundaryConflictResolution(TypedDict):
+    selected_seam: dict[str, Any]
+    packages: list[str]
+    status: str
+    justification: str
+
+
+def validate_regression_test_seam(
+    test_code_or_path: str | Path,
+    public_exports: list[str] | set[str] | None = None,
+    private_symbols: list[str] | set[str] | None = None,
+) -> RegressionSeamValidationResult:
+    """
+    Validates that a permanent regression test exercises defects strictly at legitimate public
+    module seams without mocking internal private functions or classes ([SEAM-01], [ERR-SEAM-01]).
+    Flags shallow internal mocks, unexported symbol imports, and private module path imports
+    as violations of Total TypeScript and architectural standards.
+    """
+    if isinstance(test_code_or_path, Path):
+        test_code = test_code_or_path.read_text(encoding="utf-8")
+    elif isinstance(test_code_or_path, str):
+        test_code = test_code_or_path
+    else:
+        raise ValueError("test_code_or_path must be a str or Path")
+
+    if not test_code.strip():
+        raise SeamValidationError("Regression test content cannot be empty")
+
+    private_mock_patterns = [
+        r"(?:jest|vi)\.spyOn\s*\([^,]+,\s*['\"`][#_][a-zA-Z0-9_$]+['\"`]",
+        r"(?:mock\.)?patch(?:\.object)?\s*\(\s*['\"`][^'\"`]*\._[a-zA-Z0-9_]+['\"`]",
+        r"(?:mock\.)?patch\s*\(\s*['\"`][a-zA-Z0-9_.]*\._[a-zA-Z0-9_]+['\"`]",
+        r"(?:sinon\.)?(?:stub|spy)\s*\([^,]+,\s*['\"`][#_][a-zA-Z0-9_$]+['\"`]",
+        r"monkeypatch\.setattr\s*\([^,]+,\s*['\"`][#_][a-zA-Z0-9_$]+['\"`]",
+        r"monkeypatch\.setattr\s*\(\s*['\"`][^'\"`]*\._[a-zA-Z0-9_$]+['\"`]",
+        r"setattr\s*\([^,]+,\s*['\"`][#_][a-zA-Z0-9_$]+['\"`]",
+        r"\w+\[\s*['\"`](?:_|#)[a-zA-Z0-9_$]+['\"`]\s*\]\s*=",
+        r"\w+\[\s*['\"`](?:_|#)[a-zA-Z0-9_$]+['\"`]\s*\]",
+        r"\w+\._[a-zA-Z0-9_]+\s*=",
+        r"\w+\.#[a-zA-Z0-9_]+\s*=",
+        r"\bas\s+any\s*\)\._[a-zA-Z0-9_]+",
+        r"\b(?:jest|vi)\.mock\s*\(\s*['\"`][^'\"`]*(?:/_internal/|/_internal['\"`]|/_private/|/_private['\"`]|/internal/)[^'\"`]*['\"`]",
+    ]
+
+    for pat in private_mock_patterns:
+        match = re.search(pat, test_code)
+        if match:
+            offending = match.group(0)
+            raise SeamValidationError(
+                f"[ERR-SEAM-01] Shallow private function mocking detected: '{offending}'. "
+                f"Violates Total TypeScript and architectural standards. "
+                f"Stage 3 workers are strictly prohibited from mocking internal implementation details. "
+                f"Elevate the seam to the nearest public module boundary."
+            )
+
+    private_path_patterns = [
+        r"(?:import|from)\s+['\"`][^'\"`]*(?:/_internal/|/_internal['\"`]|/_private/|/_private['\"`]|/internal/)[^'\"`]*['\"`]",
+        r"(?:from|import)\s+[a-zA-Z0-9_.]*(?:\._internal|\.internal|\._private)\b",
+    ]
+    for ppath in private_path_patterns:
+        match_path = re.search(ppath, test_code)
+        if match_path:
+            offending_path = match_path.group(0)
+            raise SeamValidationError(
+                f"[ERR-SEAM-01] Import from private/internal module path detected: '{offending_path}'. "
+                f"Violates Total TypeScript and architectural standards. "
+                f"Stage 3 workers are strictly prohibited from importing internal implementation paths. "
+                f"Elevate the seam to the nearest public module boundary."
+            )
+
+    public_export_set = set(public_exports) if public_exports is not None else None
+
+    ts_imports = re.findall(r"import\s+\{([^}]+)\}\s+from\s+['\"`]([^'\"`]+)['\"`]", test_code)
+    for symbols_str, mod_path in ts_imports:
+        for raw_sym in symbols_str.split(","):
+            sym = raw_sym.strip().split(" as ")[0].strip()
+            if not sym:
+                continue
+            if sym.startswith("_") or sym.startswith("#"):
+                raise SeamValidationError(
+                    f"[ERR-SEAM-01] Shallow private symbol '{sym}' imported in regression test. "
+                    f"Violates Total TypeScript and architectural standards. "
+                    f"Elevate the seam to the nearest public module boundary."
+                )
+            if public_export_set is not None and sym not in public_export_set:
+                raise SeamValidationError(
+                    f"[ERR-SEAM-01] Symbol '{sym}' imported in regression test is not in declared "
+                    f"public exports {sorted(list(public_export_set))}. "
+                    f"Permanent regression tests must import only public module entrypoints and public exports ([SEAM-01]). "
+                    f"Elevate the seam to the nearest public module boundary."
+                )
+
+    py_imports = re.findall(r"from\s+([a-zA-Z0-9_.]+)\s+import\s+([^#\n]+)", test_code)
+    standard_py_test_symbols = {
+        "unittest", "pytest", "TestCase", "patch", "mock", "MagicMock", "PropertyMock",
+        "Path", "tempfile", "shutil", "os", "sys", "re", "json", "uuid", "Any", "Callable", "TypedDict"
+    }
+    for mod_name, symbols_str in py_imports:
+        for raw_sym in symbols_str.split(","):
+            sym = raw_sym.strip().split(" as ")[0].strip()
+            if not sym or "(" in sym or ")" in sym:
+                continue
+            if sym.startswith("_"):
+                raise SeamValidationError(
+                    f"[ERR-SEAM-01] Shallow private symbol '{sym}' imported in regression test. "
+                    f"Violates Total TypeScript and architectural standards. "
+                    f"Elevate the seam to the nearest public module boundary."
+                )
+            if (
+                public_export_set is not None
+                and sym not in standard_py_test_symbols
+                and sym not in public_export_set
+                and not mod_name.startswith("unittest")
+            ):
+                raise SeamValidationError(
+                    f"[ERR-SEAM-01] Symbol '{sym}' imported in regression test is not in declared "
+                    f"public exports {sorted(list(public_export_set))}. "
+                    f"Permanent regression tests must import only public module entrypoints and public exports ([SEAM-01]). "
+                    f"Elevate the seam to the nearest public module boundary."
+                )
+
+    if private_symbols:
+        for sym in private_symbols:
+            if re.search(rf"\b{re.escape(sym)}\b", test_code):
+                raise SeamValidationError(
+                    f"[ERR-SEAM-01] Private symbol '{sym}' accessed in regression test. "
+                    f"Violates Total TypeScript and architectural standards. "
+                    f"Elevate the seam to the nearest public module boundary."
+                )
+
+    return {
+        "status": "VALID_PUBLIC_SEAM",
+        "is_public_seam": True,
+        "private_mocks_detected": False,
+        "boundary_type": "public_export",
+        "public_exports_verified": public_export_set is not None,
+        "violations": [],
+    }
+
+
+def validate_architectural_seam_finding(
+    finding_content_or_path: str | Path,
+) -> ArchitecturalSeamFinding:
+    """
+    Validates that an Architectural Seam Finding artifact (.scratch/diagnostics/<bug-id>/seam-finding.md)
+    complies with the required schema ([SEAM-02], [ERR-SEAM-02]):
+      1. Shallow Module Analysis
+      2. Private Mock Justification
+      3. Proposed Deep Module Seam
+    Rejects malformed or incomplete artifacts citing [ERR-SEAM-02].
+    """
+    if isinstance(finding_content_or_path, Path):
+        content = finding_content_or_path.read_text(encoding="utf-8")
+    elif isinstance(finding_content_or_path, str):
+        content = finding_content_or_path
+    else:
+        raise ValueError("finding_content_or_path must be a str or Path")
+
+    if not content.strip():
+        raise ArchitecturalSeamFindingValidationError(
+            "[ERR-SEAM-02] Architectural Seam Finding artifact is empty or missing. "
+            "Artifact must contain shallow module analysis, private mock justification, and proposed deep module seam."
+        )
+
+    analysis_text = ""
+    xml_analysis = re.search(r"<shallow_module_analysis>(.*?)</shallow_module_analysis>", content, re.DOTALL | re.IGNORECASE)
+    if xml_analysis:
+        analysis_text = xml_analysis.group(1).strip()
+    else:
+        md_analysis = re.search(
+            r"(?:^|\n)##\s*(?:[0-9]+\.\s*)?Shallow Module Analysis[:]?\s*\n+(.*?)(?=\n+##|\n+<[a-z_]+>|$)",
+            content,
+            re.DOTALL | re.IGNORECASE,
+        )
+        if md_analysis:
+            analysis_text = md_analysis.group(1).strip()
+
+    if not analysis_text:
+        raise ArchitecturalSeamFindingValidationError(
+            "[ERR-SEAM-02] Malformed Architectural Seam Finding: missing or empty 'Shallow Module Analysis'. "
+            "Artifact must detail the shallow module interface and internal implementation debt."
+        )
+
+    justification_text = ""
+    xml_justification = re.search(r"<private_mock_justification>(.*?)</private_mock_justification>", content, re.DOTALL | re.IGNORECASE)
+    if xml_justification:
+        justification_text = xml_justification.group(1).strip()
+    else:
+        md_justification = re.search(
+            r"(?:^|\n)##\s*(?:[0-9]+\.\s*)?Private Mock Justification[:]?\s*\n+(.*?)(?=\n+##|\n+<[a-z_]+>|$)",
+            content,
+            re.DOTALL | re.IGNORECASE,
+        )
+        if md_justification:
+            justification_text = md_justification.group(1).strip()
+
+    if not justification_text:
+        raise ArchitecturalSeamFindingValidationError(
+            "[ERR-SEAM-02] Malformed Architectural Seam Finding: missing or empty 'Private Mock Justification'. "
+            "Artifact must justify why reproducing the defect requires private function access or mock violation."
+        )
+
+    deep_seam_text = ""
+    xml_deep_seam = re.search(r"<proposed_deep_module_seam>(.*?)</proposed_deep_module_seam>", content, re.DOTALL | re.IGNORECASE)
+    if xml_deep_seam:
+        deep_seam_text = xml_deep_seam.group(1).strip()
+    else:
+        md_deep_seam = re.search(
+            r"(?:^|\n)##\s*(?:[0-9]+\.\s*)?(?:Proposed Deep Module Seam|Proposed Deep Module Interface Contract)[:]?\s*\n+(.*?)(?=\n+##|\n+<[a-z_]+>|$)",
+            content,
+            re.DOTALL | re.IGNORECASE,
+        )
+        if md_deep_seam:
+            deep_seam_text = md_deep_seam.group(1).strip()
+
+    if not deep_seam_text:
+        raise ArchitecturalSeamFindingValidationError(
+            "[ERR-SEAM-02] Malformed Architectural Seam Finding: missing or empty 'Proposed Deep Module Seam'. "
+            "Artifact must propose a deep module interface contract resolving the encapsulation defect."
+        )
+
+    bug_match = re.search(r"#\s*Architectural Seam Finding:\s*([\w.-]+)", content)
+    bug_id = bug_match.group(1).strip() if bug_match else "unknown"
+
+    return {
+        "bug_id": bug_id,
+        "status": "VALID_SEAM_FINDING",
+        "shallow_module_analysis": analysis_text,
+        "private_mock_justification": justification_text,
+        "proposed_deep_module_seam": deep_seam_text,
+        "escalate_to": "/improve-codebase-architecture",
+        "recommend_and_stop": True,
+    }
+
+
+def create_architectural_seam_finding(
+    workspace_dir: Path | str,
+    bug_id: str,
+    shallow_module_analysis: str,
+    private_mock_justification: str,
+    proposed_deep_module_seam: str,
+) -> Path:
+    """
+    Creates .scratch/diagnostics/<bug-id>/seam-finding.md adhering strictly to schema ([SEAM-02]).
+    Recommends handoff to /improve-codebase-architecture with Recommend-and-Stop.
+    """
+    if not shallow_module_analysis.strip():
+        raise ArchitecturalSeamFindingValidationError(
+            "[ERR-SEAM-02] Malformed Architectural Seam Finding: shallow_module_analysis cannot be empty."
+        )
+    if not private_mock_justification.strip():
+        raise ArchitecturalSeamFindingValidationError(
+            "[ERR-SEAM-02] Malformed Architectural Seam Finding: private_mock_justification cannot be empty."
+        )
+    if not proposed_deep_module_seam.strip():
+        raise ArchitecturalSeamFindingValidationError(
+            "[ERR-SEAM-02] Malformed Architectural Seam Finding: proposed_deep_module_seam cannot be empty."
+        )
+
+    ws = Path(workspace_dir).resolve()
+    ws.mkdir(parents=True, exist_ok=True)
+    seam_path = ws / "seam-finding.md"
+
+    content = (
+        f"# Architectural Seam Finding: {bug_id}\n\n"
+        f"**Status:** pending_escalation\n"
+        f"**Recommended Handoff:** `/improve-codebase-architecture`\n"
+        f"**Protocol:** Recommend-and-Stop\n\n"
+        f"## Shallow Module Analysis\n"
+        f"{shallow_module_analysis.strip()}\n\n"
+        f"## Private Mock Justification\n"
+        f"{private_mock_justification.strip()}\n\n"
+        f"## Proposed Deep Module Seam\n"
+        f"{proposed_deep_module_seam.strip()}\n\n"
+        f"## Next Step Recommendation\n"
+        f"Escalate to `/improve-codebase-architecture` to deepen the module boundary, "
+        f"eliminate shallow private dependencies, and establish legitimate public test seams.\n"
+    )
+    seam_path.write_text(content, encoding="utf-8")
+    return seam_path
+
+
+def discover_greenfield_seam(
+    repo_root: Path | str,
+    bug_id: str,
+    module_name: str,
+    contract_interface: str,
+    test_framework: str = "pytest",
+) -> GreenfieldSeamResult:
+    """
+    Discovers greenfield module seam in an untested area, scaffolds the public test contract in tests/,
+    and documents the new public seam in diagnosis.md before applying production fixes ([EDGE-SEAM-01]).
+    """
+    root = Path(repo_root).resolve()
+    tests_dir = root / "tests"
+    tests_dir.mkdir(parents=True, exist_ok=True)
+
+    sanitized_name = re.sub(r"[^\w]+", "_", module_name).strip("_")
+    test_filename = f"test_{sanitized_name}.py" if test_framework == "pytest" else f"{sanitized_name}.test.ts"
+    test_file = tests_dir / test_filename
+
+    if not test_file.exists():
+        scaffold_code = (
+            f"# Public seam contract: {contract_interface}\n\n"
+            f"def test_{sanitized_name}_public_seam_contract():\n"
+            f"    assert True\n"
+        ) if test_framework == "pytest" else (
+            f"// Public seam contract: {contract_interface}\n\n"
+            f"describe('{module_name}', () => {{\n"
+            f"  it('satisfies public contract', () => {{\n"
+            f"    expect(true).toBe(true);\n"
+            f"  }});\n"
+            f"}});\n"
+        )
+        test_file.write_text(scaffold_code, encoding="utf-8")
+
+    clean_bug_id = re.sub(r"[^\w.-]+", "_", bug_id)
+    diag_file = root / ".scratch" / "diagnostics" / clean_bug_id / "diagnosis.md"
+    if diag_file.exists():
+        diag_content = diag_file.read_text(encoding="utf-8")
+        if f"- **Target Module**: `{module_name}`" not in diag_content:
+            entry = (
+                f"\n\n## Greenfield Public Seam Discovery ([EDGE-SEAM-01])\n"
+                f"- **Target Module**: `{module_name}`\n"
+                f"- **Scaffolded Test**: `{test_file.relative_to(root)}`\n"
+                f"- **Public Contract**: `{contract_interface}`\n"
+            )
+            diag_file.write_text(diag_content + entry, encoding="utf-8")
+
+    return {
+        "status": "GREENFIELD_SEAM_DISCOVERED",
+        "module_name": module_name,
+        "test_file": str(test_file),
+        "contract": contract_interface,
+    }
+
+
+def evaluate_seam_circular_dependency(
+    entrypoint: str,
+    import_graph: dict[str, list[str]],
+    missing_barrel_exports: list[str] | None = None,
+) -> CircularDependencyResult:
+    """
+    Isolates circular import dependency cycles or missing barrel exports at public interface seams ([ERR-SEAM-03]).
+    Confirms circular import blockage and flags requirement to document in seam-finding.md as an
+    architectural hazard rather than introducing a private relative mock.
+    """
+    if missing_barrel_exports:
+        return {
+            "circular_dependency_detected": False,
+            "missing_barrel_detected": True,
+            "cycle": [],
+            "entrypoint": entrypoint,
+            "action": "DOCUMENT_HAZARD_IN_SEAM_FINDING",
+            "prohibit_private_mock": True,
+            "detail": (
+                f"[ERR-SEAM-03] Missing barrel export detected: {', '.join(missing_barrel_exports)}. "
+                f"Blockage must be documented in seam-finding.md as an architectural hazard "
+                f"rather than introducing a private relative mock."
+            ),
+        }
+
+    for node, neighbors in import_graph.items():
+        for neighbor in neighbors:
+            if "index.ts:missing" in neighbor or neighbor == "MISSING_BARREL":
+                return {
+                    "circular_dependency_detected": False,
+                    "missing_barrel_detected": True,
+                    "cycle": [node, neighbor],
+                    "entrypoint": entrypoint,
+                    "action": "DOCUMENT_HAZARD_IN_SEAM_FINDING",
+                    "prohibit_private_mock": True,
+                    "detail": (
+                        f"[ERR-SEAM-03] Missing barrel export detected at '{node}' -> '{neighbor}'. "
+                        f"Blockage must be documented in seam-finding.md as an architectural hazard "
+                        f"rather than introducing a private relative mock."
+                    ),
+                }
+
+    visited: set[str] = set()
+    rec_stack: set[str] = set()
+    cycle_nodes: list[str] = []
+
+    def dfs(node: str, path: list[str]) -> bool:
+        visited.add(node)
+        rec_stack.add(node)
+        for neighbor in import_graph.get(node, []):
+            if neighbor not in visited:
+                if dfs(neighbor, path + [neighbor]):
+                    return True
+            elif neighbor in rec_stack:
+                cycle_start_idx = path.index(neighbor) if neighbor in path else 0
+                cycle_nodes.extend(path[cycle_start_idx:] + [neighbor])
+                return True
+        rec_stack.remove(node)
+        return False
+
+    has_cycle = dfs(entrypoint, [entrypoint])
+    if has_cycle:
+        return {
+            "circular_dependency_detected": True,
+            "missing_barrel_detected": False,
+            "cycle": cycle_nodes,
+            "entrypoint": entrypoint,
+            "action": "DOCUMENT_HAZARD_IN_SEAM_FINDING",
+            "prohibit_private_mock": True,
+            "detail": (
+                f"[ERR-SEAM-03] Circular dependency cycle detected: {' -> '.join(cycle_nodes)}. "
+                f"Blockage must be documented in seam-finding.md as an architectural hazard "
+                f"rather than introducing a private relative mock."
+            ),
+        }
+
+    return {
+        "circular_dependency_detected": False,
+        "missing_barrel_detected": False,
+        "cycle": [],
+        "entrypoint": entrypoint,
+        "action": "PROCEED",
+        "prohibit_private_mock": False,
+        "detail": "Public module import graph is acyclic and cleanly resolvable.",
+    }
+
+
+def resolve_multi_module_boundary_conflict(
+    packages: list[str],
+    candidate_seams: list[dict[str, Any]],
+) -> BoundaryConflictResolution:
+    """
+    Resolves multi-module boundary conflicts by selecting the highest consumer-facing boundary
+    encompassing all interdependent packages ([EDGE-SEAM-02]).
+    Documents why lower-level isolated unit tests are insufficient to prevent regression.
+    """
+    if not packages:
+        raise ValueError("packages list cannot be empty")
+    if not candidate_seams:
+        raise ValueError("candidate_seams list cannot be empty")
+
+    req_packages = set(packages)
+    matching_candidates = [
+        c for c in candidate_seams
+        if req_packages.issubset(set(c.get("packages", [])))
+    ]
+
+    if not matching_candidates:
+        raise ValueError("No candidate seam encompasses all required packages")
+
+    level_priority = {
+        "consumer_facing": 3,
+        "subsystem_boundary": 2,
+        "isolated_internal": 1,
+    }
+    matching_candidates.sort(
+        key=lambda c: (
+            level_priority.get(c.get("level", ""), 0),
+            len(c.get("packages", [])),
+        ),
+        reverse=True,
+    )
+
+    selected = matching_candidates[0]
+    is_consumer = selected.get("level") == "consumer_facing"
+    status = "CONSUMER_BOUNDARY_SELECTED" if is_consumer else "SUBSYSTEM_BOUNDARY_SELECTED"
+
+    return {
+        "selected_seam": selected,
+        "packages": packages,
+        "status": status,
+        "justification": (
+            "[EDGE-SEAM-02] Lower-level isolated unit tests are insufficient to prevent cross-package "
+            "regressions; elevated to highest consumer-facing boundary encompassing interdependent packages."
+        ),
+    }
+
+
+class TestSEAMBugDiagnoserSeamValidation(unittest.TestCase):
+    """
+    Verifies Requirement: Architectural Seam Finding & Module Deepening Escalation
+    Scenarios: [SEAM-01], [SEAM-02], [ERR-SEAM-01], [EDGE-SEAM-01], [ERR-SEAM-02], [ERR-SEAM-03], [EDGE-SEAM-02].
+    """
+
+    def setUp(self) -> None:
+        self.skill_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/diagnosing-bugs/SKILL.md must exist")
+        self.content = self.skill_path.read_text(encoding="utf-8")
+        self.temp_dir = tempfile.mkdtemp()
+        self.repo_root = Path(self.temp_dir)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_seam_01_public_module_seam_validation_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[SEAM-01]", content)
+        self.assertRegex(content, r"(?i)public\s+module\s+(entrypoints|exports|boundaries)")
+        self.assertRegex(content, r"(?i)user-observable\s+inputs\s+and\s+outputs")
+        self.assertRegex(content, r"(?i)without\s+mocking\s+internal\s+private\s+functions")
+
+    def test_seam_01_public_module_seam_validation_code(self) -> None:
+        valid_ts_test = (
+            "import { OrderProcessor } from '../src/orderProcessor';\n\n"
+            "describe('OrderProcessor', () => {\n"
+            "  it('processes valid orders cleanly', () => {\n"
+            "    const processor = new OrderProcessor();\n"
+            "    const result = processor.process({ id: 'ord-123', amount: 100 });\n"
+            "    expect(result.status).toBe('SUCCESS');\n"
+            "  });\n"
+            "});\n"
+        )
+        res = validate_regression_test_seam(valid_ts_test, public_exports=["OrderProcessor"])
+        self.assertEqual(res["status"], "VALID_PUBLIC_SEAM")
+        self.assertTrue(res["is_public_seam"])
+        self.assertFalse(res["private_mocks_detected"])
+
+    def test_err_seam_01_shallow_private_mocking_rejection_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[ERR-SEAM-01]", content)
+        self.assertRegex(content, r"(?i)shallow\s+private\s+function\s+mocking|monkey-patch")
+        self.assertRegex(content, r"(?i)Total\s+TypeScript\s+and\s+architectural\s+standards")
+        self.assertRegex(content, r"(?i)nearest\s+public\s+module\s+boundary")
+
+    def test_err_seam_01_shallow_private_mocking_detection(self) -> None:
+        bad_mock_jest = (
+            "import * as orderModule from '../src/orderProcessor';\n\n"
+            "it('mocks private helper', () => {\n"
+            "  const spy = jest.spyOn(orderModule, '_internalCalculateTax');\n"
+            "  spy.mockReturnValue(0);\n"
+            "});\n"
+        )
+        with self.assertRaises(SeamValidationError) as ctx:
+            validate_regression_test_seam(bad_mock_jest)
+        err = str(ctx.exception)
+        self.assertIn("[ERR-SEAM-01]", err)
+        self.assertIn("Total TypeScript", err)
+        self.assertIn("nearest public module boundary", err)
+
+        bad_mock_python = (
+            "from unittest.mock import patch\n"
+            "from app.orders import process_order\n\n"
+            "def test_private_bypass():\n"
+            "    with patch('app.orders._validate_card_number') as mock_val:\n"
+            "        mock_val.return_value = True\n"
+            "        process_order()\n"
+        )
+        with self.assertRaises(SeamValidationError) as ctx2:
+            validate_regression_test_seam(bad_mock_python)
+        self.assertIn("[ERR-SEAM-01]", str(ctx2.exception))
+
+        bracket_private = (
+            "const service = new PaymentService();\n"
+            "service['_secretKey'] = 'fake-key';\n"
+        )
+        with self.assertRaises(SeamValidationError) as ctx3:
+            validate_regression_test_seam(bracket_private)
+        self.assertIn("[ERR-SEAM-01]", str(ctx3.exception))
+
+    def test_seam_02_architectural_seam_finding_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[SEAM-02]", content)
+        self.assertRegex(content, r"\.scratch/diagnostics/<bug-id>/seam-finding\.md")
+        self.assertRegex(content, r"(?i)refuses\s+to\s+author\s+a\s+shallow\s+internal\s+unit\s+test")
+        self.assertRegex(content, r"(?i)shallow\s+module\s+interface\s+and\s+proposed\s+deep\s+module\s+seam")
+        self.assertRegex(content, r"(?i)/improve-codebase-architecture")
+        self.assertIn("Recommend-and-Stop", content)
+
+    def test_seam_02_architectural_seam_finding_creation_and_parsing(self) -> None:
+        bug_id = "bug-201"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        seam_finding_path = ws_paths["workspace"] / "seam-finding.md"
+
+        create_architectural_seam_finding(
+            workspace_dir=ws_paths["workspace"],
+            bug_id=bug_id,
+            shallow_module_analysis=(
+                "The `calculateDiscount` function is encapsulated inside `PricingEngine` without "
+                "exposure through the public facade `BillingClient`."
+            ),
+            private_mock_justification=(
+                "Testing requires monkey-patching `PricingEngine._calculateDiscountRate` because no "
+                "public API parameter exposes coupon validation logic."
+            ),
+            proposed_deep_module_seam=(
+                "Expose `BillingClient.applyCoupon(couponCode, lineItems)` accepting typed "
+                "domain objects and returning an immutable `DiscountedCart`."
+            ),
+        )
+
+        self.assertTrue(seam_finding_path.is_file())
+        finding = validate_architectural_seam_finding(seam_finding_path)
+        self.assertEqual(finding["bug_id"], bug_id)
+        self.assertEqual(finding["status"], "VALID_SEAM_FINDING")
+        self.assertEqual(finding["escalate_to"], "/improve-codebase-architecture")
+        self.assertTrue(finding["recommend_and_stop"])
+        self.assertIn("PricingEngine", finding["shallow_module_analysis"])
+        self.assertIn("BillingClient.applyCoupon", finding["proposed_deep_module_seam"])
+
+    def test_err_seam_02_malformed_seam_finding_schema_rejection_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[ERR-SEAM-02]", content)
+        self.assertRegex(content, r"(?i)malformed\s+architectural\s+seam\s+finding")
+        self.assertRegex(content, r"(?i)omits\s+the\s+mandatory\s+shallow\s+module\s+analysis")
+        self.assertRegex(content, r"(?i)rejects\s+the\s+artifact\s+as\s+incomplete")
+
+    def test_err_seam_02_malformed_seam_finding_schema_validation(self) -> None:
+        with self.assertRaises(ArchitecturalSeamFindingValidationError) as ctx1:
+            validate_architectural_seam_finding("")
+        self.assertIn("[ERR-SEAM-02]", str(ctx1.exception))
+
+        incomplete_finding = (
+            "# Architectural Seam Finding: bug-999\n\n"
+            "## Shallow Module Analysis\n"
+            "This module has too many internal methods.\n"
+        )
+        with self.assertRaises(ArchitecturalSeamFindingValidationError) as ctx2:
+            validate_architectural_seam_finding(incomplete_finding)
+        self.assertIn("[ERR-SEAM-02]", str(ctx2.exception))
+        self.assertIn("Private Mock Justification", str(ctx2.exception))
+
+        missing_deep = (
+            "# Architectural Seam Finding: bug-999\n\n"
+            "## Shallow Module Analysis\n"
+            "Analysis text here.\n\n"
+            "## Private Mock Justification\n"
+            "Justification text here.\n"
+        )
+        with self.assertRaises(ArchitecturalSeamFindingValidationError) as ctx3:
+            validate_architectural_seam_finding(missing_deep)
+        self.assertIn("[ERR-SEAM-02]", str(ctx3.exception))
+        self.assertIn("Proposed Deep Module Seam", str(ctx3.exception))
+
+    def test_edge_seam_01_greenfield_module_seam_discovery_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[EDGE-SEAM-01]", content)
+        self.assertRegex(content, r"(?i)greenfield\s+module\s+seam\s+discovery")
+        self.assertRegex(content, r"(?i)nearest\s+public\s+interface\s+contract")
+        self.assertRegex(content, r"(?i)scaffold(s)?\s+the\s+test\s+file\s+in\s+`?tests/`?")
+        self.assertRegex(content, r"(?i)documents\s+the\s+new\s+public\s+seam\s+in\s+`?diagnosis\.md`?")
+
+    def test_edge_seam_01_greenfield_seam_scaffolding_and_documentation(self) -> None:
+        bug_id = "bug-301"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        diag_path = ws_paths["diagnosis_md"]
+
+        scaffold_res = discover_greenfield_seam(
+            repo_root=self.repo_root,
+            bug_id=bug_id,
+            module_name="auth/oauth_provider",
+            contract_interface="export interface OAuthProvider { authenticate(token: string): Promise<UserSession>; }",
+            test_framework="pytest",
+        )
+
+        test_file = Path(scaffold_res["test_file"])
+        self.assertTrue(test_file.is_file())
+        self.assertIn("OAuthProvider", test_file.read_text(encoding="utf-8"))
+
+        diag_content = diag_path.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-SEAM-01]", diag_content)
+        self.assertIn("auth/oauth_provider", diag_content)
+
+    def test_err_seam_03_circular_dependency_seam_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[ERR-SEAM-03]", content)
+        self.assertRegex(content, r"(?i)circular\s+dependency|circular\s+import|missing\s+barrel\s+export")
+        self.assertRegex(content, r"(?i)isolates\s+the\s+circular\s+module\s+graph")
+        self.assertRegex(content, r"(?i)documents\s+the\s+import\s+blockage\s+in\s+`?seam-finding\.md`?")
+        self.assertRegex(content, r"(?i)rather\s+than\s+introducing\s+a\s+private\s+relative\s+mock")
+
+    def test_err_seam_03_circular_dependency_isolation_and_hazard_documentation(self) -> None:
+        circular_graph = {
+            "src/serviceA.ts": ["src/serviceB.ts"],
+            "src/serviceB.ts": ["src/serviceC.ts"],
+            "src/serviceC.ts": ["src/serviceA.ts"],
+        }
+        res = evaluate_seam_circular_dependency(
+            entrypoint="src/serviceA.ts",
+            import_graph=circular_graph,
+        )
+        self.assertTrue(res["circular_dependency_detected"])
+        self.assertEqual(res["action"], "DOCUMENT_HAZARD_IN_SEAM_FINDING")
+        self.assertTrue(res["prohibit_private_mock"])
+        self.assertIn("src/serviceA.ts", res["cycle"])
+        self.assertIn("src/serviceB.ts", res["cycle"])
+        self.assertIn("src/serviceC.ts", res["cycle"])
+
+    def test_edge_seam_02_multi_module_boundary_conflict_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[EDGE-SEAM-02]", content)
+        self.assertRegex(content, r"(?i)multi-module\s+boundary\s+conflict")
+        self.assertRegex(content, r"(?i)highest\s+consumer-facing\s+boundary")
+        self.assertRegex(content, r"(?i)lower-level\s+isolated\s+unit\s+tests\s+are\s+insufficient")
+
+    def test_edge_seam_02_multi_module_boundary_conflict_resolution(self) -> None:
+        candidate_seams = [
+            {"name": "BillingCore.processTransaction", "level": "isolated_internal", "packages": ["billing"]},
+            {"name": "NotificationClient.sendAlert", "level": "isolated_internal", "packages": ["notifications"]},
+            {"name": "CheckoutFacade.checkoutWithInvoice", "level": "consumer_facing", "packages": ["billing", "notifications"]},
+        ]
+        res = resolve_multi_module_boundary_conflict(
+            packages=["billing", "notifications"],
+            candidate_seams=candidate_seams,
+        )
+        self.assertEqual(res["selected_seam"]["name"], "CheckoutFacade.checkoutWithInvoice")
+        self.assertEqual(res["selected_seam"]["level"], "consumer_facing")
+        self.assertIn("insufficient", res["justification"].lower())
+
+    def test_seam_01_unexported_symbol_detection(self) -> None:
+        unexported_code = (
+            "import { OrderProcessor, internalCalculationHelper } from '../src/orderProcessor';\n\n"
+            "describe('OrderProcessor', () => {\n"
+            "  it('tests with internal helper', () => {\n"
+            "    expect(internalCalculationHelper()).toBe(0);\n"
+            "  });\n"
+            "});\n"
+        )
+        with self.assertRaises(SeamValidationError) as ctx:
+            validate_regression_test_seam(unexported_code, public_exports=["OrderProcessor"])
+        self.assertIn("[ERR-SEAM-01]", str(ctx.exception))
+        self.assertIn("[SEAM-01]", str(ctx.exception))
+        self.assertIn("internalCalculationHelper", str(ctx.exception))
+
+    def test_err_seam_01_private_path_import_rejection(self) -> None:
+        private_path_ts = (
+            "import { computeTax } from '../src/_internal/taxCalculator';\n\n"
+            "it('bypasses facade', () => { computeTax(10); });\n"
+        )
+        with self.assertRaises(SeamValidationError) as ctx1:
+            validate_regression_test_seam(private_path_ts)
+        self.assertIn("[ERR-SEAM-01]", str(ctx1.exception))
+        self.assertIn("_internal", str(ctx1.exception))
+
+        private_path_py = (
+            "from app._internal.secret import verify_secret\n\n"
+            "def test_secret():\n"
+            "    verify_secret()\n"
+        )
+        with self.assertRaises(SeamValidationError) as ctx2:
+            validate_regression_test_seam(private_path_py)
+        self.assertIn("[ERR-SEAM-01]", str(ctx2.exception))
+        self.assertIn("_internal", str(ctx2.exception))
+
+    def test_err_seam_01_monkeypatch_and_setattr_detection(self) -> None:
+        monkeypatch_code = (
+            "def test_bypass(monkeypatch):\n"
+            "    monkeypatch.setattr(OrderService, '_internal_validate', lambda: True)\n"
+        )
+        with self.assertRaises(SeamValidationError) as ctx1:
+            validate_regression_test_seam(monkeypatch_code)
+        self.assertIn("[ERR-SEAM-01]", str(ctx1.exception))
+
+        setattr_code = (
+            "def test_bypass():\n"
+            "    setattr(order_service, '_internal_token', 'bypass')\n"
+        )
+        with self.assertRaises(SeamValidationError) as ctx2:
+            validate_regression_test_seam(setattr_code)
+        self.assertIn("[ERR-SEAM-01]", str(ctx2.exception))
+
+    def test_seam_02_numbered_headings_and_xml_tags_accepted(self) -> None:
+        numbered_finding = (
+            "# Architectural Seam Finding: bug-801\n\n"
+            "## 1. Shallow Module Analysis:\n"
+            "Module encapsulates invoice formatting without exposed boundary.\n\n"
+            "## 2. Private Mock Justification:\n"
+            "Reproduction requires mocking unexported `_renderTaxLine` helper.\n\n"
+            "## 3. Proposed Deep Module Seam:\n"
+            "Expose `InvoiceFacade.generateStatement(taxBreakdown: boolean)`."
+        )
+        res1 = validate_architectural_seam_finding(numbered_finding)
+        self.assertEqual(res1["bug_id"], "bug-801")
+        self.assertEqual(res1["status"], "VALID_SEAM_FINDING")
+
+        xml_finding = (
+            "# Architectural Seam Finding: bug-802\n\n"
+            "<shallow_module_analysis>Encapsulation debt in payment router.</shallow_module_analysis>\n"
+            "<private_mock_justification>Cannot test without mocking private token store.</private_mock_justification>\n"
+            "<proposed_deep_module_seam>Expose PaymentRouter.charge(tokenProvider).</proposed_deep_module_seam>"
+        )
+        res2 = validate_architectural_seam_finding(xml_finding)
+        self.assertEqual(res2["bug_id"], "bug-802")
+        self.assertEqual(res2["status"], "VALID_SEAM_FINDING")
+
+    def test_err_seam_02_create_finding_rejects_empty_inputs(self) -> None:
+        with self.assertRaises(ArchitecturalSeamFindingValidationError) as ctx:
+            create_architectural_seam_finding(
+                workspace_dir=self.temp_dir,
+                bug_id="bug-803",
+                shallow_module_analysis="",
+                private_mock_justification="justification",
+                proposed_deep_module_seam="seam",
+            )
+        self.assertIn("[ERR-SEAM-02]", str(ctx.exception))
+
+    def test_err_seam_03_missing_barrel_export_hazard_documentation(self) -> None:
+        res = evaluate_seam_circular_dependency(
+            entrypoint="src/index.ts",
+            import_graph={},
+            missing_barrel_exports=["src/auth/index.ts"],
+        )
+        self.assertTrue(res["missing_barrel_detected"])
+        self.assertEqual(res["action"], "DOCUMENT_HAZARD_IN_SEAM_FINDING")
+        self.assertTrue(res["prohibit_private_mock"])
+        self.assertIn("Missing barrel export detected", res["detail"])
+
+    def test_edge_seam_01_discover_greenfield_sanitization_and_idempotency(self) -> None:
+        bug_id = "bug-901.alpha"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        diag_path = ws_paths["diagnosis_md"]
+
+        discover_greenfield_seam(
+            repo_root=self.repo_root,
+            bug_id=bug_id,
+            module_name="billing/tax_calculator",
+            contract_interface="export interface TaxCalculator { calculate(cents: number): number; }",
+            test_framework="pytest",
+        )
+        discover_greenfield_seam(
+            repo_root=self.repo_root,
+            bug_id=bug_id,
+            module_name="billing/tax_calculator",
+            contract_interface="export interface TaxCalculator { calculate(cents: number): number; }",
+            test_framework="pytest",
+        )
+
+        content = diag_path.read_text(encoding="utf-8")
+        self.assertEqual(content.count("billing/tax_calculator"), 1)
+
+    def test_edge_seam_02_boundary_conflict_empty_packages_rejection(self) -> None:
+        with self.assertRaises(ValueError) as ctx:
+            resolve_multi_module_boundary_conflict([], [{"name": "seam", "packages": []}])
+        self.assertIn("cannot be empty", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
+
 

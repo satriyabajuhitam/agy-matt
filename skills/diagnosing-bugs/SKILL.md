@@ -340,10 +340,20 @@ Do not rely on print logs for performance investigations. Establish baseline met
 
 Write the regression test **before the fix**, but only at a **correct seam**.
 
-### Seam Validation:
-A correct seam exercises the bug pattern as it occurs at the real call site. If the only available seam is too shallow (e.g. an isolated unit test that cannot reproduce the multi-step caller chain), a passing test provides false confidence.
+### Public Architectural Seam Validation Protocol ([SEAM-01])
+A correct seam exercises the bug pattern as it occurs at the real call site. Permanent regression tests must exercise defects strictly at legitimate public module entrypoints and public exports:
+- **Legitimate Public Module Seam Validation ([SEAM-01])**: The regression test imports only public module entrypoints and public exports, verifying the defect against user-observable inputs and outputs without mocking internal private functions or classes. Regression tests are prohibited from importing unexported symbols or importing from internal/private directories (e.g. `_internal`, `internal/`).
+- **Shallow Private Function Mocking Detection and Rejection ([ERR-SEAM-01])**: When a candidate regression test attempts monkey-patching or shallow private function mocking of unexported private methods or properties (e.g. `jest.spyOn(module, '_private')`, `mock.patch('module._private')`, `monkeypatch.setattr(mod, '_private')`, `setattr(obj, '_private')`, bracket private accesses `obj['_secret']`, `#privateField`, type cast bypasses `(obj as any)._private`), the seam validator flags the internal mock as a violation of Total TypeScript and architectural standards. The validator rejects the test, requiring the worker to elevate the seam to the nearest public module boundary.
+- **Greenfield Module Seam Discovery ([EDGE-SEAM-01])**: When a bug occurs in an area of the codebase lacking existing automated test infrastructure, Stage 3 identifies the nearest public interface contract, scaffolds the test file in `tests/`, and documents the new public seam in `diagnosis.md` before applying the minimal production fix.
+- **Circular Dependency at Public Interface Seam ([ERR-SEAM-03])**: If a candidate regression test fails to compile due to an upstream circular dependency, circular import, or missing barrel export (`index.ts`), the seam validator isolates the circular module graph. The worker documents the import blockage in `seam-finding.md` as an architectural hazard rather than introducing a private relative mock.
+- **Multi-Module Boundary Conflict Resolution ([EDGE-SEAM-02])**: When a defect spans interdependent packages with conflicting entrypoints, Stage 3 selects the highest consumer-facing boundary encompassing both packages, documenting why lower-level isolated unit tests are insufficient to prevent cross-package regressions.
 
-> **Crucial Finding**: If no correct seam exists, **that is an architectural finding**. Document it, flag the need for interface deepening via [`improve-codebase-architecture`](../improve-codebase-architecture/SKILL.md), and proceed with the nearest available integration seam.
+### Architectural Seam Finding & Module Deepening Escalation ([SEAM-02])
+If an agent discovers that a defect cannot be reproduced or guarded without accessing private functions or mocking internal implementation details:
+- **Refuse Shallow Mocks**: The worker refuses to author a shallow internal unit test that provides false confidence.
+- **Record Architectural Seam Finding ([SEAM-02])**: The worker writes an Architectural Seam Finding to `.scratch/diagnostics/<bug-id>/seam-finding.md` detailing the shallow module interface and proposed deep module seam.
+- **Malformed Architectural Seam Finding Rejection ([ERR-SEAM-02])**: If the artifact omits the mandatory shallow module analysis, private mock justification, or proposed deep module interface contract, the seam validation gate rejects the artifact as incomplete. The worker must supply the complete architectural analysis before proceeding.
+- **Handoff Escalation**: The coordinator recommends handoff to [`improve-codebase-architecture`](../improve-codebase-architecture/SKILL.md) and concludes the turn with **Recommend-and-Stop**.
 
 ### Execution Cycle & Circuit Breaker Gate:
 1. Convert the minimised repro into a permanent regression test at the verified seam.

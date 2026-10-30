@@ -105,8 +105,10 @@ When testing hypothesis predictions or attempting patches against the determinis
    - The circuit breaker trips immediately, barring a third attempt across any component until the shared distributed premise is falsified.
 
 ## Phase 4: Regression Lock & Handoff
-1. Write a focused, permanent regression test at the highest architectural seam.
-2. Verify that the regression test fails on the unpatched code and passes cleanly on the fix (subject to the 2-failure circuit breaker).
-3. Run `tsc --noEmit` to verify zero type regressions.
-4. Send a structured diagnosis and patch summary back to the parent agent via `send_message`. Include `<shared_premise>` and `<falsification_test>` if the circuit breaker was triggered during diagnosis.
+1. Write a focused, permanent regression test at the highest legitimate public architectural seam (`[SEAM-01]`). Strictly prohibit shallow private function mocking (`[ERR-SEAM-01]`).
+2. If no clean public seam exists without mocking internals, record an Architectural Seam Finding in `.scratch/diagnostics/<bug-id>/seam-finding.md` detailing the shallow module interface and proposed deep module seam, and recommend handoff to `/improve-codebase-architecture` with Recommend-and-Stop (`[SEAM-02]`).
+3. Verify that the regression test fails on the unpatched code and passes cleanly on the fix (subject to the 2-failure circuit breaker).
+4. Run `tsc --noEmit` to verify zero type regressions.
+5. Send a structured diagnosis and patch summary back to the parent agent via `send_message`. Include `<shared_premise>` and `<falsification_test>` if the circuit breaker was triggered during diagnosis.
+
 
