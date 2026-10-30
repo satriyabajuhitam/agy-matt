@@ -2481,7 +2481,15 @@ def update_task_graph_progress(
     is_in_progress = "in-progress" in new_status.lower()
     if scanned_tickets:
         total_tickets = len(scanned_tickets)
-        resolved_count = sum(1 for t in scanned_tickets if v._is_status_resolved(t.get("status", "")))
+        resolved_count = 0
+        for t in scanned_tickets:
+            t_id = str(t.get("id", "")).strip().lstrip("#")
+            if t_id.isdigit():
+                t_id = f"{int(t_id):02d}"
+            if not is_in_progress and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}")):
+                resolved_count += 1
+            elif v._is_status_resolved(t.get("status", "")):
+                resolved_count += 1
     else:
         tg_tickets = parse_task_graph_tickets(path)
         total_tickets = len(tg_tickets)
