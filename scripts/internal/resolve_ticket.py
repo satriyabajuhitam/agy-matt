@@ -15,7 +15,7 @@ import re
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, NamedTuple, Sequence
+from typing import Any, Iterator, NamedTuple, Sequence
 
 # Ensure repository root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -85,10 +85,10 @@ class CliFlagValidationResult:
     def __bool__(self) -> bool:
         return self.is_valid
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[bool | dict[str, Any] | str]:
         return iter((self.is_valid, self.flags, self.diagnostic))
 
-    def __getitem__(self, index: int) -> Any:
+    def __getitem__(self, index: int) -> bool | dict[str, Any] | str:
         return (self.is_valid, self.flags, self.diagnostic)[index]
 
     def __len__(self) -> int:
@@ -594,10 +594,10 @@ class FilesystemIoErrorResult(ResolutionResult):
         instance.escalation = str(escalation)
         return instance
 
-    def get(self, key: str, default: Any = None) -> Any:
+    def get(self, key: str, default: object = None) -> object:
         return getattr(self, key, default)
 
-    def __getitem__(self, key: Any) -> Any:
+    def __getitem__(self, key: str | int | slice) -> object:
         if isinstance(key, str):
             if hasattr(self, key):
                 return getattr(self, key)
