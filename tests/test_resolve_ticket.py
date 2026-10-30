@@ -6817,6 +6817,200 @@ class TestCodeReviewRemediationStandardsAndSmells(unittest.TestCase):
         self.assertIn("/code-review", proc_brief.stdout)
 
 
+class TestSecurityAuditRemediations(unittest.TestCase):
+    """
+    [SEC-01] [SEC-02] [SEC-03] Security audit regression test suite for scripts/internal/resolve_ticket.py.
+    Verifies protection against Git CLI Option Injection (SEC-01), boundary input validation
+    on commit SHAs (SEC-02), and atomic task graph recovery file handling (SEC-03).
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "sec-audit-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+
+        subprocess.run(["git", "init"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), check=True, capture_output=True)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _git_commit(self, message: str, filename: str = "change.txt", content: str = "data") -> str:
+        file_path = self.test_root / filename
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(content, encoding="utf-8")
+        subprocess.run(["git", "add", str(file_path)], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", message], cwd=str(self.test_root), check=True, capture_output=True)
+        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True)
+        return proc.stdout.strip()
+
+    def _create_ticket(self, filename: str, title: str, status: str = "ready-for-agent", blockers: str = "None (Frontier)") -> Path:
+        p = self.issues_dir / filename
+        p.write_text(
+            f"""# {title}
+
+**Status:** {status}
+**Blocked by:** {blockers}
+**Context:** docs/spec.md
+**Seam:** src/core.py#init
+**Verification:** python3 -m unittest
+
+## What to build
+Implementation details for {title}.
+""",
+            encoding="utf-8",
+        )
+        return p
+
+    def _create_task_graph(self, ticket_01_status: str = "ready-for-agent", cand_sha: str = "-") -> Path:
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(
+            f"""# Task Graph: Security Test
+
+## Dependency DAG
+```mermaid
+graph TD
+  T01["01: Core Architecture (Frontier)"]
+```
+
+## Status Progress Table
+| Ticket | Title | Blockers | Status | Verified Commit |
+| :--- | :--- | :--- | :--- | :--- |
+| 01 | Core Architecture | None (Frontier) | {ticket_01_status} | {cand_sha} |
+""",
+            encoding="utf-8",
+        )
+        return tg_path
+
+    def test_evaluate_documentation_diff_sec_01_prevents_option_injection(self):
+        """
+        [SEC-01] Validates that passing hyphen-prefixed arguments (e.g., --output=<file>)
+        or non-conforming regex strings to evaluate_documentation_diff does NOT execute CLI options
+        and safely falls back to 'main...HEAD'.
+        """
+        from scripts.internal.resolve_ticket import evaluate_documentation_diff
+
+        self._git_commit("Initial commit on main")
+        hacked_file = self.test_root / "hacked_eval_diff.txt"
+        if hacked_file.exists():
+            hacked_file.unlink()
+
+        # 1. Option injection via diff_range parameter
+        res1 = evaluate_documentation_diff(
+            None,
+            diff_range=f"--output={hacked_file}",
+            root_dir=self.test_root,
+            feature_dir=self.feature_dir,
+        )
+        self.assertFalse(hacked_file.exists(), "Arbitrary file creation via --output must be prevented")
+        self.assertFalse(res1.is_docs_only)
+
+        # 2. Option injection via diff_or_files string parameter
+        hacked_file2 = self.test_root / "hacked_eval_diff2.txt"
+        res2 = evaluate_documentation_diff(
+            f"--output={hacked_file2}",
+            root_dir=self.test_root,
+            feature_dir=self.feature_dir,
+        )
+        self.assertFalse(hacked_file2.exists(), "Arbitrary file creation via diff_or_files must be prevented")
+
+        # 3. Invalid characters string
+        res3 = evaluate_documentation_diff(
+            None,
+            diff_range="main...HEAD; touch injected",
+            root_dir=self.test_root,
+            feature_dir=self.feature_dir,
+        )
+        self.assertFalse((self.test_root / "injected").exists())
+
+    def test_format_evaluation_brief_sec_01_prevents_option_injection(self):
+        """
+        [SEC-01] Validates that format_evaluation_brief sanitizes git_diff_range and diff_range,
+        falling back to 'main...HEAD' if hyphen-prefixed or containing invalid characters.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        self._git_commit("Initial commit on main")
+        hacked_file = self.test_root / "hacked_brief.txt"
+        if hacked_file.exists():
+            hacked_file.unlink()
+
+        brief = format_evaluation_brief(
+            "security-audit",
+            feature_dir_or_target=self.feature_dir,
+            root_dir=self.test_root,
+            git_diff_range=f"--output={hacked_file}",
+        )
+        self.assertFalse(hacked_file.exists(), "format_evaluation_brief must not allow --output injection")
+        self.assertIn("Starter Brief: Security Audit", brief)
+
+    def test_verify_commit_and_reconcile_sec_02_rejects_hyphen_prefixed_and_invalid_sha(self):
+        """
+        [SEC-02] Validates that verify_commit_and_reconcile immediately rejects commit_sha values
+        starting with hyphens or failing regex validation, preventing argument pass-through to git.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        tg_path = self._create_task_graph(ticket_01_status="ready-for-agent")
+        self._git_commit("Initial commit")
+
+        # 1. Hyphen-prefixed commit SHA
+        res1 = verify_commit_and_reconcile(
+            "01",
+            commit_sha="--output=hacked_recon.txt",
+            root_dir=self.test_root,
+        )
+        self.assertEqual(res1.exit_code, 1)
+        self.assertTrue(res1.is_rejected)
+        self.assertIn("Invalid commit SHA format '--output=hacked_recon.txt'", res1.message)
+        self.assertFalse((self.test_root / "hacked_recon.txt").exists())
+
+        # Ticket must remain unmutated
+        t01_content = ticket_01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", t01_content)
+        self.assertNotIn("**Status:** resolved", t01_content)
+
+        # 2. Invalid character commit SHA
+        res2 = verify_commit_and_reconcile(
+            "01",
+            commit_sha="deadbeef123; cat /etc/passwd",
+            root_dir=self.test_root,
+        )
+        self.assertEqual(res2.exit_code, 1)
+        self.assertTrue(res2.is_rejected)
+        self.assertIn("Invalid commit SHA format", res2.message)
+
+        # 3. Malicious cand_sha in task-graph table is safely ignored
+        self._create_task_graph(ticket_01_status="ready-for-agent", cand_sha="--output=hacked_table.txt")
+        res3 = verify_commit_and_reconcile("01", root_dir=self.test_root)
+        self.assertFalse((self.test_root / "hacked_table.txt").exists())
+
+    def test_recover_malformed_dashboard_sec_03_atomic_write(self):
+        """
+        [SEC-03] Validates that recover_malformed_dashboard utilizes _atomic_write_file,
+        leaving no orphan temporary files even on update.
+        """
+        from scripts.internal.resolve_ticket import recover_malformed_dashboard
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        tg_path = self._create_task_graph(ticket_01_status="ready-for-agent")
+
+        result = recover_malformed_dashboard(self.feature_dir, root_dir=self.test_root, write_back=True)
+        self.assertIsNotNone(result)
+
+        # Ensure no orphan .task-graph.md.tmp files exist
+        orphan_tmps = list(self.feature_dir.glob(".task-graph.md.tmp*"))
+        self.assertEqual(len(orphan_tmps), 0, "No orphan temporary files should remain after recovery")
+        tg_text = tg_path.read_text(encoding="utf-8")
+        self.assertIn("01", tg_text)
+
+
 if __name__ == "__main__":
     unittest.main()
 

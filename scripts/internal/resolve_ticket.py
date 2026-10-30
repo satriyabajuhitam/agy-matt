@@ -2372,13 +2372,7 @@ def recover_malformed_dashboard(
     )
 
     if write_back and tg_file:
-        try:
-            tg_file.parent.mkdir(parents=True, exist_ok=True)
-            temp_path = tg_file.parent / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
-            temp_path.write_text(healed_dashboard, encoding="utf-8")
-            temp_path.replace(tg_file)
-        except Exception:
-            tg_file.write_text(healed_dashboard, encoding="utf-8")
+        _atomic_write_file(tg_file, healed_dashboard, raise_on_error=False)
 
     if all_resolved:
         eval_brief = format_evaluation_brief(
@@ -2733,11 +2727,14 @@ def evaluate_documentation_diff(
                 all_files = [line.strip() for line in s.splitlines() if line.strip()]
             elif ".." in s or "..." in s:
                 diff_val = s
-            elif Path(s).is_file() or (not any(c in s for c in " ~^") and ("/" in s or Path(s).suffix)):
+            elif not s.startswith("-") and (Path(s).is_file() or (not any(c in s for c in " ~^") and ("/" in s or Path(s).suffix))):
                 provided_explicit_files = True
                 all_files = [s]
             else:
                 diff_val = s
+
+    if not diff_val or diff_val.startswith("-") or not re.match(r"^[A-Za-z0-9_./@~^{}-]+$", diff_val):
+        diff_val = "main...HEAD"
 
     if not provided_explicit_files and not all_files:
         try:
@@ -2908,6 +2905,8 @@ def format_evaluation_brief(
             living_display = f"docs/specs/{feature_slug}/spec.md"
 
     diff_val = git_diff_range or diff_range or "main...HEAD"
+    if not diff_val or diff_val.startswith("-") or not re.match(r"^[A-Za-z0-9_./@~^{}-]+$", diff_val):
+        diff_val = "main...HEAD"
 
     doc_res = evaluate_documentation_diff(
         changed_files if changed_files is not None else None,
@@ -4549,6 +4548,12 @@ def verify_commit_and_reconcile(
     verified_sha: str | None = None
     if commit_sha and str(commit_sha).strip():
         clean_sha = str(commit_sha).strip()
+        if clean_sha.startswith("-") or not re.match(r"^[A-Za-z0-9_./@~^{}-]+$", clean_sha):
+            warning_msg = (
+                f"⚠️ Rejection Alert: Invalid commit SHA format '{clean_sha}' for ticket '{canonical_id}'. "
+                f"The completion claim is rejected; ticket status remains unmutated."
+            )
+            return ReconciliationResult(1, warning_msg, ticket_id=canonical_id, is_rejected=True)
         verify_proc = subprocess.run(
             ["git", "rev-parse", "--verify", f"{clean_sha}^{{commit}}"],
             cwd=str(git_root),
@@ -4598,15 +4603,18 @@ def verify_commit_and_reconcile(
 
         if canonical_id in other_ticket_commits:
             cand_sha = other_ticket_commits[canonical_id]
-            check_proc = subprocess.run(
-                ["git", "rev-parse", "--verify", f"{cand_sha}^{{commit}}"],
-                cwd=str(git_root),
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if check_proc.returncode == 0 and check_proc.stdout.strip():
-                verified_sha = check_proc.stdout.strip()
+            if cand_sha and (cand_sha.startswith("-") or not re.match(r"^[A-Za-z0-9_./@~^{}-]+$", cand_sha)):
+                cand_sha = None
+            if cand_sha:
+                check_proc = subprocess.run(
+                    ["git", "rev-parse", "--verify", f"{cand_sha}^{{commit}}"],
+                    cwd=str(git_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if check_proc.returncode == 0 and check_proc.stdout.strip():
+                    verified_sha = check_proc.stdout.strip()
 
         if not verified_sha:
             log_proc = subprocess.run(
