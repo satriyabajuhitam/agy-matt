@@ -4000,7 +4000,7 @@ def _parse_batch_ticket_refs(ticket_input: str | Path | Sequence[str | Path]) ->
     [EDGE-RECON-01] [EDGE-RECON-02] Parses declared ticket references from diverse operator input formats:
     - Lists/tuples of ticket IDs or file paths (e.g. ['02', '03'], [Path('02-service.md'), Path('03-ui.md')])
     - Comma/semicolon delimited strings (e.g. '02, 03', '02,03', '01; 02')
-    - Natural language phrases (e.g. 'tiket 02 dan 03 selesai', 'ticket 01 selesai')
+    - Natural language phrases (e.g. 'tiket 02 dan 03 selesai', 'ticket 01 selesai', 'tiket 02, 03 dan 04 selesai')
     """
     if isinstance(ticket_input, (list, tuple, set)):
         refs: list[str] = []
@@ -4016,15 +4016,17 @@ def _parse_batch_ticket_refs(ticket_input: str | Path | Sequence[str | Path]) ->
     if p.is_file():
         return [text]
 
-    if "," in text or ";" in text:
-        parts = [p.strip() for p in re.split(r"[,;]+", text) if p.strip()]
-        return parts
+    if "/" in text or "\\" in text:
+        return [part.strip() for part in re.split(r"[,;]+", text) if part.strip()]
 
     tokens = re.findall(r"(?:ticket-|issue-|#)?\b\d{1,3}(?:-[a-zA-Z0-9_-]+\.md)?\b", text, re.IGNORECASE)
     if tokens:
         return tokens
 
-    return [p.strip() for p in text.split() if p.strip()]
+    if "," in text or ";" in text:
+        return [part.strip() for part in re.split(r"[,;]+", text) if part.strip()]
+
+    return [part.strip() for part in text.split() if part.strip()]
 
 
 def batch_reconcile_tickets(
@@ -4078,13 +4080,13 @@ def batch_reconcile_tickets(
             is_rejected=True,
         )
 
-    # 1. Resolve ticket paths and canonical IDs
-    resolved_candidates: list[tuple[str, str, Path]] = []
+    # [EDGE-RECON-01] Resolve ticket paths, canonical IDs, and pre-bind commit SHAs
+    resolved_candidates: list[tuple[str, str, Path, str | None]] = []
     seen_ids: set[str] = set()
     issues_dir: Path | None = None
     feature_dir: Path | None = None
 
-    for ref in raw_refs:
+    for idx, ref in enumerate(raw_refs):
         clean_ref = str(ref).strip()
         try:
             t_path = validator.resolve_ticket_shorthand(search_dir, clean_ref)
@@ -4098,9 +4100,19 @@ def batch_reconcile_tickets(
         m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", t_path.stem)
         canonical_id = f"{int(m.group(1)):02d}" if m else t_path.stem
 
+        c_sha: str | None = None
+        if isinstance(commit_shas, dict):
+            c_sha = (
+                commit_shas.get(canonical_id)
+                or commit_shas.get(clean_ref)
+                or (commit_shas.get(str(int(canonical_id))) if canonical_id.isdigit() else None)
+            )
+        elif isinstance(commit_shas, (list, tuple)) and idx < len(commit_shas):
+            c_sha = str(commit_shas[idx]).strip() or None
+
         if canonical_id not in seen_ids:
             seen_ids.add(canonical_id)
-            resolved_candidates.append((canonical_id, clean_ref, t_path))
+            resolved_candidates.append((canonical_id, clean_ref, t_path, c_sha))
 
         if issues_dir is None:
             issues_dir = t_path.parent
@@ -4110,7 +4122,7 @@ def batch_reconcile_tickets(
         issues_dir = search_dir / "issues" if (search_dir / "issues").is_dir() else search_dir
         feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
 
-    # 2. Build dependency graph to compute topological dependency order ([EDGE-RECON-01])
+    # [EDGE-RECON-01] Build dependency graph to compute topological dependency order
     scanned_all = validator.scan_tickets_from_tracker(issues_dir)
     deps_map: dict[str, set[str]] = {}
     for t in scanned_all:
@@ -4124,7 +4136,6 @@ def batch_reconcile_tickets(
         blocker_ids = set(validator._parse_blocker_ids(raw_blockers))
         deps_map[tid] = blocker_ids
 
-    # Compute transitive dependencies
     transitive_deps: dict[str, set[str]] = {tid: set(b_set) for tid, b_set in deps_map.items()}
     changed = True
     while changed:
@@ -4138,13 +4149,12 @@ def batch_reconcile_tickets(
                 transitive_deps[tid] = new_set
                 changed = True
 
-    # Topological sort of declared candidates
     in_degree: dict[str, int] = {}
-    candidate_map: dict[str, tuple[str, str, Path]] = {}
+    candidate_map: dict[str, tuple[str, str, Path, str | None]] = {}
     declared_ids = [c[0] for c in resolved_candidates]
 
-    for cid, ref, p in resolved_candidates:
-        candidate_map[cid] = (cid, ref, p)
+    for cid, ref, p, c_sha in resolved_candidates:
+        candidate_map[cid] = (cid, ref, p, c_sha)
         dep_count = sum(1 for other_id in declared_ids if other_id != cid and other_id in transitive_deps.get(cid, set()))
         in_degree[cid] = dep_count
 
@@ -4168,20 +4178,14 @@ def batch_reconcile_tickets(
 
     ordered_declared = [candidate_map[cid] for cid in ordered_declared_ids]
 
-    # 3. Iterate through each declared ticket in dependency order ([EDGE-RECON-01])
+    # [EDGE-RECON-01] Iterate through declared tickets in dependency order with pre-bound commit evidence
     results: list[ReconciliationResult] = []
     reconciled_tickets: list[str] = []
     already_resolved_tickets: list[str] = []
     verified_commits: dict[str, str] = {}
     has_failure = False
 
-    for idx, (cid, ref, t_path) in enumerate(ordered_declared):
-        c_sha: str | None = None
-        if isinstance(commit_shas, dict):
-            c_sha = commit_shas.get(cid) or commit_shas.get(ref)
-        elif isinstance(commit_shas, (list, tuple)) and idx < len(commit_shas):
-            c_sha = str(commit_shas[idx]).strip() or None
-
+    for cid, ref, t_path, c_sha in ordered_declared:
         res = verify_commit_and_reconcile(
             ticket_ref=ref,
             root_dir=root_dir,
@@ -4205,7 +4209,7 @@ def batch_reconcile_tickets(
             if res.verified_commit:
                 verified_commits[cid] = res.verified_commit
 
-    # 4. Single batched reconciliation sync: evaluate final DAG state & unblocked frontier ([EDGE-RECON-01])
+    # [EDGE-RECON-01] Single batched reconciliation sync: evaluate final DAG state & unblocked frontier
     scanned_final = validator.scan_tickets_from_tracker(issues_dir)
     unblocked_frontier = validator.calculate_unblocked_frontier(scanned_final)
     dag_complete = is_dag_completed(issues_dir, validator=validator)
@@ -4224,15 +4228,16 @@ def batch_reconcile_tickets(
                 res_tg = tg_cand.resolve()
                 if res_tg not in seen_tg:
                     seen_tg.add(res_tg)
-                    update_task_graph_progress(
+                    safe_task_graph_write(
                         res_tg,
                         reconciled_tickets[-1],
                         "✅ resolved",
                         dag_complete=True,
+                        commit_sha=verified_commits.get(reconciled_tickets[-1]),
                         validator=validator,
                     )
 
-    # 5. Synthesize downstream frontier starter briefs ([EDGE-RECON-01], [EDGE-RECON-02])
+    # [EDGE-RECON-01] [EDGE-RECON-02] Downstream frontier starter brief generation
     briefs_output = ""
     if emit_briefs:
         if dag_complete:
@@ -4251,7 +4256,6 @@ def batch_reconcile_tickets(
         else:
             briefs_output = "> ⏳ Standby: All active frontier tickets are currently in-progress or no unblocked tickets remain."
 
-    # 6. Format confirmation message
     if not reconciled_tickets and already_resolved_tickets and not has_failure:
         already_str = ", ".join(f"'{cid}'" for cid in already_resolved_tickets)
         msg = (
@@ -4267,6 +4271,9 @@ def batch_reconcile_tickets(
             f"✅ [EDGE-RECON-01] Batched reconciliation completed for tickets: {rec_str}. "
             f"DAG re-evaluated: active frontier: {unblocked_frontier or 'None (All resolved)'}."
         )
+        if already_resolved_tickets:
+            already_str = ", ".join(f"'{cid}'" for cid in already_resolved_tickets)
+            msg += f" (Already resolved: {already_str})."
 
     if lean_stream:
         stream_lines: list[str] = []

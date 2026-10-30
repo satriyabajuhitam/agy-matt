@@ -5679,9 +5679,7 @@ class TestBatchReconcileTickets(unittest.TestCase):
         """
         from scripts.internal.resolve_ticket import batch_reconcile_tickets
 
-        # Ticket 01 is resolved
         t01 = self._create_ticket("01-core.md", "01: Core Architecture", status="resolved", blockers="None (Frontier)")
-        # Ticket 02 is blocked by 01
         t02 = self._create_ticket(
             "02-service.md",
             "02: Service Layer",
@@ -5691,7 +5689,6 @@ class TestBatchReconcileTickets(unittest.TestCase):
             verification="pytest tests/test_service.py",
             scenario_tags=["SERVICE-01"],
         )
-        # Ticket 03 is blocked by 02
         t03 = self._create_ticket(
             "03-ui.md",
             "03: UI Layer",
@@ -5701,7 +5698,6 @@ class TestBatchReconcileTickets(unittest.TestCase):
             verification="pytest tests/test_ui.py",
             scenario_tags=["UI-01"],
         )
-        # Ticket 04 is blocked by 03
         t04 = self._create_ticket(
             "04-docs.md",
             "04: Documentation",
@@ -5719,32 +5715,163 @@ class TestBatchReconcileTickets(unittest.TestCase):
             ("04", "Documentation", "03", "ready-for-agent", "-"),
         ])
 
-        # Commit 02 then Commit 03 on HEAD
         sha_02 = self._git_commit("feat(02): implement service layer", "src/service.py", "service_impl = True")
         sha_03 = self._git_commit("feat(03): implement ui layer", "src/ui.py", "ui_impl = True")
 
-        # Report simultaneously in reverse order: ["03", "02"]
         res = batch_reconcile_tickets(["03", "02"], root_dir=self.test_root)
 
         self.assertEqual(res.exit_code, 0, f"Expected 0, got {res.exit_code}: {res.message}")
         self.assertTrue(res.ok)
         self.assertFalse(res.is_rejected)
-        # Iteration in dependency order: 02 must be verified before 03
         self.assertEqual(res.reconciled_tickets, ["02", "03"])
 
-        # Both tickets frontmatter updated to resolved
         self.assertIn("**Status:** resolved", t02.read_text(encoding="utf-8"))
         self.assertIn("**Status:** resolved", t03.read_text(encoding="utf-8"))
 
-        # task-graph.md synchronized for both tickets in a single batched reconciliation turn
         tg_content = tg_path.read_text(encoding="utf-8")
         self.assertIn(f"| 02 | Service Layer | 01 | ✅ resolved | {sha_02} |", tg_content)
         self.assertIn(f"| 03 | UI Layer | 02 | ✅ resolved | {sha_03} |", tg_content)
 
-        # Downstream frontier emitted after batch reconciliation (Ticket 04 is unblocked; 03 is NOT in frontier)
         self.assertEqual(res.unblocked_frontier, ["04"])
         self.assertIn("04-docs.md", res.briefs)
         self.assertNotIn("03-ui.md", res.briefs)
+
+    def test_batch_reconcile_tickets_commit_shas_mapped_correctly_under_reordering(self):
+        """
+        [EDGE-RECON-01] Validates that when tickets are reported in reverse dependency order
+        with positional commit_shas, each ticket correctly retains its matching commit SHA
+        rather than swapping commit evidence upon topological sorting.
+        """
+        from scripts.internal.resolve_ticket import batch_reconcile_tickets
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved", blockers="None (Frontier)")
+        t02 = self._create_ticket(
+            "02-service.md",
+            "02: Service Layer",
+            status="ready-for-agent",
+            blockers="01",
+            seam="src/service.py#init",
+            verification="pytest tests/test_service.py",
+            scenario_tags=["SERVICE-01"],
+        )
+        t03 = self._create_ticket(
+            "03-ui.md",
+            "03: UI Layer",
+            status="ready-for-agent",
+            blockers="02",
+            seam="src/ui.py#init",
+            verification="pytest tests/test_ui.py",
+            scenario_tags=["UI-01"],
+        )
+
+        tg_path = self._create_task_graph([
+            ("01", "Core Architecture", "None (Frontier)", "✅ resolved", "c001"),
+            ("02", "Service Layer", "01", "ready-for-agent", "-"),
+            ("03", "UI Layer", "02", "ready-for-agent", "-"),
+        ])
+
+        sha_02 = self._git_commit("feat(02): implement service layer", "src/service.py", "service_impl = True")
+        sha_03 = self._git_commit("feat(03): implement ui layer", "src/ui.py", "ui_impl = True")
+
+        # Explicitly pass reverse order for both ticket_refs and commit_shas
+        res = batch_reconcile_tickets(
+            ["03", "02"],
+            commit_shas=[sha_03, sha_02],
+            root_dir=self.test_root,
+        )
+
+        self.assertEqual(res.exit_code, 0, f"Expected 0, got {res.exit_code}: {res.message}")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.reconciled_tickets, ["02", "03"])
+
+        # task-graph.md must verify sha_02 for ticket 02 and sha_03 for ticket 03 without swapping
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertIn(f"| 02 | Service Layer | 01 | ✅ resolved | {sha_02} |", tg_content)
+        self.assertIn(f"| 03 | UI Layer | 02 | ✅ resolved | {sha_03} |", tg_content)
+
+    def test_batch_reconcile_tickets_natural_language_with_commas_and_conjunctions(self):
+        """
+        [EDGE-RECON-01] Validates that natural language phrases containing commas and conjunctions
+        (e.g., 'tiket 02, 03 dan 04 selesai') correctly extract all ticket references.
+        """
+        from scripts.internal.resolve_ticket import batch_reconcile_tickets
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved", blockers="None")
+        t02 = self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blockers="01")
+        t03 = self._create_ticket("03-ui.md", "03: UI Layer", status="ready-for-agent", blockers="02")
+        t04 = self._create_ticket("04-docs.md", "04: Docs Layer", status="ready-for-agent", blockers="03")
+
+        tg_path = self._create_task_graph([
+            ("01", "Core Architecture", "None", "✅ resolved", "c001"),
+            ("02", "Service Layer", "01", "ready-for-agent", "-"),
+            ("03", "UI Layer", "02", "ready-for-agent", "-"),
+            ("04", "Docs Layer", "03", "ready-for-agent", "-"),
+        ])
+
+        sha_02 = self._git_commit("feat(02): service layer", "src/service.py", "s = 1")
+        sha_03 = self._git_commit("feat(03): ui layer", "src/ui.py", "u = 1")
+        sha_04 = self._git_commit("feat(04): docs layer", "docs/guide.md", "d = 1")
+
+        res = batch_reconcile_tickets("tiket 02, 03 dan 04 selesai", root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 0, f"Expected 0, got {res.exit_code}: {res.message}")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.reconciled_tickets, ["02", "03", "04"])
+
+        self.assertIn("**Status:** resolved", t02.read_text(encoding="utf-8"))
+        self.assertIn("**Status:** resolved", t03.read_text(encoding="utf-8"))
+        self.assertIn("**Status:** resolved", t04.read_text(encoding="utf-8"))
+
+    def test_batch_reconcile_tickets_mixed_new_and_already_resolved(self):
+        """
+        [EDGE-RECON-01] [EDGE-RECON-02] Validates handling of mixed batch where one ticket
+        is already resolved and another ticket is newly completed.
+        """
+        from scripts.internal.resolve_ticket import batch_reconcile_tickets
+
+        t01 = self._create_ticket("01-core.md", "01: Core Architecture", status="resolved", blockers="None")
+        t02 = self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blockers="01")
+        t03 = self._create_ticket("03-ui.md", "03: UI Layer", status="ready-for-agent", blockers="02")
+
+        sha_01 = self._git_commit("feat(01): core", "src/core.py", "c = 1")
+        sha_02 = self._git_commit("feat(02): service", "src/service.py", "s = 1")
+
+        tg_path = self._create_task_graph([
+            ("01", "Core Architecture", "None", "✅ resolved", sha_01),
+            ("02", "Service Layer", "01", "ready-for-agent", "-"),
+            ("03", "UI Layer", "02", "ready-for-agent", "-"),
+        ])
+
+        res = batch_reconcile_tickets(["01", "02"], root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 0, f"Expected 0, got {res.exit_code}: {res.message}")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.reconciled_tickets, ["02"])
+        self.assertEqual(res.unblocked_frontier, ["03"])
+        self.assertIn("**Status:** resolved", t02.read_text(encoding="utf-8"))
+
+    def test_batch_reconcile_tickets_duplicate_ids_in_same_report(self):
+        """
+        [EDGE-RECON-02] Validates that submitting duplicate ticket IDs within the same report
+        is deduplicated and reconciled exactly once.
+        """
+        from scripts.internal.resolve_ticket import batch_reconcile_tickets
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved", blockers="None")
+        t02 = self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blockers="01")
+
+        self._create_task_graph([
+            ("01", "Core Architecture", "None", "✅ resolved", "c001"),
+            ("02", "Service Layer", "01", "ready-for-agent", "-"),
+        ])
+
+        sha_02 = self._git_commit("feat(02): service", "src/service.py", "s = 1")
+
+        res = batch_reconcile_tickets(["02", "02"], root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 0, f"Expected 0, got {res.exit_code}: {res.message}")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.reconciled_tickets, ["02"])
 
     def test_batch_reconcile_tickets_edge_recon_02_idempotent_duplicate_resolution(self):
         """
