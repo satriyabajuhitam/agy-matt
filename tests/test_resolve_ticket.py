@@ -4708,6 +4708,109 @@ class TestFormatWorkerBrief(unittest.TestCase):
         self.assertIn("semua tiket selesai", proc.stdout)
         self.assertIn("Command Center (CC)", proc.stdout)
 
+    def test_render_task_dashboard_final_frontier_emits_completion_reminder(self):
+        """
+        [EDGE-BRIEF-01] Validates that render_task_dashboard evaluates the DAG frontier state
+        and emits the specialized final frontier completion reminder in the chat stream
+        when only one unresolved ticket remains.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        t01 = self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        t02 = self._create_ticket("02-service.md", "02: Service Layer", status="resolved", blocked_by="01")
+        t03 = self._create_ticket(
+            "03-final.md",
+            "03: Final Ticket",
+            status="ready-for-agent",
+            blocked_by="02",
+            seam="src/final.py#run",
+            verification="pytest tests/test_final.py",
+            scenario_tags=["EDGE-BRIEF-01"],
+        )
+
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| **01** | Core Architecture | None | `resolved` | abc1234 |\n"
+            "| **02** | Service Layer | 01 | `resolved` | def5678 |\n"
+            "| **03** | Final Ticket | 02 | `ready-for-agent` | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+        res = render_task_dashboard(self.feature_dir, root_dir=self.test_root)
+
+        self.assertIn("03-final.md", res.chat_stream)
+        self.assertIn("semua tiket selesai", res.chat_stream)
+        self.assertIn("Command Center (CC)", res.chat_stream)
+        self.assertEqual(res.chat_stream.count("```markdown"), 1)
+
+    def test_format_final_frontier_brief_multi_ticket_list_reverts_with_diagnostic(self):
+        """
+        [EDGE-BRIEF-01] Validates that passing multiple tickets to format_final_frontier_brief
+        fails the single-ticket final frontier invariant, emitting an explicit diagnostic warning
+        and reverting to standard starter prompts without final DAG completion directives.
+        """
+        from scripts.internal.resolve_ticket import format_final_frontier_brief
+
+        t01 = self._create_ticket(
+            "01-core.md",
+            "01: Core Architecture",
+            status="ready-for-agent",
+            seam="src/core.py#init",
+            verification="pytest tests/test_core.py",
+            scenario_tags=["CORE-01"],
+        )
+        t02 = self._create_ticket(
+            "02-service.md",
+            "02: Service Layer",
+            status="ready-for-agent",
+            seam="src/service.py#init",
+            verification="pytest tests/test_service.py",
+            scenario_tags=["SVC-01"],
+        )
+
+        brief = format_final_frontier_brief([t01, t02], root_dir=self.test_root)
+
+        self.assertIn("[EDGE-BRIEF-01]", brief)
+        self.assertIn("Final frontier brief requires exactly one final frontier ticket", brief)
+        self.assertNotIn("Ini adalah tiket terakhir pada DAG", brief)
+        self.assertIn("01-core.md", brief)
+        self.assertIn("02-service.md", brief)
+
+    def test_format_final_frontier_brief_directory_with_multiple_unresolved_reverts_with_diagnostic(self):
+        """
+        [EDGE-BRIEF-01] Validates that format_final_frontier_brief on a tracker directory containing
+        multiple unresolved tickets rejects final frontier status, emits an explicit diagnostic,
+        and reverts to standard multi-frontier emission.
+        """
+        from scripts.internal.resolve_ticket import format_final_frontier_brief
+
+        self._create_ticket(
+            "01-core.md",
+            "01: Core Architecture",
+            status="ready-for-agent",
+            seam="src/core.py#init",
+            verification="pytest tests/test_core.py",
+            scenario_tags=["CORE-01"],
+        )
+        self._create_ticket(
+            "02-service.md",
+            "02: Service Layer",
+            status="ready-for-agent",
+            blocked_by="01",
+            seam="src/service.py#init",
+            verification="pytest tests/test_service.py",
+            scenario_tags=["SVC-01"],
+        )
+
+        brief = format_final_frontier_brief(self.feature_dir, root_dir=self.test_root)
+
+        self.assertIn("[EDGE-BRIEF-01]", brief)
+        self.assertIn("unresolved tickets", brief)
+        self.assertNotIn("Ini adalah tiket terakhir pada DAG", brief)
+        self.assertIn("01-core.md", brief)
+
     def test_validate_ticket_for_brief_err_brief_01_missing_seam_resolved_from_spec(self):
         """
         [ERR-BRIEF-01] GIVEN an unblocked ticket file on the frontier that lacks an explicit Seam: key,

@@ -1813,12 +1813,28 @@ def format_worker_brief(
                     unblocked_tickets.append(t)
 
             final_detected = is_final_frontier
+            unresolved = [t for t in scanned if not v._is_status_resolved(t.get("status", ""))]
             if final_detected is None:
-                unresolved = [t for t in scanned if not v._is_status_resolved(t.get("status", ""))]
                 if len(scanned) > 0 and len(unresolved) == 1 and len(unblocked_tickets) == 1:
                     final_detected = True
                 else:
                     final_detected = False
+            elif final_detected is True:
+                if len(scanned) > 0 and (len(unresolved) > 1 or len(unblocked_tickets) > 1):
+                    unresolved_ids = ", ".join(str(t.get("id", "")) for t in unresolved)
+                    diag = (
+                        f"> ⚠️ [EDGE-BRIEF-01] Final frontier brief requested, but DAG contains {len(unresolved)} "
+                        f"unresolved tickets ({unresolved_ids}). Emitting standard multi-frontier briefs."
+                    )
+                    sub_briefs = format_worker_brief(
+                        unblocked_tickets,
+                        root_dir=base_root,
+                        validator=v,
+                        feature_slug=feature_slug,
+                        include_heading=include_heading,
+                        is_final_frontier=False,
+                    )
+                    return f"{diag}\n\n{sub_briefs}"
 
             return format_worker_brief(
                 unblocked_tickets,
@@ -1873,6 +1889,12 @@ def format_worker_brief(
         return "> ⏳ Standby: No valid frontier tickets could be formatted for starter brief emission."
 
     final_flag = bool(is_final_frontier)
+    if final_flag and len(normalized_tickets) > 1:
+        final_flag = False
+        warning_diagnostics.append(
+            f"> ⚠️ [EDGE-BRIEF-01] Final frontier brief requires exactly one final frontier ticket, but received {len(normalized_tickets)} tickets. Emitting standard multi-frontier briefs."
+        )
+        warnings_prefix = "\n\n".join(warning_diagnostics) if warning_diagnostics else ""
 
     if len(normalized_tickets) == 1:
         t = normalized_tickets[0]
@@ -2140,12 +2162,19 @@ def render_task_dashboard(
         if all_frontier_in_progress or not frontier_ticket_items:
             chat_stream = standby_msg
         else:
+            total_unresolved = total_tickets - resolved_count
+            is_final = (
+                total_tickets > 0
+                and total_unresolved == 1
+                and len(frontier_ticket_items) == 1
+            )
             chat_stream = format_worker_brief(
                 frontier_ticket_items,
                 root_dir=base_root,
                 validator=v,
                 feature_slug=detected_slug,
                 include_heading=include_heading,
+                is_final_frontier=is_final,
             )
 
     return TaskDashboardResult(
