@@ -1394,7 +1394,7 @@ def evaluate_evaluation_circuit_breaker(
         re.IGNORECASE,
     )
     raw_finding_pat = re.compile(
-        r"^(?:[\s*\-#>]|\d+\.)*\s*(?:\[\s*|\*\*|__)?(?:severity\s*:\s*)?(CRITICAL|HIGH|BLOCKING)(?:\s*\]|\*\*|__)?\s*[:\-–—]?\s*(.*)$",
+        r"^(?:[*\-#>]|\d+\.)*\s*(?:\[\s*|\*\*|__)?(?:severity\s*:\s*)?(CRITICAL|HIGH|BLOCKING)(?:\s*\]|\*\*|__)?\s*[:\-–—]?\s*(.*)$",
         re.IGNORECASE,
     )
 
@@ -1783,6 +1783,8 @@ def evaluate_checkpoint_1_post_implementation(
             pass
 
         target_base = base_ref.strip() if (base_ref and str(base_ref).strip()) else None
+        if target_base and (target_base.startswith("-") or not re.match(r"^[A-Za-z0-9_./@~^{}]+$", target_base)):
+            target_base = None
         if not target_base:
             session_file = scratch_path / "session.json"
             if session_file.is_file():
@@ -1791,6 +1793,8 @@ def evaluate_checkpoint_1_post_implementation(
                     cand_base = sdata.get("baseBranch") or sdata.get("baseRef")
                     if cand_base and str(cand_base).strip():
                         target_base = str(cand_base).strip()
+                        if target_base and (target_base.startswith("-") or not re.match(r"^[A-Za-z0-9_./@~^{}]+$", target_base)):
+                            target_base = None
                 except Exception:
                     pass
 
