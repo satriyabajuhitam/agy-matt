@@ -23,47 +23,23 @@ The primary agent must evaluate user requests against these triggers and autonom
   - The primary orchestrator must strictly delegate implementation and never modify application code files directly (except when the operator explicitly passes the `--direct` escape hatch).
   - The primary session acts as coordinator: dispatching background workers, relaying structured briefs, receiving verification reports, enforcing double-verification, and reporting milestone progress to the developer without polluting the context window with raw test runner traces or intermediate edits.
 
-#### Sub-Trigger A1: Parallel Multi-Ticket Worktree Swarm (`/implement-spec`)
-- **Scope & Context**: Orchestrating multi-ticket specifications (`docs/specs/*.md`) or task graphs across a DAG frontier.
-- **Workspace Isolation**: `Workspace: "share"` (Isolated Git Worktree).
+#### Sub-Trigger A1: Guarded Autonomous Swarm Pipeline (`/implement-spec`)
+- **Scope & Context**: Orchestrating multi-ticket specifications (`docs/specs/*.md`) or task graphs across a DAG frontier via **Sequential Dependency Draining** directly on the **integration branch HEAD** ([ADR 0036](../docs/adr/0036-guarded-autonomous-pipeline.md)).
+- **Workspace Isolation**: `Workspace: "share"` or `Workspace: "inherit"` (Sequential execution directly on integration branch HEAD).
 - **Lifecycle & Execution Flow**:
   1. Do NOT write ticket implementation code directly in the primary session.
   2. Create or verify the integration branch (`feat/spec-<name>`).
   3. Compute the active **Frontier** (tickets with zero unfinished dependencies).
-  4. Dispatch parallel worker subagents using `invoke_subagent`:
-     - **TypeName**: `"self"` (or `spec-implementer`)
-     - **Role**: `"Ticket Implementer (<ticket-id>)"`
-     - **Workspace**: `"share"` (Isolated Git Worktree)
-     - **Prompt**: Structured with the 6-field **Structured Subagent Brief**:
-       ```markdown
-       <role_and_objective>
-       Implement ticket <ticket-id> adhering strictly to agents/spec-implementer.md and TDD red-green-refactor loop.
-       </role_and_objective>
-
-       <context_pointers>
-       - Ticket: docs/tickets/<id>.md
-       - Spec Section: docs/specs/<spec>.md#Lxx-Lyy
-       - Branch: feat/spec-<name> (Worktree: ticket/<id>-<slug>)
-       - Shared Notes: .scratch/exploration-notes.md
-       </context_pointers>
-
-       <architectural_seam>
-       Target module public API or route handler specified in ticket execution notes.
-       </architectural_seam>
-
-       <verification_gate>
-       Deterministic test command and compiler check (tsc --noEmit && npm test).
-       </verification_gate>
-
-       <strict_guardrails>
-       Strict TDD Red-Green-Refactor, zero unconstrained any, no internal mocking, preserve settled architecture, no lazy truncation. Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved, and NEVER attempt cross-conversation ConnectRPC signaling or invoke agentapi_client. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status. Prohibition of Intermediate Commits [PRUNE-01]: Subagents MUST NOT execute git commit; report completion via send_message with changes staged or in the working tree without committing to HEAD. Host environment invariant: execute terminal commands with BypassSandbox: true.
-       </strict_guardrails>
-
-       <completion_protocol>
-       Report via send_message: status (COMPLETED), worktree branch ref, diff summary, and verification output (without committing to HEAD).
-       </completion_protocol>
-       ```
-  5. Upon receiving completion via `send_message`, merge the ticket branch into the integration branch, run `tsc --noEmit`, update the DAG frontier, and dispatch the next unblocked tickets.
+  4. Process frontier tickets sequentially via **Sequential Dependency Draining** directly on the **integration branch HEAD** ([DRAIN-01], [DRAIN-02]):
+     - Retires speculative parallel worktree allocations (`.worktrees/ticket-<NN>`) and multi-tab worker pools (`[POOL-01]`, `[POOL-02]`).
+     - Executes each claimed ticket through an ephemeral **in-band two-stage micro-swarm** ([SWARM-01]) via native `invoke_subagent`:
+       - **Stage 1 (Builder)**: Dispatches `spec-implementer` (`Workspace: "inherit"`) with a pristine context window (0 prior tokens) formatted with the 6-field **Structured Subagent Brief** (`<role_and_objective>`, `<context_pointers>`, `<architectural_seam>`, `<verification_gate>`, `<strict_guardrails>`, `<completion_protocol>`). The builder drives the TDD Red-Green-Refactor loop in the background and reports stage completion (`BUILDER_GREEN`) strictly via `send_message` without committing to HEAD.
+       - **Stage 2 (Active Worker)**: Dispatches `code-reviewer` (`Workspace: "inherit"`) with a pristine context window (0 prior tokens from Stage 1) formatted with the **Three-Tag Contract** ([TAG-01], [TAG-02]): `<original_task>`, `<prior_attempt>`, `<instructions>`. The active worker stress-tests the prior attempt, patches issues in-place on the workspace, re-verifies tests, and reports stage completion strictly via `send_message`.
+       - **Zero Cross-Conversation IPC**: Subagents communicate strictly via native `send_message` to the Command Center; cross-conversation sockets and external signals are retired ([PRUNE-01]).
+  5. **Coordinator Continuation Mandate & Atomic Resolution ([SWARM-02])**:
+     - Upon receiving Stage 2 completion via `send_message`, the primary coordinator does NOT conclude its turn prematurely.
+     - The coordinator independently executes the Double-Verification Gate (`tsc --noEmit && npm test` or `./scripts/verify-build.sh`) directly on HEAD.
+     - Upon clean exit code 0, the coordinator commits verified changes to HEAD and executes `scripts/resolve-ticket.sh <ticket-id> <commit-sha>` to atomically update ticket status and `task-graph.md` on disk, recalculates the unblocked DAG frontier, and sequentially drains the next ticket.
 
 #### Sub-Trigger A2: Single-Ticket Two-Stage Micro-Swarm (`/implement <ticket-ref>`)
 - **Scope & Context**: Single implementation ticket execution under `/implement` (or single-ticket tasks).
@@ -423,19 +399,15 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 
 ## 4. Swarm Orchestration & Concurrency Lifecycle
 
-1. **Concurrency Cap**: Dispatch a maximum of **2 to 4 concurrent subagents** at any one time to maintain system stability and prevent resource contention.
+1. **Sequential Dependency Draining & Concurrency Management**: Under `/implement-spec` ([ADR 0036](../docs/adr/0036-guarded-autonomous-pipeline.md)), tickets on the active DAG frontier are processed via **Sequential Dependency Draining** directly on the **integration branch HEAD**. Speculative parallel worktree allocations and multi-tab worker pools are retired to eliminate git merge conflicts and file contention.
 2. **Reactive Wakeup Invariant**: Do NOT poll `manage_subagents` in a loop. Antigravity automatically notifies and wakes the parent orchestrator when a subagent sends a message or completes.
-3. **Integration Merge & Verification**:
-   - When an implementer subagent reports `COMPLETED`, checkout the integration branch and merge with `--no-ff`.
-   - Run `tsc --noEmit` and fast unit tests. If tests fail, send the error log back to the subagent to resolve before merging.
+3. **Double-Verification Gate & HEAD Commit**:
+   - When an implementer subagent reports `BUILDER_GREEN` or stage completion via `send_message`, verify the slice via the Double-Verification Gate (`tsc --noEmit` and targeted test commands with anti-tautology scenario tags).
+   - Once verified with clean exit code 0, commit changes to the integration branch HEAD and resolve the ticket via `scripts/resolve-ticket.sh`.
 4. **Frontier Recalculation ([TERM-02])**:
-   - Once merged, update the task graph DAG. Tickets whose prerequisites are now met enter the active **Frontier** and are immediately dispatched to available worker subagents.
+   - Once resolved and committed, update the task graph DAG. Tickets whose prerequisites are now met enter the active **Frontier** and are sequentially drained directly on HEAD.
    - **Sub-Trigger A1 Exclusivity**: Autonomous frontier recalculation and multi-ticket worker dispatch is exclusively permitted under `/implement-spec` (Sub-Trigger A1). In single-ticket execution under `/implement` (Sub-Trigger A2), frontier recalculation and autonomous dispatch of downstream tickets is strictly barred; execution must terminate immediately upon resolving the assigned ticket ([TERM-01], [TERM-02]).
-5. **Clean Teardown**: Upon completing the entire flow, prune all worktrees and delete temporary branches:
-   ```bash
-   git worktree prune
-   git branch -D $(git branch --list 'ticket/*')
-   ```
+5. **Clean Teardown**: Upon completing the entire flow, prune temporary branches using `scripts/prune-worktrees.sh`.
 6. **Single-Ticket Micro-Swarm Lifecycle**:
    - In Sub-Trigger A2 (`Workspace: "inherit"`), execution is serial (Stage 1 Builder followed by Stage 2 Active Improvement Worker).
    - Because code modifications occur directly in the active working tree, no git worktree creation or branch merging is needed.

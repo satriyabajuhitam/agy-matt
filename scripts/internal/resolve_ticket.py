@@ -15,7 +15,7 @@ import re
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, NamedTuple, Sequence
 
 # Ensure repository root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -32,6 +32,8 @@ try:
         STAGE_5_COMMIT_AND_RESOLVE,
         complete_execution_state,
         load_execution_state,
+        parse_ticket_blockers,
+        scan_scratch_tickets,
     )
 except ImportError:
     try:
@@ -39,11 +41,280 @@ except ImportError:
             STAGE_5_COMMIT_AND_RESOLVE,
             complete_execution_state,
             load_execution_state,
+            parse_ticket_blockers,
+            scan_scratch_tickets,
         )
     except ImportError:
         STAGE_5_COMMIT_AND_RESOLVE = "STAGE_5_COMMIT_AND_RESOLVE"
         load_execution_state = None  # type: ignore[assignment]
         complete_execution_state = None  # type: ignore[assignment]
+        parse_ticket_blockers = None  # type: ignore[assignment]
+        scan_scratch_tickets = None  # type: ignore[assignment]
+
+
+class CliFlagValidationResult:
+    """
+    [ERR-CHECK-01] Structured outcome of CLI flag validation for /implement-spec and resolve-ticket.
+    Validates mutually exclusive execution flags (--auto and --step) and provides actionable usage diagnostics.
+    """
+    is_valid: bool
+    exit_code: int
+    flags: dict[str, bool]
+    diagnostic: str
+
+    def __init__(
+        self,
+        is_valid: bool,
+        exit_code: int,
+        flags: dict[str, bool],
+        diagnostic: str,
+    ) -> None:
+        self.is_valid = is_valid
+        self.exit_code = exit_code
+        self.flags = flags
+        self.diagnostic = diagnostic
+
+    @property
+    def message(self) -> str:
+        return self.diagnostic
+
+    @property
+    def ok(self) -> bool:
+        return self.is_valid
+
+    def __bool__(self) -> bool:
+        return self.is_valid
+
+    def __iter__(self) -> Iterator[bool | dict[str, Any] | str]:
+        return iter((self.is_valid, self.flags, self.diagnostic))
+
+    def __getitem__(self, index: int) -> bool | dict[str, Any] | str:
+        return (self.is_valid, self.flags, self.diagnostic)[index]
+
+    def __len__(self) -> int:
+        return 3
+
+    def __repr__(self) -> str:
+        return (
+            f"CliFlagValidationResult(is_valid={self.is_valid}, "
+            f"exit_code={self.exit_code}, flags={self.flags}, diagnostic={self.diagnostic!r})"
+        )
+
+
+def validate_cli_flags(
+    argv_or_args: Sequence[str] | argparse.Namespace | dict[str, Any] | None = None,
+    *,
+    auto: bool | None = None,
+    step: bool | None = None,
+    exit_on_error: bool = False,
+) -> CliFlagValidationResult:
+    """
+    [ERR-CHECK-01] Validates CLI execution flags for mutual exclusion.
+    Specifically rejects conflicting combinations (e.g. passing both --auto and --step)
+    with exit code 1 and actionable usage guidance.
+    """
+    auto_val: bool = False
+    step_val: bool = False
+
+    if auto is not None or step is not None:
+        auto_val = bool(auto)
+        step_val = bool(step)
+    elif argv_or_args is not None:
+        if isinstance(argv_or_args, argparse.Namespace):
+            auto_val = bool(getattr(argv_or_args, "auto", False))
+            step_val = bool(getattr(argv_or_args, "step", False))
+        elif isinstance(argv_or_args, dict):
+            auto_val = bool(argv_or_args.get("auto", False))
+            step_val = bool(argv_or_args.get("step", False))
+        elif isinstance(argv_or_args, (list, tuple)):
+            for item in argv_or_args:
+                if not isinstance(item, str):
+                    continue
+                if item == "--auto" or item.startswith("--auto="):
+                    auto_val = True
+                elif item == "--step" or item.startswith("--step="):
+                    step_val = True
+        elif isinstance(argv_or_args, str):
+            tokens = argv_or_args.split()
+            auto_val = "--auto" in tokens
+            step_val = "--step" in tokens
+    else:
+        for arg in sys.argv[1:]:
+            if arg == "--auto" or arg.startswith("--auto="):
+                auto_val = True
+            elif arg == "--step" or arg.startswith("--step="):
+                step_val = True
+
+    flags: dict[str, bool] = {"auto": auto_val, "step": step_val}
+
+    if auto_val and step_val:
+        diagnostic = (
+            "🛑 [ERR-CHECK-01] Mutually exclusive flags: '--auto' (full lifecycle cruise control) "
+            "and '--step' (single-ticket pause) cannot be used together. "
+            "Select either '--auto' for automated progression or '--step' for single-ticket step execution."
+        )
+        if exit_on_error:
+            sys.stderr.write(diagnostic + "\n")
+            sys.exit(1)
+        return CliFlagValidationResult(
+            is_valid=False,
+            exit_code=1,
+            flags=flags,
+            diagnostic=diagnostic,
+        )
+
+    if auto_val:
+        diagnostic = "🚀 [CHECK-02] Autonomous advancement mode (--auto) active."
+        return CliFlagValidationResult(
+            is_valid=True,
+            exit_code=0,
+            flags=flags,
+            diagnostic=diagnostic,
+        )
+
+    if step_val:
+        diagnostic = "🛑 [CHECK-03] Single-step execution mode (--step) active."
+        return CliFlagValidationResult(
+            is_valid=True,
+            exit_code=0,
+            flags=flags,
+            diagnostic=diagnostic,
+        )
+
+    diagnostic = "Default sequential execution mode active."
+    return CliFlagValidationResult(
+        is_valid=True,
+        exit_code=0,
+        flags=flags,
+        diagnostic=diagnostic,
+    )
+
+
+class DagCycleResult(NamedTuple):
+    has_cycle: bool
+    cycles: list[list[str]]
+    diagnostic: str
+
+    def __bool__(self) -> bool:
+        return self.has_cycle
+
+
+def detect_dag_cycles(
+    target: Path | str | Sequence[dict[str, Any]] | None = None,
+    ignore_resolved: bool = False,
+) -> DagCycleResult:
+    """
+    [ERR-DRAIN-01] Deterministic DAG cycle detection for task graphs.
+    Identifies dependency cycles and returns structured DagCycleResult with actionable
+    cycle trace diagnostics.
+    """
+    tickets: list[dict[str, Any]] = []
+    if target is None:
+        target = REPO_ROOT
+
+    if isinstance(target, (list, tuple)):
+        tickets = [dict(t) for t in target if isinstance(t, dict)]
+    else:
+        p = Path(target).resolve()
+        if p.is_file():
+            tg_tickets = parse_task_graph_tickets(p)
+            if tg_tickets:
+                tickets = tg_tickets
+            elif (p.parent / "issues").is_dir() and scan_scratch_tickets is not None:
+                tickets = scan_scratch_tickets(p.parent)
+        elif p.is_dir():
+            if (p / "issues").is_dir() and scan_scratch_tickets is not None:
+                tickets = scan_scratch_tickets(p)
+            elif p.name == "issues" and scan_scratch_tickets is not None:
+                tickets = scan_scratch_tickets(p.parent)
+            elif (p / "task-graph.md").is_file():
+                tg_tickets = parse_task_graph_tickets(p / "task-graph.md")
+                if tg_tickets:
+                    tickets = tg_tickets
+            elif (p / ".scratch").is_dir() and scan_scratch_tickets is not None:
+                for feat_issues in sorted((p / ".scratch").glob("*/issues")):
+                    if feat_issues.is_dir():
+                        scanned = scan_scratch_tickets(feat_issues.parent)
+                        if scanned:
+                            tickets.extend(scanned)
+
+    graph: dict[str, list[str]] = {}
+    for t in tickets:
+        raw_id = str(t.get("id", "")).strip().lstrip("#")
+        tid = f"{int(raw_id):02d}" if raw_id.isdigit() else raw_id
+        if not tid:
+            continue
+        status = str(t.get("status", "")).strip().lower().replace(" ", "-")
+        if ignore_resolved and ("resolved" in status or "completed" in status):
+            continue
+
+        raw_blockers = t.get("blockers")
+        if raw_blockers is None:
+            raw_blockers = t.get("blocked_by")
+        if raw_blockers is None:
+            raw_blockers = []
+
+        if parse_ticket_blockers is not None:
+            clean_blockers = parse_ticket_blockers(raw_blockers)
+        elif isinstance(raw_blockers, list):
+            clean_blockers = [str(b).strip() for b in raw_blockers]
+        else:
+            clean_blockers = [str(raw_blockers).strip()]
+
+        normalized_blockers: list[str] = []
+        for b in clean_blockers:
+            b_clean = str(b).strip().lstrip("#")
+            if b_clean.isdigit():
+                b_clean = f"{int(b_clean):02d}"
+            if b_clean:
+                normalized_blockers.append(b_clean)
+
+        graph[tid] = normalized_blockers
+
+    for node, edges in list(graph.items()):
+        for target_node in edges:
+            if target_node not in graph:
+                graph[target_node] = []
+
+    visited: set[str] = set()
+    rec_stack: list[str] = []
+    rec_set: set[str] = set()
+    detected_cycles: list[list[str]] = []
+    seen_cycle_signatures: set[frozenset[str]] = set()
+
+    def dfs(node: str) -> None:
+        visited.add(node)
+        rec_stack.append(node)
+        rec_set.add(node)
+
+        for neighbor in sorted(graph.get(node, [])):
+            if neighbor in rec_set:
+                cycle_start = rec_stack.index(neighbor)
+                cycle_path = rec_stack[cycle_start:] + [neighbor]
+                sig = frozenset(rec_stack[cycle_start:])
+                if sig not in seen_cycle_signatures:
+                    seen_cycle_signatures.add(sig)
+                    detected_cycles.append(cycle_path)
+            elif neighbor not in visited:
+                dfs(neighbor)
+
+        rec_stack.pop()
+        rec_set.remove(node)
+
+    for start_node in sorted(graph.keys()):
+        if start_node not in visited:
+            dfs(start_node)
+
+    if detected_cycles:
+        traces = [" -> ".join(c) for c in detected_cycles]
+        trace_msg = ", ".join(traces)
+        diag = (
+            f"[ERR-DRAIN-01] Circular dependency detected in task graph DAG: "
+            f"cycle found along path ({trace_msg}). Aborting execution."
+        )
+        return DagCycleResult(True, detected_cycles, diag)
+
+    return DagCycleResult(False, [], "")
 
 
 def is_dag_completed(
@@ -114,16 +385,59 @@ def _read_session_anchor_data(validator: ManifestValidator, feature_dir: Path) -
     return None
 
 
+def _atomic_write_file(target_path: Path | str, content: str, raise_on_error: bool = True) -> bool:
+    """
+    [ERR-LEAN-01] Writes text content atomically via a temporary file with safe rollback.
+    Validates write permissions on existing files, replaces atomically without in-place truncation,
+    and safely unlinks temporary files on failure.
+    """
+    path = Path(target_path).resolve()
+    if path.is_file() and not os.access(path, os.W_OK):
+        exc = PermissionError(13, f"Permission denied: '{path}'")
+        if raise_on_error:
+            raise exc
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.parent / f".{path.name}.tmp.{os.getpid()}_{uuid.uuid4().hex}"
+    try:
+        temp_path.write_text(content, encoding="utf-8")
+        os.replace(temp_path, path)
+        return True
+    except OSError as exc:
+        if raise_on_error:
+            raise exc
+        return False
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+
+def _normalize_failing_path(target_path: Path | str, exc: BaseException | None = None) -> Path:
+    """
+    [ERR-LEAN-01] Resolves exact failing file path, stripping internal temporary file prefixes.
+    """
+    fn = getattr(exc, "filename", None) if exc else None
+    candidate = Path(fn).resolve() if fn else Path(target_path).resolve()
+    if candidate.name.startswith(".") and ".tmp." in candidate.name:
+        clean_name = candidate.name.lstrip(".").split(".tmp.")[0]
+        return candidate.parent / clean_name
+    return candidate
+
+
 def _record_verified_commit_in_anchor(
     validator: ManifestValidator,
     feature_dir: Path,
     clean_sha: str,
     active_phase: str | None = None,
+    raise_on_error: bool = False,
 ) -> None:
     """
     [STATE-01] [IDEMP-01] [ZERO-02] Records verified slice commit SHA and synchronizes phase in session.json.
     Works purely on disk with zero legacy commandCenterConversationId coupling.
-    Non-fatal if anchor is absent or malformed.
+    Propagates OSError when raise_on_error=True for atomic error resilience ([ERR-LEAN-01]).
     """
     try:
         anchor_file = _resolve_session_anchor_file(validator, feature_dir)
@@ -142,8 +456,7 @@ def _record_verified_commit_in_anchor(
                 "fixLoopCount": 0,
                 "reviewedCommits": [clean_sha_val] if clean_sha_val else [],
             }
-            anchor_file.parent.mkdir(parents=True, exist_ok=True)
-            anchor_file.write_text(json.dumps(anchor_data, indent=2) + "\n", encoding="utf-8")
+            _atomic_write_file(anchor_file, json.dumps(anchor_data, indent=2) + "\n", raise_on_error=raise_on_error)
             return
 
         existing_anchor = _read_session_anchor_data(validator, feature_dir) or {}
@@ -192,9 +505,10 @@ def _record_verified_commit_in_anchor(
                 data["fixLoopCount"] = 0
             data["reviewedCommits"] = existing_commits
 
-            anchor_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    except (OSError, json.JSONDecodeError, ValueError):
-        pass
+            _atomic_write_file(anchor_file, json.dumps(data, indent=2) + "\n", raise_on_error=raise_on_error)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        if raise_on_error and isinstance(exc, OSError):
+            raise
 
 
 def _mark_execution_state_completed(state_dir: Path) -> None:
@@ -211,7 +525,7 @@ def _mark_execution_state_completed(state_dir: Path) -> None:
                 data = json.loads(state_file.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     data.setdefault("stages", {})["5_commit_and_resolve"] = "COMPLETED"
-                    state_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                    _atomic_write_file(state_file, json.dumps(data, indent=2) + "\n", raise_on_error=False)
     except (json.JSONDecodeError, OSError, ValueError):
         pass
 
@@ -240,6 +554,165 @@ class ResolutionResult(tuple):
         instance.dispatched = dispatched
         instance.suppressed = suppressed
         return instance
+
+
+class FilesystemIoErrorResult(ResolutionResult):
+    """
+    [ERR-LEAN-01] Structured outcome of filesystem write failure or permission denial handling.
+    Inherits from ResolutionResult (2-tuple (exit_code, message)) for seamless backward compatibility,
+    while exposing structured fields: tag, escalation, target_path, system_error, commit_sha, recovery_instructions.
+    """
+    tag: str
+    escalation: str
+    target_path: Path
+    system_error: str
+    commit_sha: str
+    ticket_id: str
+    recovery_instructions: str
+
+    def __new__(
+        cls,
+        exit_code: int,
+        message: str,
+        target_path: Path | str,
+        system_error: str,
+        commit_sha: str = "",
+        ticket_id: str = "",
+        recovery_instructions: str = "",
+        tag: str = "[ERR-LEAN-01]",
+        escalation: str = "ESCALATION_IO_ERROR",
+        dispatched: bool = False,
+        suppressed: bool = False,
+    ) -> FilesystemIoErrorResult:
+        instance = super().__new__(cls, exit_code, message, dispatched=dispatched, suppressed=suppressed)
+        instance.target_path = Path(target_path)
+        instance.system_error = str(system_error)
+        instance.commit_sha = str(commit_sha)
+        instance.ticket_id = str(ticket_id)
+        instance.recovery_instructions = str(recovery_instructions)
+        instance.tag = str(tag)
+        instance.escalation = str(escalation)
+        return instance
+
+    def get(self, key: str, default: object = None) -> object:
+        return getattr(self, key, default)
+
+    def __getitem__(self, key: str | int | slice) -> object:
+        if isinstance(key, str):
+            if hasattr(self, key):
+                return getattr(self, key)
+            raise KeyError(key)
+        return super().__getitem__(key)
+
+
+class FilesystemSyncError(OSError):
+    """
+    [ERR-LEAN-01] Raised when synchronizing task graph or session anchor on disk encounters a filesystem error.
+    Subclasses OSError for standard exception handling while carrying the structured FilesystemIoErrorResult.
+    """
+    result: FilesystemIoErrorResult
+
+    def __init__(self, message: str, result: FilesystemIoErrorResult) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+def handle_filesystem_io_error(
+    target_path: Path | str,
+    exc: BaseException | str,
+    *,
+    ticket_id: str | int | None = None,
+    commit_sha: str | None = None,
+    feature_dir: Path | str | None = None,
+    action: str = "synchronize ticket status",
+    app_data_dir: Path | str | None = None,
+) -> FilesystemIoErrorResult:
+    """
+    [ERR-LEAN-01] Handles filesystem write failure, permissions denial (EACCES), or storage exhaustion.
+    Immediately halts with exit code 1, logs ESCALATION_IO_ERROR, preserves git commit references,
+    and outputs actionable recovery instructions to the operator.
+    Zero Brain UI artifact mirroring.
+    """
+    path = _normalize_failing_path(target_path, exc if isinstance(exc, BaseException) else None)
+    clean_sha = str(commit_sha or "").strip()
+    if clean_sha.startswith("commit:"):
+        clean_sha = clean_sha.split(":", 1)[1].strip()
+    clean_sha = clean_sha.strip("'\"")
+
+    raw_id = str(ticket_id or "").strip()
+    clean_id = raw_id[:-3].strip() if raw_id.lower().endswith(".md") else raw_id
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", clean_id, re.IGNORECASE)
+    if m:
+        clean_id = f"{int(m.group(1)):02d}"
+
+    sys_err_str = str(exc)
+    err_lower = sys_err_str.lower()
+    is_rofs = getattr(exc, "errno", None) == 30 or "read-only" in err_lower
+    is_perm = isinstance(exc, PermissionError) or "permission" in err_lower or getattr(exc, "errno", None) == 13 or is_rofs
+    is_nospc = "no space" in err_lower or "disk full" in err_lower or getattr(exc, "errno", None) == 28
+
+    if is_perm:
+        diag_cause = "Permission denial (EACCES / read-only filesystem)"
+        fix_step = f"chmod u+w \"{path}\" (or chmod -R u+w \"{path.parent}\")"
+    elif is_nospc:
+        diag_cause = "Storage exhaustion (ENOSPC / disk full)"
+        fix_step = f"Free up storage space on the volume hosting \"{path}\" (check df -h)"
+    else:
+        diag_cause = f"Filesystem I/O failure ({type(exc).__name__ if isinstance(exc, BaseException) else 'Error'})"
+        fix_step = f"Verify filesystem accessibility and write permissions for \"{path}\""
+
+    recovery_cmd = (
+        f"./scripts/resolve-ticket.sh {clean_id} {clean_sha}"
+        if clean_id and clean_sha
+        else (f"./scripts/resolve-ticket.sh {clean_id}" if clean_id else "./scripts/resolve-ticket.sh")
+    )
+
+    instructions = (
+        f"Actionable Recovery Instructions:\n"
+        f"1. Diagnose root cause: {diag_cause}.\n"
+        f"2. Fix filesystem state: {fix_step}.\n"
+        f"3. Verified git commit reference '{clean_sha or '<sha>'}' remains preserved on integration branch HEAD.\n"
+        f"4. Re-run ticket resolution to synchronize on-disk state:\n"
+        f"   {recovery_cmd}\n"
+        f"5. Or resume autonomous draining: /implement-spec"
+    )
+
+    log_msg = (
+        f"🚨 [ERR-LEAN-01] Filesystem I/O Error: ESCALATION_IO_ERROR\n"
+        f"Failed to {action} at target path: '{path}'\n"
+        f"System Error: {sys_err_str}\n"
+        f"Preserved Git Commit: '{clean_sha}'\n"
+        f"Ticket ID: '{clean_id}'\n\n"
+        f"{instructions}\n"
+        f"(Zero Brain UI artifact mirroring; exit code 1)."
+    )
+
+    if feature_dir:
+        resolved_feat = Path(feature_dir).resolve()
+        session_file = resolved_feat / "session.json"
+        if session_file != path:
+            try:
+                if session_file.is_file():
+                    s_data = json.loads(session_file.read_text(encoding="utf-8"))
+                else:
+                    s_data = {"feature": resolved_feat.name}
+                s_data["escalation"] = "ESCALATION_IO_ERROR"
+                s_data["lastEscalation"] = "ESCALATION_IO_ERROR"
+                _atomic_write_file(session_file, json.dumps(s_data, indent=2) + "\n", raise_on_error=False)
+            except Exception:
+                pass
+
+    return FilesystemIoErrorResult(
+        exit_code=1,
+        message=log_msg,
+        target_path=path,
+        system_error=sys_err_str,
+        commit_sha=clean_sha,
+        ticket_id=clean_id,
+        recovery_instructions=instructions,
+        tag="[ERR-LEAN-01]",
+        escalation="ESCALATION_IO_ERROR",
+    )
 
 
 def format_dag_completion_notice(dag_complete: bool) -> str:
@@ -587,6 +1060,7 @@ def update_task_graph_progress(
     dag_complete: bool = False,
     commit_sha: str = "",
     validator: ManifestValidator | None = None,
+    raise_on_error: bool = False,
 ) -> bool:
     """
     [RES-01] Refreshes the corresponding ticket entry in .scratch/<feature-slug>/task-graph.md
@@ -676,7 +1150,7 @@ def update_task_graph_progress(
                 updated_lines.append(line)
                 continue
 
-            if any("ticket" in c for c in lower_cols) and any("status" in c for c in lower_cols):
+            if any(any(k in c for k in ("ticket", "id", "issue", "number")) for c in lower_cols) and any("status" in c for c in lower_cols):
                 in_ticket_table = True
                 in_lifecycle_table = False
                 ticket_table_header_found = True
@@ -810,23 +1284,9 @@ def update_task_graph_progress(
         )
 
     if joined_text != content:
-        temp_path = path.parent / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
-        try:
-            temp_path.write_text(joined_text, encoding="utf-8")
-            temp_path.replace(path)
-            return True
-        except OSError:
-            try:
-                path.write_text(joined_text, encoding="utf-8")
-                return True
-            except OSError:
-                return False
-        finally:
-            if temp_path.exists():
-                try:
-                    temp_path.unlink()
-                except OSError:
-                    pass
+        return _atomic_write_file(path, joined_text, raise_on_error=raise_on_error)
+
+    return False
 
     return False
 
@@ -890,6 +1350,255 @@ def format_manual_report_banner(ticket_id: str, commit_sha: str) -> str:
     )
 
 
+def sync_task_graph_on_disk(
+    feature_dir_or_task_graph: Path | str,
+    ticket_id: str | int,
+    commit_sha: str = "",
+    status: str = "✅ resolved",
+    validator: ManifestValidator | None = None,
+    app_data_dir: Path | str | None = None,
+) -> Path:
+    """
+    [LEAN-02] [BAN-01] Authoritative on-disk task graph synchronization without brain mirroring.
+    Updates .scratch/<feature-slug>/task-graph.md and .scratch/<feature-slug>/session.json directly
+    on the local workspace filesystem. Zero Brain UI artifact mirroring.
+    """
+    p = Path(feature_dir_or_task_graph).resolve()
+    if p.is_file() or p.suffix.lower() == ".md" or p.name.lower() == "task-graph.md":
+        task_graph_file = p
+        feature_dir = p.parent
+    else:
+        feature_dir = p
+        task_graph_file = feature_dir / "task-graph.md"
+
+    v = validator or ManifestValidator()
+    raw_id = str(ticket_id).strip()
+    id_without_ext = raw_id[:-3].strip() if raw_id.lower().endswith(".md") else raw_id
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", id_without_ext, re.IGNORECASE)
+    canonical_id = f"{int(m.group(1)):02d}" if m else id_without_ext
+
+    clean_sha = str(commit_sha or "").strip()
+    if clean_sha.startswith("commit:"):
+        clean_sha = clean_sha.split(":", 1)[1].strip()
+    clean_sha = clean_sha.strip("'\"")
+
+    issues_dir = feature_dir / "issues"
+    dag_complete = False
+    if issues_dir.is_dir():
+        dag_complete = is_dag_completed(issues_dir, validator=v)
+
+    target_failing = task_graph_file
+    try:
+        if task_graph_file.is_file():
+            target_failing = task_graph_file
+            update_task_graph_progress(
+                task_graph_path=task_graph_file,
+                ticket_ref=canonical_id,
+                new_status=status,
+                dag_complete=dag_complete,
+                commit_sha=clean_sha,
+                validator=v,
+                raise_on_error=True,
+            )
+
+        target_failing = feature_dir / "session.json"
+        _record_verified_commit_in_anchor(
+            validator=v,
+            feature_dir=feature_dir,
+            clean_sha=clean_sha,
+            active_phase="code-review" if dag_complete else None,
+            raise_on_error=True,
+        )
+    except OSError as exc:
+        failing_target = _normalize_failing_path(target_failing, exc)
+        err_res = handle_filesystem_io_error(
+            target_path=failing_target,
+            exc=exc,
+            ticket_id=canonical_id,
+            commit_sha=clean_sha,
+            feature_dir=feature_dir,
+            action="synchronize task graph and session anchor on disk",
+            app_data_dir=app_data_dir,
+        )
+        raise FilesystemSyncError(err_res.message, err_res) from exc
+
+    return task_graph_file
+
+
+def format_lean_progress_stream(
+    ticket_id: str | int,
+    commit_sha: str | None = "",
+    task_graph_path: Path | str | None = None,
+    *,
+    feature_dir: Path | str | None = None,
+    feature_slug: str | None = None,
+    total_tickets: int | None = None,
+    resolved_tickets: int | None = None,
+    status: str = "resolved",
+    raw_output: str | None = None,
+    raw_trace: str | None = None,
+    sync_on_disk: bool = False,
+    validator: ManifestValidator | None = None,
+    app_data_dir: Path | str | None = None,
+) -> str:
+    """
+    [LEAN-01] [LEAN-02] Emits strictly 2-line bounded chat progress stream notification.
+    Line 1: [<resolved>/<total>] ✅ Ticket '<id>' resolved (commit: '<sha>')
+    Line 2: 📁 **Task Graph**: [`<rel_path>`](file://<abs_path>)
+    Strictly bars raw compiler traces, Markdown task tables, or Mermaid diagrams from transcripts.
+    Optionally synchronizes task graph on disk when sync_on_disk=True.
+    """
+    v = validator or ManifestValidator()
+    raw_id = str(ticket_id).strip().replace("\n", "").replace("\r", "")
+    id_without_ext = raw_id[:-3].strip() if raw_id.lower().endswith(".md") else raw_id
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", id_without_ext, re.IGNORECASE)
+    canonical_id = f"{int(m.group(1)):02d}" if m else id_without_ext
+
+    clean_sha = str(commit_sha or "").strip().replace("\n", "").replace("\r", "")
+    if clean_sha.startswith("commit:"):
+        clean_sha = clean_sha.split(":", 1)[1].strip()
+    clean_sha = clean_sha.strip("'\"")
+
+    tg_file: Path | None = None
+    resolved_feature_dir: Path | None = None
+
+    if feature_dir:
+        resolved_feature_dir = Path(feature_dir).resolve()
+
+    if task_graph_path:
+        p = Path(task_graph_path).resolve()
+        if p.is_file() or p.suffix.lower() == ".md" or p.name.lower() == "task-graph.md":
+            tg_file = p
+            if resolved_feature_dir is None:
+                resolved_feature_dir = p.parent
+        elif p.is_dir():
+            tg_file = p / "task-graph.md"
+            if resolved_feature_dir is None:
+                resolved_feature_dir = p
+        else:
+            tg_file = p
+            if resolved_feature_dir is None:
+                resolved_feature_dir = p.parent
+    elif resolved_feature_dir:
+        tg_file = resolved_feature_dir / "task-graph.md"
+    elif feature_slug:
+        resolved_feature_dir = REPO_ROOT / ".scratch" / feature_slug
+        tg_file = resolved_feature_dir / "task-graph.md"
+    else:
+        for cand in [
+            Path(".scratch/task-graph.md"),
+            REPO_ROOT / ".scratch/task-graph.md",
+        ]:
+            if cand.is_file():
+                tg_file = cand.resolve()
+                resolved_feature_dir = tg_file.parent
+                break
+        if not tg_file:
+            resolved_feature_dir = REPO_ROOT / ".scratch"
+            tg_file = resolved_feature_dir / "task-graph.md"
+
+    is_current_resolved = "resolved" in status.lower() or "✅" in status
+    sync_status = "✅ resolved" if is_current_resolved else (
+        "🟡 in-progress" if ("in-progress" in status.lower() or "🟡" in status) else status
+    )
+
+    if sync_on_disk and resolved_feature_dir:
+        sync_task_graph_on_disk(
+            feature_dir_or_task_graph=tg_file,
+            ticket_id=canonical_id,
+            commit_sha=clean_sha,
+            status=sync_status,
+            validator=v,
+            app_data_dir=app_data_dir,
+        )
+
+    if total_tickets is None or resolved_tickets is None:
+        current_num = int(canonical_id) if canonical_id.isdigit() else None
+        if tg_file.is_file():
+            tg_parsed = parse_task_graph_tickets(tg_file)
+            if tg_parsed:
+                if total_tickets is None:
+                    total_tickets = len(tg_parsed)
+                if resolved_tickets is None:
+                    count = 0
+                    current_matched = False
+                    for t in tg_parsed:
+                        t_id = str(t.get("id", "")).strip()
+                        t_status = str(t.get("status", "")).lower()
+                        t_resolved = "resolved" in t_status or "✅" in t_status
+                        is_target = (t_id == canonical_id) or (current_num is not None and t_id.isdigit() and int(t_id) == current_num)
+                        if is_target:
+                            current_matched = True
+                            if is_current_resolved or t_resolved:
+                                count += 1
+                        elif t_resolved:
+                            count += 1
+                    if not current_matched and is_current_resolved:
+                        count += 1
+                        total_tickets += 1
+                    resolved_tickets = count
+        elif resolved_feature_dir and (resolved_feature_dir / "issues").is_dir():
+            try:
+                scanned = v.scan_tickets_from_tracker(resolved_feature_dir / "issues")
+                if scanned:
+                    if total_tickets is None:
+                        total_tickets = len(scanned)
+                    if resolved_tickets is None:
+                        count = 0
+                        current_matched = False
+                        for t in scanned:
+                            t_id = str(t.get("id", "")).strip()
+                            t_status = str(t.get("status", "")).lower()
+                            t_resolved = v._is_status_resolved(t_status)
+                            is_target = (t_id == canonical_id) or (current_num is not None and t_id.isdigit() and int(t_id) == current_num)
+                            if is_target:
+                                current_matched = True
+                                if is_current_resolved or t_resolved:
+                                    count += 1
+                            elif t_resolved:
+                                count += 1
+                        if not current_matched and is_current_resolved:
+                            count += 1
+                            total_tickets += 1
+                        resolved_tickets = count
+            except Exception:
+                pass
+
+    if total_tickets is not None and total_tickets > 0 and resolved_tickets is not None:
+        resolved_tickets = min(resolved_tickets, total_tickets)
+        progress_prefix = f"[{resolved_tickets}/{total_tickets}] "
+    else:
+        progress_prefix = ""
+
+    if is_current_resolved:
+        line1 = f"{progress_prefix}✅ Ticket '{canonical_id}' resolved (commit: '{clean_sha}')"
+    elif "in-progress" in status.lower() or "🟡" in status:
+        line1 = f"{progress_prefix}🟡 Ticket '{canonical_id}' in-progress" + (f" (commit: '{clean_sha}')" if clean_sha else "")
+    else:
+        line1 = f"{progress_prefix}{status} Ticket '{canonical_id}'" + (f" (commit: '{clean_sha}')" if clean_sha else "")
+
+    abs_tg = tg_file.resolve()
+    abs_uri = abs_tg.as_uri()
+
+    tg_posix = abs_tg.as_posix()
+    if "/.scratch/" in tg_posix:
+        rel_label = ".scratch/" + tg_posix.split("/.scratch/", 1)[1]
+    elif tg_posix.startswith(".scratch/"):
+        rel_label = tg_posix
+    else:
+        try:
+            rel_label = abs_tg.relative_to(REPO_ROOT).as_posix()
+        except Exception:
+            try:
+                rel_label = abs_tg.relative_to(Path.cwd().resolve()).as_posix()
+            except Exception:
+                rel_label = abs_tg.name
+
+    rel_label = rel_label.replace("\n", "").replace("\r", "")
+    line2 = f"📁 **Task Graph**: [`{rel_label}`]({abs_uri})"
+    return f"{line1}\n{line2}"
+
+
 def claim_ticket(
     ticket_ref: str,
     root_dir: Path | str | None = None,
@@ -936,6 +1645,11 @@ def claim_ticket(
 
     issues_dir = ticket_path.parent
     feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    # [ERR-DRAIN-01] Detect circular dependencies in task graph DAG before claiming
+    cycle_check = detect_dag_cycles(feature_dir)
+    if cycle_check.has_cycle:
+        return ResolutionResult(1, cycle_check.diagnostic, dispatched=False, suppressed=False)
 
     try:
         validator.update_ticket_status(ticket_path, "in-progress")
@@ -984,6 +1698,7 @@ def resolve_ticket_atomic(
     app_data_dir: Path | str | None = None,
     lean_summary: bool = False,
     artifact_path: Path | str | None = None,
+    lean_stream: bool = False,
 ) -> ResolutionResult:
     """
     [RES-01] [RES-02] [IDEMP-01] [RUN-02] [PRUNE-01] [API-01] [API-02] Atomically updates ticket status to resolved on disk.
@@ -1097,14 +1812,106 @@ def resolve_ticket_atomic(
     if is_commit_recorded:
         try:
             validator.update_ticket_status(ticket_path, "resolved")
+        except (OSError, IOError) as exc:
+            return handle_filesystem_io_error(
+                target_path=ticket_path,
+                exc=exc,
+                ticket_id=canonical_id,
+                commit_sha=clean_sha,
+                feature_dir=feature_dir,
+                action="update ticket status frontmatter",
+                app_data_dir=app_data_dir,
+            )
         except Exception:
             pass
+
+        target_failing = next((c for c in task_graph_candidates if c.is_file()), feature_dir / "task-graph.md")
+        try:
+            dag_complete = is_dag_completed(issues_dir, validator=validator)
+            for tg_candidate in task_graph_candidates:
+                if tg_candidate.is_file():
+                    resolved_tg = tg_candidate.resolve()
+                    if resolved_tg not in seen_tg_paths:
+                        seen_tg_paths.add(resolved_tg)
+                        target_failing = tg_candidate
+                        update_task_graph_progress(
+                            tg_candidate,
+                            canonical_id,
+                            "✅ resolved",
+                            dag_complete=dag_complete,
+                            commit_sha=clean_sha,
+                            validator=validator,
+                            raise_on_error=True,
+                        )
+            target_failing = feature_dir / "session.json"
+            _record_verified_commit_in_anchor(
+                validator,
+                feature_dir,
+                clean_sha,
+                active_phase="code-review" if dag_complete else None,
+                raise_on_error=True,
+            )
+        except OSError as exc:
+            failing_target = _normalize_failing_path(target_failing, exc)
+            return handle_filesystem_io_error(
+                target_path=failing_target,
+                exc=exc,
+                ticket_id=canonical_id,
+                commit_sha=clean_sha,
+                feature_dir=feature_dir,
+                action="synchronize task graph and session anchor on disk",
+                app_data_dir=app_data_dir,
+            )
+
+        if lean_stream:
+            tg_cand_stream = next((c for c in task_graph_candidates if c.is_file()), feature_dir / "task-graph.md")
+            idemp_msg = format_lean_progress_stream(
+                ticket_id=canonical_id,
+                commit_sha=clean_sha,
+                task_graph_path=tg_cand_stream,
+                feature_dir=feature_dir,
+                validator=validator,
+            )
+        else:
+            completion_extra = format_operator_handoff(
+                issues_dir,
+                validator=validator,
+                dag_complete=dag_complete,
+                lean_summary=lean_summary,
+                artifact_path=artifact_path,
+            )
+            sep = "\n\n" if lean_summary else ""
+            idemp_msg = (
+                f"ℹ️ Commit '{clean_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
+                f"Ticket resolution skipped (idempotent).{sep}{completion_extra}"
+            )
+        _mark_execution_state_completed(state_dir)
+        return ResolutionResult(0, idemp_msg, dispatched=False, suppressed=True)
+
+    try:
+        validator.update_ticket_status(ticket_path, "resolved")
+    except (OSError, IOError) as exc:
+        return handle_filesystem_io_error(
+            target_path=ticket_path,
+            exc=exc,
+            ticket_id=canonical_id,
+            commit_sha=clean_sha,
+            feature_dir=feature_dir,
+            action="update ticket status frontmatter",
+            app_data_dir=app_data_dir,
+        )
+    except Exception as exc:
+        return ResolutionResult(1, f"Error updating ticket status on disk for '{ticket_path}': {exc}")
+
+    target_failing = next((c for c in task_graph_candidates if c.is_file()), feature_dir / "task-graph.md")
+    try:
         dag_complete = is_dag_completed(issues_dir, validator=validator)
         for tg_candidate in task_graph_candidates:
             if tg_candidate.is_file():
                 resolved_tg = tg_candidate.resolve()
                 if resolved_tg not in seen_tg_paths:
                     seen_tg_paths.add(resolved_tg)
+                    target_failing = tg_candidate
                     update_task_graph_progress(
                         tg_candidate,
                         canonical_id,
@@ -1112,13 +1919,42 @@ def resolve_ticket_atomic(
                         dag_complete=dag_complete,
                         commit_sha=clean_sha,
                         validator=validator,
+                        raise_on_error=True,
                     )
+
+        target_failing = feature_dir / "session.json"
         _record_verified_commit_in_anchor(
             validator,
             feature_dir,
             clean_sha,
             active_phase="code-review" if dag_complete else None,
+            raise_on_error=True,
         )
+    except OSError as exc:
+        failing_target = _normalize_failing_path(target_failing, exc)
+        return handle_filesystem_io_error(
+            target_path=failing_target,
+            exc=exc,
+            ticket_id=canonical_id,
+            commit_sha=clean_sha,
+            feature_dir=feature_dir,
+            action="synchronize task graph and session anchor on disk",
+            app_data_dir=app_data_dir,
+        )
+
+    # Structural discovery validation hook: discover_command_center availability check on validator
+    _ = getattr(validator, "discover_command_center", None)
+
+    if lean_stream:
+        tg_cand_stream = next((c for c in task_graph_candidates if c.is_file()), feature_dir / "task-graph.md")
+        confirm_msg = format_lean_progress_stream(
+            ticket_id=canonical_id,
+            commit_sha=clean_sha,
+            task_graph_path=tg_cand_stream,
+            feature_dir=feature_dir,
+            validator=validator,
+        )
+    else:
         completion_extra = format_operator_handoff(
             issues_dir,
             validator=validator,
@@ -1127,54 +1963,9 @@ def resolve_ticket_atomic(
             artifact_path=artifact_path,
         )
         sep = "\n\n" if lean_summary else ""
-        idemp_msg = (
-            f"ℹ️ Commit '{clean_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
-            f"Ticket resolution skipped (idempotent).{sep}{completion_extra}"
+        confirm_msg = (
+            f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').{sep}{completion_extra}"
         )
-        _mark_execution_state_completed(state_dir)
-        return ResolutionResult(0, idemp_msg, dispatched=False, suppressed=True)
-
-    try:
-        validator.update_ticket_status(ticket_path, "resolved")
-    except Exception as exc:
-        return ResolutionResult(1, f"Error updating ticket status on disk for '{ticket_path}': {exc}")
-
-    dag_complete = is_dag_completed(issues_dir, validator=validator)
-    for tg_candidate in task_graph_candidates:
-        if tg_candidate.is_file():
-            resolved_tg = tg_candidate.resolve()
-            if resolved_tg not in seen_tg_paths:
-                seen_tg_paths.add(resolved_tg)
-                update_task_graph_progress(
-                    tg_candidate,
-                    canonical_id,
-                    "✅ resolved",
-                    dag_complete=dag_complete,
-                    commit_sha=clean_sha,
-                    validator=validator,
-                )
-
-    _record_verified_commit_in_anchor(
-        validator,
-        feature_dir,
-        clean_sha,
-        active_phase="code-review" if dag_complete else None,
-    )
-
-    # Structural discovery validation hook: discover_command_center availability check on validator
-    _ = getattr(validator, "discover_command_center", None)
-
-    completion_extra = format_operator_handoff(
-        issues_dir,
-        validator=validator,
-        dag_complete=dag_complete,
-        lean_summary=lean_summary,
-        artifact_path=artifact_path,
-    )
-    sep = "\n\n" if lean_summary else ""
-    confirm_msg = (
-        f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').{sep}{completion_extra}"
-    )
     _mark_execution_state_completed(state_dir)
     return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
 
@@ -1191,6 +1982,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--root", default="", help="Repository or workspace root directory")
     parser.add_argument("--tracker-dir", default="", help="Explicit path to issues tracker directory")
     parser.add_argument("--lean", "--lean-summary", dest="lean_summary", action="store_true", help="Format handoff under Lean 3-Line Summary Protocol")
+    parser.add_argument("--stream", "--lean-stream", dest="lean_stream", action="store_true", help="Format handoff under Lean 2-Line Progress Stream Protocol ([LEAN-01])")
+    parser.add_argument("--auto", action="store_true", help="Autonomous advancement mode ([CHECK-02])")
+    parser.add_argument("--step", action="store_true", help="Single-step ticket execution mode ([CHECK-03])")
+    parser.add_argument("--validate-flags-only", action="store_true", help="Validate CLI flags mutual exclusion and exit")
     parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
     parser.add_argument("--claim", action="store_true", help="Claim a ticket atomically (mark in-progress on disk)")
@@ -1200,6 +1995,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--app-data-dir", default=None, help=argparse.SUPPRESS)
 
     args = parser.parse_args(argv)
+
+    flag_res = validate_cli_flags(args)
+    if not flag_res.is_valid:
+        sys.stderr.write(flag_res.diagnostic + "\n")
+        return flag_res.exit_code
+
+    if args.validate_flags_only:
+        sys.stdout.write(flag_res.diagnostic + "\n")
+        return flag_res.exit_code
 
     validator = ManifestValidator()
     root_arg = Path(args.root) if args.root else None
@@ -1247,6 +2051,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         branch=args.branch,
         lean_summary=args.lean_summary,
         artifact_path=args.artifact_path,
+        lean_stream=args.lean_stream,
+        app_data_dir=args.app_data_dir,
     )
 
     if exit_code == 0:

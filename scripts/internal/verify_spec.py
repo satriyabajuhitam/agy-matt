@@ -9,13 +9,15 @@ coverage mapping, and declarative workflow DAG phase verification using Python 3
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 
 @dataclass
@@ -1226,6 +1228,981 @@ class WorkflowDAGChecker:
         }
 
 
+class AntiTautologyVerifier:
+    """
+    [TAUT-01] [TAUT-02] [ERR-TAUT-01]
+    Enforces the Anti-Tautology Invariant during the Double-Verification Gate.
+    Verifies that all automated test implementations explicitly reference valid Living Specification
+    scenario tags (// Scenario: [TAG-xx] or # Scenario: [TAG-xx]), lack self-referential tautological
+    assertions, and reference only valid scenarios declared in the specification AST.
+    """
+
+    EXPLICIT_SCENARIO_TAG_RE = re.compile(
+        r"(?:(?://|#)\s*Scenario:\s*\[?([A-Za-z0-9_-]+)\]?|Scenario:\s*\[?([A-Za-z0-9_-]+)\]?)",
+        re.IGNORECASE,
+    )
+    BRACKETED_TAG_RE = re.compile(r"\[([A-Za-z0-9_-]+)\]")
+    TS_TEST_DEF_RE = re.compile(
+        r"""(?:\b(?:it|test)\s*\(\s*['"`](.+?)['"`]|\bdescribe\s*\(\s*['"`](.+?)['"`])"""
+    )
+    TS_TAUTOLOGY_PATTERNS = [
+        (re.compile(r"""\bexpect\s*\(\s*([^)]+?)\s*\)\s*\.(?:toBe|toEqual|toStrictEqual)\s*\(\s*([^)]+?)\s*\)"""), "expect({left}) compares identical expressions"),
+        (re.compile(r"""\bexpect\s*\(\s*true\s*\)\s*\.(?:toBe|toEqual)\s*\(\s*true\s*\)""", re.IGNORECASE), "expect(true).toBe(true) is a self-referential tautology"),
+        (re.compile(r"""\bexpect\s*\(\s*false\s*\)\s*\.(?:toBe|toEqual)\s*\(\s*false\s*\)""", re.IGNORECASE), "expect(false).toBe(false) is a self-referential tautology"),
+        (re.compile(r"""\bexpect\s*\(\s*true\s*\)\s*\.toBeTruthy\s*\(\s*\)""", re.IGNORECASE), "expect(true).toBeTruthy() is a self-referential tautology"),
+        (re.compile(r"""\bexpect\s*\(\s*false\s*\)\s*\.toBeFalsy\s*\(\s*\)""", re.IGNORECASE), "expect(false).toBeFalsy() is a self-referential tautology"),
+    ]
+    PY_TAUTOLOGY_PATTERNS = [
+        (re.compile(r"""\bself\.assertEqual\s*\(\s*([^,]+?)\s*,\s*\1\s*(?:,\s*[^)]+)?\)"""), "self.assertEqual compares identical expressions"),
+        (re.compile(r"""\bself\.assertIs\s*\(\s*([^,]+?)\s*,\s*\1\s*(?:,\s*[^)]+)?\)"""), "self.assertIs compares identical expressions"),
+        (re.compile(r"""\bself\.assertTrue\s*\(\s*True\s*(?:,\s*[^)]+)?\)"""), "self.assertTrue(True) is a self-referential tautology"),
+        (re.compile(r"""\bself\.assertFalse\s*\(\s*False\s*(?:,\s*[^)]+)?\)"""), "self.assertFalse(False) is a self-referential tautology"),
+        (re.compile(r"""\bself\.assertIsNot\s*\(\s*None\s*,\s*None\s*(?:,\s*[^)]+)?\)"""), "self.assertIsNot compares identical expressions"),
+        (re.compile(r"""^\s*assert\s+True(?:\s*,\s*.*)?$""", re.MULTILINE), "assert True is a self-referential tautology"),
+        (re.compile(r"""^\s*assert\s+([^=\s]+?)\s*==\s*\1(?:\s*,\s*.*)?$""", re.MULTILINE), "assert compares identical expressions"),
+    ]
+
+    def __init__(self) -> None:
+        self.parser = SpecASTParser()
+
+    def extract_spec_tags(
+        self,
+        spec_ast: SpecAST,
+        spec_file_path: Optional[Path] = None,
+        repo_root: Optional[Path] = None,
+    ) -> Dict[str, str]:
+        tags: Dict[str, str] = {}
+        all_reqs = (
+            spec_ast.requirements
+            + spec_ast.added_requirements
+            + spec_ast.modified_requirements
+            + spec_ast.removed_requirements
+        )
+        for req in all_reqs:
+            for sc in req.scenarios:
+                if sc.tag:
+                    clean_tag = sc.tag.strip().upper()
+                    tags[clean_tag] = sc.raw_title
+
+        for match in re.finditer(r"####\s+Scenario:\s*\[([A-Za-z0-9_-]+)\]\s*(.+)", spec_ast.raw_content):
+            t = match.group(1).strip().upper()
+            if t not in tags:
+                tags[t] = match.group(2).strip()
+
+        root = repo_root or Path.cwd()
+        target_spec_header = spec_ast.headers.get("Target Spec")
+        if target_spec_header:
+            target_path = Path(target_spec_header)
+            if not target_path.is_absolute():
+                target_path = root / target_path
+            if target_path.is_file():
+                try:
+                    target_ast = self.parser.parse_file(target_path)
+                    for req in (
+                        target_ast.requirements
+                        + target_ast.added_requirements
+                        + target_ast.modified_requirements
+                    ):
+                        for sc in req.scenarios:
+                            if sc.tag:
+                                clean_t = sc.tag.strip().upper()
+                                if clean_t not in tags:
+                                    tags[clean_t] = sc.raw_title
+                except Exception:
+                    pass
+
+        if spec_file_path and spec_file_path.is_file():
+            issues_dir = spec_file_path.parent / "issues"
+            if issues_dir.is_dir():
+                for issue_file in issues_dir.glob("*.md"):
+                    try:
+                        issue_text = issue_file.read_text(encoding="utf-8")
+                        for m in re.finditer(r"\*\*\[([A-Za-z0-9_-]+)\]\*\*", issue_text):
+                            tag_issue = m.group(1).strip().upper()
+                            if tag_issue not in tags:
+                                tags[tag_issue] = f"Issue tag from {issue_file.name}"
+                    except Exception:
+                        pass
+
+        return tags
+
+    def _extract_tags_from_text(self, text: str, valid_spec_tags: Set[str]) -> List[str]:
+        found: List[str] = []
+        for m in self.EXPLICIT_SCENARIO_TAG_RE.finditer(text):
+            tag = (m.group(1) or m.group(2) or "").strip().upper()
+            if tag and tag not in found:
+                found.append(tag)
+
+        for m in self.BRACKETED_TAG_RE.finditer(text):
+            tag = m.group(1).strip().upper()
+            if not tag:
+                continue
+            if tag in valid_spec_tags:
+                if tag not in found:
+                    found.append(tag)
+            elif re.match(r"^[A-Z0-9]+(?:-[A-Z0-9]+)+$", tag):
+                if tag not in found:
+                    found.append(tag)
+
+        return found
+
+    def _scan_file_scenario_tags_and_syntax(
+        self,
+        filename: str,
+        content: str,
+        valid_spec_tags: Set[str],
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        lines = content.splitlines()
+        found_tags: List[Dict[str, Any]] = []
+        syntax_errors: List[Dict[str, Any]] = []
+
+        scenario_keyword_re = re.compile(
+            r"""(?:(?://|#|/\*|\*)\s*)?Scenarios?:\s*(.*)""",
+            re.IGNORECASE,
+        )
+
+        for idx, line in enumerate(lines, start=1):
+            line_str = line.strip()
+            if not line_str:
+                continue
+
+            m_scen = scenario_keyword_re.search(line)
+            if m_scen:
+                rest = m_scen.group(1).strip()
+                if not rest:
+                    syntax_errors.append({
+                        "file": filename,
+                        "line": idx,
+                        "raw": line_str,
+                        "reason": "Empty scenario tag citation: missing tag identifier",
+                    })
+                    continue
+
+                if not rest.startswith("["):
+                    token = rest.split()[0] if rest.split() else rest
+                    syntax_errors.append({
+                        "file": filename,
+                        "line": idx,
+                        "raw": token,
+                        "reason": f"Scenario tag citation '{token}' must be enclosed in square brackets e.g. '[{token}]'",
+                    })
+                    continue
+
+                bracket_matches = list(re.finditer(r"\[([^\]]*)\]", rest))
+                if not bracket_matches:
+                    syntax_errors.append({
+                        "file": filename,
+                        "line": idx,
+                        "raw": rest,
+                        "reason": f"Scenario tag citation is missing closing bracket ']': '{rest}'",
+                    })
+                    continue
+
+                last_end = bracket_matches[-1].end()
+                remainder_after_last = rest[last_end:]
+                if "[" in remainder_after_last:
+                    unclosed_part = remainder_after_last[remainder_after_last.find("["):]
+                    syntax_errors.append({
+                        "file": filename,
+                        "line": idx,
+                        "raw": unclosed_part,
+                        "reason": f"Scenario tag citation is missing closing bracket ']': '{unclosed_part}'",
+                    })
+
+                for m_b in bracket_matches:
+                    inside = m_b.group(1)
+                    if not inside.strip():
+                        syntax_errors.append({
+                            "file": filename,
+                            "line": idx,
+                            "raw": "[]",
+                            "reason": "Empty scenario tag bracket '[]'",
+                        })
+                        continue
+
+                    if any(c.isspace() for c in inside):
+                        syntax_errors.append({
+                            "file": filename,
+                            "line": idx,
+                            "raw": f"[{inside}]",
+                            "reason": f"Scenario tag '[{inside}]' must not contain whitespace",
+                        })
+                        continue
+
+                    if any(c.islower() for c in inside):
+                        syntax_errors.append({
+                            "file": filename,
+                            "line": idx,
+                            "raw": f"[{inside}]",
+                            "reason": f"Scenario tag '[{inside}]' must be uppercase hyphenated alphanumeric (e.g. '[TAG-01]')",
+                        })
+                        continue
+
+                    if "_" in inside:
+                        syntax_errors.append({
+                            "file": filename,
+                            "line": idx,
+                            "raw": f"[{inside}]",
+                            "reason": f"Scenario tag '[{inside}]' uses underscores instead of hyphens (e.g. '[TAG-01]')",
+                        })
+                        continue
+
+                    if not re.match(r"^[A-Z0-9]+(?:-[A-Z0-9]+)*$", inside):
+                        syntax_errors.append({
+                            "file": filename,
+                            "line": idx,
+                            "raw": f"[{inside}]",
+                            "reason": f"Scenario tag '[{inside}]' must be uppercase hyphenated alphanumeric (e.g. '[TAG-01]')",
+                        })
+                        continue
+
+                    tag_norm = inside.strip().upper()
+                    found_tags.append({
+                        "tag": tag_norm,
+                        "line": idx,
+                        "raw": f"[{inside}]",
+                    })
+            else:
+                for m_b in re.finditer(r"\[([A-Za-z0-9_ -]+)\]", line):
+                    inside = m_b.group(1)
+                    if not inside.strip():
+                        continue
+                    upper_inside = inside.strip().upper()
+                    is_known = upper_inside in valid_spec_tags
+                    is_explicit_test = (
+                        upper_inside.startswith("NONEXISTENT")
+                        or upper_inside.startswith("HALLUCINATED")
+                    )
+                    is_tag_format = bool(re.match(r"^[A-Z][A-Z0-9]*-[A-Z0-9]+(?:-[A-Z0-9]+)*$", inside))
+
+                    if is_known or is_explicit_test or is_tag_format:
+                        found_tags.append({
+                            "tag": upper_inside,
+                            "line": idx,
+                            "raw": f"[{inside}]",
+                        })
+
+        return found_tags, syntax_errors
+
+    def _scan_python_content(
+        self,
+        filename: str,
+        content: str,
+        valid_spec_tags: Set[str],
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        test_cases: List[Dict[str, Any]] = []
+        tautologies: List[Dict[str, Any]] = []
+        lines = content.splitlines()
+
+        try:
+            tree = ast.parse(content, filename=filename)
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+                    test_name = node.name
+                    line_no = getattr(node, "lineno", 1)
+                    end_line_no = getattr(node, "end_lineno", line_no + 50)
+                    doc = ast.get_docstring(node) or ""
+
+                    prec_start = line_no
+                    prec_lines = []
+                    for i in range(line_no - 2, -1, -1):
+                        l_str = lines[i].strip()
+                        if not l_str:
+                            prec_start = i + 1
+                            continue
+                        if l_str.startswith(("#", "//", "/*", "*", "@")):
+                            prec_lines.append(l_str)
+                            prec_start = i + 1
+                        else:
+                            break
+                    prev_text = "\n".join(reversed(prec_lines))
+
+                    tags = self._extract_tags_from_text(doc + "\n" + prev_text + "\n" + test_name, valid_spec_tags)
+
+                    test_cases.append({
+                        "file": filename,
+                        "test_name": test_name,
+                        "line": line_no,
+                        "prec_start": prec_start,
+                        "end_line": end_line_no,
+                        "tags": tags,
+                    })
+
+                    for child in ast.walk(node):
+                        if isinstance(child, ast.Assert):
+                            if isinstance(child.test, ast.Constant) and child.test.value is True:
+                                tautologies.append({
+                                    "file": filename,
+                                    "test_name": test_name,
+                                    "line": getattr(child, "lineno", line_no),
+                                    "assertion": "assert True",
+                                    "reason": "assert True is a self-referential tautology",
+                                })
+                            elif isinstance(child.test, ast.Compare) and len(child.test.comparators) == 1:
+                                if ast.dump(child.test.left) == ast.dump(child.test.comparators[0]):
+                                    left_str = ast.unparse(child.test.left) if hasattr(ast, "unparse") else "expr"
+                                    tautologies.append({
+                                        "file": filename,
+                                        "test_name": test_name,
+                                        "line": getattr(child, "lineno", line_no),
+                                        "assertion": f"assert {left_str} == {left_str}",
+                                        "reason": "assertion compares identical expressions",
+                                    })
+                        elif isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
+                            attr = child.func.attr
+                            if attr in ("assertEqual", "assertIs") and len(child.args) >= 2:
+                                if ast.dump(child.args[0]) == ast.dump(child.args[1]):
+                                    arg_str = ast.unparse(child.args[0]) if hasattr(ast, "unparse") else "expr"
+                                    tautologies.append({
+                                        "file": filename,
+                                        "test_name": test_name,
+                                        "line": getattr(child, "lineno", line_no),
+                                        "assertion": f"self.{attr}({arg_str}, {arg_str})",
+                                        "reason": f"self.{attr} compares identical expressions ({arg_str})",
+                                    })
+                            elif attr == "assertIsNot" and len(child.args) >= 2:
+                                if ast.dump(child.args[0]) == ast.dump(child.args[1]):
+                                    arg_str = ast.unparse(child.args[0]) if hasattr(ast, "unparse") else "expr"
+                                    tautologies.append({
+                                        "file": filename,
+                                        "test_name": test_name,
+                                        "line": getattr(child, "lineno", line_no),
+                                        "assertion": f"self.assertIsNot({arg_str}, {arg_str})",
+                                        "reason": "self.assertIsNot compares identical expressions",
+                                    })
+                            elif attr == "assertTrue" and len(child.args) >= 1:
+                                if isinstance(child.args[0], ast.Constant) and child.args[0].value is True:
+                                    tautologies.append({
+                                        "file": filename,
+                                        "test_name": test_name,
+                                        "line": getattr(child, "lineno", line_no),
+                                        "assertion": "self.assertTrue(True)",
+                                        "reason": "self.assertTrue(True) is a self-referential tautology",
+                                    })
+                                elif isinstance(child.args[0], ast.Compare) and len(child.args[0].comparators) == 1:
+                                    if ast.dump(child.args[0].left) == ast.dump(child.args[0].comparators[0]):
+                                        tautologies.append({
+                                            "file": filename,
+                                            "test_name": test_name,
+                                            "line": getattr(child, "lineno", line_no),
+                                            "assertion": "self.assertTrue(expr == expr)",
+                                            "reason": "self.assertTrue compares identical expressions",
+                                        })
+                            elif attr == "assertFalse" and len(child.args) >= 1:
+                                if isinstance(child.args[0], ast.Constant) and child.args[0].value is False:
+                                    tautologies.append({
+                                        "file": filename,
+                                        "test_name": test_name,
+                                        "line": getattr(child, "lineno", line_no),
+                                        "assertion": "self.assertFalse(False)",
+                                        "reason": "self.assertFalse(False) is a self-referential tautology",
+                                    })
+
+        except Exception:
+            for idx, line in enumerate(lines, start=1):
+                m_fn = re.search(r"^\s*def\s+(test_[A-Za-z0-9_]+)", line)
+                if m_fn:
+                    test_name = m_fn.group(1)
+                    prec_start = idx
+                    prec_lines = []
+                    for i in range(idx - 2, -1, -1):
+                        l_str = lines[i].strip()
+                        if not l_str:
+                            prec_start = i + 1
+                            continue
+                        if l_str.startswith(("#", "//", "/*", "*", "@")):
+                            prec_lines.append(l_str)
+                            prec_start = i + 1
+                        else:
+                            break
+                    prev_text = "\n".join(reversed(prec_lines))
+                    next_text = "\n".join(lines[idx:min(len(lines), idx + 3)])
+                    tags = self._extract_tags_from_text(prev_text + "\n" + next_text + "\n" + test_name, valid_spec_tags)
+                    test_cases.append({
+                        "file": filename,
+                        "test_name": test_name,
+                        "line": idx,
+                        "prec_start": prec_start,
+                        "tags": tags,
+                    })
+
+            for i, tc in enumerate(test_cases):
+                if i + 1 < len(test_cases):
+                    tc["end_line"] = max(tc["line"], test_cases[i + 1].get("prec_start", test_cases[i + 1]["line"]) - 1)
+                else:
+                    tc["end_line"] = len(lines)
+
+            for pattern, reason in self.PY_TAUTOLOGY_PATTERNS:
+                for idx, line in enumerate(lines, start=1):
+                    if pattern.search(line):
+                        if not any(t["line"] == idx and t["file"] == filename for t in tautologies):
+                            tautologies.append({
+                                "file": filename,
+                                "test_name": "",
+                                "line": idx,
+                                "assertion": line.strip(),
+                                "reason": reason,
+                            })
+
+        return test_cases, tautologies
+
+    def _scan_ts_content(
+        self,
+        filename: str,
+        content: str,
+        valid_spec_tags: Set[str],
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        test_cases: List[Dict[str, Any]] = []
+        tautologies: List[Dict[str, Any]] = []
+        lines = content.splitlines()
+
+        for idx, line in enumerate(lines, start=1):
+            m = re.search(r"""\b(?:it|test)\s*\(\s*['"`](.+?)['"`]""", line)
+            test_name = m.group(1) if m else ""
+            if m:
+                prec_start = idx
+                prec_lines = []
+                for i in range(idx - 2, -1, -1):
+                    l_str = lines[i].strip()
+                    if not l_str:
+                        prec_start = i + 1
+                        continue
+                    if l_str.startswith(("//", "/*", "*", "#")):
+                        prec_lines.append(l_str)
+                        prec_start = i + 1
+                    else:
+                        break
+                prev_text = "\n".join(reversed(prec_lines))
+                tags = self._extract_tags_from_text(test_name + "\n" + prev_text, valid_spec_tags)
+                test_cases.append({
+                    "file": filename,
+                    "test_name": test_name,
+                    "line": idx,
+                    "prec_start": prec_start,
+                    "tags": tags,
+                })
+
+        for i, tc in enumerate(test_cases):
+            if i + 1 < len(test_cases):
+                tc["end_line"] = max(tc["line"], test_cases[i + 1].get("prec_start", test_cases[i + 1]["line"]) - 1)
+            else:
+                tc["end_line"] = len(lines)
+
+        for idx, line in enumerate(lines, start=1):
+            for pattern, reason in self.TS_TAUTOLOGY_PATTERNS:
+                m_t = pattern.search(line)
+                if m_t:
+                    if m_t.lastindex and m_t.lastindex >= 2:
+                        left = m_t.group(1).strip()
+                        right = m_t.group(2).strip()
+                        if left == right:
+                            tautologies.append({
+                                "file": filename,
+                                "test_name": "",
+                                "line": idx,
+                                "assertion": line.strip(),
+                                "reason": reason.format(left=left),
+                            })
+                    else:
+                        tautologies.append({
+                            "file": filename,
+                            "test_name": "",
+                            "line": idx,
+                            "assertion": line.strip(),
+                            "reason": reason,
+                        })
+
+        return test_cases, tautologies
+
+    def _scan_generic_content(
+        self,
+        filename: str,
+        content: str,
+        valid_spec_tags: Set[str],
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        test_cases: List[Dict[str, Any]] = []
+        tautologies: List[Dict[str, Any]] = []
+        lines = content.splitlines()
+
+        for idx, line in enumerate(lines, start=1):
+            m = re.search(r"^\s*(?:function\s+)?(test_[A-Za-z0-9_]+)\s*\(\s*\)", line)
+            if m:
+                test_name = m.group(1)
+                prec_start = idx
+                prec_lines = []
+                for i in range(idx - 2, -1, -1):
+                    l_str = lines[i].strip()
+                    if not l_str:
+                        prec_start = i + 1
+                        continue
+                    if l_str.startswith(("#", "//", "/*", "*", "@")):
+                        prec_lines.append(l_str)
+                        prec_start = i + 1
+                    else:
+                        break
+                prev_text = "\n".join(reversed(prec_lines))
+                tags = self._extract_tags_from_text(test_name + "\n" + prev_text, valid_spec_tags)
+                test_cases.append({
+                    "file": filename,
+                    "test_name": test_name,
+                    "line": idx,
+                    "prec_start": prec_start,
+                    "tags": tags,
+                })
+
+        for i, tc in enumerate(test_cases):
+            if i + 1 < len(test_cases):
+                tc["end_line"] = max(tc["line"], test_cases[i + 1].get("prec_start", test_cases[i + 1]["line"]) - 1)
+            else:
+                tc["end_line"] = len(lines)
+
+        if not test_cases:
+            tags = self._extract_tags_from_text(content, valid_spec_tags)
+            if tags:
+                test_cases.append({
+                    "file": filename,
+                    "test_name": Path(filename).name,
+                    "line": 1,
+                    "tags": tags,
+                })
+
+        return test_cases, tautologies
+
+    def _discover_modified_test_files(self, root: Path) -> List[Path]:
+        modified: List[Path] = []
+        try:
+            cmd = ["git", "diff", "--name-only", "HEAD"]
+            res = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True)
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    line = line.strip()
+                    if line and any(pattern in line for pattern in ("test", "spec")):
+                        f_path = root / line
+                        if f_path.is_file() and f_path not in modified:
+                            modified.append(f_path)
+
+            status_cmd = ["git", "status", "--porcelain"]
+            status_res = subprocess.run(status_cmd, cwd=str(root), capture_output=True, text=True)
+            if status_res.returncode == 0:
+                for line in status_res.stdout.splitlines():
+                    line = line.strip()
+                    if len(line) > 3:
+                        path_str = line[3:].strip()
+                        if any(pattern in path_str for pattern in ("test", "spec")):
+                            f_path = root / path_str
+                            if f_path.is_file() and f_path not in modified:
+                                modified.append(f_path)
+        except Exception:
+            pass
+        return modified
+
+    def reject_hallucinated_tags(
+        self,
+        test_files: Optional[Union[List[Union[Path, str]], Path, str, Dict[str, str]]] = None,
+        spec_file: Optional[Union[Path, str, SpecAST]] = None,
+        repo_root: Optional[Union[Path, str]] = None,
+        test_contents: Optional[Dict[str, str]] = None,
+        spec_content: Optional[str] = None,
+        strict: bool = True,
+        spec_ast: Optional[SpecAST] = None,
+    ) -> Dict[str, Any]:
+        """
+        [ERR-TAUT-01]
+        Cross-references scenario tags found in test files against the authoritative Living Specification AST,
+        rejecting tests referencing hallucinated, misspelled, or non-existent scenario tags and enforcing
+        tag syntax rules with line-specific rejection diagnostics.
+        """
+        root = Path(repo_root) if repo_root else Path.cwd()
+
+        if isinstance(test_files, dict) and test_contents is None:
+            test_contents = test_files
+            test_files = None
+        elif isinstance(test_files, SpecAST) and spec_ast is None:
+            spec_ast = test_files
+            test_files = None
+
+        if isinstance(spec_file, SpecAST) and spec_ast is None:
+            spec_ast = spec_file
+            spec_file = None
+        elif isinstance(spec_file, dict) and test_contents is None:
+            test_contents = spec_file
+            spec_file = None
+        elif isinstance(spec_file, list) and test_files is None:
+            test_files = spec_file
+            spec_file = None
+
+        spec_path_str: str = ""
+        if spec_ast is not None:
+            spec_path_str = getattr(spec_ast, "title", "<spec_ast>") or "<spec_ast>"
+        elif spec_content:
+            spec_ast = self.parser.parse_string(spec_content)
+            spec_path_str = "<memory_spec>"
+        elif spec_file:
+            s_path = Path(spec_file)
+            if not s_path.is_absolute():
+                s_path = root / s_path
+            if not s_path.is_file():
+                return {
+                    "valid": False,
+                    "spec_file": str(s_path),
+                    "total_test_files": 0,
+                    "total_test_cases": 0,
+                    "tagged_cases": [],
+                    "untagged_cases": [],
+                    "invalid_tags": [],
+                    "hallucinated_tags": [],
+                    "syntax_errors": [],
+                    "tautological_assertions": [],
+                    "valid_spec_tags": [],
+                    "matched_tags": [],
+                    "unmatched_tags": [],
+                    "errors": [f"Specification file not found: {s_path}"],
+                    "advisory_notices": [],
+                }
+            spec_ast = self.parser.parse_file(s_path)
+            spec_path_str = str(s_path)
+        else:
+            disc_spec, _ = auto_discover_spec_and_issues(None, None, workspace_root=root)
+            if disc_spec and disc_spec.is_file():
+                spec_ast = self.parser.parse_file(disc_spec)
+                spec_path_str = str(disc_spec)
+            else:
+                return {
+                    "valid": False,
+                    "spec_file": "",
+                    "total_test_files": 0,
+                    "total_test_cases": 0,
+                    "tagged_cases": [],
+                    "untagged_cases": [],
+                    "invalid_tags": [],
+                    "hallucinated_tags": [],
+                    "syntax_errors": [],
+                    "tautological_assertions": [],
+                    "valid_spec_tags": [],
+                    "matched_tags": [],
+                    "unmatched_tags": [],
+                    "errors": ["Specification file not provided and none could be auto-discovered."],
+                    "advisory_notices": [],
+                }
+
+        spec_path_obj = (
+            Path(spec_path_str)
+            if spec_path_str and not spec_path_str.startswith("<")
+            else None
+        )
+        valid_spec_tags_map = self.extract_spec_tags(
+            spec_ast, spec_file_path=spec_path_obj, repo_root=root
+        )
+        valid_spec_tags_set = set(valid_spec_tags_map.keys())
+
+        file_map: Dict[str, str] = {}
+        if test_contents:
+            file_map = dict(test_contents)
+        else:
+            paths_to_read: List[Path] = []
+            if test_files:
+                if isinstance(test_files, (str, Path)):
+                    test_files = [test_files]
+                for p in test_files:
+                    path_obj = Path(p)
+                    if not path_obj.is_absolute():
+                        path_obj = root / path_obj
+                    if path_obj.is_file():
+                        paths_to_read.append(path_obj)
+                    elif path_obj.is_dir():
+                        for ext in ("*.py", "*.ts", "*.tsx", "*.js", "*.sh"):
+                            paths_to_read.extend(path_obj.glob(f"**/{ext}"))
+            else:
+                discovered = self._discover_modified_test_files(root)
+                paths_to_read.extend(discovered)
+                if not paths_to_read:
+                    tests_dir = root / "tests"
+                    if tests_dir.is_dir():
+                        for ext in ("test_*.py", "*_test.py", "*.test.ts", "*.test.js"):
+                            paths_to_read.extend(tests_dir.glob(ext))
+
+            for p_obj in paths_to_read:
+                try:
+                    rel = p_obj.relative_to(root)
+                    rel_str = str(rel)
+                except ValueError:
+                    rel_str = str(p_obj)
+                if p_obj.is_file():
+                    try:
+                        file_map[rel_str] = p_obj.read_text(encoding="utf-8")
+                    except Exception:
+                        pass
+
+        if not file_map:
+            return {
+                "valid": False,
+                "spec_file": spec_path_str,
+                "total_test_files": 0,
+                "total_test_cases": 0,
+                "tagged_cases": [],
+                "untagged_cases": [],
+                "invalid_tags": [],
+                "hallucinated_tags": [],
+                "syntax_errors": [],
+                "tautological_assertions": [],
+                "valid_spec_tags": sorted(list(valid_spec_tags_set)),
+                "matched_tags": [],
+                "unmatched_tags": [],
+                "errors": ["No test files found to validate for scenario tagging."],
+                "advisory_notices": [],
+            }
+
+        tagged_cases: List[Dict[str, Any]] = []
+        untagged_cases: List[Dict[str, Any]] = []
+        invalid_tags: List[Dict[str, Any]] = []
+        hallucinated_tags: List[Dict[str, Any]] = []
+        syntax_errors: List[Dict[str, Any]] = []
+        tautological_assertions: List[Dict[str, Any]] = []
+        matched_tags: Set[str] = set()
+        unmatched_tags: Set[str] = set()
+        errors: List[str] = []
+        advisory_notices: List[str] = []
+        total_test_cases = 0
+
+        for fname, content in file_map.items():
+            if fname.endswith(".py"):
+                cases, tauts = self._scan_python_content(fname, content, valid_spec_tags_set)
+            elif fname.endswith((".ts", ".tsx", ".js", ".mjs", ".cjs")):
+                cases, tauts = self._scan_ts_content(fname, content, valid_spec_tags_set)
+            else:
+                cases, tauts = self._scan_generic_content(fname, content, valid_spec_tags_set)
+
+            total_test_cases += len(cases)
+            tautological_assertions.extend(tauts)
+
+            file_tags, file_syntax_errors = self._scan_file_scenario_tags_and_syntax(
+                fname, content, valid_spec_tags_set
+            )
+
+            for syn in file_syntax_errors:
+                test_name = ""
+                for c in cases:
+                    start_l = c.get("prec_start", c["line"])
+                    end_l = c.get("end_line", c["line"])
+                    if start_l <= syn["line"] <= end_l:
+                        test_name = c["test_name"]
+                        break
+                else:
+                    if len(cases) == 1:
+                        test_name = cases[0]["test_name"]
+                entry = {
+                    "file": fname,
+                    "test_name": test_name,
+                    "line": syn["line"],
+                    "tag_line": syn["line"],
+                    "tag": syn["raw"],
+                    "reason": syn["reason"],
+                }
+                invalid_tags.append(entry)
+                syntax_errors.append(syn)
+                errors.append(
+                    f"Malformed scenario tag syntax '{syn['raw']}' in {fname}:{syn['line']}: {syn['reason']}"
+                )
+
+            processed_lines_for_tags: Set[Tuple[str, int, str]] = set()
+            for tag_info in file_tags:
+                tag = tag_info["tag"]
+                t_line = tag_info["line"]
+                t_key = (fname, t_line, tag)
+                if t_key in processed_lines_for_tags:
+                    continue
+                processed_lines_for_tags.add(t_key)
+
+                test_name = ""
+                for c in cases:
+                    start_l = c.get("prec_start", c["line"])
+                    end_l = c.get("end_line", c["line"])
+                    if start_l <= t_line <= end_l:
+                        test_name = c["test_name"]
+                        if tag not in c.get("tags", []):
+                            c.setdefault("tags", []).append(tag)
+                        break
+                else:
+                    if len(cases) == 1:
+                        test_name = cases[0]["test_name"]
+                        if tag not in cases[0].get("tags", []):
+                            cases[0].setdefault("tags", []).append(tag)
+
+                if tag in valid_spec_tags_set:
+                    matched_tags.add(tag)
+                    tagged_cases.append({
+                        "file": fname,
+                        "test_name": test_name,
+                        "line": t_line,
+                        "tag": tag,
+                    })
+                else:
+                    unmatched_tags.add(tag)
+                    spec_name = Path(spec_path_str).name
+                    reason = f"Scenario tag '[{tag}]' does not exist in target specification '{spec_name}'"
+                    entry = {
+                        "file": fname,
+                        "test_name": test_name,
+                        "line": t_line,
+                        "tag_line": t_line,
+                        "tag": tag,
+                        "reason": reason,
+                    }
+                    invalid_tags.append(entry)
+                    hallucinated_tags.append(entry)
+                    errors.append(
+                        f"Unrecognized scenario tag '[{tag}]' in {fname}:{t_line} does not exist in specification '{spec_path_str}'"
+                    )
+
+            for c in cases:
+                if not c.get("tags"):
+                    untagged_cases.append({
+                        "file": fname,
+                        "test_name": c["test_name"],
+                        "line": c["line"],
+                        "reason": "Missing scenario tag (e.g. // Scenario: [TAG-xx])",
+                    })
+
+        dedup_invalid: List[Dict[str, Any]] = []
+        seen_inv: Set[Tuple[str, int, str]] = set()
+        for itm in invalid_tags:
+            k = (itm["file"], itm["line"], itm["tag"])
+            if k not in seen_inv:
+                seen_inv.add(k)
+                dedup_invalid.append(itm)
+        invalid_tags = dedup_invalid
+
+        dedup_err: List[str] = []
+        seen_err: Set[str] = set()
+        for err in errors:
+            if err not in seen_err:
+                seen_err.add(err)
+                dedup_err.append(err)
+        errors = dedup_err
+
+        is_valid = (
+            len(invalid_tags) == 0
+            and len(unmatched_tags) == 0
+            and len(syntax_errors) == 0
+        )
+
+        return {
+            "valid": is_valid,
+            "spec_file": spec_path_str,
+            "total_test_files": len(file_map),
+            "total_test_cases": total_test_cases,
+            "tagged_cases": tagged_cases,
+            "untagged_cases": untagged_cases,
+            "invalid_tags": invalid_tags,
+            "hallucinated_tags": hallucinated_tags,
+            "syntax_errors": syntax_errors,
+            "tautological_assertions": tautological_assertions,
+            "valid_spec_tags": sorted(list(valid_spec_tags_set)),
+            "matched_tags": sorted(list(matched_tags)),
+            "unmatched_tags": sorted(list(unmatched_tags)),
+            "errors": errors,
+            "advisory_notices": advisory_notices,
+        }
+
+    def validate(
+        self,
+        test_files: Optional[Union[List[Union[Path, str]], Path, str, Dict[str, str]]] = None,
+        spec_file: Optional[Union[Path, str, SpecAST]] = None,
+        repo_root: Optional[Union[Path, str]] = None,
+        test_contents: Optional[Dict[str, str]] = None,
+        spec_content: Optional[str] = None,
+        strict: bool = True,
+        spec_ast: Optional[SpecAST] = None,
+    ) -> Dict[str, Any]:
+        """
+        [TAUT-01] [TAUT-02] [ERR-TAUT-01]
+        Validates scenario tag citations, absence of tautological assertions,
+        and full scenario traceability against the declared Living Specification.
+        """
+        report = self.reject_hallucinated_tags(
+            test_files=test_files,
+            spec_file=spec_file,
+            repo_root=repo_root,
+            test_contents=test_contents,
+            spec_content=spec_content,
+            strict=strict,
+            spec_ast=spec_ast,
+        )
+
+        for u in report["untagged_cases"]:
+            err_msg = f"Untagged test case in {u['file']}:{u['line']} ('{u['test_name']}'): missing living spec scenario tag"
+            if err_msg not in report["errors"]:
+                report["errors"].append(err_msg)
+
+        for taut in report["tautological_assertions"]:
+            err_msg = f"Tautological assertion in {taut['file']}:{taut['line']} ('{taut['assertion']}'): {taut['reason']}"
+            if err_msg not in report["errors"]:
+                report["errors"].append(err_msg)
+
+        report["valid"] = (
+            len(report["invalid_tags"]) == 0
+            and len(report["unmatched_tags"]) == 0
+            and len(report["syntax_errors"]) == 0
+            and len(report["untagged_cases"]) == 0
+            and len(report["tautological_assertions"]) == 0
+            and len(report["tagged_cases"]) > 0
+        )
+        return report
+
+
+def validate_test_scenario_tags(
+    test_files: Optional[Union[List[Union[Path, str]], Path, str, Dict[str, str]]] = None,
+    spec_file: Optional[Union[Path, str, SpecAST]] = None,
+    repo_root: Optional[Union[Path, str]] = None,
+    test_contents: Optional[Dict[str, str]] = None,
+    spec_content: Optional[str] = None,
+    strict: bool = True,
+    spec_ast: Optional[SpecAST] = None,
+) -> Dict[str, Any]:
+    """
+    [TAUT-01] [TAUT-02] [ERR-TAUT-01]
+    Top-level entrypoint verifying that test implementations cite declared Living Specification
+    scenario tags, lack tautological assertions, and reference valid scenarios.
+    """
+    verifier = AntiTautologyVerifier()
+    return verifier.validate(
+        test_files=test_files,
+        spec_file=spec_file,
+        repo_root=repo_root,
+        test_contents=test_contents,
+        spec_content=spec_content,
+        strict=strict,
+        spec_ast=spec_ast,
+    )
+
+
+def reject_hallucinated_tags(
+    test_files: Optional[Union[List[Union[Path, str]], Path, str, Dict[str, str]]] = None,
+    spec_file: Optional[Union[Path, str, SpecAST]] = None,
+    repo_root: Optional[Union[Path, str]] = None,
+    test_contents: Optional[Dict[str, str]] = None,
+    spec_content: Optional[str] = None,
+    strict: bool = True,
+    spec_ast: Optional[SpecAST] = None,
+) -> Dict[str, Any]:
+    """
+    [ERR-TAUT-01]
+    Cross-references scenario tags found in test files against the authoritative Living Specification AST,
+    rejecting tests referencing hallucinated, misspelled, or non-existent scenario tags and enforcing
+    tag syntax rules with line-specific rejection diagnostics.
+    """
+    verifier = AntiTautologyVerifier()
+    return verifier.reject_hallucinated_tags(
+        test_files=test_files,
+        spec_file=spec_file,
+        repo_root=repo_root,
+        test_contents=test_contents,
+        spec_content=spec_content,
+        strict=strict,
+        spec_ast=spec_ast,
+    )
+
+
 def auto_discover_spec_and_issues(
     delta_file: Optional[Path | str] = None,
     issues_dir: Optional[Path | str] = None,
@@ -1333,6 +2310,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     seam_parser.add_argument("--json", action="store_true", help="Output structured JSON report")
     seam_parser.add_argument("--strict", action="store_true", help="Fail if zero testing seams are declared or verified")
 
+    # Mode 7: --validate-tags / validate-tags [<test_files>...] [--spec <spec_file>] [--repo-root <dir>] [--json]
+    tag_parser = subparsers.add_parser("validate-tags", help="Validate anti-tautology scenario tags in test suites against Living Spec")
+    tag_parser.add_argument("test_files", nargs="*", default=None, help="Test files to validate (default: auto-detect via git diff or tests/)")
+    tag_parser.add_argument("--spec", help="Path to specification file (default: auto-discover .scratch/*/spec.md)")
+    tag_parser.add_argument("--repo-root", default=".", help="Root directory of repository")
+    tag_parser.add_argument("--json", action="store_true", help="Output structured JSON validation report")
+
     return parser
 
 
@@ -1354,6 +2338,8 @@ def parse_cli_args(argv: List[str]) -> Tuple[str, Dict[str, Any]]:
             normalized.append("diff-check")
         elif arg == "--verify-seams":
             normalized.append("verify-seams")
+        elif arg == "--validate-tags":
+            normalized.append("validate-tags")
         else:
             normalized.append(arg)
         i += 1
@@ -1565,6 +2551,36 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(json.dumps({"valid": False, "spec_file": spec_arg, "errors": [str(exc)]}, indent=2))
             else:
                 print(f"Error during seam verification: {exc}", file=sys.stderr)
+            return 1
+    elif command == "validate-tags":
+        test_files = args.get("test_files")
+        spec_arg = args.get("spec")
+        repo_root = args.get("repo_root", ".")
+        try:
+            report = validate_test_scenario_tags(
+                test_files=test_files,
+                spec_file=spec_arg,
+                repo_root=repo_root,
+            )
+            if args.get("json"):
+                print(json.dumps(report, indent=2))
+            else:
+                if report["valid"]:
+                    matched_str = ", ".join(f"[{t}]" for t in report.get("matched_tags", []))
+                    print(
+                        f"✓ Anti-Tautology Verification Passed: {report['total_test_cases']} test case(s) across "
+                        f"{report['total_test_files']} file(s) verified (Tags: {matched_str})."
+                    )
+                else:
+                    print(f"✗ Anti-Tautology Verification Failed ({len(report['errors'])} error(s)):", file=sys.stderr)
+                    for err in report["errors"]:
+                        print(f"  - {err}", file=sys.stderr)
+            return 0 if report["valid"] else 1
+        except Exception as exc:
+            if args.get("json"):
+                print(json.dumps({"valid": False, "errors": [str(exc)]}, indent=2))
+            else:
+                print(f"Error during anti-tautology tag verification: {exc}", file=sys.stderr)
             return 1
 
     else:

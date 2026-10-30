@@ -182,6 +182,7 @@ flowchart TD
      - Zero tolerance on `any` and blind type assertions (`as TargetType`).
      - No mocking internals; stub only external I/O boundaries.
      - Given/When/Then Scenario Binding: Every scenario tagged in the ticket MUST map 1:1 to an automated behavior test.
+     - Fast-Path Unit Test Targeting [FAST-01]: Builder subagents MUST run targeted unit test modules (`python3 -m unittest tests.test_<module>` or `npm test -- <test-file>`) during the inner red-green loop to save cycle time and token budget, reserving full repository-wide test suites for the primary coordinator Double-Verification Gate.
      - Clean comment discipline (Fowler Smell #13 ban): Never write "What-comments" repeating syntax or narrating code.
      - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved, and NEVER attempt cross-conversation ConnectRPC signaling or invoke agentapi_client. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
      - Subagents report stage completion without ticket-level resolution status.

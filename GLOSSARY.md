@@ -547,3 +547,19 @@ _Avoid_: Monolithic coordinator drafting, unisolated context spec generation
 **Adversarial Spec Auditor**:
 The Stage 2 ephemeral subagent (`TypeName: "self"`, `Role: "Adversarial Spec Auditor"`, `Workspace: "inherit"`) dispatched with pristine context to physically inspect codebase seams via `read_file`, verify against baseline living specs, and inject required negative (`[ERR-xx]`) and boundary (`[EDGE-xx]`) scenarios in-place.
 _Avoid_: Passive spec reviewer, rubber-stamp spec validation, ungrounded auditor
+
+**Guarded Pipeline**:
+The autonomous multi-ticket execution engine (`/implement-spec`) orchestrating the end-to-end delivery of an inspected task graph within a single Command Center session, combining automated sequential ticket draining, two-stage micro-swarms per ticket, Double-Verification Gates, anti-tautology scenario tracing, and milestone checkpoints without cross-conversation IPC.
+_Avoid_: Blind auto-pilot, unconstrained autonomous loop, fragile cross-tab fleet
+
+**Sequential Dependency Draining**:
+The deterministic ticket execution strategy where unblocked DAG frontier tickets are processed sequentially against the integration branch HEAD, guaranteeing that each completed ticket is committed and verified before downstream dependents begin execution, eliminating Git merge contention and worktree index drift.
+_Avoid_: Blind parallel worktrees, uncoordinated concurrent branching, speculative multi-ticket merges
+
+**Anti-Tautology Invariant**:
+The verification rule mandating that all automated tests generated during ticket implementation must explicitly reference a valid Living Specification scenario identifier (`// Scenario: [TAG-xx]`), prohibiting agents from authoring arbitrary self-validating tests that pass against deviant implementations.
+_Avoid_: Tautological tests, self-referential test suites, unanchored unit tests
+
+**Milestone Checkpoints**:
+Explicit, interactive pause boundaries in the autonomous pipeline (Checkpoint 1: Post-Implementation Gate upon 100% DAG completion; Checkpoint 2: Pre-PR Release Gate after review and audit clearance) that present synthesized diff evidence and request human sign-off before advancing to publication.
+_Avoid_: Unattended PR creation, uninspected macro transitions, silent phase advancement
