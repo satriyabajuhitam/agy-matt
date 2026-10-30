@@ -125,6 +125,45 @@ When invoked without flags, `/diagnosing-bugs` operates as a **Three-Stage Ephem
 
 ---
 
+## Execution Scopes
+
+`/diagnosing-bugs` provides three distinct execution scopes to balance diagnostic rigor with operational agility:
+
+### 1. Default Lifecycle: Three-Stage Ephemeral Swarm
+When invoked without scope flags (`/diagnosing-bugs <symptom>`), the skill executes the full 3-stage lifecycle: Stage 1 (Reproduction) $\to$ Stage 2 (Hypothesis & Falsification) $\to$ Stage 3 (Opt-in Regression & Fix) $\to$ Double-Verification Gate.
+
+### 2. Observational Scope: `--diagnose-only` ([SCOPE-01])
+For scenarios where the operator requires deep root cause analysis and a validated reproduction harness without permitting autonomous source code modifications:
+1. **Invocation**: Operator invokes `/diagnosing-bugs --diagnose-only`.
+2. **Execution Flow**: The coordinator executes Stage 1 (Reproduction) followed by Stage 2 (Hypothesis & Falsification).
+3. **Immediate Halt**: Upon Stage 2 completion and probe cleanup, the coordinator halts execution immediately.
+4. **Zero Source Mutation**: The coordinator delivers verified `.scratch/diagnostics/<bug-id>/repro.sh` and `diagnosis.md` to the operator without modifying application source files and is barred from creating git commits.
+5. **Phase Conclusion**: The coordinator concludes its turn with **Recommend-and-Stop**.
+6. **Read-Only Filesystem Handling ([ERR-SCOPE-02])**:
+   - If an operator invokes `/diagnosing-bugs --diagnose-only` in a read-only directory or non-writable container environment, attempts by Stage 1 to initialize `.scratch/diagnostics/<bug-id>/` and write `repro.sh` raise an `OSError` or permission denied error (`EACCES`).
+   - The diagnostic engine catches the write failure and aborts cleanly with exit code 1.
+   - The coordinator emits an actionable diagnostic error indicating the target scratch directory is non-writable without crashing or hanging.
+
+### 3. Direct Mode Bypass: `--direct` ([SCOPE-02])
+For obvious, deterministic 1-line regressions, trivial syntax errors, or simple typos:
+1. **Invocation**: Operator invokes `/diagnosing-bugs --direct`.
+2. **Primary Session Execution**: The coordinator executes the diagnostic and repair cycle directly in the primary session without spawning background subagents.
+3. **Circuit Breaker Enforcement ([EDGE-SCOPE-02])**:
+   - The coordinator enforces the 2-failure circuit breaker on any patch attempt in the primary session.
+   - If two consecutive patch attempts in the primary session fail against the test command, the coordinator halts code edits immediately, declaring circuit breaker trip.
+   - The coordinator transitions out of direct mode, writes the underlying hidden assumption to `<shared_premise>` in `.scratch/diagnostics/<bug-id>/diagnosis.md`, and prompts the operator via `ask_question`.
+4. **Verification**: The coordinator verifies the fix against `repro.sh` and compiler checks (`tsc --noEmit` / test suites) before concluding.
+5. **Session Lock Isolation ([EDGE-SCOPE-03])**:
+   - When a diagnostic session is running under `/diagnosing-bugs --direct` in the primary session, the coordinator enforces a session mutex lock (`.scratch/diagnostics/.lock`).
+   - If an external trigger attempts to spawn a parallel background diagnostic swarm on the same workspace, the second invocation is queued or rejected with a clean concurrency warning preventing conflicting file mutations.
+
+### 4. Mutually Exclusive Flag Validation ([ERR-SCOPE-01])
+- The CLI argument validator strictly enforces mutual exclusivity: `--diagnose-only` (read-only diagnosis) and `--direct` (in-place repair) are mutually exclusive.
+- If an operator runs `/diagnosing-bugs --diagnose-only --direct`, the validator rejects the command with exit code 2 and emits a clear schema validation error.
+- No diagnostic workspace or subagents are initialized upon rejection.
+
+---
+
 ## Redaction Protocol
 
 This skill requires executing commands, inspecting outputs, and generating artifacts. **Redact every secret before outputting**:
@@ -224,25 +263,42 @@ Debugging agents frequently enter looping repair cycles because multiple sequent
 > **A third patch attempt is STRICTLY PROHIBITED.** The agent is forbidden from writing, modifying, or iterating on code fixes until the underlying premise is explicitly isolated and empirically falsified.
 
 #### The Circuit Breaker Protocol:
-1. **Halt Patching**: Immediately stop applying code fixes or editing implementation files.
-2. **Isolate the Shared Premise**: Extract and document the hidden assumption that was common to both failed attempts using the `<shared_premise>` block:
-   ```markdown
-   <shared_premise>
-   [Explicit statement of the underlying assumption or mental model common to both failed attempts.
-   What did both patches assume to be true about data flow, execution order, state mutation, or API contracts?]
-   </shared_premise>
-   ```
-3. **Execute Falsification Probe**: Formulate and run a targeted probe (tagged log probe `[DEBUG-xxxx]`, standalone assertion spike, or runtime inspection) specifically designed to test whether the shared premise holds:
-   ```markdown
-   <falsification_test>
-   [Command, tagged probe [DEBUG-xxxx], or targeted assertion executed to directly prove or disprove this premise]
-   [Observed empirical output / runtime trace]
-   [Verdict: FALSIFIED | CONFIRMED]
-   </falsification_test>
-   ```
-4. **Pivot Hypotheses**:
-   - If the premise is **FALSIFIED**: Discard all hypotheses anchored to that premise. Formulate 2–3 fresh hypotheses addressing the true observed reality.
-   - If the premise is **CONFIRMED**: Re-examine why both implementations failed despite a valid premise, checking for secondary failure modes or environmental side-effects.
+1. **Two-Failure Trigger ([CB-01])**:
+   - When Attempt 1 fails (`exit code != 0`) and a subsequent Attempt 2 on the same test command also fails (`exit code != 0`), the circuit breaker trips immediately.
+   - The worker is strictly barred from writing, modifying, or iterating on code fixes.
+   - The worker halts all code edits and extracts the underlying assumption into a `<shared_premise>` block:
+     ````markdown
+     <shared_premise>
+     [Explicit statement of the underlying assumption or mental model common to both failed attempts.
+     What did both patches assume to be true about data flow, execution order, state mutation, or API contracts?]
+     </shared_premise>
+     ````
+2. **Premise Falsification & Human Escalation on Deadlock ([CB-02])**:
+   - The worker formulates and executes a targeted `<falsification_test>`:
+     ````markdown
+     <falsification_test>
+     [Command, tagged probe [DEBUG-xxxx], or targeted assertion executed to directly prove or disprove this premise]
+     [Observed empirical output / runtime trace]
+     [Verdict: FALSIFIED | CONFIRMED | UNRESOLVED_ERROR]
+     </falsification_test>
+     ````
+   - If the falsification probe proves the shared premise is **FALSIFIED**: The worker discards prior hypotheses anchored to that premise and pivots to fresh hypotheses based on empirical evidence.
+   - If the premise deadlocks or all ranked hypotheses are exhausted: The worker yields to the coordinator, and the coordinator escalates to the operator via `ask_question` presenting the empirical findings and asking for architectural clarification.
+3. **Third Speculative Patch Attempt Prohibition & Hard Abort ([ERR-CB-01])**:
+   - When an agent attempts to edit source code for a third patch without outputting `<shared_premise>` and executing `<falsification_test>`, the execution runtime aborts the modification tool call.
+   - The coordinator emits an invariant violation alert citing [ADR 0038] and terminates the rogue worker.
+4. **Confirmed Premise with Persistent Concurrency Deadlock ([EDGE-CB-01])**:
+   - When `<falsification_test>` yields CONFIRMED for the shared premise, but the underlying failure is driven by an unmanaged environmental race condition or database lock, the worker notes that the premise is valid but execution fails due to environmental state concurrency.
+   - The worker isolates the concurrency lock in `diagnosis.md` and generates an environment-isolated test harness rather than altering business domain logic.
+5. **Malformed Circuit Breaker XML Payload Rejection ([ERR-CB-02])**:
+   - If a worker outputs an unclosed `<shared_premise>` tag or omits the mandatory `<falsification_test>` block with `Verdict:`, the coordinator schema validator rejects the completion report.
+   - The coordinator instructs the worker to reformat the circuit breaker payload strictly adhering to the schema before proceeding.
+6. **Falsification Probe Timeout or Unhandled Exception ([ERR-CB-03])**:
+   - When a falsification probe command hangs, exceeds a 10-second timeout, or encounters an uncaught runtime exception, the execution harness catches the timeout or crash signal.
+   - The worker records `Verdict: UNRESOLVED_ERROR` in `diagnosis.md`, documenting the process failure without hanging indefinitely.
+7. **Multiple Component Circuit Breaker Trigger Across Distributed Boundaries ([EDGE-CB-02])**:
+   - In a multi-service defect where fix attempts fail sequentially across both an API gateway and an event worker on the same reproduction command, the coordinator aggregates the failure counter across both component attempts.
+   - The circuit breaker trips immediately, barring a third attempt across any component until the shared distributed premise is falsified.
 
 ---
 

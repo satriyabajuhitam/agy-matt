@@ -53,6 +53,7 @@ The primary agent must evaluate user requests against these triggers and autonom
     - `Seam`: Tested architectural boundary or public module entrypoint.
     - `Verification`: Deterministic test command and compiler check.
     - `Guardrails`: Core engineering constraints (strict TDD, zero `any`, no lazy truncation, host sandbox protocol).
+    - `Completion Protocol`: Mandatory terminal completion directives ([COMP-01], [UP-03]) (test verification exit code 0, static typing, slice commit message, status update to resolved, Recommend-and-Stop).
   - Inspects referenced spec lines directly without prompting the operator to provide or paste context strings.
   - Autonomously constructs the canonical 6-field Structured Subagent Brief for `spec-implementer` without operator interrogation.
 - **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**:

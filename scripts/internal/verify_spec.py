@@ -974,10 +974,16 @@ class SpecCoverageChecker:
             else:
                 uncovered_scenarios.append(key)
 
+        anatomy_errors: List[str] = []
+        for fname, text in issue_texts.items():
+            if "## acceptance criteria" in text.lower():
+                if "## completion protocol" not in text.lower():
+                    anatomy_errors.append(f"Ticket '{fname}' is missing mandatory '## Completion Protocol' (Invariant [UP-03]).")
+
         total_items = len(all_reqs) + len(all_scenarios)
         covered_items = len(req_mapping) + len(scenario_mapping)
         coverage_pct = 100.0 if total_items == 0 else round((covered_items / total_items) * 100.0, 1)
-        is_covered = (len(uncovered_reqs) == 0 and len(uncovered_scenarios) == 0)
+        is_covered = (len(uncovered_reqs) == 0 and len(uncovered_scenarios) == 0 and len(anatomy_errors) == 0)
 
         return {
             "covered": is_covered,
@@ -988,6 +994,7 @@ class SpecCoverageChecker:
             "total_scenarios": len(all_scenarios),
             "covered_scenarios": list(scenario_mapping.keys()),
             "uncovered_scenarios": uncovered_scenarios,
+            "anatomy_errors": anatomy_errors,
             "mapped": {
                 "requirements": req_mapping,
                 "scenarios": scenario_mapping,
@@ -2448,7 +2455,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     f"{report['total_scenarios']} scenarios mapped across issues."
                 )
             else:
-                print(f"✗ Incomplete Spec Coverage ({report['coverage_percent']}%):", file=sys.stderr)
+                print(f"✗ Incomplete Spec Coverage or Ticket Anatomy Failure ({report['coverage_percent']}%):", file=sys.stderr)
+                if report.get("anatomy_errors"):
+                    for a_err in report["anatomy_errors"]:
+                        print(f"  {a_err}", file=sys.stderr)
                 if report["uncovered_requirements"]:
                     print(f"  Uncovered Requirements: {', '.join(report['uncovered_requirements'])}", file=sys.stderr)
                 if report["uncovered_scenarios"]:

@@ -6,7 +6,7 @@
 - **The `--direct` Escape Hatch**: Permits single-turn hotfixes.
 
 ## 2. Two-Stage Micro-Swarm (Sub-Trigger A2), Sub-Trigger A3 & Sub-Trigger A4 Spec Swarm
-- **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**: Orchestrator is strictly barred from calling test runners or compilers before dispatch; reads at most two files; dispatches via `invoke_subagent` on Turn 1 or Turn 2.
+- **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**: Orchestrator is strictly barred from calling test runners or compilers before dispatch; reads at most two files; dispatches on Turn 1 or Turn 2.
 1. **Stage 1 Builder**: Dispatches `spec-implementer`.
 2. **Stage 2 Active Improvement Worker ([IMPR-01], [IMPR-02])**: `code-reviewer` patches in-place ([IMPR-01]); reports "What the prior attempt got wrong", Skepticism Disclaimer, and 3-tier Verification Record ([IMPR-02]).
 - **Ephemeral Worker Context ([EPHM-01], [EPHM-02])**: Distinct `invoke_subagent` workers; cross-stage reuse barred.
@@ -19,16 +19,16 @@
 ## 3. Skeptical Reporting Protocol & Double-Verification Gate
 - **Skeptical Reporting Protocol**: Disclaimer and 3-Tier Record.
 - **Double-Verification Gate**: Coordinator re-runs verification command.
-- **Bounded Verification Output Invariant ([BND-01], [BND-02])**: Concise on clean exit 0 ([BND-01]); verbose logs on failure ([BND-02]).
+- **Bounded Verification Output Invariant ([BND-01], [BND-02])**: Concise on clean exit 0; verbose on failure.
 
 ## 4. Ticket Ingestion & Command Center Ergonomics
-- **Ticket Ingestion & Metadata Extraction Protocol**: Extract `Context`, `Seam`, `Verification`.
+- **Ticket Ingestion & Metadata Extraction Protocol ([UP-03], [COMP-01])**: Extract `Context`, `Seam`, `Verification`, and `Completion Protocol` (exit 0 tests, typing checks, git commit, resolved status, Recommend-and-Stop).
 - **Command Center Session [DASH-01] [DASH-02] [DASH-03]**: Mermaid DAGs ban prompt blocks (`[DASH-01]`); multi-frontier emits 1-line (`[DASH-02]`); in-progress filtering & standby notification (`[DASH-03]`).
-- **Autonomous Report-Back & Dashboard Refresh Loop ([REACT-01], [REACT-02], [REFRESH-01], [REFRESH-02])**: Updates `.scratch/<feature-slug>/task-graph.md` in-place ([BAN-01]), emits Lean 3-Line Summary banning transcript diagram dumps (`[SUMM-01]`, `[SUMM-02]`), recommends next phase (`/code-review` or `/pr`) with Recommend-and-Stop (`[STOP-01]`).
+- **Autonomous Report-Back & Dashboard Refresh Loop ([REACT-01], [REACT-02], [REFRESH-01], [REFRESH-02])**: Updates task-graph.md in-place ([BAN-01]), emits Lean 3-Line Summary banning transcript diagram dumps (`[SUMM-01]`, `[SUMM-02]`), recommends next phase (`/code-review` or `/pr`) with Recommend-and-Stop (`[STOP-01]`).
 
 ## 5. Phase Boundaries & Settled Decisions
 - **Recommend-and-Stop Invariant**: Concludes turns without code edits.
-- **Phase 4 Completion Stop Gate ([STOP-01])**: On 100% DAG resolution (`.scratch/<feature-slug>/task-graph.md`), coordinator concludes with **Recommend-and-Stop**; autonomous `/code-review` or `/pr` barred.
+- **Phase 4 Completion Stop Gate ([STOP-01])**: On 100% DAG resolution, coordinator concludes with **Recommend-and-Stop**; autonomous `/code-review` or `/pr` barred.
 - **Never Reopen Settled Plans**: Settled specs, ADRs, tickets cannot be relitigated.
 
 ## 6. Binding Rule Pointers

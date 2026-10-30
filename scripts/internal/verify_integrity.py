@@ -7404,6 +7404,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly bound ticket slicing to a maximum of 2 scenarios"))
                 if not ("partition" in tt_content.lower() or "split" in tt_content.lower()):
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate splitting or partitioning slices with 3 or more scenarios"))
+                if "[UP-03]" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-03]"))
+                if "completion protocol" not in tt_content.lower():
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate '## Completion Protocol' in ticket generation"))
+                if "[clone-01]" not in tt_content.lower():
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must prohibit legacy ticket cloning ([CLONE-01])"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
 
@@ -7428,6 +7434,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Verification key must prohibit broad test suites"))
                 if not ("2" in tmpl_content and ("max" in tmpl_content.lower() or "scenario" in tmpl_content.lower())):
                     errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must specify <= 2 scenarios ceiling in Acceptance Criteria or Sizing"))
+                if "completion protocol" not in tmpl_content.lower():
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must declare '## Completion Protocol'"))
             except Exception as exc:
                 errors.append(ValidationError(template_path, "FILE_READ_ERROR", f"Could not read {template_name}: {exc}"))
 
@@ -7476,6 +7484,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must strictly prohibit broad repository test suites in Verification"))
             if not ("given/when/then" in content.lower() or "bdd scenario" in content.lower()):
                 errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must require Given/When/Then or tagged BDD scenarios in Acceptance Criteria"))
+            if "[COMP-01]" not in content:
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must reference scenario [COMP-01]"))
+            if "completion protocol" not in content.lower():
+                errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must require '## Completion Protocol' check in Pre-Flight Ticket Rejection Gate"))
             if not ("halt" in content.lower() and "/to-tickets" in content):
                 errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must mandate immediate HALT and direction to regenerate via /to-tickets upon contract failure"))
             if not ("status 0" in content.lower() or "exit status 0" in content.lower() or "clears" in content.lower()):
