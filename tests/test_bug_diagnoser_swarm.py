@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -367,7 +367,11 @@ class DiagnosticCircuitBreaker:
     """
 
     def __init__(self, repro_command: str = "repro.sh", max_failures: int = 2) -> None:
-        self.repro_command = repro_command
+        if not isinstance(repro_command, str) or not repro_command.strip():
+            raise ValueError("repro_command must be a non-empty string")
+        if max_failures < 1:
+            raise ValueError("max_failures must be at least 1")
+        self.repro_command = repro_command.strip()
         self.max_failures = max_failures
         self.failure_counter = 0
         self.component_failures: dict[str, int] = {}
@@ -382,26 +386,31 @@ class DiagnosticCircuitBreaker:
         repro_command: str,
         component: str = "default",
         stage: int = 2,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         """
         Records attempt outcome. Aggregates failures across distributed components
         on the same repro command ([CB-01], [EDGE-CB-02]).
+        Tripped breaker strictly bars recording further patch attempts ([ERR-CB-01]).
         """
-        if repro_command != self.repro_command:
-            if not self.is_tripped:
-                self.repro_command = repro_command
-                self.failure_counter = 0
-                self.component_failures = {}
+        if self.is_tripped:
+            self.assert_can_modify_code()
+
+        norm_repro = repro_command.strip()
+        norm_comp = component.strip().lower()
+
+        if norm_repro != self.repro_command:
+            self.repro_command = norm_repro
+            self.failure_counter = 0
+            self.component_failures = {}
 
         if exit_code != 0:
             self.failure_counter += 1
-            self.component_failures[component] = self.component_failures.get(component, 0) + 1
+            self.component_failures[norm_comp] = self.component_failures.get(norm_comp, 0) + 1
             if self.failure_counter >= self.max_failures:
                 self.is_tripped = True
         else:
-            if not self.is_tripped:
-                self.failure_counter = 0
-                self.component_failures[component] = 0
+            self.failure_counter = 0
+            self.component_failures[norm_comp] = 0
 
         return {
             "failure_counter": self.failure_counter,
@@ -434,19 +443,38 @@ class DiagnosticCircuitBreaker:
         verdict: str,
         ranked_hypotheses_exhausted: bool = False,
         is_concurrency_race: bool = False,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         """
         Evaluates falsification probe verdict and determines next action ([CB-02], [EDGE-CB-01]).
+        Pivoting on FALSIFIED resets the breaker to permit fresh hypothesis exploration.
         """
         normalized_verdict = verdict.strip().upper()
+        valid_verdicts = {"FALSIFIED", "CONFIRMED", "DEADLOCK", "UNRESOLVED_ERROR"}
+        if normalized_verdict not in valid_verdicts:
+            raise ValueError(f"Invalid falsification verdict '{verdict}'. Expected one of {sorted(valid_verdicts)}")
+
         self.falsification_verdict = normalized_verdict
 
+        if ranked_hypotheses_exhausted or normalized_verdict in ("DEADLOCK", "UNRESOLVED_ERROR"):
+            self.escalated_to_operator = True
+            return {
+                "action": "ESCALATE_TO_COORDINATOR",
+                "verdict": normalized_verdict,
+                "detail": "Premise deadlocked or hypotheses exhausted; coordinator escalates to operator via ask_question",
+                "escalate_via_ask_question": True,
+                "circuit_breaker_tripped": self.is_tripped,
+            }
+
         if normalized_verdict == "FALSIFIED":
+            self.is_tripped = False
+            self.failure_counter = 0
+            self.component_failures.clear()
             return {
                 "action": "PIVOT_HYPOTHESES",
                 "verdict": normalized_verdict,
                 "detail": "Shared premise falsified; discard anchored hypotheses and pivot to fresh hypotheses",
                 "escalate_via_ask_question": False,
+                "circuit_breaker_tripped": False,
             }
 
         if normalized_verdict == "CONFIRMED":
@@ -459,12 +487,14 @@ class DiagnosticCircuitBreaker:
                               "rather than altering business domain logic.",
                     "escalate_via_ask_question": False,
                     "alter_business_domain_logic": False,
+                    "circuit_breaker_tripped": self.is_tripped,
                 }
             return {
                 "action": "RE_EVALUATE_PREMISE_IMPLEMENTATION",
                 "verdict": normalized_verdict,
                 "detail": "Premise confirmed; re-evaluate why implementation failed despite valid premise",
                 "escalate_via_ask_question": False,
+                "circuit_breaker_tripped": self.is_tripped,
             }
 
         self.escalated_to_operator = True
@@ -473,13 +503,14 @@ class DiagnosticCircuitBreaker:
             "verdict": normalized_verdict,
             "detail": "Premise deadlocked or hypotheses exhausted; coordinator escalates to operator via ask_question",
             "escalate_via_ask_question": True,
+            "circuit_breaker_tripped": self.is_tripped,
         }
 
 
 def validate_circuit_breaker_payload(payload: str) -> dict[str, str]:
     """
     Validates circuit breaker XML payload ([ERR-CB-02]).
-    Rejects unclosed <shared_premise> tag or missing mandatory <falsification_test> block with Verdict:.
+    Rejects unclosed or duplicate tags, missing blocks, out-of-order declarations, and invalid verdicts.
     """
     if not isinstance(payload, str) or not payload.strip():
         raise CircuitBreakerPayloadValidationError("Circuit breaker payload must be a non-empty string")
@@ -492,6 +523,10 @@ def validate_circuit_breaker_payload(payload: str) -> dict[str, str]:
         raise CircuitBreakerPayloadValidationError(
             f"Unclosed tag <shared_premise> detected ({premise_open} opening vs {premise_close} closing)"
         )
+    if premise_open > 1:
+        raise CircuitBreakerPayloadValidationError(
+            f"Duplicate tag <shared_premise> detected ({premise_open} occurrences; expected exactly 1)"
+        )
 
     test_open = len(re.findall(r"<falsification_test(?:\s+[^>]*)?>", payload))
     test_close = len(re.findall(r"</falsification_test\s*>", payload))
@@ -500,6 +535,17 @@ def validate_circuit_breaker_payload(payload: str) -> dict[str, str]:
     if test_open != test_close:
         raise CircuitBreakerPayloadValidationError(
             f"Unclosed tag <falsification_test> detected ({test_open} opening vs {test_close} closing)"
+        )
+    if test_open > 1:
+        raise CircuitBreakerPayloadValidationError(
+            f"Duplicate tag <falsification_test> detected ({test_open} occurrences; expected exactly 1)"
+        )
+
+    premise_pos = payload.find("<shared_premise")
+    test_pos = payload.find("<falsification_test")
+    if test_pos < premise_pos:
+        raise CircuitBreakerPayloadValidationError(
+            "Tag <shared_premise> must precede <falsification_test> in circuit breaker report"
         )
 
     premise_match = re.search(r"<shared_premise(?:\s+[^>]*)?>\s*(.*?)\s*</shared_premise\s*>", payload, re.DOTALL)
@@ -513,7 +559,7 @@ def validate_circuit_breaker_payload(payload: str) -> dict[str, str]:
     if not falsification_val:
         raise CircuitBreakerPayloadValidationError("Tag <falsification_test> cannot be empty")
 
-    verdict_match = re.search(r"Verdict:\s*(FALSIFIED|CONFIRMED|UNRESOLVED_ERROR)", falsification_val, re.IGNORECASE)
+    verdict_match = re.search(r"Verdict:\s*(FALSIFIED|CONFIRMED|UNRESOLVED_ERROR|DEADLOCK)", falsification_val, re.IGNORECASE)
     if not verdict_match:
         raise CircuitBreakerPayloadValidationError(
             "Tag <falsification_test> must contain a valid 'Verdict: FALSIFIED | CONFIRMED | UNRESOLVED_ERROR'"
@@ -529,7 +575,7 @@ def validate_circuit_breaker_payload(payload: str) -> dict[str, str]:
 def execute_falsification_probe(
     probe_command: str,
     timeout_seconds: float = 10.0,
-    runner_fn: Any = None,
+    runner_fn: Callable[..., object] | None = None,
 ) -> dict[str, str]:
     """
     Executes targeted falsification probe catching timeouts and unhandled exceptions ([ERR-CB-03]).
@@ -537,14 +583,16 @@ def execute_falsification_probe(
     """
     if not isinstance(probe_command, str) or not probe_command.strip():
         raise ValueError("Probe command must be a non-empty string")
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be a positive number")
 
     effective_timeout = min(timeout_seconds, 10.0)
 
     try:
         if runner_fn is not None:
-            res = runner_fn(probe_command, timeout=effective_timeout)
+            res = runner_fn(probe_command.strip(), timeout=effective_timeout)
             if isinstance(res, dict) and "verdict" in res:
-                return res
+                return {str(k): str(v) for k, v in res.items()}
             return {"verdict": "CONFIRMED", "output": str(res), "status": "COMPLETED"}
 
         return {"verdict": "FALSIFIED", "output": "Empirical probe passed", "status": "COMPLETED"}
@@ -1118,7 +1166,6 @@ class TestCBBugDiagnoserCircuitBreaker(unittest.TestCase):
         self.assertIn("<shared_premise>", agent)
         self.assertIn("</shared_premise>", agent)
 
-        # Programmatic verification of consecutive failure threshold and edit prohibition
         cb = DiagnosticCircuitBreaker(repro_command="repro.sh", max_failures=2)
         res1 = cb.record_attempt(exit_code=1, repro_command="repro.sh", stage=2)
         self.assertFalse(res1["circuit_breaker_tripped"])
@@ -1155,16 +1202,31 @@ class TestCBBugDiagnoserCircuitBreaker(unittest.TestCase):
         cb.record_attempt(exit_code=1, repro_command="repro.sh")
         self.assertTrue(cb.is_tripped)
 
-        # Falsification probe confirms premise is FALSIFIED -> worker pivots hypotheses
         outcome_pivot = cb.record_falsification_verdict("FALSIFIED")
         self.assertEqual(outcome_pivot["action"], "PIVOT_HYPOTHESES")
         self.assertFalse(outcome_pivot["escalate_via_ask_question"])
+        self.assertFalse(outcome_pivot["circuit_breaker_tripped"])
+        self.assertFalse(cb.is_tripped)
+        self.assertEqual(cb.failure_counter, 0)
+        cb.assert_can_modify_code()
 
-        # Premise deadlocks or hypotheses exhausted -> escalate to coordinator -> operator via ask_question
-        outcome_escalate = cb.record_falsification_verdict("CONFIRMED", ranked_hypotheses_exhausted=True)
+        fresh_attempt = cb.record_attempt(exit_code=0, repro_command="repro.sh")
+        self.assertEqual(fresh_attempt["status"], "SUCCESS")
+        self.assertFalse(fresh_attempt["circuit_breaker_tripped"])
+
+        cb_deadlock = DiagnosticCircuitBreaker(repro_command="repro.sh", max_failures=2)
+        cb_deadlock.record_attempt(exit_code=1, repro_command="repro.sh")
+        cb_deadlock.record_attempt(exit_code=1, repro_command="repro.sh")
+        self.assertTrue(cb_deadlock.is_tripped)
+
+        outcome_escalate = cb_deadlock.record_falsification_verdict("CONFIRMED", ranked_hypotheses_exhausted=True)
         self.assertEqual(outcome_escalate["action"], "ESCALATE_TO_COORDINATOR")
         self.assertTrue(outcome_escalate["escalate_via_ask_question"])
-        self.assertTrue(cb.escalated_to_operator)
+        self.assertTrue(cb_deadlock.escalated_to_operator)
+        self.assertTrue(cb_deadlock.is_tripped)
+
+        with self.assertRaises(ValueError):
+            cb_deadlock.record_falsification_verdict("INVALID_VERDICT_STRING")
 
     def test_err_cb_01_third_speculative_patch_attempt_prohibition_and_hard_abort(self) -> None:
         content = self.skill_content
@@ -1181,11 +1243,15 @@ class TestCBBugDiagnoserCircuitBreaker(unittest.TestCase):
         cb.record_attempt(exit_code=1, repro_command="repro.sh")
         self.assertTrue(cb.is_tripped)
 
-        with self.assertRaises(CircuitBreakerTrippedError) as ctx:
+        with self.assertRaises(CircuitBreakerTrippedError) as ctx_mod:
             cb.assert_can_modify_code()
-        self.assertIn("[ERR-CB-01]", str(ctx.exception))
-        self.assertIn("[ADR 0038]", str(ctx.exception))
-        self.assertIn("Third speculative patch attempt prohibited", str(ctx.exception))
+        self.assertIn("[ERR-CB-01]", str(ctx_mod.exception))
+        self.assertIn("[ADR 0038]", str(ctx_mod.exception))
+        self.assertIn("Third speculative patch attempt prohibited", str(ctx_mod.exception))
+
+        with self.assertRaises(CircuitBreakerTrippedError) as ctx_rec:
+            cb.record_attempt(exit_code=1, repro_command="repro.sh")
+        self.assertIn("[ERR-CB-01]", str(ctx_rec.exception))
 
     def test_edge_cb_01_confirmed_premise_with_persistent_concurrency_deadlock(self) -> None:
         content = self.skill_content
@@ -1204,7 +1270,7 @@ class TestCBBugDiagnoserCircuitBreaker(unittest.TestCase):
         outcome = cb.record_falsification_verdict("CONFIRMED", is_concurrency_race=True)
         self.assertEqual(outcome["action"], "ISOLATE_CONCURRENCY_LOCK")
         self.assertFalse(outcome["alter_business_domain_logic"])
-        self.assertIn("environment-isolated test harness", outcome["detail"])
+        self.assertIn("environment-isolated test harness", str(outcome["detail"]))
 
     def test_err_cb_02_malformed_circuit_breaker_xml_payload_rejection(self) -> None:
         content = self.skill_content
@@ -1212,10 +1278,9 @@ class TestCBBugDiagnoserCircuitBreaker(unittest.TestCase):
 
         self.assertIn("[ERR-CB-02]", content)
         self.assertIn("[ERR-CB-02]", agent)
-        self.assertRegex(content, r"(?i)unclosed\s+<shared_premise>|omits\s+the\s+mandatory\s+<falsification_test>")
+        self.assertRegex(content, r"(?i)unclosed\s+`?<shared_premise>`?|omits\s+the\s+mandatory\s+`?<falsification_test>`?")
         self.assertRegex(content, r"(?i)Verdict:|schema\s+validator\s+rejects")
 
-        # Valid XML payload parses cleanly
         valid_payload = """
 <shared_premise>
 Both patches assumed Redis cache key expires after 60s, but TTL is indefinite.
@@ -1230,7 +1295,6 @@ Verdict: FALSIFIED
         self.assertIn("Redis cache key", parsed["shared_premise"])
         self.assertEqual(parsed["verdict"], "FALSIFIED")
 
-        # Malformed: unclosed <shared_premise> tag
         unclosed_premise = """
 <shared_premise>
 Premise without closing tag
@@ -1243,7 +1307,6 @@ Verdict: FALSIFIED
             validate_circuit_breaker_payload(unclosed_premise)
         self.assertIn("Unclosed tag <shared_premise>", str(ctx_unclosed.exception))
 
-        # Malformed: missing <falsification_test>
         missing_test = """
 <shared_premise>
 Premise only
@@ -1253,7 +1316,6 @@ Premise only
             validate_circuit_breaker_payload(missing_test)
         self.assertIn("<falsification_test>", str(ctx_missing.exception))
 
-        # Malformed: missing Verdict in <falsification_test>
         missing_verdict = """
 <shared_premise>
 Valid premise
@@ -1266,6 +1328,31 @@ Executed probe trace but omitted verdict declaration line
             validate_circuit_breaker_payload(missing_verdict)
         self.assertIn("Verdict:", str(ctx_verdict.exception))
 
+        inverted_order = """
+<falsification_test>
+redis-cli ttl session:123
+Verdict: FALSIFIED
+</falsification_test>
+<shared_premise>
+Premise declared after falsification test
+</shared_premise>
+"""
+        with self.assertRaises(CircuitBreakerPayloadValidationError) as ctx_order:
+            validate_circuit_breaker_payload(inverted_order)
+        self.assertIn("precede", str(ctx_order.exception))
+
+        duplicate_premise = """
+<shared_premise>Premise 1</shared_premise>
+<shared_premise>Premise 2</shared_premise>
+<falsification_test>
+echo test
+Verdict: FALSIFIED
+</falsification_test>
+"""
+        with self.assertRaises(CircuitBreakerPayloadValidationError) as ctx_dup:
+            validate_circuit_breaker_payload(duplicate_premise)
+        self.assertIn("Duplicate tag <shared_premise>", str(ctx_dup.exception))
+
     def test_err_cb_03_falsification_probe_timeout_or_unhandled_exception(self) -> None:
         content = self.skill_content
         agent = self.agent_content
@@ -1276,7 +1363,6 @@ Executed probe trace but omitted verdict declaration line
         self.assertRegex(content, r"(?i)Verdict:\s*UNRESOLVED_ERROR")
         self.assertRegex(content, r"(?i)without\s+hanging\s+indefinitely|catches\s+the\s+timeout\s+or\s+crash\s+signal")
 
-        # Test timeout handling
         def timing_out_runner(cmd: str, timeout: float) -> dict[str, str]:
             raise TimeoutError(f"Command '{cmd}' exceeded {timeout}s execution timeout")
 
@@ -1285,7 +1371,6 @@ Executed probe trace but omitted verdict declaration line
         self.assertEqual(res_timeout["status"], "TIMEOUT")
         self.assertIn("timed out after 10 seconds", res_timeout["detail"])
 
-        # Test runtime crash handling
         def crashing_runner(cmd: str, timeout: float) -> dict[str, str]:
             raise RuntimeError("Database connection pool terminated unexpectedly")
 
@@ -1293,6 +1378,9 @@ Executed probe trace but omitted verdict declaration line
         self.assertEqual(res_crash["verdict"], "UNRESOLVED_ERROR")
         self.assertEqual(res_crash["status"], "CRASH")
         self.assertIn("Database connection pool terminated", res_crash["detail"])
+
+        with self.assertRaises(ValueError):
+            execute_falsification_probe("probe.sh", timeout_seconds=-5.0)
 
     def test_edge_cb_02_multiple_component_circuit_breaker_trigger(self) -> None:
         content = self.skill_content
@@ -1305,19 +1393,16 @@ Executed probe trace but omitted verdict declaration line
         self.assertRegex(content, r"(?i)shared\s+distributed\s+premise")
 
         cb = DiagnosticCircuitBreaker(repro_command="curl -X POST /api/v1/orders", max_failures=2)
-        # Attempt 1 fails in API gateway
         res1 = cb.record_attempt(exit_code=1, repro_command="curl -X POST /api/v1/orders", component="api_gateway")
         self.assertFalse(res1["circuit_breaker_tripped"])
         self.assertEqual(cb.component_failures["api_gateway"], 1)
 
-        # Attempt 2 fails in Event Worker on same reproduction command
         res2 = cb.record_attempt(exit_code=1, repro_command="curl -X POST /api/v1/orders", component="event_worker")
         self.assertTrue(res2["circuit_breaker_tripped"])
         self.assertEqual(cb.component_failures["event_worker"], 1)
         self.assertEqual(cb.failure_counter, 2)
         self.assertTrue(cb.is_tripped)
 
-        # Third attempt across any component is strictly barred
         with self.assertRaises(CircuitBreakerTrippedError):
             cb.assert_can_modify_code()
 
