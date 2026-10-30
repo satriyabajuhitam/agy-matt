@@ -11,6 +11,8 @@ description: >-
 
 A rigorous, disciplined engineering engine for hard bugs, non-deterministic flakiness, and performance regressions.
 
+Instead of diagnosing and repairing bugs monolithically within a single, degrading chat session, `/diagnosing-bugs` transitions the primary session into a **Pipeline Coordinator** (Three-Stage Ephemeral Swarm): dispatching an isolated Stage 1 Ephemeral Isolator Worker (`bug-diagnoser`, `Role: "Bug Isolator"`, `Workspace: "inherit"`) to construct a fast (< 5s), deterministic reproduction signal directly on disk at `.scratch/diagnostics/<bug-id>/repro.sh`, dispatching a Stage 2 Adversarial Hypothesis & Falsification Worker with a pristine context window (0 prior tokens) using the Three-Tag Contract (`<original_symptom>`, `<repro_command>`, `<instructions>`) to formulate 3 to 5 ranked falsifiable predictions and record findings to `.scratch/diagnostics/<bug-id>/diagnosis.md`, dispatching an opt-in Stage 3 Regression & Fix Worker (`spec-implementer`, `Role: "Regression & Fix Worker"`, `Workspace: "inherit"`), and executing a physical Double-Verification Gate in the primary terminal while preserving a lean chat context window (< 15,000 tokens).
+
 Skip phases only when explicitly justified. When exploring the codebase, inspect `GLOSSARY.md` (if present) to anchor mental models of relevant modules, and check `docs/adr/` in the subsystem being touched.
 
 ---
@@ -27,19 +29,99 @@ If you catch yourself reading source code to form theories before a red-capable 
 
 ```mermaid
 flowchart TD
-    START["Bug Reported / Diagnostic Triggered"] --> REDACT["Redaction Protocol<br/>(Sanitize tokens, use env vars, quote signal only)"]
-    REDACT --> P1["Phase 1: Build a Feedback Loop<br/>(Failing test, curl, CLI snapshot, trace replay, or HITL)"]
-    P1 -->|Loop Red & Tight| P2["Phase 2: Reproduce + Minimise<br/>(Shrink to load-bearing elements only)"]
-    P1 -->|Cannot Build Loop| P1_BLOCKED["Escalate to User via ask_question<br/>(Env access, HAR/dump, or telemetry probes)"]
-    P2 --> P3["Phase 3: Hypothesise<br/>(Draft 3-5 ranked falsifiable predictions)"]
-    P3 --> P3_GATE["Interactive Checkpoint via ask_question<br/>(Developer confirms or re-ranks hypotheses)"]
-    P3_GATE --> P4["Phase 4: Instrument<br/>(Tagged probes [DEBUG-xxxx], test one variable at a time)"]
-    P4 --> P5["Phase 5: Fix + Regression Test<br/>(Write test at correct seam -> Apply fix -> Verify green)"]
-    P5 -->|2 Consecutive Failures| CB["Attack the Premise Circuit Breaker<br/>(Isolate &lt;shared_premise&gt; &amp; run &lt;falsification_test&gt;)"]
-    CB --> P3
-    P5 -->|No Correct Seam Exists| P5_SEAM["Log Architectural Finding<br/>(Route to /improve-codebase-architecture)"]
-    P5 --> P6["Phase 6: Cleanup & Document<br/>(Verify original loop green, purge [DEBUG-xxxx], record fix)"]
+    Coord["Pipeline Coordinator (Primary Session)<br/>- Zero Monolithic Debugging Invariant<br/>- Preserves Lean Context Window (< 15k tokens)"]
+
+    Coord -->|Stage 1: invoke_subagent| Isolator["Stage 1: Ephemeral Isolator Worker (bug-diagnoser)<br/>- Fresh Context (0 Prior Tokens)<br/>- Workspace: inherit (Physical Disk)<br/>- Builds tight pass/fail loop (< 5s)<br/>- Minimizes to load-bearing elements<br/>- Writes .scratch/diagnostics/<bug-id>/repro.sh"]
+
+    Isolator -->|repro.sh & Minimization Report| Coord
+
+    Coord -->|Stage 2: invoke_subagent (NEW CONTEXT)| Falsifier["Stage 2: Adversarial Hypothesis & Falsification Worker<br/>- Fresh Context (Three-Tag Contract)<br/>- Formulates 3-5 falsifiable predictions<br/>- Injects tagged probes [DEBUG-xxxx] & records in probes.json<br/>- Executes Attack the Premise Circuit Breaker<br/>- Writes .scratch/diagnostics/<bug-id>/diagnosis.md"]
+
+    Falsifier -->|diagnosis.md & Purged Probes| Coord
+
+    Coord -->|Stage 3: invoke_subagent (Opt-in Fix)| Fixer["Stage 3: Opt-in Regression & Fix Worker<br/>- Fresh Context (Three-Tag Contract)<br/>- Writes permanent regression test at verified public seam<br/>- Applies minimal code fix in-place<br/>- Verifies clean test suite exit code 0"]
+
+    Fixer -->|remediation.patch & Test Commit| Coord
+
+    Coord --> Gate["Double-Verification Gate<br/>- Runs repro.sh & full test suite on HEAD<br/>- Verifies git grep '[DEBUG-' is 0<br/>- Bounded Output (<= 15 lines in chat)"]
+
+    Gate --> Done["Resolution / Handoff Summary"]
 ```
+
+---
+
+## Three-Stage Ephemeral Swarm Execution Runbook
+
+When invoked without flags, `/diagnosing-bugs` operates as a **Three-Stage Ephemeral Swarm**, decoupling the diagnostic burden across isolated subagents to preserve primary conversation context and prevent cognitive bias.
+
+### Step 1: Transition to Pipeline Coordinator Persona ([SWARM-01])
+1. When the operator invokes `/diagnosing-bugs` without flags, the primary session transitions to the **Pipeline Coordinator** persona.
+2. **Zero Monolithic Debugging Invariant**: Monolithic debugging, speculative code patching, and inline execution of diagnostic probes in the primary session are strictly prohibited.
+3. The primary chat session context window remains lean (< 15,000 tokens), preventing Antigravity auto-compaction and memory loss during extended investigations.
+
+### Step 2: Stage 1 — Ephemeral Isolator Worker Dispatch ([SWARM-01])
+1. The coordinator dispatches Stage 1 Ephemeral Isolator Worker via `invoke_subagent`:
+   - **TypeName**: `"bug-diagnoser"` (or `"self"`)
+   - **Role**: `"Bug Isolator"`
+   - **Workspace**: `"inherit"`
+2. The Stage 1 worker operates in a pristine context window (0 prior tokens). It executes Phase 1 (Build a Feedback Loop) and Phase 2 (Reproduce + Minimise):
+   - Constructs a fast (< 5s), deterministic reproduction signal and persists the standalone runner to `.scratch/diagnostics/<bug-id>/repro.sh`.
+   - Minimizes the reproduction scenario to load-bearing elements only.
+3. **Reproduction Timeout & Harness Handling ([ERR-SWARM-01])**:
+   - If candidate diagnostic harness execution exceeds 10 seconds or encounters permission/environment errors, the worker detects the execution timeout.
+   - The worker refactors the harness to mock out slow external network boundaries and isolates load-bearing elements to achieve an execution time under 5 seconds.
+   - If execution remains non-executable after 2 refactor attempts, the worker halts and returns an empirical diagnostic report requesting environment credentials rather than guessing.
+4. **Non-Deterministic Flake Amplification Loop ([EDGE-SWARM-01])**:
+   - For intermittent concurrency bugs or flaky race conditions reproducing at less than 10% frequency, the worker applies flake amplification techniques: artificial stress concurrency, tight 100-iteration loops, or micro-timing delays.
+   - The worker elevates the empirical reproduction rate to at least 50% before declaring the feedback loop verified.
+   - The amplification parameters and loop settings are persisted directly in `.scratch/diagnostics/<bug-id>/repro.sh`.
+
+### Step 3: Stage 2 — Adversarial Hypothesis & Falsification Worker Dispatch ([SWARM-01], [SWARM-02])
+1. Upon Stage 1 completion, the coordinator dispatches Stage 2 Adversarial Hypothesis & Falsification Worker via `invoke_subagent`:
+   - **TypeName**: `"self"`
+   - **Role**: `"Adversarial Hypothesis & Falsification Worker"`
+   - **Workspace**: `"inherit"`
+   - Operates in a distinct subagent with a pristine context window (0 prior tokens).
+2. **Prohibition of Cross-Stage Subagent Conversation Reuse ([ERR-SWARM-03], [EPHM-02])**:
+   - The coordinator is strictly barred from sending instructions via `send_message` to the Stage 1 subagent ID.
+   - The coordinator MUST spawn a brand-new subagent instance via `invoke_subagent` with a clean conversation ID and 0 prior tokens.
+   - If an attempt to message a prior subagent across stages is detected, the runtime halts the operation citing `[EPHM-02]`.
+3. **Three-Tag State Handoff Contract ([SWARM-02])**:
+   - The coordinator structures the handoff brief using the standardized Three-Tag Contract enclosing `<original_symptom>`, `<repro_command>`, and `<instructions>`:
+     ````markdown
+     <original_symptom>
+     [Symptom, error payload, or user report without dumping raw terminal traces]
+     </original_symptom>
+
+     <repro_command>
+     [Deterministic reproduction command or .scratch/diagnostics/<bug-id>/repro.sh]
+     </repro_command>
+
+     <instructions>
+     [Formulate 3 to 5 ranked falsifiable predictions, inject tagged probes [DEBUG-xxxx], and record findings to .scratch/diagnostics/<bug-id>/diagnosis.md]
+     </instructions>
+     ````
+   - The handoff brief passes explicit disk paths to diagnostic artifacts without dumping raw terminal traces or intermediate stdout into chat.
+4. **Three-Tag Handoff Schema Validation ([ERR-SWARM-02])**:
+   - Prior to `invoke_subagent`, the handoff schema validator intercepts the brief.
+   - If `<repro_command>` is omitted, `<original_symptom>` is empty, or if the brief contains raw terminal traces (e.g. ANSI escape codes, stack traces, failure dumps) or raw session prompts in `<repro_command>`, the coordinator halts dispatch, rejects the incomplete payload with an invalid schema error, and re-extracts the required tags from disk, ensuring no subagent is spawned with corrupted or missing context.
+5. **Hypothesis Formulation & Falsification (Phase 3 & 4)**:
+   - Stage 2 ingests the brief, formulates 3 to 5 ranked falsifiable predictions, and records findings to `.scratch/diagnostics/<bug-id>/diagnosis.md`.
+   - Injects uniquely tagged debug probes (`[DEBUG-xxxx]`), records them in `probes.json`, runs `repro.sh`, and validates observed runtime evidence against predictions.
+   - If two consecutive attempts fail, the Attack the Premise Circuit Breaker trips immediately.
+   - Purges all injected probes before concluding stage execution.
+
+### Step 4: Stage 3 — Opt-in Regression & Fix Worker Dispatch
+1. The coordinator dispatches Stage 3 Opt-in Regression & Fix Worker (`spec-implementer`, `Role: "Regression & Fix Worker"`, `Workspace: "inherit"`) with fresh context.
+2. The worker executes Phase 5 (Fix + Regression Test):
+   - Writes a permanent regression test at the verified public architectural seam.
+   - Applies the minimal production code fix in-place.
+   - Verifies clean test suite exit code 0 and compiler checks (`tsc --noEmit`).
+
+### Step 5: Double-Verification Gate & Bounded Summary
+1. The coordinator re-executes `.scratch/diagnostics/<bug-id>/repro.sh` and the full test suite on HEAD in the primary terminal (exit code 0).
+2. Confirms `git grep '[DEBUG-'` returns zero occurrences.
+3. Renders a bounded status summary ($\le 15$ lines) in the primary chat, avoiding raw terminal dumps.
 
 ---
 
