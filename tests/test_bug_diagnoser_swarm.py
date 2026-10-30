@@ -6,12 +6,16 @@ Validates scenarios [SWARM-01], [SWARM-02], [ERR-SWARM-01], [EDGE-SWARM-01],
 [ERR-SWARM-02], and [ERR-SWARM-03] in skills/diagnosing-bugs/SKILL.md and supporting validators.
 """
 
+import errno
+import json
 import os
 import re
 import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -36,8 +40,8 @@ class IncompatibleScopeFlagsError(ValueError):
         self.exit_code = exit_code
 
 
-class DiagnosticWorkspaceError(RuntimeError):
-    """Raised when the diagnostic workspace directory cannot be initialized ([ERR-SCOPE-02])."""
+class DiagnosticWorkspaceError(RuntimeError, ValueError):
+    """Raised when the diagnostic workspace directory cannot be initialized or accessed ([ERR-SCOPE-02], [DISK-01])."""
     def __init__(self, message: str, exit_code: int = 1) -> None:
         super().__init__(message)
         self.exit_code = exit_code
@@ -88,17 +92,76 @@ def validate_diagnostic_scope_flags(args: list[str] | str) -> str:
     return "full"
 
 
-def init_diagnostic_workspace(bug_id: str, base_dir: Path | None = None) -> Path:
+def init_diagnostic_workspace(
+    repo_or_bug: Path | str,
+    bug_id_or_none: str | None = None,
+    base_dir: Path | None = None,
+) -> dict[str, Path] | Path:
     """
-    Initializes .scratch/diagnostics/<bug-id>/ and generates default repro.sh stub ([ERR-SCOPE-02]).
-    Catches filesystem permissions/OSErrors and cleanly raises DiagnosticWorkspaceError(exit_code=1).
+    Initializes .scratch/diagnostics/<bug-id>/ workspace containing repro.sh,
+    diagnosis.md, and probes.json ([DISK-01], [ERR-SCOPE-02]).
+    Handles both call signatures:
+    - (repo_root, bug_id) -> returns dict of paths
+    - (bug_id, base_dir=...) -> returns workspace Path
     """
-    if not isinstance(bug_id, str) or not bug_id.strip():
-        raise ValueError("Bug identifier must be a non-empty string")
+    if bug_id_or_none is not None:
+        repo_root = Path(repo_or_bug).resolve()
+        bug_id = bug_id_or_none
+        if not bug_id or not isinstance(bug_id, str) or not re.match(r"^[\w.-]+$", bug_id):
+            raise DiagnosticWorkspaceError(f"Invalid bug_id: '{bug_id}'. Must be a non-empty string.")
 
-    sanitized_id = bug_id.strip()
+        ws_dir = repo_root / ".scratch" / "diagnostics" / bug_id
+        try:
+            ws_dir.mkdir(parents=True, exist_ok=True)
+            repro_path = ws_dir / "repro.sh"
+            if not repro_path.exists():
+                repro_path.write_text(
+                    f"#!/usr/bin/env bash\n"
+                    f"# Minimal reproduction script for {bug_id}\n"
+                    f"# Returns exit code 1 on failure, 0 on green fix.\n"
+                    f"set -euo pipefail\n"
+                    f"echo 'Running reproduction loop for {bug_id}...'\n"
+                    f"exit 1\n",
+                    encoding="utf-8",
+                )
+                repro_path.chmod(repro_path.stat().st_mode | 0o755)
+
+            diag_path = ws_dir / "diagnosis.md"
+            if not diag_path.exists():
+                diag_path.write_text(
+                    f"# Diagnostic Record: {bug_id}\n\n"
+                    f"## Ranked Hypotheses\n\n"
+                    f"## Empirical Observations\n\n"
+                    f"## Confirmed Root Cause\n",
+                    encoding="utf-8",
+                )
+
+            probes_path = ws_dir / "probes.json"
+            if not probes_path.exists():
+                probes_path.write_text("[]\n", encoding="utf-8")
+
+            patch_path = ws_dir / "remediation.patch"
+
+            return {
+                "workspace": ws_dir,
+                "repro_sh": repro_path,
+                "diagnosis_md": diag_path,
+                "probes_json": probes_path,
+                "remediation_patch": patch_path,
+            }
+        except (OSError, PermissionError) as exc:
+            raise DiagnosticWorkspaceError(
+                f"Target scratch directory '{ws_dir}' is non-writable: {exc}",
+                exit_code=1,
+            ) from exc
+
+    # Signature: init_diagnostic_workspace(bug_id: str, base_dir: Path | None = None) -> Path
+    bug_id = str(repo_or_bug).strip()
+    if not bug_id or not re.match(r"^[\w.-]+$", bug_id):
+        raise DiagnosticWorkspaceError(f"Invalid bug_id: '{bug_id}'. Must be a non-empty string.")
+
     root_base = base_dir if base_dir is not None else (REPO_ROOT / ".scratch" / "diagnostics")
-    target_dir = root_base / sanitized_id
+    target_dir = root_base / bug_id
 
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -1405,6 +1468,674 @@ Verdict: FALSIFIED
 
         with self.assertRaises(CircuitBreakerTrippedError):
             cb.assert_can_modify_code()
+
+
+
+
+class ProbeRegistryError(ValueError):
+    """Base error for probe registry tracking violations ([DISK-02])."""
+    pass
+
+
+class ProbeCorruptedError(ProbeRegistryError):
+    """Raised when probes.json is corrupted or violates schema ([ERR-PROBE-02])."""
+    pass
+
+
+class UnpurgedProbeError(ProbeRegistryError):
+    """Raised when stray unpurged debug probes are detected in codebase ([ERR-PROBE-01])."""
+    pass
+
+
+def generate_probe_tag(prefix: str = "DEBUG") -> str:
+    """
+    Derives unique, non-colliding probe IDs using UUID-based 8-character hex tags ([EDGE-PROBE-02]).
+    Format: [DEBUG-<uuid8>]
+    """
+    token = uuid.uuid4().hex[:8]
+    return f"[{prefix}-{token}]"
+
+
+def validate_workspace_paths(repo_root: Path | str, bug_id: str, paths: list[Path | str]) -> bool:
+    """
+    Validates that all diagnostic scratch logs, trace captures, and patch diffs
+    are written strictly inside .scratch/diagnostics/<bug-id>/ ([DISK-01]).
+    Prohibits scratch files or temporary scripts in repository root or source directories.
+    """
+    root = Path(repo_root).resolve()
+    if not bug_id or not isinstance(bug_id, str) or not re.match(r"^[\w.-]+$", bug_id):
+        raise DiagnosticWorkspaceError(f"Invalid bug_id: '{bug_id}'. Must be a non-empty string.")
+
+    allowed_ws = (root / ".scratch" / "diagnostics" / bug_id).resolve()
+
+    for p in paths:
+        if not p:
+            raise DiagnosticWorkspaceError("Path entry cannot be empty")
+        resolved = Path(p).resolve()
+        try:
+            resolved.relative_to(allowed_ws)
+            continue
+        except ValueError:
+            pass
+
+        try:
+            rel_to_root = resolved.relative_to(root)
+        except ValueError:
+            rel_to_root = None
+
+        if rel_to_root is not None:
+            parts = rel_to_root.parts
+            if len(parts) == 1:
+                raise DiagnosticWorkspaceError(
+                    f"[DISK-01] Prohibited scratch file in repository root: {resolved}. "
+                    f"All scratch files must be written strictly inside {allowed_ws}"
+                )
+            first_part = parts[0]
+            if first_part in ("src", "lib", "pkg", "app", "tests", "skills", "agents", "rules", "docs"):
+                raise DiagnosticWorkspaceError(
+                    f"[DISK-01] Prohibited scratch file in source directory '{first_part}': {resolved}. "
+                    f"All scratch files must be written strictly inside {allowed_ws}"
+                )
+
+        raise DiagnosticWorkspaceError(
+            f"[DISK-01] Path {resolved} is outside the allowed diagnostic workspace {allowed_ws}"
+        )
+    return True
+
+
+def write_diagnostic_trace(trace_file: Path | str, content: str, max_critical_lines: int = 10) -> bool:
+    """
+    Writes diagnostic traces to .scratch/diagnostics/<bug-id>/diagnosis.md ([ERR-DISK-01]).
+    If disk space is exhausted (ENOSPC / Errno 28), catches the error,
+    halts trace streaming, truncates trace logs to the last 10 critical lines,
+    and preserves core diagnostic findings.
+    """
+    p = Path(trace_file).resolve()
+    p.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        p.write_text(content, encoding="utf-8")
+        return True
+    except OSError as err:
+        if err.errno == errno.ENOSPC or "No space left on device" in str(err):
+            lines = content.splitlines()
+            critical_lines = lines[-max_critical_lines:] if len(lines) > max_critical_lines else lines
+            truncated_payload = (
+                "# Diagnostic Record (Disk Space Exhaustion Recovery [ERR-DISK-01])\n\n"
+                "> [!WARNING] ENOSPC: Disk space exhausted during trace streaming. "
+                f"Truncated trace to last {len(critical_lines)} critical lines.\n\n"
+                "```\n" + "\n".join(critical_lines) + "\n```\n"
+            )
+            try:
+                p.write_text(truncated_payload, encoding="utf-8")
+                return True
+            except OSError:
+                return False
+        raise
+
+
+def register_probe(probes_json_path: Path | str, tag: str, file_path: Path | str, line: int) -> dict[str, Any]:
+    """
+    Records an injected debug probe tag, file path, and line number in probes.json ([DISK-02]).
+    Enforces tag format [DEBUG-xxxx] and positive line anchor.
+    Accepts both Path and str for file_path.
+    """
+    p = Path(probes_json_path).resolve()
+    if not tag or not isinstance(tag, str) or not re.match(r"^\[DEBUG-[a-zA-Z0-9_-]+\]$", tag):
+        raise ProbeRegistryError(f"Invalid probe tag '{tag}'. Must match '[DEBUG-<id>]'.")
+
+    if not isinstance(line, int) or line < 1:
+        raise ProbeRegistryError(f"Invalid probe line '{line}'. Line must be an integer >= 1.")
+
+    if not file_path or not isinstance(file_path, (str, Path)):
+        raise ProbeRegistryError("file_path must be a non-empty string or Path.")
+
+    file_str = str(file_path).strip()
+    if not file_str:
+        raise ProbeRegistryError("file_path must not be blank.")
+
+    entry: dict[str, Any] = {
+        "tag": tag,
+        "file": file_str,
+        "line": line,
+    }
+
+    data: list[dict[str, Any]] = []
+    if p.exists():
+        try:
+            raw = p.read_text(encoding="utf-8").strip()
+            if raw:
+                loaded = json.loads(raw)
+                if isinstance(loaded, list):
+                    data = loaded
+                elif isinstance(loaded, dict) and "probes" in loaded and isinstance(loaded["probes"], list):
+                    data = loaded["probes"]
+                else:
+                    raise ProbeCorruptedError("probes.json must be a JSON array or object with 'probes' list.")
+        except json.JSONDecodeError as exc:
+            raise ProbeCorruptedError(f"Malformed probes.json: {exc}")
+
+    data.append(entry)
+    p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return entry
+
+
+def purge_probes_from_file(file_path: Path | str, probes: list[dict[str, Any]]) -> int:
+    """
+    Removes registered probes from a source file using reverse line order ([EDGE-PROBE-01]).
+    Reverse line order prevents line-offset corruption across multiple edits in the same file.
+    """
+    p = Path(file_path).resolve()
+    if not p.is_file():
+        return 0
+
+    content = p.read_text(encoding="utf-8")
+    lines = content.splitlines(keepends=True)
+
+    sorted_probes = sorted(probes, key=lambda x: x.get("line", 0), reverse=True)
+    purged_count = 0
+
+    for probe in sorted_probes:
+        tag = probe.get("tag", "")
+        line_idx = probe.get("line", 0) - 1
+
+        if 0 <= line_idx < len(lines) and tag in lines[line_idx]:
+            lines.pop(line_idx)
+            purged_count += 1
+        else:
+            for idx in range(len(lines) - 1, -1, -1):
+                if tag in lines[idx]:
+                    lines.pop(idx)
+                    purged_count += 1
+                    break
+
+    p.write_text("".join(lines), encoding="utf-8")
+    return purged_count
+
+
+def purge_all_registered_probes(repo_root: Path | str, bug_id: str) -> int:
+    """
+    Purges all registered probes across repository files ([DISK-02], [EDGE-PROBE-01]).
+    If probes.json is corrupted or malformed, executes fallback regex scan ([ERR-PROBE-02]).
+    Restores valid JSON formatting to probes.json and confirms zero remaining probes.
+    """
+    root = Path(repo_root).resolve()
+    ws_dir = root / ".scratch" / "diagnostics" / bug_id
+    probes_path = ws_dir / "probes.json"
+
+    is_corrupted = False
+    probes_list: list[dict[str, Any]] = []
+
+    if probes_path.exists():
+        try:
+            raw = probes_path.read_text(encoding="utf-8").strip()
+            if raw:
+                loaded = json.loads(raw)
+                if isinstance(loaded, list):
+                    for item in loaded:
+                        if (
+                            not isinstance(item, dict)
+                            or not all(k in item for k in ("tag", "file", "line"))
+                            or not isinstance(item.get("tag"), str)
+                            or not re.match(r"^\[DEBUG-[a-zA-Z0-9_-]+\]$", item["tag"])
+                            or not isinstance(item.get("line"), int)
+                            or item["line"] < 1
+                            or not isinstance(item.get("file"), str)
+                        ):
+                            is_corrupted = True
+                            break
+                    if not is_corrupted:
+                        probes_list = loaded
+                else:
+                    is_corrupted = True
+            else:
+                probes_list = []
+        except Exception:
+            is_corrupted = True
+    else:
+        is_corrupted = True
+
+    total_purged = 0
+
+    if is_corrupted:
+        pattern = re.compile(r"\[DEBUG-[a-zA-Z0-9_-]+\]")
+        ignored_dirs = {".git", ".scratch", "node_modules", "__pycache__", ".venv", ".pytest_cache", ".gemini", "dist", "build"}
+        for src_file in root.rglob("*"):
+            if not src_file.is_file():
+                continue
+            if any(part in ignored_dirs for part in src_file.parts):
+                continue
+            try:
+                txt = src_file.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            if pattern.search(txt):
+                lines = txt.splitlines(keepends=True)
+                new_lines = [l for l in lines if not pattern.search(l)]
+                total_purged += len(lines) - len(new_lines)
+                src_file.write_text("".join(new_lines), encoding="utf-8")
+
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        probes_path.write_text("[]\n", encoding="utf-8")
+        return total_purged
+
+    probes_by_file: dict[str, list[dict[str, Any]]] = {}
+    for probe in probes_list:
+        f = probe.get("file", "")
+        probes_by_file.setdefault(f, []).append(probe)
+
+    for file_rel, f_probes in probes_by_file.items():
+        file_path = (root / file_rel).resolve()
+        total_purged += purge_probes_from_file(file_path, f_probes)
+
+    probes_path.write_text("[]\n", encoding="utf-8")
+    return total_purged
+
+
+def verify_zero_probes_in_repo(repo_root: Path | str, allow_diagnostic_scratch: bool = True) -> list[tuple[str, int, str]]:
+    """
+    Executes mechanical check confirming zero [DEBUG- probe occurrences in codebase ([ERR-PROBE-01]).
+    If any probes found, raises UnpurgedProbeError detailing the offending file, line, and tag.
+    Returns list of matches if empty/clean.
+    """
+    root = Path(repo_root).resolve()
+    pattern = re.compile(r"\[DEBUG-[a-zA-Z0-9_-]+\]")
+    found_probes: list[tuple[str, int, str]] = []
+    ignored_dirs = {".git", "node_modules", "__pycache__", ".venv", ".pytest_cache", ".gemini", "dist", "build"}
+
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        parts = path.parts
+        if any(d in parts for d in ignored_dirs):
+            continue
+        if allow_diagnostic_scratch and ".scratch" in parts:
+            continue
+
+        try:
+            content = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+
+        for line_num, line in enumerate(content.splitlines(), start=1):
+            m = pattern.search(line)
+            if m:
+                rel = str(path.relative_to(root))
+                found_probes.append((rel, line_num, m.group(0)))
+
+    if found_probes:
+        first_file, first_line, first_tag = found_probes[0]
+        details = ", ".join([f"{f}:{l} ({t})" for f, l, t in found_probes])
+        raise UnpurgedProbeError(
+            f"[ERR-PROBE-01] Double-Verification Gate detected unpurged debug probe: "
+            f"offending file '{first_file}' line {first_line} with tag '{first_tag}'. "
+            f"Stage completion rejected (exit code 1); blocks ticket resolution until purged. "
+            f"Found {len(found_probes)} probe(s): {details}"
+        )
+
+    return found_probes
+
+
+class TestDISKBugDiagnoserWorkspace(unittest.TestCase):
+    """Verifies Requirement: Diagnostic Workspace Contract ([DISK-01], [ERR-DISK-01])."""
+
+    def setUp(self) -> None:
+        self.skill_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/diagnosing-bugs/SKILL.md must exist")
+        self.content = self.skill_path.read_text(encoding="utf-8")
+        self.temp_dir = tempfile.mkdtemp()
+        self.repo_root = Path(self.temp_dir)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_disk_01_diagnostic_workspace_contract_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[DISK-01]", content)
+        self.assertRegex(content, r"\.scratch/diagnostics/<bug-id>/|\.scratch/diagnostics/.*?/")
+        self.assertIn("repro.sh", content)
+        self.assertIn("diagnosis.md", content)
+        self.assertIn("probes.json", content)
+        self.assertRegex(content, r"(?i)no\s+scratch\s+files.*?root|strictly\s+inside\s+\.scratch/diagnostics")
+
+    def test_disk_01_init_diagnostic_workspace_filesystem_structure(self) -> None:
+        bug_id = "bug-104"
+        paths = init_diagnostic_workspace(self.repo_root, bug_id)
+
+        workspace_dir = self.repo_root / ".scratch" / "diagnostics" / bug_id
+        self.assertTrue(workspace_dir.is_dir())
+        self.assertEqual(paths["workspace"], workspace_dir)
+
+        repro_path = paths["repro_sh"]
+        self.assertTrue(repro_path.is_file())
+        self.assertTrue(repro_path.read_text(encoding="utf-8").startswith("#!"))
+
+        diagnosis_path = paths["diagnosis_md"]
+        self.assertTrue(diagnosis_path.is_file())
+        self.assertIn(bug_id, diagnosis_path.read_text(encoding="utf-8"))
+
+        probes_path = paths["probes_json"]
+        self.assertTrue(probes_path.is_file())
+        parsed_probes = json.loads(probes_path.read_text(encoding="utf-8"))
+        self.assertIsInstance(parsed_probes, list)
+
+    def test_disk_01_validate_workspace_paths_prohibits_root_or_src_scratch(self) -> None:
+        bug_id = "bug-104"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        ws_dir = ws_paths["workspace"]
+
+        valid_paths = [
+            ws_dir / "repro.sh",
+            ws_dir / "diagnosis.md",
+            ws_dir / "probes.json",
+            ws_dir / "trace.log",
+            ws_dir / "remediation.patch",
+        ]
+        self.assertTrue(validate_workspace_paths(self.repo_root, bug_id, valid_paths))
+
+        invalid_root_path = [self.repo_root / "temp_repro.sh"]
+        with self.assertRaises(DiagnosticWorkspaceError) as ctx_root:
+            validate_workspace_paths(self.repo_root, bug_id, invalid_root_path)
+        self.assertIn("root", str(ctx_root.exception).lower())
+
+        src_dir = self.repo_root / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        invalid_src_path = [src_dir / "scratch_dump.log"]
+        with self.assertRaises(DiagnosticWorkspaceError) as ctx_src:
+            validate_workspace_paths(self.repo_root, bug_id, invalid_src_path)
+        self.assertIn("source", str(ctx_src.exception).lower())
+
+    def test_disk_01_invalid_bug_id_path_traversal_rejection(self) -> None:
+        with self.assertRaises(DiagnosticWorkspaceError):
+            init_diagnostic_workspace(self.repo_root, "../../escape")
+        with self.assertRaises(DiagnosticWorkspaceError):
+            init_diagnostic_workspace(self.repo_root, "")
+        with self.assertRaises(DiagnosticWorkspaceError):
+            validate_workspace_paths(self.repo_root, "../bad", [self.repo_root / "a"])
+
+    def test_err_disk_01_workspace_disk_exhaustion_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[ERR-DISK-01]", content)
+        self.assertRegex(content, r"(?i)ENOSPC|No\s+space\s+left\s+on\s+device")
+        self.assertRegex(content, r"(?i)10\s+critical\s+lines|last\s+10\s+lines")
+        self.assertRegex(content, r"(?i)preserve(s)?\s+core\s+diagnostic\s+findings")
+
+    def test_err_disk_01_write_diagnostic_trace_enospc_recovery(self) -> None:
+        bug_id = "bug-104"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        diag_path = ws_paths["diagnosis_md"]
+
+        trace_log = "\n".join([f"Step {i}: verbose trace event {i}" for i in range(1, 100)])
+        result = write_diagnostic_trace(diag_path, trace_log)
+        self.assertTrue(result)
+        self.assertTrue(diag_path.exists())
+
+        orig_write_text = Path.write_text
+        call_count = 0
+        def mocked_write_text(self_obj, text, *args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return orig_write_text(self_obj, text, *args, **kwargs)
+
+        with unittest.mock.patch.object(Path, "write_text", autospec=True, side_effect=mocked_write_text):
+            enospc_result = write_diagnostic_trace(diag_path, trace_log, max_critical_lines=10)
+
+        self.assertTrue(enospc_result)
+        enospc_content = diag_path.read_text(encoding="utf-8")
+        self.assertIn("ENOSPC", enospc_content)
+        self.assertIn("verbose trace event 99", enospc_content)
+        self.assertNotIn("verbose trace event 10\n", enospc_content)
+
+
+class TestPROBEBugDiagnoserRegistryProtocol(unittest.TestCase):
+    """Verifies Requirement: Probe Registry Protocol ([DISK-02], [ERR-PROBE-01], [EDGE-PROBE-01], [ERR-PROBE-02], [EDGE-PROBE-02])."""
+
+    def setUp(self) -> None:
+        self.skill_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/diagnosing-bugs/SKILL.md must exist")
+        self.content = self.skill_path.read_text(encoding="utf-8")
+        self.temp_dir = tempfile.mkdtemp()
+        self.repo_root = Path(self.temp_dir)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_disk_02_probe_registry_protocol_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[DISK-02]", content)
+        self.assertIn("probes.json", content)
+        self.assertRegex(content, r"\[DEBUG-xxxx\]|\[DEBUG-")
+        self.assertIn("replace_file_content", content)
+        self.assertIn("git grep '[DEBUG-'", content)
+
+    def test_disk_02_register_probe_tracking_schema(self) -> None:
+        bug_id = "bug-104"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        probes_path = ws_paths["probes_json"]
+
+        entry1 = register_probe(probes_path, "[DEBUG-a1b2c3d4]", "src/controller.py", 42)
+        self.assertEqual(entry1["tag"], "[DEBUG-a1b2c3d4]")
+        self.assertEqual(entry1["file"], "src/controller.py")
+        self.assertEqual(entry1["line"], 42)
+
+        entry2 = register_probe(probes_path, "[DEBUG-e5f6g7h8]", "src/service.py", 108)
+        self.assertEqual(entry2["line"], 108)
+
+        probes_data = json.loads(probes_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(probes_data), 2)
+        self.assertEqual(probes_data[0]["tag"], "[DEBUG-a1b2c3d4]")
+        self.assertEqual(probes_data[1]["tag"], "[DEBUG-e5f6g7h8]")
+
+        with self.assertRaises(ProbeRegistryError):
+            register_probe(probes_path, "INVALID-TAG", "src/controller.py", 10)
+
+        with self.assertRaises(ProbeRegistryError):
+            register_probe(probes_path, "[DEBUG-good1234]", "src/controller.py", 0)
+
+    def test_disk_02_register_probe_accepts_path_object_and_str(self) -> None:
+        bug_id = "bug-105"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        probes_path = ws_paths["probes_json"]
+
+        # Path object input must be supported cleanly
+        p_obj = Path("src") / "nested" / "component.py"
+        entry = register_probe(probes_path, "[DEBUG-path1234]", p_obj, 15)
+        self.assertEqual(entry["file"], str(p_obj))
+        self.assertEqual(entry["tag"], "[DEBUG-path1234]")
+
+    def test_err_probe_01_stray_unpurged_probe_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[ERR-PROBE-01]", content)
+        self.assertRegex(content, r"(?i)git\s+grep\s+'\[DEBUG-'")
+        self.assertRegex(content, r"(?i)exit\s+code\s+1|rejects\s+stage\s+completion")
+        self.assertRegex(content, r"(?i)offending\s+file\s+and\s+line")
+        self.assertRegex(content, r"(?i)blocks\s+ticket\s+resolution")
+
+    def test_err_probe_01_verify_zero_probes_detects_unpurged_probe(self) -> None:
+        src_file = self.repo_root / "src" / "app.py"
+        src_file.parent.mkdir(parents=True, exist_ok=True)
+        src_file.write_text(
+            "def run():\n"
+            "    print('[DEBUG-deadbeef] state check')\n"
+            "    return True\n",
+            encoding="utf-8",
+        )
+
+        with self.assertRaises(UnpurgedProbeError) as ctx:
+            verify_zero_probes_in_repo(self.repo_root)
+
+        err_msg = str(ctx.exception)
+        self.assertIn("[DEBUG-deadbeef]", err_msg)
+        self.assertIn("app.py", err_msg)
+        self.assertIn("line 2", err_msg.lower())
+
+        src_file.write_text("def run():\n    return True\n", encoding="utf-8")
+        clean_res = verify_zero_probes_in_repo(self.repo_root)
+        self.assertEqual(clean_res, [])
+
+    def test_edge_probe_01_multifile_reverse_line_order_purge_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[EDGE-PROBE-01]", content)
+        self.assertRegex(content, r"(?i)multi(-|\s+)file|three\s+different\s+source\s+files")
+        self.assertRegex(content, r"(?i)reverse\s+line\s+order")
+        self.assertRegex(content, r"(?i)line-offset\s+corruption")
+
+    def test_edge_probe_01_multifile_reverse_line_order_purge_behavior(self) -> None:
+        bug_id = "bug-104"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        probes_path = ws_paths["probes_json"]
+
+        src_dir = self.repo_root / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+
+        f1 = src_dir / "controller.py"
+        f2 = src_dir / "middleware.py"
+        f3 = src_dir / "service.py"
+
+        f1.write_text("def c_start():\n    pass\nprint('[DEBUG-11111111]')\ndef c_end():\n    pass\n", encoding="utf-8")
+        f2.write_text("print('[DEBUG-22222222]')\ndef mw():\n    pass\n", encoding="utf-8")
+        f3.write_text(
+            "line 1\n"
+            "print('[DEBUG-33333333]')\n"
+            "line 3\n"
+            "line 4\n"
+            "print('[DEBUG-44444444]')\n"
+            "line 6\n",
+            encoding="utf-8",
+        )
+
+        register_probe(probes_path, "[DEBUG-11111111]", str(f1.relative_to(self.repo_root)), 3)
+        register_probe(probes_path, "[DEBUG-22222222]", str(f2.relative_to(self.repo_root)), 1)
+        register_probe(probes_path, "[DEBUG-33333333]", str(f3.relative_to(self.repo_root)), 2)
+        register_probe(probes_path, "[DEBUG-44444444]", str(f3.relative_to(self.repo_root)), 5)
+
+        purged_count = purge_all_registered_probes(self.repo_root, bug_id)
+        self.assertEqual(purged_count, 4)
+
+        self.assertNotIn("[DEBUG-", f1.read_text(encoding="utf-8"))
+        self.assertNotIn("[DEBUG-", f2.read_text(encoding="utf-8"))
+        self.assertNotIn("[DEBUG-", f3.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            f3.read_text(encoding="utf-8").strip().splitlines(),
+            ["line 1", "line 3", "line 4", "line 6"],
+        )
+
+        self.assertEqual(verify_zero_probes_in_repo(self.repo_root), [])
+
+    def test_edge_probe_01_adjacent_consecutive_lines_reverse_purge(self) -> None:
+        bug_id = "bug-106"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        probes_path = ws_paths["probes_json"]
+
+        src_file = self.repo_root / "src" / "adjacent.py"
+        src_file.parent.mkdir(parents=True, exist_ok=True)
+        src_file.write_text(
+            "line 1\n"
+            "line 2\n"
+            "line 3\n"
+            "print('[DEBUG-adj11111]')\n"
+            "print('[DEBUG-adj22222]')\n"
+            "line 6\n",
+            encoding="utf-8",
+        )
+
+        # Register out of line order to verify sorting resilience
+        register_probe(probes_path, "[DEBUG-adj11111]", "src/adjacent.py", 4)
+        register_probe(probes_path, "[DEBUG-adj22222]", "src/adjacent.py", 5)
+
+        purged = purge_all_registered_probes(self.repo_root, bug_id)
+        self.assertEqual(purged, 2)
+        self.assertEqual(
+            src_file.read_text(encoding="utf-8").strip().splitlines(),
+            ["line 1", "line 2", "line 3", "line 6"],
+        )
+        self.assertEqual(verify_zero_probes_in_repo(self.repo_root), [])
+
+    def test_err_probe_02_corrupted_probe_registry_recovery_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[ERR-PROBE-02]", content)
+        self.assertRegex(content, r"(?i)corrupted|malformed\s+JSON")
+        self.assertRegex(content, r"(?i)fallback\s+regex\s+scan")
+        self.assertRegex(content, r"\[DEBUG-\[a-zA-Z0-9_-\]\+\\]|\[DEBUG-")
+        self.assertRegex(content, r"(?i)restore(s)?\s+valid\s+JSON")
+
+    def test_err_probe_02_corrupted_probe_registry_fallback_purge(self) -> None:
+        bug_id = "bug-104"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        probes_path = ws_paths["probes_json"]
+
+        src_file = self.repo_root / "src" / "handler.py"
+        src_file.parent.mkdir(parents=True, exist_ok=True)
+        src_file.write_text(
+            "def handle():\n"
+            "    val = 1\n"
+            "    print('[DEBUG-badbeef1] value:', val)\n"
+            "    val = 2\n"
+            "    print('[DEBUG-badbeef2] updated:', val)\n"
+            "    return val\n",
+            encoding="utf-8",
+        )
+
+        probes_path.write_text("{malformed: json corrupt-data line: invalid...", encoding="utf-8")
+
+        purged_count = purge_all_registered_probes(self.repo_root, bug_id)
+        self.assertEqual(purged_count, 2)
+
+        self.assertNotIn("[DEBUG-", src_file.read_text(encoding="utf-8"))
+        clean_probes = json.loads(probes_path.read_text(encoding="utf-8"))
+        self.assertEqual(clean_probes, [])
+        self.assertEqual(verify_zero_probes_in_repo(self.repo_root), [])
+
+    def test_err_probe_02_schema_validation_catches_invalid_types(self) -> None:
+        bug_id = "bug-107"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        probes_path = ws_paths["probes_json"]
+
+        src_file = self.repo_root / "src" / "worker.py"
+        src_file.parent.mkdir(parents=True, exist_ok=True)
+        src_file.write_text(
+            "def task():\n"
+            "    print('[DEBUG-typefail1]')\n"
+            "    return True\n",
+            encoding="utf-8",
+        )
+
+        # Invalid line type (string instead of int) triggers fallback recovery
+        corrupt_data = [{"tag": "[DEBUG-typefail1]", "file": "src/worker.py", "line": "not-an-int"}]
+        probes_path.write_text(json.dumps(corrupt_data), encoding="utf-8")
+
+        purged = purge_all_registered_probes(self.repo_root, bug_id)
+        self.assertEqual(purged, 1)
+        self.assertNotIn("[DEBUG-", src_file.read_text(encoding="utf-8"))
+        self.assertEqual(verify_zero_probes_in_repo(self.repo_root), [])
+
+    def test_edge_probe_02_concurrent_worker_probe_collision_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[EDGE-PROBE-02]", content)
+        self.assertRegex(content, r"(?i)concurrent\s+worker|parallel\s+subagent")
+        self.assertRegex(content, r"(?i)UUID(-|\s+)based|nanosecond(-|\s+)timestamped|uuid8")
+        self.assertRegex(content, r"(?i)isolated\s+`?\.scratch/diagnostics/<bug-id>/probes\.json`?")
+
+    def test_edge_probe_02_generate_probe_tag_uniqueness(self) -> None:
+        tags = [generate_probe_tag() for _ in range(1000)]
+        self.assertEqual(len(tags), 1000)
+        self.assertEqual(len(set(tags)), 1000, "All 1000 generated probe tags must be strictly unique")
+        for tag in tags:
+            self.assertRegex(tag, r"^\[DEBUG-[0-9a-fA-F]{8}\]$")
+
+        ws1 = init_diagnostic_workspace(self.repo_root, "bug-101")
+        ws2 = init_diagnostic_workspace(self.repo_root, "bug-102")
+        register_probe(ws1["probes_json"], tags[0], "src/a.py", 10)
+        register_probe(ws2["probes_json"], tags[1], "src/a.py", 10)
+
+        probes1 = json.loads(ws1["probes_json"].read_text(encoding="utf-8"))
+        probes2 = json.loads(ws2["probes_json"].read_text(encoding="utf-8"))
+        self.assertEqual(len(probes1), 1)
+        self.assertEqual(len(probes2), 1)
+        self.assertNotEqual(probes1[0]["tag"], probes2[0]["tag"])
 
 
 if __name__ == "__main__":

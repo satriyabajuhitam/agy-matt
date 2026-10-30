@@ -306,6 +306,22 @@ Debugging agents frequently enter looping repair cycles because multiple sequent
 
 Execute probes mapped directly to the predictions established in Phase 3. **Change only one variable at a time.**
 
+### Diagnostic Workspace Contract ([DISK-01])
+All diagnostic artifacts SHALL be encapsulated under `.scratch/diagnostics/<bug-id>/`:
+- The engine initializes `.scratch/diagnostics/<bug-id>/` containing `repro.sh`, `diagnosis.md`, and `probes.json` (and `remediation.patch` during fix stages).
+- All temporary scratch logs, trace captures, and patch diffs are written strictly inside `.scratch/diagnostics/<bug-id>/`.
+- No scratch files or temporary scripts are placed in repository root or source directories (`src/`, `lib/`, etc.).
+- **Workspace Disk Exhaustion Recovery ([ERR-DISK-01])**: If disk space is exhausted (`ENOSPC`) during probe trace logging, the write operation catches `OSError: [Errno 28] No space left on device`. The worker halts trace streaming, truncates trace logs to the last 10 critical lines, and preserves core diagnostic findings.
+
+### Probe Registry Protocol ([DISK-02])
+All temporary debug log statements injected into code SHALL be registered in `probes.json` and mechanically purged prior to resolution:
+- When Stage 2 tests hypotheses via runtime instrumentation, the worker injects tagged log statements (`[DEBUG-xxxx]`) into application source files.
+- The worker records each probe tag, file path, and line number in `.scratch/diagnostics/<bug-id>/probes.json`.
+- **Non-Colliding Probe Tag Generation ([EDGE-PROBE-02])**: Parallel subagent workers or concurrent investigations derive unique, non-colliding probe IDs using UUID-based or nanosecond-timestamped tags (`[DEBUG-<uuid8>]`). Each worker registers its probes in its isolated `.scratch/diagnostics/<bug-id>/probes.json` without cross-worker collision.
+- **Multi-File Reverse-Line Order Purge ([EDGE-PROBE-01])**: When injecting multiple distinct probes across three different source files (or multiple probes in the same file), `probes.json` records an array of entries mapping each unique tag to its file and initial line anchor. During cleanup, the worker purges probes using `replace_file_content` in reverse line order to prevent line-offset corruption across multiple edits in the same file.
+- **Corrupted Registry Fallback Scan ([ERR-PROBE-02])**: If `.scratch/diagnostics/<bug-id>/probes.json` is corrupted with malformed JSON or missing required fields (`tag`, `file`, `line`), the parser detects the schema validation failure. The engine falls back to a deterministic fallback regex scan (`git grep -n '\[DEBUG-[a-zA-Z0-9_-]\+\]'`) across tracked repository files, purges all discovered probes, restores valid JSON formatting to `probes.json`, and confirms zero remaining probes.
+- **Double-Verification Purge Gate ([ERR-PROBE-01])**: Prior to stage conclusion, the worker removes all registered probes and the gate executes `git grep '[DEBUG-'`. If an unpurged probe is detected, the gate rejects stage completion with exit code 1, emitting an error with the offending file and line. The coordinator blocks ticket resolution until the probe is completely purged.
+
 ### Tool Hierarchy:
 1. **Targeted Unit / Function Breakpoints**: REPL inspection where available.
 2. **Targeted Tagged Logs**: Place logs strictly at the boundaries that differentiate hypotheses. Never log everything indiscriminately.
