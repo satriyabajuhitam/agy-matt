@@ -104,37 +104,20 @@ main() {
     fi
 
     for arg in "$@"; do
-        if [[ "$arg" == "--check-dag-only" ]]; then
-            check_dag_completion "${FORWARD_ARGS[@]}"
-            exit $?
-        fi
-        if [[ "$arg" == "--claim" ]]; then
-            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
-        fi
-        if [[ "$arg" == "--reconcile" ]]; then
-            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
-        fi
-        if [[ "$arg" == "--brief" ]]; then
-            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
-        fi
-        if [[ "$arg" == "--final-frontier-brief" ]]; then
-            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
-        fi
-        if [[ "$arg" == "--eval-brief" || "$arg" == --eval-brief=* ]]; then
-            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
-        fi
-        if [[ "$arg" == "--circuit-breaker" || "$arg" == --circuit-breaker=* || "$arg" == "--eval-circuit-breaker" || "$arg" == --eval-circuit-breaker=* ]]; then
-            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
-        fi
-        if [[ "$arg" == "--doc-diff" || "$arg" == --doc-diff=* || "$arg" == "--eval-doc-diff" || "$arg" == --eval-doc-diff=* ]]; then
-            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
-        fi
-        if [[ "$arg" == "--dashboard" || "$arg" == "--render-dashboard" || "$arg" == "--recover-dashboard" || "$arg" == "--heal-dashboard" ]]; then
-            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
-        fi
-        if [[ "$arg" == "--validate-flags-only" ]]; then
-            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
-        fi
+        case "$arg" in
+            --check-dag-only)
+                check_dag_completion "${FORWARD_ARGS[@]}"
+                exit $?
+                ;;
+            --claim | --reconcile | --brief | --final-frontier-brief | \
+            --eval-brief | --eval-brief=* | \
+            --circuit-breaker | --circuit-breaker=* | --eval-circuit-breaker | --eval-circuit-breaker=* | \
+            --doc-diff | --doc-diff=* | --eval-doc-diff | --eval-doc-diff=* | \
+            --dashboard | --render-dashboard | --recover-dashboard | --heal-dashboard | \
+            --validate-flags-only)
+                exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
+                ;;
+        esac
     done
 
     if [[ $# -lt 2 ]]; then

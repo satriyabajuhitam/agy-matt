@@ -6676,6 +6676,147 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         self.assertIn("| Ticket | Title | Blockers | Status |", disk_content)
 
 
+class TestCodeReviewRemediationStandardsAndSmells(unittest.TestCase):
+    """
+    Regression tests verifying remediation of code review standards violations [TYPE-01]
+    and Fowler code smells (Fowler Smell #2 Duplicated Code, Fowler Smell #6 Repeated Switches).
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.test_dir = tempfile.mkdtemp(prefix="agy_remed_test_")
+        self.test_root = Path(self.test_dir)
+        self.feature_dir = self.test_root / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_ticket_brief_validation_result_type_annotations_and_dunders(self):
+        """
+        [TYPE-01] Verifies TicketBriefValidationResult dunder methods have explicit narrow
+        return type annotations without unchecked Any, and unpack correctly at runtime.
+        """
+        from scripts.internal.resolve_ticket import TicketBriefValidationResult
+
+        iter_ret = TicketBriefValidationResult.__iter__.__annotations__.get("return", "")
+        getitem_ret = TicketBriefValidationResult.__getitem__.__annotations__.get("return", "")
+
+        self.assertNotIn("Any", iter_ret, f"__iter__ return type must not contain Any: {iter_ret}")
+        self.assertIn("Iterator", iter_ret)
+        self.assertIn("bool", iter_ret)
+        self.assertIn("list[str]", iter_ret)
+
+        self.assertNotIn("Any", getitem_ret, f"__getitem__ return type must not contain Any: {getitem_ret}")
+        self.assertIn("bool", getitem_ret)
+        self.assertIn("list[str]", getitem_ret)
+
+        res = TicketBriefValidationResult(True, ["error1"], "diagnostic string")
+        is_valid, errors, diagnostic = res
+        self.assertTrue(is_valid)
+        self.assertEqual(errors, ["error1"])
+        self.assertEqual(diagnostic, "diagnostic string")
+
+        self.assertTrue(res[0])
+        self.assertEqual(res[1], ["error1"])
+        self.assertEqual(res[2], "diagnostic string")
+
+    def test_render_task_dashboard_type_annotations_and_union_support(self):
+        """
+        [TYPE-01] Verifies render_task_dashboard tickets_or_tracker parameter annotation
+        is explicitly narrowed from Any to union type and accepts direct sequence of dicts.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        param_ann = render_task_dashboard.__annotations__.get("tickets_or_tracker", "")
+        self.assertNotEqual(param_ann, "Any", "tickets_or_tracker annotation must not be bare Any")
+        self.assertIn("Path", param_ann)
+        self.assertIn("Sequence", param_ann)
+        self.assertIn("dict", param_ann)
+
+        ticket_dicts = [
+            {
+                "id": "01",
+                "title": "01: Core Architecture",
+                "status": "resolved",
+                "blockers": "None",
+                "seam": "scripts/core.py",
+            },
+            {
+                "id": "02",
+                "title": "02: UI Client",
+                "status": "ready-for-agent",
+                "blockers": "01",
+                "seam": "scripts/ui.py",
+            },
+        ]
+        dashboard = render_task_dashboard(ticket_dicts, feature_slug="test-feature")
+        self.assertIn("```mermaid", dashboard.artifact)
+        self.assertIn("01: Core Architecture", dashboard.artifact)
+        self.assertIn("02: UI Client", dashboard.artifact)
+        self.assertFalse(dashboard.all_resolved)
+
+    def test_collect_cli_tokens_helper_and_deduplication(self):
+        """
+        [Fowler Smell #2] Verifies _collect_cli_tokens consolidates raw args, ticket_id,
+        commit_sha, and extra_tickets into a unified list.
+        """
+        import argparse
+        from scripts.internal.resolve_ticket import _collect_cli_tokens
+
+        ns = argparse.Namespace(
+            ticket_id="01",
+            commit_sha="abcd123",
+            extra_tickets=["02", "03"],
+        )
+        tokens = _collect_cli_tokens(["main...HEAD"], ns)
+        self.assertEqual(tokens, ["main...HEAD", "01", "abcd123", "02", "03"])
+
+        ns_empty = argparse.Namespace(
+            ticket_id="",
+            commit_sha="",
+            extra_tickets=[],
+        )
+        tokens_single = _collect_cli_tokens("main...feature", ns_empty)
+        self.assertEqual(tokens_single, ["main...feature"])
+
+        tokens_none = _collect_cli_tokens(None, ns_empty)
+        self.assertEqual(tokens_none, [])
+
+    def test_resolve_ticket_sh_case_switch_dispatch(self):
+        """
+        [Fowler Smell #6] Verifies scripts/resolve-ticket.sh case switch cleanly dispatches
+        CLI flags to resolve_ticket.py without routing errors.
+        """
+        proc_validate = subprocess.run(
+            [str(self.script_path), "--validate-flags-only"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        self.assertEqual(proc_validate.returncode, 0)
+        self.assertIn("execution mode active", proc_validate.stdout)
+
+        proc_conflict = subprocess.run(
+            [str(self.script_path), "--validate-flags-only", "--auto", "--step"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        self.assertEqual(proc_conflict.returncode, 1)
+        self.assertIn("ERR-CHECK-01", proc_conflict.stderr)
+
+        proc_brief = subprocess.run(
+            [str(self.script_path), "--eval-brief=code-review", f"--root={self.test_root}", str(self.feature_dir)],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        self.assertEqual(proc_brief.returncode, 0)
+        self.assertIn("/code-review", proc_brief.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
 

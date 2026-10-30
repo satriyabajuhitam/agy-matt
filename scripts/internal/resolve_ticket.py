@@ -1570,10 +1570,10 @@ class TicketBriefValidationResult:
     def __bool__(self) -> bool:
         return self.is_valid
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self) -> Iterator[bool | list[str] | str]:
         return iter((self.is_valid, self.errors, self.diagnostic))
 
-    def __getitem__(self, index: int) -> Any:
+    def __getitem__(self, index: int) -> bool | list[str] | str:
         return (self.is_valid, self.errors, self.diagnostic)[index]
 
     def __len__(self) -> int:
@@ -2428,7 +2428,7 @@ def recover_malformed_dashboard(
 
 
 def render_task_dashboard(
-    tickets_or_tracker: Any,
+    tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
     active_frontier: Sequence[str | int] | None = None,
     *,
     feature_slug: str | None = None,
@@ -5144,6 +5144,26 @@ def batch_reconcile_tickets(
     )
 
 
+def _collect_cli_tokens(raw_arg: Any, args: argparse.Namespace) -> list[str]:
+    """
+    Consolidates positional and optional CLI token arguments into a unified list of strings.
+    Handles raw argument sequences, ticket IDs, commit SHAs, and extra ticket arguments.
+    """
+    tokens: list[str] = []
+    if isinstance(raw_arg, list):
+        tokens.extend(str(t) for t in raw_arg)
+    elif raw_arg is not None and not isinstance(raw_arg, bool) and str(raw_arg).strip():
+        tokens.append(str(raw_arg).strip())
+
+    if getattr(args, "ticket_id", ""):
+        tokens.append(str(args.ticket_id))
+    if getattr(args, "commit_sha", ""):
+        tokens.append(str(args.commit_sha))
+    if getattr(args, "extra_tickets", None):
+        tokens.extend(str(t) for t in args.extra_tickets)
+    return tokens
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="resolve-ticket.sh",
@@ -5240,17 +5260,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if getattr(args, "eval_doc_diff", None) is not None:
-        diff_args = args.eval_doc_diff
-        all_diff_tokens: list[str] = []
-        if isinstance(diff_args, list):
-            all_diff_tokens.extend(diff_args)
-        if getattr(args, "ticket_id", ""):
-            all_diff_tokens.append(args.ticket_id)
-        if getattr(args, "commit_sha", ""):
-            all_diff_tokens.append(args.commit_sha)
-        if getattr(args, "extra_tickets", None):
-            all_diff_tokens.extend(args.extra_tickets)
-
+        all_diff_tokens = _collect_cli_tokens(args.eval_doc_diff, args)
         diff_target = all_diff_tokens[0] if all_diff_tokens else "main...HEAD"
         search_target = tracker_arg or root_arg or REPO_ROOT
         doc_res = evaluate_documentation_diff(
@@ -5266,15 +5276,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         cb_type = "code-review"
         cb_count = args.fix_loop_count if getattr(args, "fix_loop_count", None) is not None else 0
 
-        all_tokens: list[str] = []
-        if isinstance(raw_cb, list):
-            all_tokens.extend(raw_cb)
-        if getattr(args, "ticket_id", ""):
-            all_tokens.append(args.ticket_id)
-        if getattr(args, "commit_sha", ""):
-            all_tokens.append(args.commit_sha)
-        if getattr(args, "extra_tickets", None):
-            all_tokens.extend(args.extra_tickets)
+        all_tokens = _collect_cli_tokens(raw_cb, args)
 
         for tok in all_tokens:
             s_tok = str(tok).strip()
