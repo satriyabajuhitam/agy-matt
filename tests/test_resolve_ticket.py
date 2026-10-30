@@ -3915,7 +3915,6 @@ graph TD
 
         commit_sha = self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
 
-        # 1. Success case with commit on HEAD
         proc = subprocess.run(
             [str(self.script_path), "01", "--reconcile", f"--root={self.test_root}"],
             capture_output=True,
@@ -3928,7 +3927,6 @@ graph TD
         t01_content = ticket_01.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", t01_content)
 
-        # 2. Rejection case for ticket 02 (zero commits for 02)
         proc_err = subprocess.run(
             [str(self.script_path), "02", "--reconcile", f"--root={self.test_root}"],
             capture_output=True,
@@ -3983,6 +3981,222 @@ graph TD
 
         t01_content = ticket_01.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", t01_content)
+
+    def test_verify_commit_and_reconcile_err_recon_01_rejects_unrelated_initial_commit(self):
+        """
+        [ERR-RECON-01] GIVEN a repository initialized with an initial scaffold commit touching README.md
+        WHEN ticket 01 has zero commits or code modifications associated with its seam on HEAD
+        THEN verify_commit_and_reconcile MUST reject the completion claim, alert the operator,
+        and preserve unmutated ticket status on disk.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+        self._git_commit("Initial repository scaffold", "README.md", "# Readme")
+
+        res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 1)
+        self.assertTrue(res.is_rejected)
+        self.assertIn("No physical git commit evidence was found on HEAD for ticket '01'", res.message)
+
+        t01_content = ticket_01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", t01_content)
+        self.assertNotIn("**Status:** resolved", t01_content)
+
+    def test_verify_commit_and_reconcile_err_recon_01_rejects_uncommitted_working_tree_changes(self):
+        """
+        [ERR-RECON-01] Validates that uncommitted working tree modifications without a commit on HEAD
+        do not satisfy physical git commit verification.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+        self._git_commit("Initial commit", "README.md", "# Base")
+
+        uncommitted_file = self.test_root / "src" / "core.py"
+        uncommitted_file.parent.mkdir(parents=True, exist_ok=True)
+        uncommitted_file.write_text("print('uncommitted')", encoding="utf-8")
+
+        res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 1)
+        self.assertTrue(res.is_rejected)
+        self.assertIn("No physical git commit evidence was found on HEAD for ticket '01'", res.message)
+
+    def test_verify_commit_and_reconcile_err_recon_02_lock_file_detection(self):
+        """
+        [ERR-RECON-02] GIVEN an active Git lock file (.git/index.lock)
+        WHEN verify_commit_and_reconcile is executed
+        THEN it emits an explicit repository lock alert instructing the operator and preserves ticket state.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+        self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
+
+        lock_path = self.test_root / ".git" / "index.lock"
+        lock_path.write_text("lock", encoding="utf-8")
+
+        res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 1)
+        self.assertTrue(res.is_rejected)
+        self.assertIn("Repository Lock Alert", res.message)
+        self.assertIn("An active Git lock file was detected", res.message)
+
+        t01_content = ticket_01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", t01_content)
+
+    def test_verify_commit_and_reconcile_err_recon_02_detached_head_detection(self):
+        """
+        [ERR-RECON-02] GIVEN a detached HEAD repository state
+        WHEN verify_commit_and_reconcile is executed
+        THEN it emits a detached HEAD diagnostic alert and preserves unmutated ticket state.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+        self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
+
+        subprocess.run(["git", "checkout", "--detach", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True)
+
+        res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 1)
+        self.assertTrue(res.is_rejected)
+        self.assertIn("Detached HEAD Alert", res.message)
+        self.assertIn("Git repository is in a detached HEAD state", res.message)
+
+        t01_content = ticket_01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", t01_content)
+
+    def test_verify_commit_and_reconcile_recon_01_final_ticket_completes_dag_and_transitions_code_review(self):
+        """
+        [RECON-01] GIVEN ticket 01 is resolved and ticket 02 is the final uncompleted ticket
+        WHEN ticket 02 has valid commit on HEAD and verify_commit_and_reconcile is called with lean_summary=True
+        THEN DAG completion is recognized, task-graph Phase 4 is marked completed, Phase 5 in-progress,
+        session.json activePhase transitions to 'code-review', and handoff directs to /code-review.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        ticket_02 = self._create_ticket("02-secondary.md", "02: Secondary Feature", status="ready-for-agent", blockers="01")
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(
+            """# Task Graph
+### Phase Progress
+| Phase | Status |
+| :--- | :--- |
+| Phase 4: Implementation Swarm | 🟡 in-progress |
+| Phase 5: Two-Axis Code Review | ⚪ pending |
+
+## Status Progress Table
+| Ticket | Title | Blockers | Status | Verified Commit |
+| :--- | :--- | :--- | :--- | :--- |
+| 01 | Core Architecture | None | ✅ resolved | c01 |
+| 02 | Secondary Feature | 01 | ready-for-agent | - |
+""",
+            encoding="utf-8",
+        )
+
+        c02 = self._git_commit("feat(02): secondary feature", "src/sec.py", "print('sec')")
+
+        res = verify_commit_and_reconcile("02", root_dir=self.test_root, lean_summary=True)
+
+        self.assertEqual(res.exit_code, 0)
+        self.assertTrue(res.ok)
+        self.assertTrue(res.reconciled)
+        self.assertEqual(res.verified_commit, c02)
+
+        tg_text = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| Phase 4: Implementation Swarm | ✅ completed", tg_text)
+        self.assertIn("| Phase 5: Two-Axis Code Review | 🟡 in-progress |", tg_text)
+
+        anchor_file = self.feature_dir / "session.json"
+        self.assertTrue(anchor_file.is_file())
+        anchor_data = json.loads(anchor_file.read_text(encoding="utf-8"))
+        self.assertEqual(anchor_data.get("activePhase"), "code-review")
+
+        self.assertIn("/code-review", res.message)
+
+    def test_verify_commit_and_reconcile_matches_code_modifications_to_seam_without_ticket_id_in_message(self):
+        """
+        [RECON-01] Validates that a commit whose message does not mention ticket numbers,
+        but whose physical code modifications touch the ticket's architectural seam file,
+        is correctly identified as evidence for the ticket.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_p = self.issues_dir / "01-core.md"
+        ticket_p.write_text(
+            """# 01: Core Architecture
+
+**Status:** ready-for-agent
+**Seam:** src/core.py#init
+**Verification:** pytest tests/test_core.py
+
+## What to build
+Core implementation.
+""",
+            encoding="utf-8",
+        )
+        self._create_task_graph()
+        commit_sha = self._git_commit("refactor: extract deep module boundary", "src/core.py", "print('deep')")
+
+        res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 0)
+        self.assertEqual(res.verified_commit, commit_sha)
+        self.assertTrue(res.reconciled)
+
+    def test_verify_commit_and_reconcile_cli_with_stream_flag(self):
+        """
+        [LEAN-01] [RECON-01] Validates running scripts/resolve-ticket.sh <NN> --reconcile --stream
+        emits 2-line progress stream at CLI seam.
+        """
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+        c_sha = self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
+
+        proc = subprocess.run(
+            [str(self.script_path), "01", "--reconcile", "--stream", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        lines = [ln for ln in proc.stdout.strip().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 2)
+        self.assertIn("✅ Ticket '01' resolved", lines[0])
+        self.assertIn(c_sha, lines[0])
+        self.assertIn("📁 **Task Graph**:", lines[1])
+
+        t01_content = ticket_01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", t01_content)
+
+    def test_verify_commit_and_reconcile_lean_stream_support(self):
+        """
+        [LEAN-01] [RECON-01] Validates that lean_stream=True formats the output under Lean 2-Line Progress Stream.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+        c_sha = self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
+
+        res = verify_commit_and_reconcile("01", root_dir=self.test_root, lean_stream=True)
+
+        self.assertEqual(res.exit_code, 0)
+        lines = [ln for ln in res.message.strip().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 2)
+        self.assertIn("✅ Ticket '01' resolved", lines[0])
+        self.assertIn(c_sha, lines[0])
+        self.assertIn("📁 **Task Graph**:", lines[1])
 
 
 class TestFormatWorkerBrief(unittest.TestCase):
@@ -4175,14 +4389,10 @@ class TestFormatWorkerBrief(unittest.TestCase):
         """
         from scripts.internal.resolve_ticket import format_worker_brief
 
-        # Ticket 01 is resolved
         self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
-        # Ticket 02 is unblocked (blocked by 01)
         self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blocked_by="01")
-        # Ticket 03 is blocked by 02
         self._create_ticket("03-ui.md", "03: UI Layer", status="ready-for-agent", blocked_by="02")
 
-        # Create task graph
         tg_content = (
             f"# Task Dashboard: {self.feature_slug}\n\n"
             "| Ticket | Title | Blockers | Status | Verified Commit |\n"
@@ -4195,11 +4405,8 @@ class TestFormatWorkerBrief(unittest.TestCase):
 
         brief = format_worker_brief(self.feature_dir, root_dir=self.test_root)
 
-        # Ticket 02 is unblocked, so it should be included
         self.assertIn("02-service.md", brief)
-        # Ticket 01 is resolved, so it should NOT be in starter briefs
         self.assertNotIn("01-core.md", brief)
-        # Ticket 03 is still blocked by 02, so it should NOT be in starter briefs
         self.assertNotIn("03-ui.md", brief)
 
     def test_format_worker_brief_cli_flag(self):

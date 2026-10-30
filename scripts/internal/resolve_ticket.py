@@ -1474,28 +1474,33 @@ def update_task_graph_progress(
                 updated_lines.append(line)
                 continue
 
-            if in_lifecycle_table and len(cols) >= 4:
-                phase_num_cell = cols[1].strip()
-                phase_name_cell = cols[2].strip().lower()
-                if phase_num_cell == "4" or "implementation" in phase_name_cell:
+            if in_lifecycle_table and len(cols) >= 3:
+                if len(cols) >= 4 and (cols[1].strip() in ("4", "5") or any(k in cols[2].lower() for k in ("implementation", "code review"))):
+                    status_idx = 3
+                    phase_ident = (cols[1].strip() + " " + cols[2].strip()).lower()
+                else:
+                    status_idx = 2
+                    phase_ident = cols[1].strip().lower()
+
+                if "4" in phase_ident or "implementation" in phase_ident:
                     if all_resolved:
                         phase_4_status = f"✅ completed ({resolved_count}/{total_tickets} resolved)" if total_tickets > 0 else "✅ completed"
                     else:
                         phase_4_status = f"🟡 in-progress ({resolved_count}/{total_tickets} resolved)" if total_tickets > 0 else "🟡 in-progress"
-                    cols[3] = f" {phase_4_status} "
+                    cols[status_idx] = f" {phase_4_status} "
                     line = "|".join(cols)
                     lifecycle_updated = True
-                elif phase_num_cell == "5" or "code review" in phase_name_cell:
+                elif "5" in phase_ident or "code review" in phase_ident:
                     if all_resolved:
-                        curr_phase_5_status = cols[3].strip()
-                        if curr_phase_5_status == "⬜ pending" or "pending" in curr_phase_5_status.lower():
-                            cols[3] = " 🟡 in-progress "
+                        curr_phase_5_status = cols[status_idx].strip()
+                        if curr_phase_5_status in ("⬜ pending", "⚪ pending") or "pending" in curr_phase_5_status.lower():
+                            cols[status_idx] = " 🟡 in-progress "
                             line = "|".join(cols)
                             lifecycle_updated = True
                     elif is_in_progress:
-                        curr_phase_5_status = cols[3].strip()
+                        curr_phase_5_status = cols[status_idx].strip()
                         if "in-progress" in curr_phase_5_status.lower():
-                            cols[3] = " ⬜ pending "
+                            cols[status_idx] = " ⬜ pending "
                             line = "|".join(cols)
                             lifecycle_updated = True
                 updated_lines.append(line)
@@ -2288,9 +2293,11 @@ def verify_commit_and_reconcile(
     app_data_dir: Path | str | None = None,
     lean_summary: bool = False,
     git_dir: Path | str | None = None,
+    lean_stream: bool = False,
 ) -> ReconciliationResult:
     """
-    [RECON-01] [ERR-RECON-01] Verifies physical git commit evidence on HEAD and self-heals task graph state.
+    [RECON-01] [ERR-RECON-01] [ERR-RECON-02] Verifies physical git commit evidence on HEAD and self-heals task graph state.
+    - Inspects Git repository state for active index lock or detached HEAD condition ([ERR-RECON-02]).
     - Inspects Git HEAD (or specified commit SHA) to verify physical git commit evidence.
     - If zero new commits or code modifications associated with the ticket exist on HEAD,
       rejects the claim, returns an explicit rejection alert warning, and keeps ticket status unmutated ([ERR-RECON-01]).
@@ -2378,6 +2385,48 @@ def verify_commit_and_reconcile(
     if not git_root:
         git_root = target_repo
 
+    # [ERR-RECON-02] Active Git lock file check
+    git_entry = git_root / ".git"
+    lock_file: Path | None = None
+    if git_entry.is_file():
+        try:
+            gd_text = git_entry.read_text(encoding="utf-8").strip()
+            if gd_text.startswith("gitdir:"):
+                gd_raw = gd_text.split(":", 1)[1].strip()
+                gd_path = Path(gd_raw)
+                if not gd_path.is_absolute():
+                    gd_path = (git_root / gd_path).resolve()
+                lock_file = gd_path / "index.lock"
+        except Exception:
+            pass
+    elif git_entry.is_dir():
+        lock_file = git_entry / "index.lock"
+
+    if lock_file and lock_file.exists():
+        warning_msg = (
+            f"⚠️ Repository Lock Alert: An active Git lock file was detected at '{lock_file}'. "
+            f"Another Git process may be running, or a stale lock remains. Remove the lock file or "
+            f"wait for concurrent processes to complete before reconciling ticket '{canonical_id}'. "
+            f"Ticket status remains unmutated."
+        )
+        return ReconciliationResult(1, warning_msg, ticket_id=canonical_id, is_rejected=True)
+
+    # [ERR-RECON-02] Detached HEAD state check
+    sym_proc = subprocess.run(
+        ["git", "symbolic-ref", "-q", "HEAD"],
+        cwd=str(git_root),
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    if sym_proc.returncode != 0:
+        warning_msg = (
+            f"⚠️ Detached HEAD Alert: Git repository is in a detached HEAD state. "
+            f"Reconciliation requires an active branch to verify and record commits for ticket '{canonical_id}'. "
+            f"Please switch to or create a branch before proceeding. Ticket status remains unmutated."
+        )
+        return ReconciliationResult(1, warning_msg, ticket_id=canonical_id, is_rejected=True)
+
     head_proc = subprocess.run(
         ["git", "rev-parse", "HEAD"],
         cwd=str(git_root),
@@ -2393,6 +2442,27 @@ def verify_commit_and_reconcile(
         return ReconciliationResult(1, warning_msg, ticket_id=canonical_id, is_rejected=True)
 
     head_sha = head_proc.stdout.strip()
+
+    ticket_content = ticket_path.read_text(encoding="utf-8")
+    ticket_meta = _parse_ticket_file_metadata(ticket_content, ticket_path.name)
+    scenario_tags = ticket_meta.get("scenario_tags", [])
+
+    associated_paths: list[str] = []
+    raw_seam = str(ticket_meta.get("seam", "")).strip()
+    if raw_seam:
+        seam_path = raw_seam.split("#", 1)[0].strip()
+        if seam_path:
+            associated_paths.append(seam_path.replace("\\", "/"))
+    raw_ctx = str(ticket_meta.get("context", "")).strip()
+    if raw_ctx:
+        ctx_path = raw_ctx.split("#", 1)[0].strip()
+        if ctx_path:
+            associated_paths.append(ctx_path.replace("\\", "/"))
+    raw_ver = str(ticket_meta.get("verification", "")).strip()
+    if raw_ver:
+        for token in raw_ver.split():
+            if ("/" in token or "." in token) and not token.startswith("-"):
+                associated_paths.append(token.strip("'\";,").replace("\\", "/"))
 
     verified_sha: str | None = None
     if commit_sha and str(commit_sha).strip():
@@ -2445,8 +2515,18 @@ def verify_commit_and_reconcile(
                 pass
 
         if canonical_id in other_ticket_commits:
-            verified_sha = other_ticket_commits[canonical_id]
-        else:
+            cand_sha = other_ticket_commits[canonical_id]
+            check_proc = subprocess.run(
+                ["git", "rev-parse", "--verify", f"{cand_sha}^{{commit}}"],
+                cwd=str(git_root),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if check_proc.returncode == 0 and check_proc.stdout.strip():
+                verified_sha = check_proc.stdout.strip()
+
+        if not verified_sha:
             log_proc = subprocess.run(
                 ["git", "log", "-n", "30", "--format=%H|%s"],
                 cwd=str(git_root),
@@ -2461,33 +2541,52 @@ def verify_commit_and_reconcile(
                     c_hash = parts[0].strip()
                     c_subject = parts[1].strip() if len(parts) > 1 else ""
 
+                    if c_hash.lower() in reviewed_commits:
+                        continue
+
                     matches_ticket = False
                     if numeric_id is not None:
                         pat = rf"(?i)\b(?:ticket|issue|feat|fix|refactor|test)?[^a-zA-Z0-9]*(?:0*{numeric_id}|{re.escape(canonical_id)})\b"
                         if re.search(pat, c_subject):
                             matches_ticket = True
-                    if not matches_ticket and canonical_id in c_subject:
+                    if not matches_ticket and (f"#{canonical_id}" in c_subject or f"({canonical_id})" in c_subject or canonical_id in c_subject.split()):
                         matches_ticket = True
+                    if not matches_ticket and scenario_tags:
+                        for tag in scenario_tags:
+                            if tag.lower() in c_subject.lower():
+                                matches_ticket = True
+                                break
+
+                    if not matches_ticket:
+                        mentions_other_ticket = False
+                        other_m = re.search(r"(?i)\b(?:ticket|issue|feat|fix)[^a-zA-Z0-9]*([0-9]{1,3})\b", c_subject)
+                        if other_m:
+                            other_id = int(other_m.group(1))
+                            if numeric_id is None or other_id != numeric_id:
+                                mentions_other_ticket = True
+
+                        if not mentions_other_ticket and associated_paths:
+                            diff_proc = subprocess.run(
+                                ["git", "show", "--name-only", "--format=", c_hash],
+                                cwd=str(git_root),
+                                capture_output=True,
+                                text=True,
+                                timeout=5,
+                            )
+                            if diff_proc.returncode == 0 and diff_proc.stdout.strip():
+                                touched_files = [
+                                    tf.strip().replace("\\", "/")
+                                    for tf in diff_proc.stdout.strip().splitlines()
+                                    if tf.strip()
+                                ]
+                                for assoc in associated_paths:
+                                    if any(assoc in tf or tf in assoc for tf in touched_files):
+                                        matches_ticket = True
+                                        break
 
                     if matches_ticket:
                         verified_sha = c_hash
                         break
-
-                if not verified_sha and lines:
-                    head_line = lines[0]
-                    head_parts = head_line.split("|", 1)
-                    h_hash = head_parts[0].strip()
-                    h_subject = head_parts[1].strip() if len(head_parts) > 1 else ""
-
-                    mentions_other_ticket = False
-                    other_m = re.search(r"(?i)\b(?:ticket|issue|feat|fix)[^a-zA-Z0-9]*([0-9]{1,3})\b", h_subject)
-                    if other_m:
-                        other_id = int(other_m.group(1))
-                        if numeric_id is None or other_id != numeric_id:
-                            mentions_other_ticket = True
-
-                    if not mentions_other_ticket and h_hash.lower() not in reviewed_commits:
-                        verified_sha = h_hash
 
     if not verified_sha:
         warning_msg = (
@@ -2496,7 +2595,6 @@ def verify_commit_and_reconcile(
         )
         return ReconciliationResult(1, warning_msg, ticket_id=canonical_id, is_rejected=True)
 
-    ticket_content = ticket_path.read_text(encoding="utf-8")
     curr_status = validator._extract_ticket_status_from_text(ticket_content)
     is_frontmatter_resolved = validator._is_status_resolved(curr_status)
 
@@ -2529,6 +2627,7 @@ def verify_commit_and_reconcile(
 
     if needs_repair:
         validator.update_ticket_status(ticket_path, "resolved")
+        dag_complete = is_dag_completed(issues_dir, validator=validator)
         seen_tg: set[Path] = set()
         for tg_cand in task_graph_candidates:
             if tg_cand.is_file():
@@ -2539,7 +2638,7 @@ def verify_commit_and_reconcile(
                         res_tg,
                         canonical_id,
                         "✅ resolved",
-                        dag_complete=False,
+                        dag_complete=dag_complete,
                         commit_sha=verified_sha,
                         validator=validator,
                     )
@@ -2548,43 +2647,72 @@ def verify_commit_and_reconcile(
             validator,
             feature_dir,
             verified_sha,
+            active_phase="code-review" if dag_complete else None,
         )
 
         state_dir = feature_dir if (feature_dir / "execution-state.json").is_file() else issues_dir
         _mark_execution_state_completed(state_dir)
         reconciled = True
     else:
+        dag_complete = is_dag_completed(issues_dir, validator=validator)
         _record_verified_commit_in_anchor(
             validator,
             feature_dir,
             verified_sha,
+            active_phase="code-review" if dag_complete else None,
         )
+        if dag_complete:
+            seen_tg = set()
+            for tg_cand in task_graph_candidates:
+                if tg_cand.is_file():
+                    res_tg = tg_cand.resolve()
+                    if res_tg not in seen_tg:
+                        seen_tg.add(res_tg)
+                        update_task_graph_progress(
+                            res_tg,
+                            canonical_id,
+                            "✅ resolved",
+                            dag_complete=True,
+                            commit_sha=verified_sha,
+                            validator=validator,
+                        )
         reconciled = False
 
     scanned_tickets = validator.scan_tickets_from_tracker(issues_dir)
     unblocked_frontier = validator.calculate_unblocked_frontier(scanned_tickets)
 
-    if reconciled:
-        msg = (
-            f"✅ [RECON-01] Reconciled ticket '{canonical_id}' on disk (commit: '{verified_sha}'). "
-            f"DAG re-evaluated: newly unblocked frontier: {unblocked_frontier or 'None (All resolved)'}."
+    if lean_stream:
+        tg_cand_stream = tg_file or (feature_dir / "task-graph.md")
+        msg = format_lean_progress_stream(
+            ticket_id=canonical_id,
+            commit_sha=verified_sha,
+            task_graph_path=tg_cand_stream,
+            feature_dir=feature_dir,
+            validator=validator,
         )
     else:
-        msg = (
-            f"✅ [RECON-01] Verified ticket '{canonical_id}' on Git HEAD (commit: '{verified_sha}'). "
-            f"DAG re-evaluated: active frontier: {unblocked_frontier or 'None (All resolved)'}."
-        )
+        if reconciled:
+            msg = (
+                f"✅ [RECON-01] Reconciled ticket '{canonical_id}' on disk (commit: '{verified_sha}'). "
+                f"DAG re-evaluated: newly unblocked frontier: {unblocked_frontier or 'None (All resolved)'}."
+            )
+        else:
+            msg = (
+                f"✅ [RECON-01] Verified ticket '{canonical_id}' on Git HEAD (commit: '{verified_sha}'). "
+                f"DAG re-evaluated: active frontier: {unblocked_frontier or 'None (All resolved)'}."
+            )
 
-    if lean_summary:
-        tg_target = tg_file or (feature_dir / "task-graph.md")
-        completion_extra = format_operator_handoff(
-            issues_dir,
-            validator=validator,
-            task_graph_path=tg_target,
-            lean_summary=True,
-        )
-        if completion_extra:
-            msg = f"{msg}\n\n{completion_extra}"
+        if lean_summary:
+            tg_target = tg_file or (feature_dir / "task-graph.md")
+            completion_extra = format_operator_handoff(
+                issues_dir,
+                validator=validator,
+                task_graph_path=tg_target,
+                lean_summary=True,
+                dag_complete=dag_complete,
+            )
+            if completion_extra:
+                msg = f"{msg}\n\n{completion_extra}"
 
     return ReconciliationResult(
         0,
@@ -2685,6 +2813,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             branch=args.branch,
             lean_summary=args.lean_summary,
             app_data_dir=args.app_data_dir,
+            lean_stream=getattr(args, "lean_stream", False),
         )
         if recon_res.exit_code == 0:
             sys.stdout.write(recon_res.message + "\n")
