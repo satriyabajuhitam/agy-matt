@@ -24,9 +24,15 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 try:
-    from scripts.internal.verify_integrity import ManifestValidator
+    from scripts.internal.verify_integrity import ManifestValidator, parse_frontmatter, FrontmatterParseError
 except ImportError:
-    from verify_integrity import ManifestValidator  # type: ignore[no-redef]
+    try:
+        from verify_integrity import ManifestValidator, parse_frontmatter, FrontmatterParseError  # type: ignore[no-redef]
+    except ImportError:
+        ManifestValidator = None  # type: ignore[assignment]
+        parse_frontmatter = None  # type: ignore[assignment]
+        class FrontmatterParseError(Exception):  # type: ignore[no-redef]
+            pass
 
 try:
     from scripts.internal.execution_state import (
@@ -596,6 +602,128 @@ class ReconciliationResult(tuple):
         return self.exit_code == 0
 
 
+class BatchReconciliationResult(tuple):
+    """
+    [EDGE-RECON-01] [EDGE-RECON-02] Structured outcome of batch_reconcile_tickets.
+    Subclasses 2-tuple (exit_code, message) for backward compatibility,
+    exposing structured status attributes for multi-ticket reconciliation.
+    """
+    exit_code: int
+    message: str
+    results: list[ReconciliationResult]
+    reconciled_tickets: list[str]
+    unblocked_frontier: list[str]
+    briefs: str
+    is_rejected: bool
+
+    def __new__(
+        cls,
+        exit_code: int,
+        message: str,
+        results: list[ReconciliationResult] | None = None,
+        reconciled_tickets: list[str] | None = None,
+        unblocked_frontier: list[str] | None = None,
+        briefs: str = "",
+        is_rejected: bool = False,
+    ) -> BatchReconciliationResult:
+        instance = super().__new__(cls, (exit_code, message))
+        instance.exit_code = exit_code
+        instance.message = message
+        instance.results = results if results is not None else []
+        instance.reconciled_tickets = reconciled_tickets if reconciled_tickets is not None else []
+        instance.unblocked_frontier = unblocked_frontier if unblocked_frontier is not None else []
+        instance.briefs = briefs
+        instance.is_rejected = is_rejected
+        return instance
+
+    @property
+    def ok(self) -> bool:
+        return self.exit_code == 0
+
+    @property
+    def reconciled(self) -> bool:
+        return len(self.reconciled_tickets) > 0
+
+    @property
+    def ticket_id(self) -> str:
+        if self.results:
+            return self.results[0].ticket_id
+        return ""
+
+    @property
+    def verified_commit(self) -> str:
+        if self.results:
+            return self.results[0].verified_commit
+        return ""
+
+
+class GitRepositoryStateResult(tuple):
+    """
+    [ERR-RECON-02] Structured outcome of Git repository lock and detached HEAD state inspection.
+    """
+    is_valid: bool
+    diagnostic: str
+    lock_file: Path | None
+    is_detached_head: bool
+
+    def __new__(
+        cls,
+        is_valid: bool,
+        diagnostic: str = "",
+        lock_file: Path | None = None,
+        is_detached_head: bool = False,
+    ) -> GitRepositoryStateResult:
+        instance = super().__new__(cls, (is_valid, diagnostic))
+        instance.is_valid = is_valid
+        instance.diagnostic = diagnostic
+        instance.lock_file = lock_file
+        instance.is_detached_head = is_detached_head
+        return instance
+
+    @property
+    def ok(self) -> bool:
+        return self.is_valid
+
+    def __bool__(self) -> bool:
+        return self.is_valid
+
+
+class TaskGraphWriteResult(tuple):
+    """
+    [ERR-RECON-03] Structured outcome of atomic task-graph.md update operations.
+    Subclasses 2-tuple (ok, message) for backward compatibility and tuple unpacking,
+    while exposing structured fields: ok, message, error, target_path, tag.
+    """
+    ok: bool
+    message: str
+    error: str | None
+    target_path: Path | None
+    tag: str
+
+    def __new__(
+        cls,
+        ok: bool,
+        message: str = "",
+        error: str | None = None,
+        target_path: Path | str | None = None,
+        tag: str = "[ERR-RECON-03]",
+    ) -> TaskGraphWriteResult:
+        instance = super().__new__(cls, (ok, message))
+        instance.ok = ok
+        instance.message = message
+        instance.error = error
+        instance.target_path = Path(target_path) if target_path else None
+        instance.tag = tag
+        return instance
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+    @property
+    def success(self) -> bool:
+        return self.ok
+
+
 class FilesystemIoErrorResult(ResolutionResult):
     """
     [ERR-LEAN-01] Structured outcome of filesystem write failure or permission denial handling.
@@ -784,7 +912,7 @@ def parse_task_graph_tickets(task_graph_path: Path | str) -> list[dict[str, Any]
 
     tickets: list[dict[str, Any]] = []
     table_row_regex = re.compile(
-        r"^\s*\|\s*\*{0,2}(?:ticket-|issue-|#)?([0-9]{1,3})\*{0,2}\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|",
+        r"^\s*\|\s*\*{0,2}(?:ticket-|issue-|#)?([0-9]{1,3})\*{0,2}\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|(?:\s*([^|\r\n]+?)\s*\|)?",
         re.MULTILINE,
     )
     for match in table_row_regex.finditer(content):
@@ -793,6 +921,7 @@ def parse_task_graph_tickets(task_graph_path: Path | str) -> list[dict[str, Any]
         title = match.group(2).strip()
         blockers_raw = match.group(3).strip()
         status_raw = match.group(4).strip()
+        commit_raw = match.group(5).strip() if match.group(5) else ""
 
         blockers: list[str] = []
         if not re.search(r"\bnone\b", blockers_raw, re.IGNORECASE):
@@ -804,6 +933,7 @@ def parse_task_graph_tickets(task_graph_path: Path | str) -> list[dict[str, Any]
             "title": title,
             "status": status_raw,
             "blockers": blockers,
+            "verified_commit": commit_raw,
         })
     return tickets
 
@@ -899,7 +1029,18 @@ def format_operator_handoff(
                 task_graph_path=tg_file,
                 phase="Code Review",
             )
-        return format_dag_completion_notice(True)
+        notice = format_dag_completion_notice(True)
+        try:
+            eval_brief = format_evaluation_brief(
+                "code-review",
+                tracker_dir_or_feature_dir=target_issues_dir,
+                task_graph_path=tg_file,
+                root_dir=getattr(v, "repo_root", None),
+                validator=v,
+            )
+            return f"{notice}\n\n{eval_brief}"
+        except Exception:
+            return notice
 
     scanned_status_map: dict[str, str] = {}
     frontier: list[str] = []
@@ -1202,6 +1343,7 @@ def _parse_ticket_file_metadata(content: str, filename: str = "") -> dict[str, A
 
 def format_single_starter_prompt(
     ticket: dict[str, Any],
+    is_final_frontier: bool = False,
 ) -> str:
     """Formats a single self-contained worker starter prompt enclosed in a markdown code fence."""
     target_path = ticket.get("path") or f".scratch/<feature-slug>/issues/{ticket.get('id', 'NN')}.md"
@@ -1217,6 +1359,20 @@ def format_single_starter_prompt(
 
     tg_path = ticket.get("task_graph_path") or ".scratch/<feature-slug>/task-graph.md"
 
+    if is_final_frontier:
+        completion_rule = (
+            "5. PENTING: Ini adalah tiket terakhir pada DAG. Jangan membuat prompt untuk tiket selanjutnya. "
+            "Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa tiket telah selesai dan "
+            "rekomendasikan operator untuk melaporkan bahwa semua tiket telah selesai (\"semua tiket selesai\") "
+            "ke sesi Command Center (CC) guna memulai fase evaluasi lanjutan (seperti /code-review atau /pr)."
+        )
+    else:
+        completion_rule = (
+            "5. PENTING: Jangan membuat prompt untuk tiket selanjutnya. Selesaikan giliran dengan "
+            "Recommend-and-Stop: cukup konfirmasi bahwa tiket telah selesai dan rekomendasikan saya "
+            "untuk melapor kembali ke sesi Command Center (CC)."
+        )
+
     prompt = f"""```markdown
 Saya ingin menyelesaikan tiket berikut menggunakan metodologi agy-matt:
 
@@ -1230,9 +1386,381 @@ Instruksi Pengerjaan:
 2. Terapkan TDD Red-Green-Refactor dan pastikan skenario spec tercakup.
 3. Jalankan Double-Verification Gate hingga exit code 0.
 4. Lakukan atomic commit to HEAD dan update frontmatter tiket ke Status: resolved serta perbarui {tg_path}.
-5. PENTING: Jangan membuat prompt untuk tiket selanjutnya. Selesaikan giliran dengan Recommend-and-Stop: cukup konfirmasi bahwa tiket telah selesai dan rekomendasikan saya untuk melapor kembali ke sesi Command Center (CC).
+{completion_rule}
 ```"""
     return prompt
+
+
+class TicketBriefValidationResult:
+    """
+    [ERR-BRIEF-01] [ERR-BRIEF-02] Structured outcome of ticket validation for worker starter brief synthesis.
+    Encapsulates schema validation status, boundary error diagnostics, and resolved execution contracts.
+    """
+    is_valid: bool
+    errors: list[str]
+    diagnostic: str
+    ticket_data: dict[str, Any]
+
+    def __init__(
+        self,
+        is_valid: bool,
+        errors: Sequence[str] | None = None,
+        diagnostic: str = "",
+        ticket_data: dict[str, Any] | None = None,
+    ) -> None:
+        self.is_valid = is_valid
+        self.errors = list(errors or [])
+        self.diagnostic = diagnostic
+        self.ticket_data = dict(ticket_data or {})
+
+    @property
+    def ok(self) -> bool:
+        return self.is_valid
+
+    @property
+    def seam(self) -> str:
+        return str(self.ticket_data.get("seam", ""))
+
+    def __bool__(self) -> bool:
+        return self.is_valid
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter((self.is_valid, self.errors, self.diagnostic))
+
+    def __getitem__(self, index: int) -> Any:
+        return (self.is_valid, self.errors, self.diagnostic)[index]
+
+    def __len__(self) -> int:
+        return 3
+
+    def __repr__(self) -> str:
+        return (
+            f"TicketBriefValidationResult(is_valid={self.is_valid}, "
+            f"errors={self.errors!r}, diagnostic={self.diagnostic!r})"
+        )
+
+
+def _resolve_seam_from_spec(
+    context_ref: str,
+    ticket_content: str = "",
+    root_dir: Path | str | None = None,
+    ticket_path: Path | str | None = None,
+    spec_path: Path | str | None = None,
+) -> str:
+    """
+    [ERR-BRIEF-01] Resolves architectural seam from ticket body or referenced specification section.
+    """
+    if ticket_content:
+        m_body = re.search(
+            r"(?:Target\s+Seam|Architectural\s+Seam|Seam)\s*:\s*[`'\"]?([a-zA-Z0-9_/\\.-]+#[a-zA-Z0-9_.]+|[a-zA-Z0-9_/\\.-]+\.(?:py|ts|js|tsx|jsx|sh|rs|go))[`'\"]?",
+            ticket_content,
+            re.IGNORECASE,
+        )
+        if m_body:
+            val = m_body.group(1).strip()
+            if val and val.lower() not in ("none", "<seam-path-or-public-interface>"):
+                return val
+
+    target_spec_file: Path | None = None
+    line_range: tuple[int, int] | None = None
+
+    if spec_path:
+        p_cand = Path(spec_path)
+        if p_cand.is_file():
+            target_spec_file = p_cand
+
+    if not target_spec_file and context_ref:
+        parts = context_ref.split("#", 1)
+        file_part = parts[0].strip().strip("`'\"")
+        file_part = re.sub(r"^\[.*?\]\(", "", file_part).rstrip(")")
+        anchor_part = parts[1].strip() if len(parts) > 1 else ""
+
+        if anchor_part:
+            m_lines = re.match(r"^L?(\d+)(?:-L?(\d+))?$", anchor_part, re.IGNORECASE)
+            if m_lines:
+                start_l = int(m_lines.group(1))
+                end_l = int(m_lines.group(2)) if m_lines.group(2) else start_l
+                line_range = (start_l, end_l)
+
+        if file_part:
+            candidates: list[Path] = []
+            if root_dir:
+                candidates.append(Path(root_dir) / file_part)
+            if ticket_path:
+                t_p = Path(ticket_path)
+                candidates.append(t_p.parent / file_part)
+                candidates.append(t_p.parent.parent / file_part)
+                if ".scratch" in t_p.parts:
+                    s_idx = t_p.parts.index(".scratch")
+                    slug = t_p.parts[s_idx + 1] if len(t_p.parts) > s_idx + 1 else None
+                    if slug:
+                        if root_dir:
+                            candidates.append(Path(root_dir) / ".scratch" / slug / "spec.md")
+                        candidates.append(REPO_ROOT / ".scratch" / slug / "spec.md")
+            candidates.append(Path(file_part))
+            candidates.append(REPO_ROOT / file_part)
+            for c in candidates:
+                if c.is_file():
+                    target_spec_file = c
+                    break
+
+    if not target_spec_file and ticket_path:
+        t_p = Path(ticket_path)
+        if t_p.parent.name == "issues" and (t_p.parent.parent / "spec.md").is_file():
+            target_spec_file = t_p.parent.parent / "spec.md"
+
+    if target_spec_file and target_spec_file.is_file():
+        try:
+            spec_text = target_spec_file.read_text(encoding="utf-8")
+            if line_range:
+                lines = spec_text.splitlines()
+                s_idx = max(0, line_range[0] - 1)
+                e_idx = min(len(lines), line_range[1])
+                target_text = "\n".join(lines[s_idx:e_idx])
+            else:
+                target_text = spec_text
+
+            m_spec = re.search(
+                r"(?:Target\s+Seam|Architectural\s+Seam|Seam)\s*:\s*[`'\"]?([a-zA-Z0-9_/\\.-]+#[a-zA-Z0-9_.]+|[a-zA-Z0-9_/\\.-]+\.(?:py|ts|js|tsx|jsx|sh|rs|go))[`'\"]?",
+                target_text,
+                re.IGNORECASE,
+            )
+            if m_spec:
+                val = m_spec.group(1).strip()
+                if val and val.lower() not in ("none", "<seam-path-or-public-interface>"):
+                    return val
+
+            m_symbol = re.search(
+                r"[`'\"]([a-zA-Z0-9_/\\.-]+\.(?:py|ts|js|tsx|jsx|sh|rs|go)#[a-zA-Z0-9_.]+)[`'\"]",
+                target_text,
+            )
+            if m_symbol:
+                return m_symbol.group(1).strip()
+        except Exception:
+            pass
+
+    return ""
+
+
+def validate_ticket_for_brief(
+    ticket_input: Path | str | dict[str, Any],
+    root_dir: Path | str | None = None,
+    spec_path: Path | str | None = None,
+) -> TicketBriefValidationResult:
+    """
+    [ERR-BRIEF-01] [ERR-BRIEF-02] Boundary schema validator for Command Center worker starter brief synthesis.
+    Validates ticket file existence, YAML/Markdown frontmatter integrity (mandatory 'Status:' and 'Blocked by:'),
+    and resolves architectural seams (from ticket frontmatter or fallback specification section).
+    """
+    base_root = Path(root_dir) if root_dir else None
+    errors: list[str] = []
+
+    ticket_file_path: Path | None = None
+    raw_content: str = ""
+    ticket_name: str = "ticket"
+    existing_meta: dict[str, Any] = {}
+
+    if isinstance(ticket_input, dict):
+        existing_meta = dict(ticket_input)
+        ticket_name = str(existing_meta.get("title") or existing_meta.get("id") or "ticket")
+        p_val = existing_meta.get("path")
+        if p_val:
+            cand = Path(p_val)
+            if not cand.is_file() and base_root:
+                cand_root = base_root / cand
+                if cand_root.is_file():
+                    cand = cand_root
+            if cand.is_file():
+                ticket_file_path = cand
+                raw_content = cand.read_text(encoding="utf-8")
+                ticket_name = cand.name
+    elif isinstance(ticket_input, (str, Path)):
+        p_str = str(ticket_input)
+        if "\n" in p_str or p_str.strip().startswith("#") or p_str.strip().startswith("---"):
+            raw_content = p_str
+            ticket_name = "ticket"
+        else:
+            cand = Path(ticket_input)
+            if not cand.is_file() and base_root:
+                cand_root = base_root / cand
+                if cand_root.is_file():
+                    cand = cand_root
+                else:
+                    matches = list(base_root.glob(f"**/{cand.name}"))
+                    if matches:
+                        cand = matches[0]
+            if not cand.is_file():
+                matches = list(REPO_ROOT.glob(f"**/{cand.name}"))
+                if matches:
+                    cand = matches[0]
+
+            if not cand.is_file():
+                err = f"Ticket file does not exist or unanchored path: '{ticket_input}'"
+                diag = (
+                    f"> ⚠️ Warning: [ERR-BRIEF-01] Malformed ticket '{cand.name or ticket_input}': "
+                    f"Ticket file does not exist or has an unanchored path ('{ticket_input}'). "
+                    "Prompt generation halted for this ticket."
+                )
+                return TicketBriefValidationResult(
+                    is_valid=False,
+                    errors=[err],
+                    diagnostic=diag,
+                    ticket_data={"path": str(ticket_input), "id": "NN"},
+                )
+            ticket_file_path = cand
+            ticket_name = cand.name
+            try:
+                raw_content = cand.read_text(encoding="utf-8")
+            except OSError as exc:
+                err = f"Failed to read ticket file '{cand}': {exc}"
+                diag = (
+                    f"> ⚠️ Warning: [ERR-BRIEF-01] Malformed ticket '{cand.name}': "
+                    f"Cannot read ticket file on disk ({exc}). Prompt generation halted for this ticket."
+                )
+                return TicketBriefValidationResult(
+                    is_valid=False,
+                    errors=[err],
+                    diagnostic=diag,
+                    ticket_data={"path": str(cand), "id": "NN"},
+                )
+
+    found_keys: set[str] = set()
+    parsed_meta: dict[str, Any] = {}
+
+    if raw_content:
+        if raw_content.strip().startswith("---"):
+            if parse_frontmatter is not None:
+                try:
+                    fm_dict = parse_frontmatter(raw_content.strip())
+                    for k, v in fm_dict.items():
+                        norm_k = str(k).strip().lower().replace("-", "_")
+                        if norm_k in ("blocked_by", "blocked by"):
+                            found_keys.add("blocked_by")
+                        elif norm_k == "status":
+                            found_keys.add("status")
+                        elif norm_k == "seam":
+                            found_keys.add("seam")
+                        elif norm_k == "context":
+                            found_keys.add("context")
+                        elif norm_k == "verification":
+                            found_keys.add("verification")
+                        parsed_meta[norm_k] = v
+                except Exception as exc:
+                    err = f"Unparseable YAML frontmatter: {exc}"
+                    diag = (
+                        f"> ⚠️ Warning: [ERR-BRIEF-02] Malformed ticket '{ticket_name}': "
+                        f"Boundary schema validation failed due to unparseable metadata lines ({exc}). "
+                        "Starter brief emission halted."
+                    )
+                    return TicketBriefValidationResult(
+                        is_valid=False,
+                        errors=[err],
+                        diagnostic=diag,
+                        ticket_data={"path": str(ticket_file_path or ticket_input)},
+                    )
+
+        for match in re.finditer(
+            r"^[ \t]*(?:[-*][ \t]+)?\*\*([A-Za-z0-9_\s-]+?)\s*(?::\*\*|\*\*\s*:)[ \t]*(.*?)$",
+            raw_content,
+            re.MULTILINE,
+        ):
+            k = match.group(1).strip().lower().replace("-", "_")
+            v = match.group(2).strip()
+            v = re.sub(r"<!--.*?-->", "", v).strip()
+            if k in ("blocked_by", "blocked by"):
+                found_keys.add("blocked_by")
+                parsed_meta["blocked_by"] = v
+            elif k == "status":
+                found_keys.add("status")
+                parsed_meta["status"] = v
+            elif k == "seam":
+                if v:
+                    found_keys.add("seam")
+                parsed_meta["seam"] = v
+            elif k == "context":
+                found_keys.add("context")
+                parsed_meta["context"] = v
+            elif k == "verification":
+                found_keys.add("verification")
+                parsed_meta["verification"] = v
+            else:
+                parsed_meta[k] = v
+
+        full_meta = _parse_ticket_file_metadata(raw_content, filename=ticket_name)
+        full_meta.update(parsed_meta)
+        if existing_meta:
+            full_meta.update(existing_meta)
+    else:
+        full_meta = dict(existing_meta)
+        if "status" in full_meta:
+            found_keys.add("status")
+        if "blocked_by" in full_meta or "blocked by" in full_meta:
+            found_keys.add("blocked_by")
+        if full_meta.get("seam"):
+            found_keys.add("seam")
+
+    if ticket_file_path:
+        full_meta["path"] = _normalize_ticket_display_path(ticket_file_path, root_dir=base_root)
+
+    missing_fields: list[str] = []
+    if raw_content:
+        if "status" not in found_keys:
+            missing_fields.append("Status")
+        if "blocked_by" not in found_keys:
+            missing_fields.append("Blocked by")
+
+    if missing_fields:
+        for f in missing_fields:
+            errors.append(f"Missing mandatory frontmatter field: '{f}'")
+        diag = (
+            f"> ⚠️ Warning: [ERR-BRIEF-02] Malformed ticket '{ticket_name}': "
+            f"Missing mandatory frontmatter field(s): {', '.join(missing_fields)}. "
+            "Boundary schema validation failed; starter brief emission halted."
+        )
+        return TicketBriefValidationResult(
+            is_valid=False,
+            errors=errors,
+            diagnostic=diag,
+            ticket_data=full_meta,
+        )
+
+    seam_val = str(full_meta.get("seam", "")).strip()
+    if not seam_val or seam_val.lower() in ("none", "<seam-path-or-public-interface>", "tbd"):
+        context_ref = str(full_meta.get("context", "")).strip()
+        resolved_seam = _resolve_seam_from_spec(
+            context_ref=context_ref,
+            ticket_content=raw_content,
+            root_dir=base_root,
+            ticket_path=ticket_file_path,
+            spec_path=spec_path,
+        )
+        if resolved_seam:
+            full_meta["seam"] = resolved_seam
+            seam_val = resolved_seam
+        else:
+            err = (
+                "Missing architectural seam: Ticket lacks explicit 'Seam:' and "
+                "seam cannot be resolved from referenced specification section"
+            )
+            errors.append(err)
+            diag = (
+                f"> ⚠️ Warning: [ERR-BRIEF-01] Malformed ticket '{ticket_name}': "
+                "Architectural seam cannot be resolved from ticket frontmatter or referenced specification section. "
+                "Prompt generation halted for this ticket."
+            )
+            return TicketBriefValidationResult(
+                is_valid=False,
+                errors=errors,
+                diagnostic=diag,
+                ticket_data=full_meta,
+            )
+
+    return TicketBriefValidationResult(
+        is_valid=True,
+        errors=[],
+        diagnostic="",
+        ticket_data=full_meta,
+    )
 
 
 def format_worker_brief(
@@ -1241,20 +1769,26 @@ def format_worker_brief(
     validator: ManifestValidator | None = None,
     feature_slug: str | None = None,
     include_heading: bool = True,
+    is_final_frontier: bool | None = None,
 ) -> str:
     """
-    [BRIEF-01] [BRIEF-02] Synthesizes structured Self-Contained Worker Starter Brief(s)
+    [BRIEF-01] [BRIEF-02] [EDGE-BRIEF-01] Synthesizes structured Self-Contained Worker Starter Brief(s)
     for unblocked tickets on the active DAG frontier.
     Guarantees that briefs include Target Ticket, Architectural Seam, Spec Scenario Tags,
     Verification Gate, and strict completion instructions prohibiting downstream prompt generation.
-    Supports multi-frontier presentation for parallel or serial operator execution.
+    Supports multi-frontier presentation for parallel or serial operator execution,
+    and automatically enriches final frontier tickets with completion protocol directives ('semua tiket selesai').
     """
     v = validator or ManifestValidator()
     base_root = Path(root_dir) if root_dir else None
 
     if isinstance(ticket_input, (str, Path)):
         p = Path(ticket_input)
-        if not p.is_file() or p.name.lower() in ("task-graph.md", "task-graph.markdown") or p.is_dir():
+        is_ticket_file = (
+            p.suffix.lower() in (".md", ".markdown")
+            and p.name.lower() not in ("task-graph.md", "task-graph.markdown")
+        )
+        if not is_ticket_file and (p.name.lower() in ("task-graph.md", "task-graph.markdown") or p.is_dir() or not p.exists()):
             target_search = p
             if not target_search.exists() and base_root:
                 cand = base_root / p
@@ -1278,12 +1812,21 @@ def format_worker_brief(
                 if tid in frontier_set:
                     unblocked_tickets.append(t)
 
+            final_detected = is_final_frontier
+            if final_detected is None:
+                unresolved = [t for t in scanned if not v._is_status_resolved(t.get("status", ""))]
+                if len(scanned) > 0 and len(unresolved) == 1 and len(unblocked_tickets) == 1:
+                    final_detected = True
+                else:
+                    final_detected = False
+
             return format_worker_brief(
                 unblocked_tickets,
                 root_dir=base_root,
                 validator=v,
                 feature_slug=feature_slug,
                 include_heading=include_heading,
+                is_final_frontier=final_detected,
             )
 
     items: list[Path | str | dict[str, Any]]
@@ -1293,73 +1836,613 @@ def format_worker_brief(
         items = [ticket_input]
 
     normalized_tickets: list[dict[str, Any]] = []
+    warning_diagnostics: list[str] = []
+
     for item in items:
-        if isinstance(item, dict):
-            t_copy = dict(item)
-            p_val = t_copy.get("path", "")
-            if p_val:
-                t_copy["path"] = _normalize_ticket_display_path(p_val, root_dir=base_root)
-                if not t_copy.get("task_graph_path"):
-                    parts = Path(p_val).parts
-                    if ".scratch" in parts:
-                        s_idx = parts.index(".scratch")
-                        slug = parts[s_idx + 1] if len(parts) > s_idx + 1 else "feature"
-                        t_copy["task_graph_path"] = f".scratch/{slug}/task-graph.md"
-                if not t_copy.get("scenario_tags") and Path(p_val).is_file():
-                    try:
-                        t_copy["scenario_tags"] = extract_ticket_scenario_tags(Path(p_val).read_text(encoding="utf-8"))
-                    except Exception:
-                        pass
-            normalized_tickets.append(t_copy)
+        val_res = validate_ticket_for_brief(item, root_dir=base_root)
+        if not val_res.is_valid:
+            if val_res.diagnostic:
+                warning_diagnostics.append(val_res.diagnostic)
             continue
 
-        p_item = Path(item)
-        if not p_item.is_file() and base_root:
-            cand = base_root / p_item
-            if cand.is_file():
-                p_item = cand
-            else:
-                matches = list(base_root.glob(f"**/{p_item.name}"))
-                if matches:
-                    p_item = matches[0]
-
-        if p_item.is_file():
-            content = p_item.read_text(encoding="utf-8")
-            meta = _parse_ticket_file_metadata(content, filename=p_item.name)
-            meta["path"] = _normalize_ticket_display_path(p_item, root_dir=base_root)
-            parts = p_item.parts
+        t_data = dict(val_res.ticket_data)
+        p_val = t_data.get("path", "")
+        if p_val and not t_data.get("task_graph_path"):
+            parts = Path(p_val).parts
             if ".scratch" in parts:
                 s_idx = parts.index(".scratch")
                 slug = parts[s_idx + 1] if len(parts) > s_idx + 1 else "feature"
-                meta["task_graph_path"] = f".scratch/{slug}/task-graph.md"
-            elif p_item.parent.name == "issues":
-                meta["task_graph_path"] = _normalize_ticket_display_path(p_item.parent.parent / "task-graph.md", root_dir=base_root)
-            normalized_tickets.append(meta)
+                t_data["task_graph_path"] = f".scratch/{slug}/task-graph.md"
+            elif Path(p_val).parent.name == "issues":
+                t_data["task_graph_path"] = _normalize_ticket_display_path(
+                    Path(p_val).parent.parent / "task-graph.md", root_dir=base_root
+                )
+        if not t_data.get("scenario_tags") and p_val and Path(p_val).is_file():
+            try:
+                t_data["scenario_tags"] = extract_ticket_scenario_tags(Path(p_val).read_text(encoding="utf-8"))
+            except Exception:
+                pass
+
+        normalized_tickets.append(t_data)
+
+    warnings_prefix = "\n\n".join(warning_diagnostics) if warning_diagnostics else ""
 
     if not normalized_tickets:
+        if warnings_prefix:
+            return warnings_prefix
         return "> ⏳ Standby: No valid frontier tickets could be formatted for starter brief emission."
+
+    final_flag = bool(is_final_frontier)
 
     if len(normalized_tickets) == 1:
         t = normalized_tickets[0]
-        prompt = format_single_starter_prompt(t)
+        prompt = format_single_starter_prompt(t, is_final_frontier=final_flag)
         if include_heading:
             tid = t.get("id", "01")
             title = t.get("title", "")
-            return f"### 🎯 Starter Brief: Ticket {tid} - {title}\n\n{prompt}"
-        return prompt
+            brief_content = f"### 🎯 Starter Brief: Ticket {tid} - {title}\n\n{prompt}"
+        else:
+            brief_content = prompt
+
+        if warnings_prefix:
+            return f"{warnings_prefix}\n\n{brief_content}"
+        return brief_content
 
     brief_blocks: list[str] = []
     for idx, t in enumerate(normalized_tickets, start=1):
         tid = t.get("id", f"{idx:02d}")
         title = t.get("title", f"Ticket {tid}")
-        prompt = format_single_starter_prompt(t)
+        prompt = format_single_starter_prompt(t, is_final_frontier=final_flag)
         if include_heading:
             heading = f"### 🎯 Frontier Option {idx}: Ticket {tid} - {title}"
             brief_blocks.append(f"{heading}\n\n{prompt}")
         else:
             brief_blocks.append(prompt)
 
-    return "\n\n".join(brief_blocks)
+    multi_briefs = "\n\n".join(brief_blocks)
+    if warnings_prefix:
+        return f"{warnings_prefix}\n\n{multi_briefs}"
+    return multi_briefs
+
+
+def format_final_frontier_brief(
+    ticket_input: Path | str | dict[str, Any] | Sequence[Path | str | dict[str, Any]],
+    root_dir: Path | str | None = None,
+    validator: ManifestValidator | None = None,
+    feature_slug: str | None = None,
+    include_heading: bool = True,
+) -> str:
+    """
+    [EDGE-BRIEF-01] Synthesizes a specialized Self-Contained Worker Starter Brief for the final frontier ticket
+    when only one unblocked ticket remains before full DAG resolution.
+    Enriches execution instructions with explicit completion protocol directives reminding the worker
+    and operator to report final DAG completion ('semua tiket selesai') to Command Center (CC)
+    to initiate downstream evaluation phases (/code-review, /security-audit, /pr).
+    """
+    return format_worker_brief(
+        ticket_input,
+        root_dir=root_dir,
+        validator=validator,
+        feature_slug=feature_slug,
+        include_heading=include_heading,
+        is_final_frontier=True,
+    )
+
+
+class TaskDashboardResult(str):
+    """
+    [DASH-01] [DASH-02] Structured outcome of Command Center visual task dashboard rendering
+    and contextual chat stream generation. Inherits from str returning the markdown artifact
+    content directly for full backward compatibility, while exposing structured properties
+    for chat stream and frontier orchestration.
+    """
+    artifact: str
+    chat_stream: str
+    frontier: list[str]
+    all_resolved: bool
+    total_tickets: int
+    resolved_tickets: int
+
+    def __new__(
+        cls,
+        artifact: str,
+        chat_stream: str = "",
+        frontier: list[str] | None = None,
+        all_resolved: bool = False,
+        total_tickets: int = 0,
+        resolved_tickets: int = 0,
+    ) -> TaskDashboardResult:
+        instance = super().__new__(cls, artifact)
+        instance.artifact = artifact
+        instance.chat_stream = chat_stream
+        instance.frontier = list(frontier or [])
+        instance.all_resolved = all_resolved
+        instance.total_tickets = total_tickets
+        instance.resolved_tickets = resolved_tickets
+        return instance
+
+    @property
+    def dashboard(self) -> str:
+        return self.artifact
+
+    @property
+    def chat_handoff(self) -> str:
+        return self.chat_stream
+
+    def __iter__(self) -> Iterator[str]:
+        return iter((self.artifact, self.chat_stream))
+
+
+def render_task_dashboard(
+    tickets_or_tracker: Any,
+    active_frontier: Sequence[str | int] | None = None,
+    *,
+    feature_slug: str | None = None,
+    phase_overrides: dict[int | str, str] | None = None,
+    session_anchor: dict[str, Any] | Path | str | None = None,
+    remediation_subrow: dict[str, Any] | None = None,
+    validator: ManifestValidator | None = None,
+    root_dir: Path | str | None = None,
+    include_heading: bool = True,
+) -> TaskDashboardResult:
+    """
+    [DASH-01] [DASH-02] [DASH-03] Command Center visual task dashboard renderer and contextual chat handoff stream.
+    Restricts the task graph artifact purely to interactive visual Mermaid DAGs (`graph TD`)
+    and status progress tables (banning raw starter prompt code blocks) [DASH-01],
+    while emitting Self-Contained Worker Starter Briefs enclosed in markdown code fences
+    containing Target Ticket, Architectural Seam, Spec Scenario Tags, and Verification Gate in the chat stream [DASH-02].
+    """
+    v = validator or ManifestValidator()
+    base_root = Path(root_dir) if root_dir else None
+
+    scanned_tickets: list[dict[str, Any] | Path | str] = []
+    tracker_dir: Path | None = None
+    detected_slug = feature_slug
+
+    if isinstance(tickets_or_tracker, (str, Path)):
+        p = Path(tickets_or_tracker)
+        if not p.is_absolute() and base_root:
+            cand = base_root / p
+            if cand.exists():
+                p = cand
+
+        if p.is_dir():
+            target_issues = p / "issues" if (p / "issues").is_dir() else p
+            tracker_dir = target_issues
+            scanned_tickets = v.scan_tickets_from_tracker(target_issues)
+            if not detected_slug:
+                parts = p.parts
+                if ".scratch" in parts:
+                    idx = parts.index(".scratch")
+                    if idx + 1 < len(parts):
+                        detected_slug = parts[idx + 1]
+                if not detected_slug:
+                    detected_slug = p.name
+        elif p.is_file():
+            if p.name.lower() in ("task-graph.md", "task-graph.markdown"):
+                parent_issues = p.parent / "issues" if (p.parent / "issues").is_dir() else p.parent
+                tracker_dir = parent_issues
+                scanned_tickets = v.scan_tickets_from_tracker(parent_issues)
+                if not detected_slug:
+                    detected_slug = p.parent.name
+            else:
+                tracker_dir = p.parent
+                scanned_tickets = v.scan_tickets_from_tracker(tracker_dir)
+                if not detected_slug:
+                    detected_slug = p.parent.parent.name if p.parent.name == "issues" else p.parent.name
+        else:
+            scanned_tickets = []
+    elif isinstance(tickets_or_tracker, (list, tuple)):
+        scanned_tickets = list(tickets_or_tracker)
+    else:
+        scanned_tickets = [tickets_or_tracker]
+
+    if not detected_slug and scanned_tickets:
+        for t in scanned_tickets:
+            if isinstance(t, dict) and t.get("path"):
+                parts = Path(t["path"]).parts
+                if ".scratch" in parts:
+                    idx = parts.index(".scratch")
+                    if idx + 1 < len(parts):
+                        detected_slug = parts[idx + 1]
+                        break
+
+    frontier_ids: list[str] = []
+    if active_frontier is not None:
+        for f in active_frontier:
+            f_s = str(f).strip().lstrip("#")
+            if f_s.lower().startswith("ticket-"):
+                f_s = f_s[7:].strip()
+            if f_s.isdigit():
+                frontier_ids.append(f"{int(f_s):02d}")
+            else:
+                frontier_ids.append(f_s)
+    else:
+        frontier_ids = v.calculate_unblocked_frontier(scanned_tickets)
+
+    total_tickets = len(scanned_tickets)
+    resolved_count = 0
+    for t in scanned_tickets:
+        if isinstance(t, dict):
+            if v._is_status_resolved(str(t.get("status", ""))):
+                resolved_count += 1
+        elif isinstance(t, (str, Path)) and Path(t).is_file():
+            try:
+                content = Path(t).read_text(encoding="utf-8")
+                st = v._extract_ticket_status_from_text(content)
+                if v._is_status_resolved(st):
+                    resolved_count += 1
+            except Exception:
+                pass
+
+    all_resolved = total_tickets > 0 and resolved_count >= total_tickets
+
+    artifact = v.render_task_dashboard(
+        tickets=scanned_tickets,
+        active_frontier=frontier_ids,
+        feature_slug=detected_slug,
+        phase_overrides=phase_overrides,
+        session_anchor=session_anchor,
+        remediation_subrow=remediation_subrow,
+    )
+
+    chat_stream = ""
+    standby_msg = (
+        "> ⏳ Standby: All active frontier tickets are currently in-progress. "
+        "Awaiting worker completion before calculating downstream unblocked tickets."
+    )
+
+    if all_resolved:
+        chat_stream = (
+            "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
+            "### Downstream Phase Handoff: Code Review\n\n"
+            "/code-review"
+        )
+    elif not frontier_ids:
+        has_in_progress = False
+        for t in scanned_tickets:
+            if isinstance(t, dict) and v._is_status_in_progress(str(t.get("status", ""))):
+                has_in_progress = True
+                break
+        if has_in_progress:
+            chat_stream = standby_msg
+        else:
+            chat_stream = "> ⚠️ No unblocked frontier tickets available in the task graph."
+    else:
+        frontier_set = set(frontier_ids)
+        frontier_ticket_items: list[dict[str, Any] | Path | str] = []
+        all_frontier_in_progress = True
+
+        for t in scanned_tickets:
+            tid = ""
+            status = ""
+            if isinstance(t, dict):
+                tid = str(t.get("id", "")).strip().lstrip("#")
+                if tid.lower().startswith("ticket-"):
+                    tid = tid[7:].strip()
+                if tid.isdigit():
+                    tid = f"{int(tid):02d}"
+                status = str(t.get("status", ""))
+            elif isinstance(t, (str, Path)) and Path(t).is_file():
+                p_t = Path(t)
+                m = re.match(r"^([0-9]{1,3})", p_t.stem)
+                tid = f"{int(m.group(1)):02d}" if m else p_t.stem
+                try:
+                    status = v._extract_ticket_status_from_text(p_t.read_text(encoding="utf-8"))
+                except Exception:
+                    status = ""
+
+            if tid in frontier_set:
+                if not v._is_status_in_progress(status) and not v._is_status_resolved(status):
+                    all_frontier_in_progress = False
+                    frontier_ticket_items.append(t)
+
+        if all_frontier_in_progress or not frontier_ticket_items:
+            chat_stream = standby_msg
+        else:
+            chat_stream = format_worker_brief(
+                frontier_ticket_items,
+                root_dir=base_root,
+                validator=v,
+                feature_slug=detected_slug,
+                include_heading=include_heading,
+            )
+
+    return TaskDashboardResult(
+        artifact=artifact,
+        chat_stream=chat_stream,
+        frontier=frontier_ids,
+        all_resolved=all_resolved,
+        total_tickets=total_tickets,
+        resolved_tickets=resolved_count,
+    )
+
+
+def format_evaluation_brief(
+    eval_type: str,
+    feature_dir_or_target: Path | str | None = None,
+    tracker_dir_or_feature_dir: Path | str | None = None,
+    *,
+    feature_dir: Path | str | None = None,
+    task_graph_path: Path | str | None = None,
+    spec_path: Path | str | None = None,
+    living_spec_path: Path | str | None = None,
+    delta_spec_path: Path | str | None = None,
+    diff_range: str | None = None,
+    git_diff_range: str | None = None,
+    attack_surfaces: list[str] | str | None = None,
+    attack_surface_seams: list[str] | str | None = None,
+    changed_files: Sequence[str] | str | None = None,
+    root_dir: Path | str | None = None,
+    validator: ManifestValidator | None = None,
+    include_heading: bool = True,
+) -> str:
+    """
+    [EVAL-01] [EVAL-02] [EDGE-EVAL-01] [ERR-EVAL-01] Generates copy-pasteable contextual evaluation starter brief(s)
+    for downstream phases (/code-review and /security-audit) in fresh tabs.
+    Embeds target living specification path, delta spec path, exact git diff range,
+    attack surface pointers, circuit breaker instructions, and in-session '--fix' remediation instructions.
+    """
+    clean_type = str(eval_type or "").strip().lstrip("/").lower().replace("_", "-")
+    base_root = Path(root_dir).resolve() if root_dir else None
+
+    raw_target = feature_dir_or_target if feature_dir_or_target is not None else (tracker_dir_or_feature_dir if tracker_dir_or_feature_dir is not None else feature_dir)
+
+    target_p = None
+    if task_graph_path:
+        target_p = Path(task_graph_path)
+        if not target_p.is_absolute() and base_root and (base_root / target_p).exists():
+            target_p = base_root / target_p
+    elif raw_target:
+        target_p = Path(raw_target)
+        if not target_p.is_absolute() and base_root and (base_root / target_p).exists():
+            target_p = base_root / target_p
+        elif not target_p.exists() and base_root and (base_root / ".scratch" / raw_target).exists():
+            target_p = base_root / ".scratch" / raw_target
+
+    feature_dir: Path | None = None
+    tg_file: Path | None = None
+
+    if target_p:
+        if target_p.is_file() and target_p.name.lower() in ("task-graph.md", "task-graph.markdown"):
+            tg_file = target_p
+            feature_dir = target_p.parent
+        elif target_p.is_file():
+            feature_dir = target_p.parent if target_p.parent.name != "issues" else target_p.parent.parent
+            tg_file = feature_dir / "task-graph.md"
+        elif target_p.is_dir():
+            if target_p.name == "issues":
+                feature_dir = target_p.parent
+            else:
+                feature_dir = target_p
+            tg_file = feature_dir / "task-graph.md"
+        else:
+            parts = target_p.parts
+            if ".scratch" in parts:
+                idx = parts.index(".scratch")
+                slug = parts[idx + 1] if len(parts) > idx + 1 else "feature"
+            else:
+                slug = str(feature_dir_or_target).strip("/")
+            if base_root:
+                feature_dir = base_root / ".scratch" / slug
+            else:
+                feature_dir = Path(f".scratch/{slug}")
+            tg_file = feature_dir / "task-graph.md"
+    else:
+        if base_root and (base_root / ".scratch").is_dir():
+            candidates = [d for d in (base_root / ".scratch").iterdir() if d.is_dir() and not d.name.startswith(".")]
+            feature_dir = candidates[0] if candidates else base_root / ".scratch" / "feature"
+        else:
+            feature_dir = Path(".scratch/operator-command-center-flow")
+        tg_file = feature_dir / "task-graph.md"
+
+    feature_slug = "feature"
+    if feature_dir:
+        feature_slug = feature_dir.name
+
+    tg_display = f".scratch/{feature_slug}/task-graph.md"
+    if tg_file:
+        tg_display = _normalize_ticket_display_path(tg_file, root_dir=base_root)
+
+    if delta_spec_path:
+        delta_display = _normalize_ticket_display_path(delta_spec_path, root_dir=base_root)
+    else:
+        cand_spec = feature_dir / "spec.md" if feature_dir else None
+        if cand_spec and cand_spec.is_file():
+            delta_display = _normalize_ticket_display_path(cand_spec, root_dir=base_root)
+        else:
+            delta_display = f".scratch/{feature_slug}/spec.md"
+
+    chosen_spec = living_spec_path or spec_path
+    if chosen_spec:
+        living_display = _normalize_ticket_display_path(chosen_spec, root_dir=base_root)
+    else:
+        extracted_spec = None
+        cand_spec = feature_dir / "spec.md" if feature_dir else None
+        if cand_spec and cand_spec.is_file():
+            try:
+                spec_txt = cand_spec.read_text(encoding="utf-8")
+                m_target = re.search(
+                    r"^\s*(?:[-*]\s*)?(?:\*\*)?Target\s+(?:Living\s+)?Spec(?:ification)?(?:\*\*)?:?\s*([^\r\n]+)",
+                    spec_txt,
+                    re.MULTILINE | re.IGNORECASE,
+                )
+                if not m_target:
+                    m_target = re.search(
+                        r"^\s*(?:[-*]\s*)?(?:\*\*)?Living\s+Spec(?:ification)?(?:\*\*)?:?\s*([^\r\n]+)",
+                        spec_txt,
+                        re.MULTILINE | re.IGNORECASE,
+                    )
+                if m_target:
+                    raw_spec = m_target.group(1).strip()
+                    m_link = re.search(r"\[`?([^`\]]+)`?\]\([^\)]+\)", raw_spec)
+                    if m_link:
+                        raw_spec = m_link.group(1).strip()
+                    raw_spec = raw_spec.strip("`*\"' \t")
+                    if raw_spec:
+                        extracted_spec = raw_spec
+                else:
+                    m_dom = re.search(
+                        r"^\s*(?:[-*]\s*)?(?:\*\*)?Target\s+Domain(?:\*\*)?:?\s*([^\r\n]+)",
+                        spec_txt,
+                        re.MULTILINE | re.IGNORECASE,
+                    )
+                    if m_dom:
+                        dom = m_dom.group(1).strip().strip("`*\"' \t")
+                        if dom:
+                            extracted_spec = f"docs/specs/{dom}/spec.md"
+            except Exception:
+                pass
+        if extracted_spec:
+            living_display = extracted_spec
+        else:
+            living_display = f"docs/specs/{feature_slug}/spec.md"
+
+    diff_val = git_diff_range or diff_range or "main...HEAD"
+
+    all_changed_files: list[str] = []
+    if changed_files is not None:
+        if isinstance(changed_files, (list, tuple, set)):
+            all_changed_files = [str(f).strip() for f in changed_files if str(f).strip()]
+        else:
+            all_changed_files = [str(changed_files).strip()]
+    else:
+        try:
+            repo_target = base_root or (feature_dir.parent.parent if feature_dir and ".scratch" in feature_dir.parts else REPO_ROOT)
+            res = subprocess.run(
+                ["git", "diff", "--name-only", diff_val],
+                cwd=str(repo_target),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                all_changed_files = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+        except Exception:
+            all_changed_files = []
+
+    def _is_doc_only_file(filepath: str) -> bool:
+        p = Path(filepath.strip())
+        suffix = p.suffix.lower()
+        if suffix in (".md", ".markdown", ".txt", ".rst"):
+            return True
+        parts = [part.lower() for part in p.parts]
+        if "docs" in parts and suffix in (".md", ".txt", ".html", ""):
+            return True
+        return False
+
+    is_docs_only_diff = bool(
+        all_changed_files
+        and all(_is_doc_only_file(f) for f in all_changed_files)
+    )
+
+    if clean_type in ("security-audit", "security", "audit", "securityaudit"):
+        heading = "### 🛡️ Starter Brief: Security Audit"
+        effective_surfaces = attack_surface_seams if attack_surface_seams is not None else attack_surfaces
+        if effective_surfaces is None:
+            if is_docs_only_diff:
+                attack_surfaces_str = "None (Documentation-only diff - zero executable attack surface seams)"
+            else:
+                detected: list[str] = []
+                v = validator or ManifestValidator()
+                repo_target = base_root or (feature_dir.parent.parent if feature_dir and ".scratch" in feature_dir.parts else REPO_ROOT)
+                if all_changed_files:
+                    _, detected = v.evaluate_trigger_h(all_changed_files, repo_path=repo_target)
+                else:
+                    try:
+                        res = subprocess.run(
+                            ["git", "diff", "--name-only", diff_val],
+                            cwd=str(repo_target),
+                            capture_output=True,
+                            text=True,
+                            timeout=5,
+                        )
+                        if res.returncode == 0 and res.stdout.strip():
+                            changed = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+                            _, detected = v.evaluate_trigger_h(changed, repo_path=repo_target)
+                    except Exception:
+                        detected = []
+
+                if detected:
+                    attack_surfaces_str = ", ".join(detected)
+                else:
+                    attack_surfaces_str = "API routes, authentication handlers, DB schemas, server actions"
+        elif isinstance(effective_surfaces, (list, tuple, set)):
+            attack_surfaces_str = ", ".join(str(s).strip() for s in effective_surfaces if str(s).strip())
+        else:
+            attack_surfaces_str = str(effective_surfaces).strip()
+
+        expedited_line = ""
+        if is_docs_only_diff:
+            expedited_line = "Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).\n"
+            step1 = "1. Jalankan fast-path /security-audit: verifikasi perubahan dokumentasi dan pastikan tidak ada secret/credential leaks atau executable attack surface seams yang ditambahkan."
+        else:
+            step1 = f"1. Jalankan /security-audit untuk mengevaluasi attack surface seams ({attack_surfaces_str}) terhadap 5 full-stack threat vectors."
+
+        prompt = f"""```markdown
+Saya ingin menjalankan security audit untuk fitur ini menggunakan metodologi agy-matt:
+
+Phase: /security-audit
+Target Spec: {living_display}
+Delta Spec: {delta_display}
+Git Diff Range: {diff_val}
+Attack Surfaces: {attack_surfaces_str}
+{expedited_line}Task Graph: {tg_display}
+
+Instruksi Pengerjaan:
+{step1}
+2. Jika ditemukan kerentanan (FAIL), jalankan /security-audit --fix di sesi ini secara in-session hingga mencapai verdict PASS.
+3. [ERR-EVAL-01] Remediation Circuit Breaker: Jika temuan persist setelah 2 kali percobaan remediasi (fixLoopCount >= 2), segera aktifkan circuit breaker: hentikan remediasi otomatis, catat log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, perbarui status security-audit pada task-graph.md ({tg_display}) menjadi '⚠️ escalated-to-human', dan arahkan operator untuk intervensi manual di Command Center (CC).
+4. Setelah mencapai verdict PASS, perbarui status security-audit pada task-graph.md ({tg_display}).
+5. Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa security audit telah PASS dan rekomendasikan operator untuk melapor kembali ke Command Center (CC).
+```"""
+
+    elif clean_type in ("pr", "pull-request"):
+        heading = "### 🚀 Starter Brief: Pull Request"
+        prompt = f"""```markdown
+Saya ingin membuat pull request untuk fitur ini menggunakan metodologi agy-matt:
+
+Phase: /pr
+Target Spec: {living_display}
+Delta Spec: {delta_display}
+Git Diff Range: {diff_val}
+Task Graph: {tg_display}
+
+Instruksi Pengerjaan:
+1. Jalankan /pr untuk merangkum bukti empiris verifikasi dan rekonsiliasi spesifikasi ke {living_display}.
+2. Pastikan seluruh acceptance criteria dan living spec terverifikasi.
+3. Selesaikan giliran dengan Recommend-and-Stop dan laporkan PR link ke Command Center (CC).
+```"""
+
+    else:
+        heading = "### 🔍 Starter Brief: Code Review"
+        expedited_line = ""
+        if is_docs_only_diff:
+            expedited_line = "Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).\n"
+            step1 = f"1. Jalankan fast-path /code-review: verifikasi kejelasan dokumentasi pada diff range ({diff_val}) terhadap Living Spec ({living_display}) dan pastikan tidak ada kode aplikasi atau credential files yang terubah secara tak terduga."
+        else:
+            step1 = f"1. Jalankan /code-review untuk mengevaluasi seluruh perubahan pada diff range ({diff_val}) terhadap Standards dan Living Spec ({living_display})."
+
+        prompt = f"""```markdown
+Saya ingin menjalankan code review untuk fitur ini menggunakan metodologi agy-matt:
+
+Phase: /code-review
+Target Spec: {living_display}
+Delta Spec: {delta_display}
+Git Diff Range: {diff_val}
+{expedited_line}Task Graph: {tg_display}
+
+Instruksi Pengerjaan:
+{step1}
+2. Jika hasil audit menemukan temuan (FAIL), jalankan /code-review --fix di sesi ini secara in-session hingga mencapai verdict PASS.
+3. [ERR-EVAL-01] Remediation Circuit Breaker: Jika temuan persist setelah 2 kali percobaan remediasi (fixLoopCount >= 2), segera aktifkan circuit breaker: hentikan remediasi otomatis, catat log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, perbarui status code-review pada task-graph.md ({tg_display}) menjadi '⚠️ escalated-to-human', dan arahkan operator untuk intervensi manual di Command Center (CC).
+4. Setelah mencapai verdict PASS, perbarui status code-review pada task-graph.md ({tg_display}).
+5. Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa code review telah PASS dan rekomendasikan operator untuk melapor kembali ke Command Center (CC).
+```"""
+
+    if include_heading:
+        return f"{heading}\n\n{prompt}"
+    return prompt
 
 
 def update_task_graph_progress(
@@ -1602,7 +2685,114 @@ def update_task_graph_progress(
 
     return False
 
-    return False
+
+def safe_task_graph_write(
+    task_graph_path: Path | str,
+    ticket_ref: str,
+    new_status: str = "✅ resolved",
+    *,
+    dag_complete: bool = False,
+    commit_sha: str = "",
+    validator: ManifestValidator | None = None,
+    raise_on_error: bool = False,
+    feature_dir: Path | str | None = None,
+) -> TaskGraphWriteResult:
+    """
+    [ERR-RECON-03] [RES-01] Resilient, atomic on-disk task graph synchronization wrapper.
+    Catches filesystem I/O failures, logs IO_WRITE_ERROR diagnostics with actionable recovery steps,
+    and guarantees zero corruption of existing on-disk task graph artifacts.
+    """
+    path = Path(task_graph_path).resolve()
+    if not path.is_file():
+        msg = f"Task graph file not found: '{path}'"
+        if raise_on_error:
+            raise FileNotFoundError(msg)
+        return TaskGraphWriteResult(False, msg, target_path=path)
+
+    raw_id = str(ticket_ref).strip()
+    id_without_ext = raw_id[:-3].strip() if raw_id.lower().endswith(".md") else raw_id
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", id_without_ext, re.IGNORECASE)
+    clean_id = f"{int(m.group(1)):02d}" if m else id_without_ext
+    clean_sha = str(commit_sha or "").strip().strip("'\"")
+
+    v = validator or ManifestValidator()
+
+    try:
+        updated = update_task_graph_progress(
+            task_graph_path=path,
+            ticket_ref=clean_id,
+            new_status=new_status,
+            dag_complete=dag_complete,
+            commit_sha=clean_sha,
+            validator=v,
+            raise_on_error=True,
+        )
+        if updated:
+            msg = f"✅ Successfully synchronized task graph '{path.name}' for ticket '{clean_id}'."
+        else:
+            msg = f"Task graph '{path.name}' already reflects desired status for ticket '{clean_id}'."
+        return TaskGraphWriteResult(True, msg, target_path=path)
+    except OSError as exc:
+        failing_target = _normalize_failing_path(path, exc)
+        sys_err_str = str(exc)
+        err_lower = sys_err_str.lower()
+        is_rofs = getattr(exc, "errno", None) == 30 or "read-only" in err_lower
+        is_perm = isinstance(exc, PermissionError) or "permission" in err_lower or getattr(exc, "errno", None) == 13 or is_rofs
+        is_nospc = "no space" in err_lower or "disk full" in err_lower or getattr(exc, "errno", None) == 28
+
+        if is_perm:
+            diag_cause = "Permission denial (EACCES / read-only filesystem)"
+            fix_step = f"chmod u+w \"{failing_target}\" (or chmod -R u+w \"{failing_target.parent}\")"
+        elif is_nospc:
+            diag_cause = "Storage exhaustion (ENOSPC / disk full)"
+            fix_step = f"Free up storage space on the volume hosting \"{failing_target}\" (check df -h)"
+        else:
+            diag_cause = f"Filesystem I/O failure ({type(exc).__name__})"
+            fix_step = f"Verify filesystem accessibility and write permissions for \"{failing_target}\""
+
+        recovery_cmd = (
+            f"./scripts/resolve-ticket.sh {clean_id} {clean_sha}"
+            if clean_id and clean_sha
+            else (f"./scripts/resolve-ticket.sh {clean_id}" if clean_id else "./scripts/resolve-ticket.sh")
+        )
+
+        diag_msg = (
+            f"🚨 [ERR-RECON-03] IO_WRITE_ERROR: Filesystem write failure encountered when updating task graph.\n"
+            f"Target Path: '{failing_target}'\n"
+            f"System Error: {sys_err_str}\n"
+            f"Preserved Git Commit: '{clean_sha}'\n"
+            f"Ticket ID: '{clean_id}'\n\n"
+            f"Actionable Recovery Instructions:\n"
+            f"1. Diagnose root cause: {diag_cause}.\n"
+            f"2. Fix filesystem state: {fix_step}.\n"
+            f"3. Verified git commit reference '{clean_sha or '<sha>'}' remains preserved on integration branch HEAD.\n"
+            f"4. Re-run ticket resolution to synchronize on-disk state:\n"
+            f"   {recovery_cmd}\n"
+            f"5. Existing disk artifacts preserved uncorrupted (zero in-place truncation)."
+        )
+
+        if raise_on_error:
+            raise FilesystemSyncError(
+                diag_msg,
+                FilesystemIoErrorResult(
+                    exit_code=1,
+                    message=diag_msg,
+                    target_path=failing_target,
+                    system_error=sys_err_str,
+                    commit_sha=clean_sha,
+                    ticket_id=clean_id,
+                    recovery_instructions=diag_msg,
+                    tag="[ERR-RECON-03]",
+                    escalation="IO_WRITE_ERROR",
+                ),
+            ) from exc
+
+        return TaskGraphWriteResult(
+            False,
+            message=diag_msg,
+            error=sys_err_str,
+            target_path=failing_target,
+        )
 
 
 
@@ -2284,6 +3474,58 @@ def resolve_ticket_atomic(
     return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
 
 
+def inspect_git_repository_state(
+    git_root: Path | str,
+    ticket_id: str = "",
+) -> GitRepositoryStateResult:
+    """
+    [ERR-RECON-02] Inspects Git repository state for active lock files (.git/index.lock)
+    and detached HEAD conditions. Returns structured diagnostic result with instructions.
+    """
+    root = Path(git_root).resolve()
+    git_entry = root / ".git"
+    lock_file: Path | None = None
+    if git_entry.is_file():
+        try:
+            gd_text = git_entry.read_text(encoding="utf-8").strip()
+            if gd_text.startswith("gitdir:"):
+                gd_raw = gd_text.split(":", 1)[1].strip()
+                gd_path = Path(gd_raw)
+                if not gd_path.is_absolute():
+                    gd_path = (root / gd_path).resolve()
+                lock_file = gd_path / "index.lock"
+        except Exception:
+            pass
+    elif git_entry.is_dir():
+        lock_file = git_entry / "index.lock"
+
+    if lock_file and lock_file.exists():
+        warning_msg = (
+            f"⚠️ Repository Lock Alert: An active Git lock file was detected at '{lock_file}'. "
+            f"Another Git process may be running, or a stale lock remains. Remove the lock file or "
+            f"wait for concurrent processes to complete before reconciling ticket '{ticket_id}'. "
+            f"Ticket status remains unmutated."
+        )
+        return GitRepositoryStateResult(False, warning_msg, lock_file=lock_file)
+
+    sym_proc = subprocess.run(
+        ["git", "symbolic-ref", "-q", "HEAD"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    if sym_proc.returncode != 0:
+        warning_msg = (
+            f"⚠️ Detached HEAD Alert: Git repository is in a detached HEAD state. "
+            f"Reconciliation requires an active branch to verify and record commits for ticket '{ticket_id}'. "
+            f"Please switch to or create a branch before proceeding. Ticket status remains unmutated."
+        )
+        return GitRepositoryStateResult(False, warning_msg, is_detached_head=True)
+
+    return GitRepositoryStateResult(True, "Git repository state is valid and consistent.")
+
+
 def verify_commit_and_reconcile(
     ticket_ref: str,
     root_dir: Path | str | None = None,
@@ -2385,47 +3627,10 @@ def verify_commit_and_reconcile(
     if not git_root:
         git_root = target_repo
 
-    # [ERR-RECON-02] Active Git lock file check
-    git_entry = git_root / ".git"
-    lock_file: Path | None = None
-    if git_entry.is_file():
-        try:
-            gd_text = git_entry.read_text(encoding="utf-8").strip()
-            if gd_text.startswith("gitdir:"):
-                gd_raw = gd_text.split(":", 1)[1].strip()
-                gd_path = Path(gd_raw)
-                if not gd_path.is_absolute():
-                    gd_path = (git_root / gd_path).resolve()
-                lock_file = gd_path / "index.lock"
-        except Exception:
-            pass
-    elif git_entry.is_dir():
-        lock_file = git_entry / "index.lock"
-
-    if lock_file and lock_file.exists():
-        warning_msg = (
-            f"⚠️ Repository Lock Alert: An active Git lock file was detected at '{lock_file}'. "
-            f"Another Git process may be running, or a stale lock remains. Remove the lock file or "
-            f"wait for concurrent processes to complete before reconciling ticket '{canonical_id}'. "
-            f"Ticket status remains unmutated."
-        )
-        return ReconciliationResult(1, warning_msg, ticket_id=canonical_id, is_rejected=True)
-
-    # [ERR-RECON-02] Detached HEAD state check
-    sym_proc = subprocess.run(
-        ["git", "symbolic-ref", "-q", "HEAD"],
-        cwd=str(git_root),
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    if sym_proc.returncode != 0:
-        warning_msg = (
-            f"⚠️ Detached HEAD Alert: Git repository is in a detached HEAD state. "
-            f"Reconciliation requires an active branch to verify and record commits for ticket '{canonical_id}'. "
-            f"Please switch to or create a branch before proceeding. Ticket status remains unmutated."
-        )
-        return ReconciliationResult(1, warning_msg, ticket_id=canonical_id, is_rejected=True)
+    # [ERR-RECON-02] Active Git lock file and detached HEAD state check
+    repo_state = inspect_git_repository_state(git_root, ticket_id=canonical_id)
+    if not repo_state.ok:
+        return ReconciliationResult(1, repo_state.diagnostic, ticket_id=canonical_id, is_rejected=True)
 
     head_proc = subprocess.run(
         ["git", "rev-parse", "HEAD"],
@@ -2626,7 +3831,19 @@ def verify_commit_and_reconcile(
     needs_repair = (not is_frontmatter_resolved) or (not is_tg_resolved)
 
     if needs_repair:
-        validator.update_ticket_status(ticket_path, "resolved")
+        orig_status = curr_status
+        try:
+            validator.update_ticket_status(ticket_path, "resolved")
+        except OSError as exc:
+            diag_msg = (
+                f"🚨 [ERR-RECON-03] IO_WRITE_ERROR: Filesystem write failure updating ticket frontmatter at '{ticket_path}'.\n"
+                f"System Error: {exc}\n"
+                f"Preserved Git Commit: '{verified_sha}'\n"
+                f"Ticket ID: '{canonical_id}'\n\n"
+                f"Actionable Recovery Instructions: verify write permissions and retry ./scripts/resolve-ticket.sh {canonical_id} {verified_sha}"
+            )
+            return ReconciliationResult(1, diag_msg, ticket_id=canonical_id, is_rejected=True)
+
         dag_complete = is_dag_completed(issues_dir, validator=validator)
         seen_tg: set[Path] = set()
         for tg_cand in task_graph_candidates:
@@ -2634,7 +3851,7 @@ def verify_commit_and_reconcile(
                 res_tg = tg_cand.resolve()
                 if res_tg not in seen_tg:
                     seen_tg.add(res_tg)
-                    update_task_graph_progress(
+                    tg_res = safe_task_graph_write(
                         res_tg,
                         canonical_id,
                         "✅ resolved",
@@ -2642,6 +3859,15 @@ def verify_commit_and_reconcile(
                         commit_sha=verified_sha,
                         validator=validator,
                     )
+                    if not tg_res.ok:
+                        if not is_frontmatter_resolved:
+                            validator.update_ticket_status(ticket_path, orig_status)
+                        return ReconciliationResult(
+                            1,
+                            tg_res.message,
+                            ticket_id=canonical_id,
+                            is_rejected=True,
+                        )
 
         _record_verified_commit_in_anchor(
             validator,
@@ -2668,7 +3894,7 @@ def verify_commit_and_reconcile(
                     res_tg = tg_cand.resolve()
                     if res_tg not in seen_tg:
                         seen_tg.add(res_tg)
-                        update_task_graph_progress(
+                        tg_res = safe_task_graph_write(
                             res_tg,
                             canonical_id,
                             "✅ resolved",
@@ -2676,6 +3902,13 @@ def verify_commit_and_reconcile(
                             commit_sha=verified_sha,
                             validator=validator,
                         )
+                        if not tg_res.ok:
+                            return ReconciliationResult(
+                                1,
+                                tg_res.message,
+                                ticket_id=canonical_id,
+                                is_rejected=True,
+                            )
         reconciled = False
 
     scanned_tickets = validator.scan_tickets_from_tracker(issues_dir)
@@ -2725,6 +3958,308 @@ def verify_commit_and_reconcile(
     )
 
 
+def _parse_batch_ticket_refs(ticket_input: str | Path | Sequence[str | Path]) -> list[str]:
+    """
+    [EDGE-RECON-01] [EDGE-RECON-02] Parses declared ticket references from diverse operator input formats:
+    - Lists/tuples of ticket IDs or file paths (e.g. ['02', '03'], [Path('02-service.md'), Path('03-ui.md')])
+    - Comma/semicolon delimited strings (e.g. '02, 03', '02,03', '01; 02')
+    - Natural language phrases (e.g. 'tiket 02 dan 03 selesai', 'ticket 01 selesai')
+    """
+    if isinstance(ticket_input, (list, tuple, set)):
+        refs: list[str] = []
+        for item in ticket_input:
+            refs.extend(_parse_batch_ticket_refs(item))
+        return refs
+
+    text = str(ticket_input).strip()
+    if not text:
+        return []
+
+    p = Path(text)
+    if p.is_file():
+        return [text]
+
+    if "," in text or ";" in text:
+        parts = [p.strip() for p in re.split(r"[,;]+", text) if p.strip()]
+        return parts
+
+    tokens = re.findall(r"(?:ticket-|issue-|#)?\b\d{1,3}(?:-[a-zA-Z0-9_-]+\.md)?\b", text, re.IGNORECASE)
+    if tokens:
+        return tokens
+
+    return [p.strip() for p in text.split() if p.strip()]
+
+
+def batch_reconcile_tickets(
+    ticket_refs: str | Path | Sequence[str | Path],
+    root_dir: Path | str | None = None,
+    tracker_dir: Path | str | None = None,
+    commit_shas: dict[str, str] | Sequence[str] | None = None,
+    branch: str = "",
+    app_data_dir: Path | str | None = None,
+    lean_summary: bool = False,
+    git_dir: Path | str | None = None,
+    lean_stream: bool = False,
+    emit_briefs: bool = True,
+) -> BatchReconciliationResult:
+    """
+    [EDGE-RECON-01] [EDGE-RECON-02] Batch reconciliation engine for concurrent multi-ticket reports
+    and idempotent handling of duplicate completion report-backs.
+    - Iterates through each declared ticket in topological dependency order ([EDGE-RECON-01]).
+    - Independently verifies Git commit evidence and frontmatter for each ticket ([EDGE-RECON-01]).
+    - Synchronizes task-graph.md for all verified tickets in a single batched reconciliation turn before emitting downstream frontier briefs ([EDGE-RECON-01]).
+    - Idempotently handles duplicate resolution report-backs without duplicate audit logs or resetting downstream frontier progress ([EDGE-RECON-02]).
+    - Re-emits current active unblocked frontier briefs to keep the operator workflow moving forward without error ([EDGE-RECON-02]).
+    """
+    raw_refs = _parse_batch_ticket_refs(ticket_refs)
+    if not raw_refs:
+        return BatchReconciliationResult(
+            1,
+            "Error: No valid ticket references found for batch reconciliation.",
+            is_rejected=True,
+        )
+
+    validator = ManifestValidator()
+
+    if tracker_dir and str(tracker_dir).strip():
+        search_dir = Path(tracker_dir).resolve()
+    elif root_dir and str(root_dir).strip():
+        search_dir = Path(root_dir).resolve()
+    else:
+        cwd = Path.cwd().resolve()
+        if (cwd / ".scratch").is_dir() or (cwd / "issues").is_dir() or cwd.name == "issues":
+            search_dir = cwd
+        elif (REPO_ROOT / ".scratch").is_dir() or (REPO_ROOT / "issues").is_dir():
+            search_dir = REPO_ROOT
+        else:
+            search_dir = cwd
+
+    if not search_dir.exists():
+        return BatchReconciliationResult(
+            1,
+            f"Error: Search directory does not exist: {search_dir}",
+            is_rejected=True,
+        )
+
+    # 1. Resolve ticket paths and canonical IDs
+    resolved_candidates: list[tuple[str, str, Path]] = []
+    seen_ids: set[str] = set()
+    issues_dir: Path | None = None
+    feature_dir: Path | None = None
+
+    for ref in raw_refs:
+        clean_ref = str(ref).strip()
+        try:
+            t_path = validator.resolve_ticket_shorthand(search_dir, clean_ref)
+        except Exception as exc:
+            return BatchReconciliationResult(
+                1,
+                f"Error resolving ticket shorthand '{clean_ref}': {exc}",
+                is_rejected=True,
+            )
+
+        m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", t_path.stem)
+        canonical_id = f"{int(m.group(1)):02d}" if m else t_path.stem
+
+        if canonical_id not in seen_ids:
+            seen_ids.add(canonical_id)
+            resolved_candidates.append((canonical_id, clean_ref, t_path))
+
+        if issues_dir is None:
+            issues_dir = t_path.parent
+            feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    if not issues_dir or not feature_dir:
+        issues_dir = search_dir / "issues" if (search_dir / "issues").is_dir() else search_dir
+        feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    # 2. Build dependency graph to compute topological dependency order ([EDGE-RECON-01])
+    scanned_all = validator.scan_tickets_from_tracker(issues_dir)
+    deps_map: dict[str, set[str]] = {}
+    for t in scanned_all:
+        tid = str(t.get("id", "")).strip().lstrip("#")
+        if tid.lower().startswith("ticket-"):
+            tid = tid[7:].strip()
+        if tid.isdigit():
+            tid = f"{int(tid):02d}"
+
+        raw_blockers = t.get("blockers") or t.get("blocked_by") or []
+        blocker_ids = set(validator._parse_blocker_ids(raw_blockers))
+        deps_map[tid] = blocker_ids
+
+    # Compute transitive dependencies
+    transitive_deps: dict[str, set[str]] = {tid: set(b_set) for tid, b_set in deps_map.items()}
+    changed = True
+    while changed:
+        changed = False
+        for tid, b_set in list(transitive_deps.items()):
+            new_set = set(b_set)
+            for b in b_set:
+                if b in transitive_deps:
+                    new_set.update(transitive_deps[b])
+            if len(new_set) > len(b_set):
+                transitive_deps[tid] = new_set
+                changed = True
+
+    # Topological sort of declared candidates
+    in_degree: dict[str, int] = {}
+    candidate_map: dict[str, tuple[str, str, Path]] = {}
+    declared_ids = [c[0] for c in resolved_candidates]
+
+    for cid, ref, p in resolved_candidates:
+        candidate_map[cid] = (cid, ref, p)
+        dep_count = sum(1 for other_id in declared_ids if other_id != cid and other_id in transitive_deps.get(cid, set()))
+        in_degree[cid] = dep_count
+
+    queue = [cid for cid in declared_ids if in_degree[cid] == 0]
+    queue.sort(key=lambda x: int(x) if x.isdigit() else x)
+
+    ordered_declared_ids: list[str] = []
+    while queue:
+        curr_id = queue.pop(0)
+        ordered_declared_ids.append(curr_id)
+        for other_id in declared_ids:
+            if other_id not in ordered_declared_ids and curr_id in transitive_deps.get(other_id, set()):
+                in_degree[other_id] -= 1
+                if in_degree[other_id] == 0:
+                    queue.append(other_id)
+                    queue.sort(key=lambda x: int(x) if x.isdigit() else x)
+
+    for cid in declared_ids:
+        if cid not in ordered_declared_ids:
+            ordered_declared_ids.append(cid)
+
+    ordered_declared = [candidate_map[cid] for cid in ordered_declared_ids]
+
+    # 3. Iterate through each declared ticket in dependency order ([EDGE-RECON-01])
+    results: list[ReconciliationResult] = []
+    reconciled_tickets: list[str] = []
+    already_resolved_tickets: list[str] = []
+    verified_commits: dict[str, str] = {}
+    has_failure = False
+
+    for idx, (cid, ref, t_path) in enumerate(ordered_declared):
+        c_sha: str | None = None
+        if isinstance(commit_shas, dict):
+            c_sha = commit_shas.get(cid) or commit_shas.get(ref)
+        elif isinstance(commit_shas, (list, tuple)) and idx < len(commit_shas):
+            c_sha = str(commit_shas[idx]).strip() or None
+
+        res = verify_commit_and_reconcile(
+            ticket_ref=ref,
+            root_dir=root_dir,
+            tracker_dir=tracker_dir,
+            commit_sha=c_sha,
+            branch=branch,
+            app_data_dir=app_data_dir,
+            lean_summary=False,
+            git_dir=git_dir,
+            lean_stream=False,
+        )
+        results.append(res)
+
+        if res.exit_code != 0:
+            has_failure = True
+        else:
+            if res.reconciled:
+                reconciled_tickets.append(cid)
+            else:
+                already_resolved_tickets.append(cid)
+            if res.verified_commit:
+                verified_commits[cid] = res.verified_commit
+
+    # 4. Single batched reconciliation sync: evaluate final DAG state & unblocked frontier ([EDGE-RECON-01])
+    scanned_final = validator.scan_tickets_from_tracker(issues_dir)
+    unblocked_frontier = validator.calculate_unblocked_frontier(scanned_final)
+    dag_complete = is_dag_completed(issues_dir, validator=validator)
+
+    if dag_complete and reconciled_tickets:
+        task_graph_candidates = [
+            feature_dir / "task-graph.md",
+            issues_dir / "task-graph.md",
+            search_dir / "task-graph.md",
+            search_dir / ".scratch" / feature_dir.name / "task-graph.md",
+            REPO_ROOT / ".scratch" / feature_dir.name / "task-graph.md",
+        ]
+        seen_tg: set[Path] = set()
+        for tg_cand in task_graph_candidates:
+            if tg_cand.is_file():
+                res_tg = tg_cand.resolve()
+                if res_tg not in seen_tg:
+                    seen_tg.add(res_tg)
+                    update_task_graph_progress(
+                        res_tg,
+                        reconciled_tickets[-1],
+                        "✅ resolved",
+                        dag_complete=True,
+                        validator=validator,
+                    )
+
+    # 5. Synthesize downstream frontier starter briefs ([EDGE-RECON-01], [EDGE-RECON-02])
+    briefs_output = ""
+    if emit_briefs:
+        if dag_complete:
+            briefs_output = format_operator_handoff(
+                issues_dir,
+                validator=validator,
+                dag_complete=True,
+                lean_summary=lean_summary,
+            )
+        elif unblocked_frontier:
+            briefs_output = format_worker_brief(
+                issues_dir,
+                root_dir=root_dir,
+                validator=validator,
+            )
+        else:
+            briefs_output = "> ⏳ Standby: All active frontier tickets are currently in-progress or no unblocked tickets remain."
+
+    # 6. Format confirmation message
+    if not reconciled_tickets and already_resolved_tickets and not has_failure:
+        already_str = ", ".join(f"'{cid}'" for cid in already_resolved_tickets)
+        msg = (
+            f"ℹ️ [EDGE-RECON-02] Ticket {already_str} is already marked resolved with existing commit evidence in task-graph.md. "
+            f"Idempotent no-op executed. Active frontier: {unblocked_frontier or 'None (All resolved)'}."
+        )
+    elif has_failure:
+        err_msgs = [f"Ticket '{r.ticket_id}': {r.message}" for r in results if r.exit_code != 0]
+        msg = "⚠️ [EDGE-RECON-01] Partial failure during batched reconciliation:\n" + "\n".join(err_msgs)
+    else:
+        rec_str = ", ".join(f"'{tid}'" for tid in reconciled_tickets)
+        msg = (
+            f"✅ [EDGE-RECON-01] Batched reconciliation completed for tickets: {rec_str}. "
+            f"DAG re-evaluated: active frontier: {unblocked_frontier or 'None (All resolved)'}."
+        )
+
+    if lean_stream:
+        stream_lines: list[str] = []
+        for cid in reconciled_tickets:
+            c_sha = verified_commits.get(cid, "-")
+            stream_lines.append(f"✓ {cid} ({c_sha[:7] if c_sha != '-' else '-'})")
+        frontier_str = ", ".join(unblocked_frontier) if unblocked_frontier else "None"
+        msg = f"Reconciled: {' '.join(stream_lines)}\nFrontier: {frontier_str}"
+    elif lean_summary:
+        completion_extra = format_operator_handoff(
+            issues_dir,
+            validator=validator,
+            lean_summary=True,
+            dag_complete=dag_complete,
+        )
+        if completion_extra:
+            msg = f"{msg}\n\n{completion_extra}"
+
+    exit_code = 1 if has_failure else 0
+    return BatchReconciliationResult(
+        exit_code,
+        msg,
+        results=results,
+        reconciled_tickets=reconciled_tickets,
+        unblocked_frontier=unblocked_frontier,
+        briefs=briefs_output,
+        is_rejected=has_failure,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="resolve-ticket.sh",
@@ -2732,6 +4267,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("ticket_id", nargs="?", default="", help="Ticket identifier (e.g. '01', '#01', '01-name.md')")
     parser.add_argument("commit_sha", nargs="?", default="", help="Git commit SHA of the verified slice")
+    parser.add_argument("extra_tickets", nargs="*", default=[], help="Additional ticket identifiers for batch reconciliation")
     parser.add_argument("--summary", default="", help="Optional summary of completed work")
     parser.add_argument("--branch", default="", help="Active git branch (auto-detected if omitted)")
     parser.add_argument("--root", default="", help="Repository or workspace root directory")
@@ -2741,7 +4277,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--auto", action="store_true", help="Autonomous advancement mode ([CHECK-02])")
     parser.add_argument("--step", action="store_true", help="Single-step ticket execution mode ([CHECK-03])")
     parser.add_argument("--reconcile", action="store_true", help="Reconcile ticket status against Git commit evidence on HEAD ([RECON-01])")
-    parser.add_argument("--brief", action="store_true", help="Generate self-contained worker starter brief(s) for active frontier tickets ([BRIEF-01], [BRIEF-02])")
+    parser.add_argument("--brief", action="store_true", help="Generate self-contained worker starter brief(s) for active frontier tickets ([BRIEF-01], [BRIEF-02], [EDGE-BRIEF-01])")
+    parser.add_argument("--final-frontier-brief", action="store_true", help="Generate starter brief for final frontier ticket with completion reminders ([EDGE-BRIEF-01])")
+    parser.add_argument("--eval-brief", dest="eval_brief", nargs="?", const="code-review", default=None, help="Generate contextual evaluation starter brief for fresh evaluation tab ([EVAL-01], [EVAL-02])")
+    parser.add_argument("--dashboard", "--render-dashboard", dest="render_dashboard", action="store_true", help="Render Command Center visual task dashboard and contextual stream ([DASH-01], [DASH-02])")
     parser.add_argument("--validate-flags-only", action="store_true", help="Validate CLI flags mutual exclusion and exit")
     parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
@@ -2766,6 +4305,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     root_arg = Path(args.root) if args.root else None
     tracker_arg = Path(args.tracker_dir) if args.tracker_dir else None
 
+    if getattr(args, "render_dashboard", False):
+        search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
+        dash_res = render_task_dashboard(search_target, root_dir=root_arg, validator=validator)
+        sys.stdout.write(dash_res.artifact + "\n\n" + dash_res.chat_stream + "\n")
+        return 0
+
     if args.check_dag_only:
         search_target = tracker_arg or root_arg or REPO_ROOT
         try:
@@ -2780,6 +4325,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     if getattr(args, "brief", False):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
         brief_output = format_worker_brief(search_target, root_dir=root_arg, validator=validator)
+        sys.stdout.write(brief_output + "\n")
+        return 0
+
+    if getattr(args, "final_frontier_brief", False):
+        search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
+        brief_output = format_final_frontier_brief(search_target, root_dir=root_arg, validator=validator)
+        sys.stdout.write(brief_output + "\n")
+        return 0
+
+    if getattr(args, "eval_brief", None):
+        search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
+        brief_output = format_evaluation_brief(
+            args.eval_brief,
+            search_target,
+            root_dir=root_arg,
+            validator=validator,
+        )
         sys.stdout.write(brief_output + "\n")
         return 0
 
@@ -2805,21 +4367,55 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.print_usage(sys.stderr)
             sys.stderr.write("Error: <ticket-id> is required for --reconcile.\n")
             return 1
-        recon_res = verify_commit_and_reconcile(
-            ticket_ref=args.ticket_id,
-            root_dir=root_arg,
-            tracker_dir=tracker_arg,
-            commit_sha=args.commit_sha or None,
-            branch=args.branch,
-            lean_summary=args.lean_summary,
-            app_data_dir=args.app_data_dir,
-            lean_stream=getattr(args, "lean_stream", False),
-        )
-        if recon_res.exit_code == 0:
-            sys.stdout.write(recon_res.message + "\n")
+
+        raw_candidates = [args.ticket_id]
+        explicit_sha: str | None = None
+        if args.commit_sha:
+            sha_cand = str(args.commit_sha).strip()
+            if getattr(args, "extra_tickets", []) or re.match(r"^(?:ticket-|issue-|#)?[0-9]{1,3}(?:-[a-zA-Z0-9_-]+\.md)?$", sha_cand, re.IGNORECASE):
+                raw_candidates.append(sha_cand)
+            else:
+                explicit_sha = sha_cand
+
+        if getattr(args, "extra_tickets", []):
+            raw_candidates.extend(args.extra_tickets)
+
+        parsed_tickets: list[str] = []
+        for cand in raw_candidates:
+            parsed_tickets.extend(_parse_batch_ticket_refs(cand))
+
+        if len(parsed_tickets) > 1:
+            batch_res = batch_reconcile_tickets(
+                ticket_refs=parsed_tickets,
+                root_dir=root_arg,
+                tracker_dir=tracker_arg,
+                branch=args.branch,
+                lean_summary=args.lean_summary,
+                app_data_dir=args.app_data_dir,
+                lean_stream=getattr(args, "lean_stream", False),
+            )
+            if batch_res.exit_code == 0:
+                sys.stdout.write(batch_res.message + "\n")
+            else:
+                sys.stderr.write(batch_res.message + "\n")
+            return batch_res.exit_code
         else:
-            sys.stderr.write(recon_res.message + "\n")
-        return recon_res.exit_code
+            single_ref = parsed_tickets[0] if parsed_tickets else args.ticket_id
+            recon_res = verify_commit_and_reconcile(
+                ticket_ref=single_ref,
+                root_dir=root_arg,
+                tracker_dir=tracker_arg,
+                commit_sha=explicit_sha,
+                branch=args.branch,
+                lean_summary=args.lean_summary,
+                app_data_dir=args.app_data_dir,
+                lean_stream=getattr(args, "lean_stream", False),
+            )
+            if recon_res.exit_code == 0:
+                sys.stdout.write(recon_res.message + "\n")
+            else:
+                sys.stderr.write(recon_res.message + "\n")
+            return recon_res.exit_code
 
     if not args.ticket_id or not args.commit_sha:
         parser.print_usage(sys.stderr)
