@@ -781,6 +781,18 @@ class CircuitBreakerResult(tuple):
         return self.triggered
 
     @property
+    def escalated(self) -> bool:
+        return self.triggered
+
+    @property
+    def escalated_to_human(self) -> bool:
+        return self.triggered
+
+    @property
+    def loop_count(self) -> int:
+        return self.fix_loop_count
+
+    @property
     def ok(self) -> bool:
         return not self.triggered
 
@@ -834,6 +846,25 @@ class DocDiffEvaluationResult(tuple):
     @property
     def ok(self) -> bool:
         return self.is_docs_only
+
+    @property
+    def all_files(self) -> list[str]:
+        return self.changed_files
+
+    @property
+    def code_files(self) -> list[str]:
+        return self.non_doc_files
+
+    def format_notice(self) -> str:
+        if self.is_docs_only:
+            return (
+                f"✅ [EDGE-EVAL-01] Documentation-only diff verified: zero executable application code or attack "
+                f"surface seams changed ({len(self.changed_files)} files). Expedited evaluation active."
+            )
+        return (
+            f"⚠️ [EDGE-EVAL-01] Non-documentation or executable files detected ({len(self.non_doc_files)} files): "
+            f"{', '.join(self.non_doc_files[:3])}. Standard evaluation required."
+        )
 
     def __bool__(self) -> bool:
         return self.is_docs_only
@@ -2627,23 +2658,48 @@ def render_task_dashboard(
 
 
 def is_doc_file(filepath: str | Path) -> bool:
-    """Helper determining if a single file is a documentation/markdown artifact."""
+    """
+    [EDGE-EVAL-01] Evaluates whether a single file is purely a documentation or markdown artifact.
+    Rejects executable code, scripts, configs, database schemas, binaries, and credentials/secrets
+    (even when located within docs/ or .scratch/ directories).
+    """
     p = Path(str(filepath).strip())
-    suffix = p.suffix.lower()
     name = p.name.lower()
+    suffix = p.suffix.lower()
+
+    # Rejection of credential, secret, certificate, or cryptographic key patterns
+    if (
+        name.startswith(".env")
+        or suffix in (".pem", ".key", ".p12", ".pfx", ".crt", ".der", ".keystore")
+        or name.startswith(("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"))
+        or any(tok in name for tok in ("credential", "secret", "token", "password", "auth_token"))
+    ):
+        return False
+
+    # Rejection of executable code, scripts, configurations, and schemas
     if suffix in (
         ".py", ".ts", ".js", ".tsx", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".sh",
         ".bash", ".zsh", ".rb", ".php", ".java", ".c", ".cpp", ".h", ".cs", ".json",
-        ".yaml", ".yml", ".toml", ".sql", ".graphql", ".proto",
+        ".yaml", ".yml", ".toml", ".sql", ".graphql", ".proto", ".exe", ".bin", ".elf",
+        ".bat", ".cmd", ".ps1", ".wasm",
     ):
         return False
-    if suffix in (".md", ".markdown", ".txt", ".rst"):
+
+    # Canonical documentation markup extensions
+    if suffix in (".md", ".markdown", ".txt", ".rst", ".adoc", ".asciidoc", ".mermaid"):
         return True
+
     parts = [part.lower() for part in p.parts]
-    if name in ("license", "notice", "copying"):
+
+    # Canonical extensionless documentation files
+    if suffix == "" and name in ("readme", "license", "licence", "notice", "copying", "authors", "changelog", "history"):
         return True
-    if any(d in parts for d in ("docs", "documentation", ".scratch")) and suffix in (".md", ".markdown", ".txt", ".html", ""):
-        return True
+
+    # Documentation images and visual artifacts located strictly within documentation directories
+    if any(d in parts for d in ("docs", "documentation", ".scratch")):
+        if suffix in (".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".html"):
+            return True
+
     return False
 
 
@@ -2662,22 +2718,28 @@ def evaluate_documentation_diff(
     base_root = Path(root_dir).resolve() if root_dir else None
     diff_val = diff_range or "main...HEAD"
     all_files: list[str] = []
+    provided_explicit_files = False
 
     if diff_or_files is not None:
         if isinstance(diff_or_files, (list, tuple, set)):
+            provided_explicit_files = True
             all_files = [str(f).strip() for f in diff_or_files if str(f).strip()]
         elif isinstance(diff_or_files, str):
             s = diff_or_files.strip()
-            if ".." in s:
-                diff_val = s
+            if not s:
+                diff_val = diff_range or "main...HEAD"
             elif "\n" in s:
+                provided_explicit_files = True
                 all_files = [line.strip() for line in s.splitlines() if line.strip()]
-            elif Path(s).is_file() or "." in Path(s).name:
+            elif ".." in s or "..." in s:
+                diff_val = s
+            elif Path(s).is_file() or (not any(c in s for c in " ~^") and ("/" in s or Path(s).suffix)):
+                provided_explicit_files = True
                 all_files = [s]
             else:
                 diff_val = s
 
-    if not all_files:
+    if not provided_explicit_files and not all_files:
         try:
             repo_target = base_root or (feature_dir.parent.parent if feature_dir and ".scratch" in feature_dir.parts else REPO_ROOT)
             res = subprocess.run(
@@ -2974,7 +3036,8 @@ def update_task_graph_evaluation_status(
 ) -> bool:
     """
     [ERR-EVAL-01] Updates the status of the specified evaluation phase (/code-review or /security-audit)
-    in .scratch/<feature-slug>/task-graph.md. Atomically replaces matching lifecycle or evaluation table rows.
+    in .scratch/<feature-slug>/task-graph.md. Atomically replaces matching lifecycle or evaluation table rows
+    while preserving ticket status and progress tables without corruption.
     """
     path = Path(task_graph_path).resolve()
     if not path.is_file():
@@ -3001,13 +3064,16 @@ def update_task_graph_evaluation_status(
     if "escalated" in normalized_status.lower() and "⚠️" not in normalized_status:
         normalized_status = f"⚠️ {normalized_status}"
 
-    in_table = False
-    status_col_idx = 2
+    current_section = ""
+    status_col_idx = -1
+    phase_col_idx = -1
 
     for line in lines:
         stripped = line.strip()
+        if stripped.startswith("#"):
+            current_section = stripped.lower()
+
         if stripped.startswith("|"):
-            in_table = True
             if re.match(r"^\|(?:\s*:?-+:?\s*\|)+$", stripped):
                 updated_lines.append(line)
                 continue
@@ -3015,36 +3081,46 @@ def update_task_graph_evaluation_status(
             cols = line.split("|")
             lower_cols = [c.strip().lower() for c in cols]
 
-            if any("phase" in c for c in lower_cols) and any("status" in c for c in lower_cols):
+            if any("status" in c for c in lower_cols) and any(k in c for c in lower_cols for k in ("phase", "stage", "evaluation", "#")):
+                status_col_idx = -1
+                phase_col_idx = -1
                 for i, col in enumerate(cols):
-                    if "status" in col.strip().lower():
+                    c_clean = col.strip().lower()
+                    if "status" in c_clean:
                         status_col_idx = i
-                        break
+                    elif any(k in c_clean for k in ("phase", "stage", "evaluation")):
+                        phase_col_idx = i
                 updated_lines.append(line)
                 continue
 
+            is_ticket_table = "ticket" in current_section or "progress" in current_section or any("ticket" in c for c in lower_cols)
             row_matches = False
-            if is_security:
-                row_matches = any(
-                    "security" in c or "audit" in c or "/security-audit" in c
-                    for c in lower_cols
-                ) or (len(cols) >= 3 and cols[1].strip() == "6")
-            else:
-                row_matches = (
-                    any(
-                        ("code review" in c or "code-review" in c or "/code-review" in c)
-                        for c in lower_cols
-                    ) or (len(cols) >= 3 and cols[1].strip() == "5")
-                ) and not any("security" in c for c in lower_cols)
 
-            if row_matches and len(cols) > status_col_idx:
-                cols[status_col_idx] = f" {normalized_status} "
+            if not updated and not is_ticket_table:
+                if phase_col_idx > 0 and phase_col_idx < len(cols):
+                    phase_text = cols[phase_col_idx].strip().lower()
+                    if is_security:
+                        row_matches = any(k in phase_text for k in ("security", "audit"))
+                    else:
+                        row_matches = any(k in phase_text for k in ("code review", "code-review")) and not any(k in phase_text for k in ("security", "audit"))
+
+                if not row_matches and len(cols) >= 3:
+                    col1_val = cols[1].strip()
+                    if is_security and col1_val in ("6", "06"):
+                        row_matches = True
+                    elif not is_security and col1_val in ("5", "05"):
+                        row_matches = True
+
+            effective_status_idx = status_col_idx if status_col_idx > 0 else 2
+            if row_matches and len(cols) > effective_status_idx:
+                cols[effective_status_idx] = f" {normalized_status} "
                 line = "|".join(cols)
                 updated = True
 
             updated_lines.append(line)
         else:
-            in_table = False
+            status_col_idx = -1
+            phase_col_idx = -1
             updated_lines.append(line)
 
     if not updated:
@@ -3066,18 +3142,19 @@ def update_task_graph_evaluation_status(
 
 
 def evaluate_circuit_breaker(
-    eval_type_or_count: str | int = "code-review",
+    eval_type_or_count: str | int | dict[str, Any] = "code-review",
     count_or_eval_type: int | str | None = None,
     *,
     eval_type: str | None = None,
-    fix_loop_count: int | None = None,
-    fixLoopCount: int | None = None,
+    fix_loop_count: int | str | None = None,
+    fixLoopCount: int | str | None = None,
+    verdict: str | None = None,
     task_graph_path: Path | str | None = None,
     feature_dir: Path | str | None = None,
     tracker_dir_or_feature_dir: Path | str | None = None,
     root_dir: Path | str | None = None,
     findings: Sequence[str] | str | None = None,
-    threshold: int = 2,
+    threshold: int | str = 2,
     sync_task_graph: bool = True,
     validator: ManifestValidator | None = None,
 ) -> CircuitBreakerResult:
@@ -3087,31 +3164,71 @@ def evaluate_circuit_breaker(
     When triggered, halts automated remediation, logs ESCALATION_CIRCUIT_BREAKER_TRIGGERED,
     marks status as '⚠️ escalated-to-human' in task-graph.md, and directs the operator to manual resolution in Command Center.
     """
-    actual_count = 0
-    actual_eval_type = "code-review"
+    actual_count: int = 0
+    actual_eval_type: str = "code-review"
+    actual_verdict: str | None = verdict
 
-    if isinstance(eval_type_or_count, int):
+    if isinstance(eval_type_or_count, dict):
+        if "fixLoopCount" in eval_type_or_count:
+            fixLoopCount = eval_type_or_count.get("fixLoopCount")
+        elif "fix_loop_count" in eval_type_or_count:
+            fix_loop_count = eval_type_or_count.get("fix_loop_count")
+        if "activePhase" in eval_type_or_count:
+            eval_type = eval_type_or_count.get("activePhase")
+        elif "phase" in eval_type_or_count:
+            eval_type = eval_type_or_count.get("phase")
+        if "verdict" in eval_type_or_count and actual_verdict is None:
+            actual_verdict = str(eval_type_or_count.get("verdict"))
+    elif isinstance(eval_type_or_count, int):
         actual_count = eval_type_or_count
         if isinstance(count_or_eval_type, str):
-            actual_eval_type = count_or_eval_type
+            if count_or_eval_type.strip().isdigit():
+                actual_count = int(count_or_eval_type.strip())
+            else:
+                actual_eval_type = count_or_eval_type
     elif isinstance(eval_type_or_count, str):
-        actual_eval_type = eval_type_or_count
-        if isinstance(count_or_eval_type, int):
-            actual_count = count_or_eval_type
+        s_val = eval_type_or_count.strip()
+        if s_val.isdigit():
+            actual_count = int(s_val)
+            if isinstance(count_or_eval_type, str):
+                actual_eval_type = count_or_eval_type
+        else:
+            actual_eval_type = s_val
+            if isinstance(count_or_eval_type, (int, float)):
+                actual_count = int(count_or_eval_type)
+            elif isinstance(count_or_eval_type, str) and count_or_eval_type.strip().isdigit():
+                actual_count = int(count_or_eval_type.strip())
 
     if eval_type is not None:
         actual_eval_type = str(eval_type)
     if fixLoopCount is not None:
-        actual_count = int(fixLoopCount)
+        try:
+            actual_count = int(fixLoopCount)
+        except (ValueError, TypeError):
+            actual_count = 0
     if fix_loop_count is not None:
-        actual_count = int(fix_loop_count)
+        try:
+            actual_count = int(fix_loop_count)
+        except (ValueError, TypeError):
+            actual_count = 0
+
+    actual_count = max(0, actual_count)
+
+    try:
+        eff_threshold = max(1, int(threshold))
+    except (ValueError, TypeError):
+        eff_threshold = 2
 
     clean_type = str(actual_eval_type or "").strip().lstrip("/").lower().replace("_", "-")
     is_security = "security" in clean_type or "audit" in clean_type
     norm_type = "security-audit" if is_security else "code-review"
     display_name = "Security Audit" if is_security else "Code Review"
 
-    triggered = (actual_count >= threshold)
+    findings_persist = True
+    if actual_verdict is not None and str(actual_verdict).strip().upper() == "PASS":
+        findings_persist = False
+
+    triggered = (actual_count >= eff_threshold) and findings_persist
     base_root = Path(root_dir).resolve() if root_dir else None
 
     target_tg: Path | None = None
@@ -3143,13 +3260,23 @@ def evaluate_circuit_breaker(
                     target_tg = d / "task-graph.md"
                     break
 
+    formatted_findings = ""
+    if findings:
+        if isinstance(findings, (list, tuple, set)):
+            formatted_findings = "; ".join(str(f).strip() for f in findings if str(f).strip())
+        elif isinstance(findings, dict):
+            formatted_findings = "; ".join(f"{k}: {v}".strip() for k, v in findings.items() if str(v).strip())
+        else:
+            formatted_findings = str(findings).strip()
+
     tg_updated = False
     if triggered:
         status = "⚠️ escalated-to-human"
+        findings_suffix = f"\nFindings: {formatted_findings}" if formatted_findings else ""
         log_msg = (
             f"[ERR-EVAL-01] ESCALATION_CIRCUIT_BREAKER_TRIGGERED: Evaluation findings persisted after "
-            f"{actual_count} successive remediation attempts (fixLoopCount={actual_count} >= {threshold}) "
-            f"for {display_name}."
+            f"{actual_count} successive remediation attempts (fixLoopCount={actual_count} >= {eff_threshold}) "
+            f"for {display_name}.{findings_suffix}"
         )
         directive = (
             f"Automated remediation halted by circuit breaker for {display_name}. "
@@ -3170,14 +3297,14 @@ def evaluate_circuit_breaker(
     else:
         status = "in-progress"
         log_msg = ""
-        directive = f"Automated remediation in progress (attempt {actual_count}/{threshold})."
-        diagnostic = f"Circuit breaker inactive: fixLoopCount={actual_count} < threshold={threshold}."
+        directive = f"Automated remediation in progress (attempt {actual_count}/{eff_threshold})."
+        diagnostic = f"Circuit breaker inactive: fixLoopCount={actual_count} < threshold={eff_threshold}."
 
     return CircuitBreakerResult(
         triggered=triggered,
         eval_type=norm_type,
         fix_loop_count=actual_count,
-        threshold=threshold,
+        threshold=eff_threshold,
         status=status,
         log_message=log_msg,
         directive=directive,
@@ -5039,6 +5166,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--eval-brief", dest="eval_brief", nargs="?", const="code-review", default=None, help="Generate contextual evaluation starter brief for fresh evaluation tab ([EVAL-01], [EVAL-02])")
     parser.add_argument("--circuit-breaker", "--eval-circuit-breaker", dest="circuit_breaker", nargs="*", default=None, help="Evaluate evaluation remediation circuit breaker ([ERR-EVAL-01])")
     parser.add_argument("--fix-loop-count", "--loop-count", dest="fix_loop_count", type=int, default=None, help="Fix loop iteration count for circuit breaker ([ERR-EVAL-01])")
+    parser.add_argument("--doc-diff", "--eval-doc-diff", dest="eval_doc_diff", nargs="*", default=None, help="Evaluate documentation-only diff heuristic ([EDGE-EVAL-01])")
     parser.add_argument("--dashboard", "--render-dashboard", dest="render_dashboard", action="store_true", help="Render Command Center visual task dashboard and contextual stream ([DASH-01], [DASH-02])")
     parser.add_argument("--recover-dashboard", "--heal-dashboard", dest="recover_dashboard", action="store_true", help="Self-heal corrupted task-graph.md directly from issues/ ([ERR-DASH-01])")
     parser.add_argument("--validate-flags-only", action="store_true", help="Validate CLI flags mutual exclusion and exit")
@@ -5109,6 +5237,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             validator=validator,
         )
         sys.stdout.write(brief_output + "\n")
+        return 0
+
+    if getattr(args, "eval_doc_diff", None) is not None:
+        diff_args = args.eval_doc_diff
+        all_diff_tokens: list[str] = []
+        if isinstance(diff_args, list):
+            all_diff_tokens.extend(diff_args)
+        if getattr(args, "ticket_id", ""):
+            all_diff_tokens.append(args.ticket_id)
+        if getattr(args, "commit_sha", ""):
+            all_diff_tokens.append(args.commit_sha)
+        if getattr(args, "extra_tickets", None):
+            all_diff_tokens.extend(args.extra_tickets)
+
+        diff_target = all_diff_tokens[0] if all_diff_tokens else "main...HEAD"
+        search_target = tracker_arg or root_arg or REPO_ROOT
+        doc_res = evaluate_documentation_diff(
+            diff_target,
+            root_dir=root_arg,
+            feature_dir=search_target,
+        )
+        sys.stdout.write(doc_res.format_notice() + "\n")
         return 0
 
     if getattr(args, "circuit_breaker", None) is not None:

@@ -5565,6 +5565,205 @@ class TestEvaluateCircuitBreaker(unittest.TestCase):
         self.assertIn("⚠️ escalated-to-human", proc.stdout)
         self.assertIn("Command Center", proc.stdout)
 
+    def test_task_graph_evaluation_status_does_not_corrupt_ticket_progress_table(self):
+        """
+        [ERR-EVAL-01] Validates that updating evaluation status (/security-audit or /code-review)
+        never modifies or corrupts ticket entries in the Status Progress Table, even if ticket
+        titles or descriptions contain 'security', 'audit', or 'code review'.
+        """
+        from scripts.internal.resolve_ticket import update_task_graph_evaluation_status
+
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `code-review.md` |\n"
+            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `security-audit.md` |\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core security audit handler | None | ✅ resolved | abc1234 |\n"
+            "| 02 | Code review automation | 01 | ✅ resolved | def5678 |\n"
+        )
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        res_sec = update_task_graph_evaluation_status(tg_path, "security-audit", "⚠️ escalated-to-human")
+        self.assertTrue(res_sec)
+
+        updated_text = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 6 | Semantic Security Audit | ⚠️ escalated-to-human |", updated_text)
+        self.assertIn("| 01 | Core security audit handler | None | ✅ resolved | abc1234 |", updated_text)
+
+        res_cr = update_task_graph_evaluation_status(tg_path, "code-review", "⚠️ escalated-to-human")
+        self.assertTrue(res_cr)
+
+        final_text = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | ⚠️ escalated-to-human |", final_text)
+        self.assertIn("| 02 | Code review automation | 01 | ✅ resolved | def5678 |", final_text)
+
+    def test_is_doc_file_rejects_credentials_and_secrets_in_docs(self):
+        """
+        [EDGE-EVAL-01] Validates that sensitive credentials, SSH keys, certificates, and secret files
+        are strictly rejected as documentation files, even if placed under docs/ or .scratch/.
+        """
+        from scripts.internal.resolve_ticket import is_doc_file
+
+        secret_paths = [
+            ".env",
+            "docs/.env",
+            "docs/.env.production",
+            ".scratch/feature/.env.local",
+            "docs/id_rsa",
+            "docs/credentials.json",
+            "docs/server.key",
+            "docs/client_secret.json",
+            "docs/auth_token.txt",
+        ]
+        for sp in secret_paths:
+            self.assertFalse(is_doc_file(sp), f"Sensitive credential file '{sp}' must not be classified as doc")
+
+    def test_is_doc_file_rejects_extensionless_arbitrary_files_in_docs(self):
+        """
+        [EDGE-EVAL-01] Validates that arbitrary extensionless binary or executable payloads
+        in documentation directories are not treated as documentation.
+        """
+        from scripts.internal.resolve_ticket import is_doc_file
+
+        self.assertFalse(is_doc_file("docs/payload"))
+        self.assertFalse(is_doc_file("docs/exploit"))
+        self.assertTrue(is_doc_file("LICENSE"))
+        self.assertTrue(is_doc_file("docs/README"))
+        self.assertTrue(is_doc_file("docs/architecture.png"))
+        self.assertTrue(is_doc_file("docs/diagram.svg"))
+
+    def test_evaluate_documentation_diff_detects_secrets_in_docs(self):
+        """
+        [EDGE-EVAL-01] Validates that a diff containing documentation alongside a secret file
+        in docs/ correctly flags the diff as non-documentation (not docs only).
+        """
+        from scripts.internal.resolve_ticket import evaluate_documentation_diff
+
+        mixed_diff = [
+            "docs/specs/agy-matt/spec.md",
+            "docs/.env",
+        ]
+        res = evaluate_documentation_diff(mixed_diff)
+        self.assertFalse(res.is_docs_only)
+        self.assertIn("docs/.env", res.non_doc_files)
+
+    def test_evaluate_circuit_breaker_supports_dict_payload_and_string_counts(self):
+        """
+        [ERR-EVAL-01] Validates flexible input normalization for evaluate_circuit_breaker:
+        dict anchors, string counts, and reversed positional parameters.
+        """
+        from scripts.internal.resolve_ticket import evaluate_circuit_breaker
+
+        tg_path = self._create_feature_environment()
+
+        res_dict = evaluate_circuit_breaker(
+            {"fixLoopCount": 2, "activePhase": "code-review"},
+            task_graph_path=tg_path,
+            root_dir=self.test_root,
+        )
+        self.assertTrue(res_dict.triggered)
+        self.assertEqual(res_dict.fix_loop_count, 2)
+        self.assertEqual(res_dict.eval_type, "code-review")
+
+        res_str = evaluate_circuit_breaker(
+            "code-review",
+            "2",
+            task_graph_path=tg_path,
+            root_dir=self.test_root,
+        )
+        self.assertTrue(res_str.triggered)
+        self.assertEqual(res_str.fix_loop_count, 2)
+
+        res_rev = evaluate_circuit_breaker(
+            "2",
+            "code-review",
+            task_graph_path=tg_path,
+            root_dir=self.test_root,
+        )
+        self.assertTrue(res_rev.triggered)
+        self.assertEqual(res_rev.fix_loop_count, 2)
+
+    def test_evaluate_circuit_breaker_respects_verdict_pass(self):
+        """
+        [ERR-EVAL-01] Validates that if evaluation findings did not persist (verdict=PASS),
+        the circuit breaker does not trigger even if loop count reaches the threshold.
+        """
+        from scripts.internal.resolve_ticket import evaluate_circuit_breaker
+
+        tg_path = self._create_feature_environment()
+
+        res_pass = evaluate_circuit_breaker(
+            "code-review",
+            2,
+            verdict="PASS",
+            task_graph_path=tg_path,
+            root_dir=self.test_root,
+        )
+        self.assertFalse(res_pass.triggered)
+        self.assertEqual(res_pass.status, "in-progress")
+
+    def test_evaluate_circuit_breaker_formats_findings(self):
+        """
+        [ERR-EVAL-01] Validates that structured evaluation findings are properly formatted
+        and embedded in circuit breaker log and diagnostic output.
+        """
+        from scripts.internal.resolve_ticket import evaluate_circuit_breaker
+
+        tg_path = self._create_feature_environment()
+
+        res = evaluate_circuit_breaker(
+            "code-review",
+            2,
+            findings=["Memory leak in worker pool", "Fowler Smell #13 detected"],
+            task_graph_path=tg_path,
+            root_dir=self.test_root,
+        )
+        self.assertTrue(res.triggered)
+        self.assertIn("Memory leak in worker pool", res.log_message)
+        self.assertIn("Fowler Smell #13 detected", res.log_message)
+
+    def test_circuit_breaker_result_and_doc_diff_properties_and_notices(self):
+        """
+        [ERR-EVAL-01] [EDGE-EVAL-01] Validates properties (.escalated, .loop_count, .all_files, .code_files)
+        and format_notice methods across result objects.
+        """
+        from scripts.internal.resolve_ticket import evaluate_circuit_breaker, evaluate_documentation_diff
+
+        cb = evaluate_circuit_breaker("code-review", 2)
+        self.assertTrue(cb.escalated)
+        self.assertTrue(cb.escalated_to_human)
+        self.assertEqual(cb.loop_count, 2)
+        self.assertIn("ESCALATION_CIRCUIT_BREAKER_TRIGGERED", cb.format_notice())
+
+        dd = evaluate_documentation_diff(["README.md", "docs/spec.md"])
+        self.assertEqual(dd.all_files, ["README.md", "docs/spec.md"])
+        self.assertEqual(dd.code_files, [])
+        self.assertIn("Documentation-only diff verified", dd.format_notice())
+
+    def test_eval_doc_diff_cli_interface(self):
+        """
+        [EDGE-EVAL-01] Validates resolve-ticket.sh --eval-doc-diff CLI execution.
+        """
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "--eval-doc-diff",
+                "docs/specs/agy-matt/spec.md",
+                f"--root={REPO_ROOT}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("Documentation-only diff verified", proc.stdout)
+
 
 class TestRenderTaskDashboard(unittest.TestCase):
     """
