@@ -724,6 +724,121 @@ class TaskGraphWriteResult(tuple):
         return self.ok
 
 
+class CircuitBreakerResult(tuple):
+    """
+    [ERR-EVAL-01] Structured outcome of remediation circuit breaker evaluation.
+    Halts automated evaluation remediation loops when findings persist across
+    consecutive remediation attempts (fixLoopCount >= 2), marks task-graph.md
+    as '⚠️ escalated-to-human', and directs the operator to manual intervention.
+    """
+    triggered: bool
+    eval_type: str
+    fix_loop_count: int
+    threshold: int
+    status: str
+    log_message: str
+    directive: str
+    task_graph_path: Path | None
+    task_graph_updated: bool
+    diagnostic: str
+
+    def __new__(
+        cls,
+        triggered: bool,
+        eval_type: str = "code-review",
+        fix_loop_count: int = 0,
+        threshold: int = 2,
+        status: str = "",
+        log_message: str = "",
+        directive: str = "",
+        task_graph_path: Path | str | None = None,
+        task_graph_updated: bool = False,
+        diagnostic: str = "",
+    ) -> CircuitBreakerResult:
+        instance = super().__new__(cls, (triggered, log_message or diagnostic))
+        instance.triggered = triggered
+        instance.eval_type = eval_type
+        instance.fix_loop_count = fix_loop_count
+        instance.threshold = threshold
+        instance.status = status
+        instance.log_message = log_message
+        instance.directive = directive
+        instance.task_graph_path = Path(task_graph_path) if task_graph_path else None
+        instance.task_graph_updated = task_graph_updated
+        instance.diagnostic = diagnostic
+        return instance
+
+    @property
+    def is_triggered(self) -> bool:
+        return self.triggered
+
+    @property
+    def activated(self) -> bool:
+        return self.triggered
+
+    @property
+    def halt_remediation(self) -> bool:
+        return self.triggered
+
+    @property
+    def ok(self) -> bool:
+        return not self.triggered
+
+    def __bool__(self) -> bool:
+        return self.triggered
+
+    def format_notice(self) -> str:
+        if self.triggered:
+            return (
+                f"⚠️ [ERR-EVAL-01] ESCALATION_CIRCUIT_BREAKER_TRIGGERED: Automated remediation halted for "
+                f"{self.eval_type} after {self.fix_loop_count} successive failed attempts "
+                f"(fixLoopCount={self.fix_loop_count} >= {self.threshold}).\n"
+                f"Status: '{self.status}'.\n"
+                f"Directive: {self.directive}"
+            )
+        return (
+            f"ℹ️ Circuit breaker inactive for {self.eval_type} "
+            f"(fixLoopCount={self.fix_loop_count} < threshold={self.threshold}). Remediation may proceed."
+        )
+
+
+class DocDiffEvaluationResult(tuple):
+    """
+    [EDGE-EVAL-01] Structured outcome of documentation-only git diff evaluation.
+    Identifies if a specification diff contains zero executable application code or attack surface seams,
+    enabling expedited fast-path evaluation briefs.
+    """
+    is_docs_only: bool
+    changed_files: list[str]
+    non_doc_files: list[str]
+    is_expedited: bool
+    diagnostic: str
+
+    def __new__(
+        cls,
+        is_docs_only: bool,
+        changed_files: Sequence[str] | None = None,
+        non_doc_files: Sequence[str] | None = None,
+        diagnostic: str = "",
+    ) -> DocDiffEvaluationResult:
+        c_files = list(changed_files or [])
+        nd_files = list(non_doc_files or [])
+        instance = super().__new__(cls, (is_docs_only, c_files))
+        instance.is_docs_only = is_docs_only
+        instance.changed_files = c_files
+        instance.non_doc_files = nd_files
+        instance.is_expedited = is_docs_only
+        instance.diagnostic = diagnostic
+        return instance
+
+    @property
+    def ok(self) -> bool:
+        return self.is_docs_only
+
+    def __bool__(self) -> bool:
+        return self.is_docs_only
+
+
 class FilesystemIoErrorResult(ResolutionResult):
     """
     [ERR-LEAN-01] Structured outcome of filesystem write failure or permission denial handling.
@@ -1964,6 +2079,7 @@ class TaskDashboardResult(str):
     all_resolved: bool
     total_tickets: int
     resolved_tickets: int
+    recovery_diagnostic: str
 
     def __new__(
         cls,
@@ -1973,6 +2089,7 @@ class TaskDashboardResult(str):
         all_resolved: bool = False,
         total_tickets: int = 0,
         resolved_tickets: int = 0,
+        recovery_diagnostic: str = "",
     ) -> TaskDashboardResult:
         instance = super().__new__(cls, artifact)
         instance.artifact = artifact
@@ -1981,6 +2098,7 @@ class TaskDashboardResult(str):
         instance.all_resolved = all_resolved
         instance.total_tickets = total_tickets
         instance.resolved_tickets = resolved_tickets
+        instance.recovery_diagnostic = recovery_diagnostic
         return instance
 
     @property
@@ -1993,6 +2111,289 @@ class TaskDashboardResult(str):
 
     def __iter__(self) -> Iterator[str]:
         return iter((self.artifact, self.chat_stream))
+
+
+class DashboardRecoveryResult(TaskDashboardResult):
+    """
+    [ERR-DASH-01] Structured outcome of Command Center task dashboard self-healing recovery.
+    Inherits from TaskDashboardResult (and str) for full backward compatibility,
+    while exposing recovery diagnostics and status properties.
+    """
+    is_recovered: bool
+    was_malformed: bool
+    diagnostic: str
+    errors: list[str]
+    task_graph_path: Path | None
+    feature_dir: Path | None
+    tickets: list[dict[str, Any]]
+
+    def __new__(
+        cls,
+        artifact: str,
+        chat_stream: str = "",
+        frontier: list[str] | None = None,
+        all_resolved: bool = False,
+        total_tickets: int = 0,
+        resolved_tickets: int = 0,
+        recovery_diagnostic: str = "",
+        *,
+        is_recovered: bool = False,
+        was_malformed: bool = False,
+        diagnostic: str = "",
+        errors: Sequence[str] | None = None,
+        task_graph_path: Path | str | None = None,
+        feature_dir: Path | str | None = None,
+        tickets: Sequence[dict[str, Any]] | None = None,
+    ) -> DashboardRecoveryResult:
+        diag = diagnostic or recovery_diagnostic
+        instance = super().__new__(
+            cls,
+            artifact=artifact,
+            chat_stream=chat_stream,
+            frontier=frontier,
+            all_resolved=all_resolved,
+            total_tickets=total_tickets,
+            resolved_tickets=resolved_tickets,
+            recovery_diagnostic=diag,
+        )
+        instance.is_recovered = is_recovered
+        instance.was_malformed = was_malformed
+        instance.diagnostic = diag
+        instance.errors = list(errors or [])
+        instance.task_graph_path = Path(task_graph_path) if task_graph_path else None
+        instance.feature_dir = Path(feature_dir) if feature_dir else None
+        instance.tickets = list(tickets or [])
+        return instance
+
+    @property
+    def recovered(self) -> bool:
+        return self.is_recovered
+
+    @property
+    def is_valid(self) -> bool:
+        return bool(self.artifact and not self.errors)
+
+    @property
+    def message(self) -> str:
+        return self.diagnostic
+
+
+def validate_task_graph_schema(
+    content: str,
+    validator: ManifestValidator | None = None,
+) -> tuple[bool, list[str]]:
+    """
+    [ERR-DASH-01] Validates task-graph.md schema integrity:
+    1. Table formatting: Must contain valid status progress table header and separator row.
+       Rejects corrupted pipe formatting or truncated columns.
+    2. Mermaid DAG: Must contain valid '```mermaid\ngraph TD' block with closed code fence,
+       and parseable Mermaid node/link definitions (no unbalanced quotes/brackets or broken arrows).
+    3. Content hygiene: No prohibited starter prompt blocks containing '/implement'.
+    """
+    errors: list[str] = []
+    if not content or not content.strip():
+        return False, ["Task graph content is empty"]
+
+    mermaid_match = re.search(r"```mermaid\s*\n(.*?)```", content, re.DOTALL | re.IGNORECASE)
+    if not mermaid_match:
+        errors.append("Missing or unclosed interactive Mermaid DAG block ('```mermaid ... ```')")
+    else:
+        mermaid_body = mermaid_match.group(1).strip()
+        lines = [l.strip() for l in mermaid_body.splitlines() if l.strip()]
+        if not lines or not any("graph " in l for l in lines[:3]):
+            errors.append("Mermaid block missing 'graph TD' orientation declaration")
+        for line in lines:
+            if line.startswith("%%") or line.startswith("graph ") or line.startswith("classDef ") or line.startswith("class "):
+                continue
+            unquoted = line.replace("#quot;", "")
+            if unquoted.count('"') % 2 != 0:
+                errors.append(f"Unparseable Mermaid node definition with unbalanced quotes: '{line}'")
+            if unquoted.count("[") != unquoted.count("]"):
+                errors.append(f"Unparseable Mermaid node definition with unbalanced brackets: '{line}'")
+            if re.search(r"--+>\s*--+>", line) or re.search(r"--+>\s*>", line) or re.search(r"-\s*-\s*>\s*>", line):
+                errors.append(f"Unparseable Mermaid arrow definition with broken syntax: '{line}'")
+            elif line.endswith("-->") or line.endswith("-.->"):
+                errors.append(f"Unparseable Mermaid arrow definition with missing target: '{line}'")
+
+    header_match = re.search(
+        r"\|\s*Ticket\s*\|\s*Title\s*\|\s*Blockers\s*\|\s*Status\s*\|",
+        content,
+        re.IGNORECASE,
+    )
+    if not header_match:
+        errors.append("Missing status progress table with columns: Ticket, Title, Blockers, Status")
+    else:
+        sep_match = re.search(
+            r"\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|",
+            content,
+        )
+        if not sep_match:
+            errors.append("Missing or corrupted markdown table separator row in status progress table")
+
+    code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
+    if any("/implement" in block for block in code_blocks):
+        errors.append("Task graph artifact contains prohibited starter prompt code block with '/implement'")
+
+    if re.search(r"^#+\s*(?:Ready-to-Run\s+)?Starter\s+Prompt", content, re.MULTILINE | re.IGNORECASE):
+        errors.append("Task graph artifact contains prohibited 'Ready-to-Run Starter Prompt' section")
+
+    return len(errors) == 0, errors
+
+
+def recover_malformed_dashboard(
+    target_or_path: Path | str,
+    *,
+    root_dir: Path | str | None = None,
+    validator: ManifestValidator | None = None,
+    force_heal: bool = False,
+    write_back: bool = True,
+) -> DashboardRecoveryResult:
+    """
+    [ERR-DASH-01] Self-heals corrupted task-graph.md files by detecting schema/syntax corruptions
+    (broken markdown tables or unparseable Mermaid node definitions), rejecting malformed schemas
+    with actionable validation diagnostics, and regenerating the status table and Mermaid DAG
+    directly from authoritative ticket files under .scratch/<feature-slug>/issues/ without data loss.
+    """
+    v = validator or ManifestValidator()
+    base_root = Path(root_dir) if root_dir else None
+
+    raw_path = Path(str(target_or_path).strip())
+    if not raw_path.is_absolute() and base_root:
+        cand = base_root / raw_path
+        if cand.exists():
+            raw_path = cand
+
+    tg_file: Path | None = None
+    feature_dir: Path | None = None
+
+    if raw_path.is_file() and raw_path.name.lower() in ("task-graph.md", "task-graph.markdown"):
+        tg_file = raw_path
+        feature_dir = raw_path.parent
+    elif raw_path.is_file():
+        feature_dir = raw_path.parent.parent if raw_path.parent.name == "issues" else raw_path.parent
+        tg_file = feature_dir / "task-graph.md"
+    elif raw_path.is_dir():
+        feature_dir = raw_path.parent if raw_path.name == "issues" else raw_path
+        tg_file = feature_dir / "task-graph.md"
+    else:
+        parts = raw_path.parts
+        if ".scratch" in parts:
+            idx = parts.index(".scratch")
+            slug = parts[idx + 1] if len(parts) > idx + 1 else "feature"
+            feature_dir = (base_root / ".scratch" / slug) if base_root else Path(f".scratch/{slug}")
+        else:
+            feature_dir = raw_path
+        tg_file = feature_dir / "task-graph.md"
+
+    issues_dir = feature_dir / "issues" if (feature_dir / "issues").is_dir() else feature_dir
+
+    existing_content = ""
+    file_existed = False
+    if tg_file and tg_file.is_file():
+        file_existed = True
+        try:
+            existing_content = tg_file.read_text(encoding="utf-8")
+        except OSError:
+            existing_content = ""
+
+    is_valid, errors = validate_task_graph_schema(existing_content, validator=v)
+    was_malformed = (not is_valid) or (not file_existed)
+
+    if not was_malformed and not force_heal:
+        scanned = v.scan_tickets_from_tracker(issues_dir)
+        frontier = v.calculate_unblocked_frontier(scanned)
+        resolved_count = sum(1 for t in scanned if v._is_status_resolved(t.get("status", "")))
+        all_res = len(scanned) > 0 and resolved_count >= len(scanned)
+        return DashboardRecoveryResult(
+            artifact=existing_content,
+            chat_stream="",
+            frontier=frontier,
+            all_resolved=all_res,
+            total_tickets=len(scanned),
+            resolved_tickets=resolved_count,
+            is_recovered=False,
+            was_malformed=False,
+            diagnostic=f"Task graph schema in {tg_file} is valid; zero healing required.",
+            errors=[],
+            task_graph_path=tg_file,
+            feature_dir=feature_dir,
+            tickets=scanned,
+        )
+
+    error_summary = "; ".join(errors) if errors else "file missing on disk"
+    tg_display = _normalize_ticket_display_path(tg_file, root_dir=base_root) if tg_file else "task-graph.md"
+    issues_display = _normalize_ticket_display_path(issues_dir, root_dir=base_root) if issues_dir else "issues"
+    diagnostic = (
+        f"[ERR-DASH-01] Malformed task graph schema rejected in {tg_display}: {error_summary}. "
+        f"Actionable Recovery: Self-healing task-graph.md by regenerating directly from authoritative ticket files under {issues_display}."
+    )
+
+    scanned_tickets = v.scan_tickets_from_tracker(issues_dir)
+    frontier_ids = v.calculate_unblocked_frontier(scanned_tickets)
+    resolved_count = sum(1 for t in scanned_tickets if v._is_status_resolved(t.get("status", "")))
+    all_resolved = len(scanned_tickets) > 0 and resolved_count >= len(scanned_tickets)
+
+    detected_slug = feature_dir.name if feature_dir else None
+    healed_dashboard = v.render_task_dashboard(
+        tickets=scanned_tickets,
+        active_frontier=frontier_ids,
+        feature_slug=detected_slug,
+    )
+
+    if write_back and tg_file:
+        try:
+            tg_file.parent.mkdir(parents=True, exist_ok=True)
+            temp_path = tg_file.parent / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
+            temp_path.write_text(healed_dashboard, encoding="utf-8")
+            temp_path.replace(tg_file)
+        except Exception:
+            tg_file.write_text(healed_dashboard, encoding="utf-8")
+
+    if all_resolved:
+        eval_brief = format_evaluation_brief(
+            "code-review",
+            feature_dir_or_target=issues_dir,
+            root_dir=base_root,
+            validator=v,
+            include_heading=True,
+        )
+        chat_stream = (
+            "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
+            "Phase 4 Implementation is complete. Proceed to Phase 5: Code Review.\n\n"
+            f"{eval_brief}"
+        )
+    elif not frontier_ids:
+        has_in_progress = any(v._is_status_in_progress(str(t.get("status", ""))) for t in scanned_tickets)
+        if has_in_progress:
+            chat_stream = (
+                "> ⏳ Standby: All active frontier tickets are currently in-progress. "
+                "Awaiting worker completion before calculating downstream unblocked tickets."
+            )
+        else:
+            chat_stream = "> ⚠️ No unblocked frontier tickets available in the task graph."
+    else:
+        chat_stream = format_worker_brief(
+            frontier_ids,
+            root_dir=base_root,
+            validator=v,
+            feature_slug=detected_slug,
+        )
+
+    return DashboardRecoveryResult(
+        artifact=healed_dashboard,
+        chat_stream=chat_stream,
+        frontier=frontier_ids,
+        all_resolved=all_resolved,
+        total_tickets=len(scanned_tickets),
+        resolved_tickets=resolved_count,
+        is_recovered=True,
+        was_malformed=True,
+        diagnostic=diagnostic,
+        errors=errors,
+        task_graph_path=tg_file,
+        feature_dir=feature_dir,
+        tickets=scanned_tickets,
+    )
 
 
 def render_task_dashboard(
@@ -2008,11 +2409,13 @@ def render_task_dashboard(
     include_heading: bool = True,
 ) -> TaskDashboardResult:
     """
-    [DASH-01] [DASH-02] [DASH-03] Command Center visual task dashboard renderer and contextual chat handoff stream.
+    [DASH-01] [DASH-02] [DASH-03] [ERR-DASH-01] [EDGE-DASH-01] Command Center visual task dashboard renderer and contextual chat handoff stream.
     Restricts the task graph artifact purely to interactive visual Mermaid DAGs (`graph TD`)
     and status progress tables (banning raw starter prompt code blocks) [DASH-01],
     while emitting Self-Contained Worker Starter Briefs enclosed in markdown code fences
     containing Target Ticket, Architectural Seam, Spec Scenario Tags, and Verification Gate in the chat stream [DASH-02].
+    Detects and self-heals malformed task-graph.md schemas directly from authoritative ticket files under issues/ [ERR-DASH-01],
+    and renders completed node styling with full DAG completion evaluation briefs upon 100% resolution [EDGE-DASH-01].
     """
     v = validator or ManifestValidator()
     base_root = Path(root_dir) if root_dir else None
@@ -2020,6 +2423,8 @@ def render_task_dashboard(
     scanned_tickets: list[dict[str, Any] | Path | str] = []
     tracker_dir: Path | None = None
     detected_slug = feature_slug
+    tg_disk_file: Path | None = None
+    recovery_diagnostic = ""
 
     if isinstance(tickets_or_tracker, (str, Path)):
         p = Path(tickets_or_tracker)
@@ -2031,6 +2436,7 @@ def render_task_dashboard(
         if p.is_dir():
             target_issues = p / "issues" if (p / "issues").is_dir() else p
             tracker_dir = target_issues
+            tg_disk_file = p / "task-graph.md"
             scanned_tickets = v.scan_tickets_from_tracker(target_issues)
             if not detected_slug:
                 parts = p.parts
@@ -2042,6 +2448,7 @@ def render_task_dashboard(
                     detected_slug = p.name
         elif p.is_file():
             if p.name.lower() in ("task-graph.md", "task-graph.markdown"):
+                tg_disk_file = p
                 parent_issues = p.parent / "issues" if (p.parent / "issues").is_dir() else p.parent
                 tracker_dir = parent_issues
                 scanned_tickets = v.scan_tickets_from_tracker(parent_issues)
@@ -2058,6 +2465,22 @@ def render_task_dashboard(
         scanned_tickets = list(tickets_or_tracker)
     else:
         scanned_tickets = [tickets_or_tracker]
+
+    if tg_disk_file and tg_disk_file.is_file():
+        try:
+            tg_raw = tg_disk_file.read_text(encoding="utf-8")
+            is_tg_valid, _ = validate_task_graph_schema(tg_raw, validator=v)
+            if not is_tg_valid:
+                rec_res = recover_malformed_dashboard(
+                    tg_disk_file,
+                    root_dir=base_root,
+                    validator=v,
+                    write_back=True,
+                )
+                recovery_diagnostic = rec_res.diagnostic
+                scanned_tickets = rec_res.tickets
+        except Exception:
+            pass
 
     if not detected_slug and scanned_tickets:
         for t in scanned_tickets:
@@ -2108,6 +2531,12 @@ def render_task_dashboard(
         remediation_subrow=remediation_subrow,
     )
 
+    if recovery_diagnostic and tg_disk_file:
+        try:
+            tg_disk_file.write_text(artifact, encoding="utf-8")
+        except Exception:
+            pass
+
     chat_stream = ""
     standby_msg = (
         "> ⏳ Standby: All active frontier tickets are currently in-progress. "
@@ -2115,10 +2544,18 @@ def render_task_dashboard(
     )
 
     if all_resolved:
+        eval_target = tracker_dir or (detected_slug and (base_root / ".scratch" / detected_slug if base_root else Path(f".scratch/{detected_slug}")))
+        eval_brief = format_evaluation_brief(
+            "code-review",
+            feature_dir_or_target=eval_target,
+            root_dir=base_root,
+            validator=v,
+            include_heading=True,
+        )
         chat_stream = (
             "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
-            "### Downstream Phase Handoff: Code Review\n\n"
-            "/code-review"
+            "Phase 4 Implementation is complete. Proceed to Phase 5: Code Review.\n\n"
+            f"{eval_brief}"
         )
     elif not frontier_ids:
         has_in_progress = False
@@ -2177,14 +2614,95 @@ def render_task_dashboard(
                 is_final_frontier=is_final,
             )
 
-    return TaskDashboardResult(
+    res = TaskDashboardResult(
         artifact=artifact,
         chat_stream=chat_stream,
         frontier=frontier_ids,
         all_resolved=all_resolved,
         total_tickets=total_tickets,
         resolved_tickets=resolved_count,
+        recovery_diagnostic=recovery_diagnostic,
     )
+    return res
+
+
+def is_doc_file(filepath: str | Path) -> bool:
+    """Helper determining if a single file is a documentation/markdown artifact."""
+    p = Path(str(filepath).strip())
+    suffix = p.suffix.lower()
+    name = p.name.lower()
+    if suffix in (
+        ".py", ".ts", ".js", ".tsx", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".sh",
+        ".bash", ".zsh", ".rb", ".php", ".java", ".c", ".cpp", ".h", ".cs", ".json",
+        ".yaml", ".yml", ".toml", ".sql", ".graphql", ".proto",
+    ):
+        return False
+    if suffix in (".md", ".markdown", ".txt", ".rst"):
+        return True
+    parts = [part.lower() for part in p.parts]
+    if name in ("license", "notice", "copying"):
+        return True
+    if any(d in parts for d in ("docs", "documentation", ".scratch")) and suffix in (".md", ".markdown", ".txt", ".html", ""):
+        return True
+    return False
+
+
+def evaluate_documentation_diff(
+    diff_or_files: Sequence[str] | str | None = None,
+    *,
+    diff_range: str | None = None,
+    root_dir: Path | str | None = None,
+    feature_dir: Path | str | None = None,
+) -> DocDiffEvaluationResult:
+    """
+    [EDGE-EVAL-01] Evaluates git diff or changed files against documentation-only heuristics.
+    Returns DocDiffEvaluationResult asserting whether all changed files are documentation artifacts
+    (zero executable application code or attack surface seams).
+    """
+    base_root = Path(root_dir).resolve() if root_dir else None
+    diff_val = diff_range or "main...HEAD"
+    all_files: list[str] = []
+
+    if diff_or_files is not None:
+        if isinstance(diff_or_files, (list, tuple, set)):
+            all_files = [str(f).strip() for f in diff_or_files if str(f).strip()]
+        elif isinstance(diff_or_files, str):
+            s = diff_or_files.strip()
+            if ".." in s:
+                diff_val = s
+            elif "\n" in s:
+                all_files = [line.strip() for line in s.splitlines() if line.strip()]
+            elif Path(s).is_file() or "." in Path(s).name:
+                all_files = [s]
+            else:
+                diff_val = s
+
+    if not all_files:
+        try:
+            repo_target = base_root or (feature_dir.parent.parent if feature_dir and ".scratch" in feature_dir.parts else REPO_ROOT)
+            res = subprocess.run(
+                ["git", "diff", "--name-only", diff_val],
+                cwd=str(repo_target),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                all_files = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+        except Exception:
+            all_files = []
+
+    if not all_files:
+        return DocDiffEvaluationResult(False, [], [], diagnostic="No files changed in diff range.")
+
+    non_docs: list[str] = [f for f in all_files if not is_doc_file(f)]
+    is_docs_only = (len(non_docs) == 0 and len(all_files) > 0)
+    diag = (
+        "Documentation-only diff (zero application code changed)."
+        if is_docs_only
+        else f"Diff contains executable/code files: {', '.join(non_docs[:3])}"
+    )
+    return DocDiffEvaluationResult(is_docs_only, all_files, non_docs, diagnostic=diag)
 
 
 def format_evaluation_brief(
@@ -2329,41 +2847,14 @@ def format_evaluation_brief(
 
     diff_val = git_diff_range or diff_range or "main...HEAD"
 
-    all_changed_files: list[str] = []
-    if changed_files is not None:
-        if isinstance(changed_files, (list, tuple, set)):
-            all_changed_files = [str(f).strip() for f in changed_files if str(f).strip()]
-        else:
-            all_changed_files = [str(changed_files).strip()]
-    else:
-        try:
-            repo_target = base_root or (feature_dir.parent.parent if feature_dir and ".scratch" in feature_dir.parts else REPO_ROOT)
-            res = subprocess.run(
-                ["git", "diff", "--name-only", diff_val],
-                cwd=str(repo_target),
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if res.returncode == 0 and res.stdout.strip():
-                all_changed_files = [line.strip() for line in res.stdout.splitlines() if line.strip()]
-        except Exception:
-            all_changed_files = []
-
-    def _is_doc_only_file(filepath: str) -> bool:
-        p = Path(filepath.strip())
-        suffix = p.suffix.lower()
-        if suffix in (".md", ".markdown", ".txt", ".rst"):
-            return True
-        parts = [part.lower() for part in p.parts]
-        if "docs" in parts and suffix in (".md", ".txt", ".html", ""):
-            return True
-        return False
-
-    is_docs_only_diff = bool(
-        all_changed_files
-        and all(_is_doc_only_file(f) for f in all_changed_files)
+    doc_res = evaluate_documentation_diff(
+        changed_files if changed_files is not None else None,
+        diff_range=diff_val,
+        root_dir=base_root,
+        feature_dir=feature_dir,
     )
+    is_docs_only_diff = doc_res.is_docs_only
+    all_changed_files: list[str] = doc_res.changed_files
 
     if clean_type in ("security-audit", "security", "audit", "securityaudit"):
         heading = "### 🛡️ Starter Brief: Security Audit"
@@ -2472,6 +2963,228 @@ Instruksi Pengerjaan:
     if include_heading:
         return f"{heading}\n\n{prompt}"
     return prompt
+
+
+def update_task_graph_evaluation_status(
+    task_graph_path: Path | str,
+    eval_type: str,
+    status: str = "⚠️ escalated-to-human",
+    *,
+    raise_on_error: bool = False,
+) -> bool:
+    """
+    [ERR-EVAL-01] Updates the status of the specified evaluation phase (/code-review or /security-audit)
+    in .scratch/<feature-slug>/task-graph.md. Atomically replaces matching lifecycle or evaluation table rows.
+    """
+    path = Path(task_graph_path).resolve()
+    if not path.is_file():
+        if raise_on_error:
+            raise FileNotFoundError(f"Task graph file not found: {path}")
+        return False
+
+    clean_type = str(eval_type or "").strip().lstrip("/").lower().replace("_", "-")
+    is_security = "security" in clean_type or "audit" in clean_type
+
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError:
+        if raise_on_error:
+            raise
+        return False
+
+    newline = "\r\n" if "\r\n" in content else "\n"
+    lines = content.splitlines()
+    updated_lines: list[str] = []
+    updated = False
+
+    normalized_status = status.strip()
+    if "escalated" in normalized_status.lower() and "⚠️" not in normalized_status:
+        normalized_status = f"⚠️ {normalized_status}"
+
+    in_table = False
+    status_col_idx = 2
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            in_table = True
+            if re.match(r"^\|(?:\s*:?-+:?\s*\|)+$", stripped):
+                updated_lines.append(line)
+                continue
+
+            cols = line.split("|")
+            lower_cols = [c.strip().lower() for c in cols]
+
+            if any("phase" in c for c in lower_cols) and any("status" in c for c in lower_cols):
+                for i, col in enumerate(cols):
+                    if "status" in col.strip().lower():
+                        status_col_idx = i
+                        break
+                updated_lines.append(line)
+                continue
+
+            row_matches = False
+            if is_security:
+                row_matches = any(
+                    "security" in c or "audit" in c or "/security-audit" in c
+                    for c in lower_cols
+                ) or (len(cols) >= 3 and cols[1].strip() == "6")
+            else:
+                row_matches = (
+                    any(
+                        ("code review" in c or "code-review" in c or "/code-review" in c)
+                        for c in lower_cols
+                    ) or (len(cols) >= 3 and cols[1].strip() == "5")
+                ) and not any("security" in c for c in lower_cols)
+
+            if row_matches and len(cols) > status_col_idx:
+                cols[status_col_idx] = f" {normalized_status} "
+                line = "|".join(cols)
+                updated = True
+
+            updated_lines.append(line)
+        else:
+            in_table = False
+            updated_lines.append(line)
+
+    if not updated:
+        display_phase = "Semantic Security Audit" if is_security else "Two-Axis Code Review"
+        eval_section = (
+            f"\n## Evaluation Status\n"
+            f"| Phase | Status |\n"
+            f"| :--- | :--- |\n"
+            f"| {display_phase} | {normalized_status} |\n"
+        )
+        updated_lines.append(eval_section)
+        updated = True
+
+    joined_text = newline.join(updated_lines)
+    if not joined_text.endswith(newline):
+        joined_text += newline
+
+    return _atomic_write_file(path, joined_text, raise_on_error=raise_on_error)
+
+
+def evaluate_circuit_breaker(
+    eval_type_or_count: str | int = "code-review",
+    count_or_eval_type: int | str | None = None,
+    *,
+    eval_type: str | None = None,
+    fix_loop_count: int | None = None,
+    fixLoopCount: int | None = None,
+    task_graph_path: Path | str | None = None,
+    feature_dir: Path | str | None = None,
+    tracker_dir_or_feature_dir: Path | str | None = None,
+    root_dir: Path | str | None = None,
+    findings: Sequence[str] | str | None = None,
+    threshold: int = 2,
+    sync_task_graph: bool = True,
+    validator: ManifestValidator | None = None,
+) -> CircuitBreakerResult:
+    """
+    [ERR-EVAL-01] Evaluates whether an automated evaluation session (/code-review or /security-audit)
+    has exceeded the maximum remediation attempt threshold (fixLoopCount >= 2).
+    When triggered, halts automated remediation, logs ESCALATION_CIRCUIT_BREAKER_TRIGGERED,
+    marks status as '⚠️ escalated-to-human' in task-graph.md, and directs the operator to manual resolution in Command Center.
+    """
+    actual_count = 0
+    actual_eval_type = "code-review"
+
+    if isinstance(eval_type_or_count, int):
+        actual_count = eval_type_or_count
+        if isinstance(count_or_eval_type, str):
+            actual_eval_type = count_or_eval_type
+    elif isinstance(eval_type_or_count, str):
+        actual_eval_type = eval_type_or_count
+        if isinstance(count_or_eval_type, int):
+            actual_count = count_or_eval_type
+
+    if eval_type is not None:
+        actual_eval_type = str(eval_type)
+    if fixLoopCount is not None:
+        actual_count = int(fixLoopCount)
+    if fix_loop_count is not None:
+        actual_count = int(fix_loop_count)
+
+    clean_type = str(actual_eval_type or "").strip().lstrip("/").lower().replace("_", "-")
+    is_security = "security" in clean_type or "audit" in clean_type
+    norm_type = "security-audit" if is_security else "code-review"
+    display_name = "Security Audit" if is_security else "Code Review"
+
+    triggered = (actual_count >= threshold)
+    base_root = Path(root_dir).resolve() if root_dir else None
+
+    target_tg: Path | None = None
+    if task_graph_path:
+        p = Path(task_graph_path)
+        if not p.is_absolute() and base_root and (base_root / p).exists():
+            target_tg = base_root / p
+        else:
+            target_tg = p
+    else:
+        target_f = feature_dir or tracker_dir_or_feature_dir
+        if target_f:
+            fp = Path(target_f)
+            if not fp.is_absolute() and base_root and (base_root / fp).exists():
+                fp = base_root / fp
+            if fp.is_file() and fp.name.lower() in ("task-graph.md", "task-graph.markdown"):
+                target_tg = fp
+            elif fp.is_dir():
+                cand = fp / "task-graph.md"
+                if cand.is_file():
+                    target_tg = cand
+                elif fp.parent.name == "issues" and (fp.parent.parent / "task-graph.md").is_file():
+                    target_tg = fp.parent.parent / "task-graph.md"
+                else:
+                    target_tg = fp / "task-graph.md"
+        elif base_root and (base_root / ".scratch").is_dir():
+            for d in (base_root / ".scratch").iterdir():
+                if d.is_dir() and (d / "task-graph.md").is_file():
+                    target_tg = d / "task-graph.md"
+                    break
+
+    tg_updated = False
+    if triggered:
+        status = "⚠️ escalated-to-human"
+        log_msg = (
+            f"[ERR-EVAL-01] ESCALATION_CIRCUIT_BREAKER_TRIGGERED: Evaluation findings persisted after "
+            f"{actual_count} successive remediation attempts (fixLoopCount={actual_count} >= {threshold}) "
+            f"for {display_name}."
+        )
+        directive = (
+            f"Automated remediation halted by circuit breaker for {display_name}. "
+            f"Defect escalated to human operator. Please review and resolve the defect manually in the Command Center (CC)."
+        )
+        diagnostic = (
+            f"{log_msg}\n"
+            f"Status marked as '{status}' in task-graph.md.\n"
+            f"Directive: {directive}"
+        )
+        if sync_task_graph and target_tg and target_tg.is_file():
+            tg_updated = update_task_graph_evaluation_status(
+                target_tg,
+                norm_type,
+                status=status,
+                raise_on_error=False,
+            )
+    else:
+        status = "in-progress"
+        log_msg = ""
+        directive = f"Automated remediation in progress (attempt {actual_count}/{threshold})."
+        diagnostic = f"Circuit breaker inactive: fixLoopCount={actual_count} < threshold={threshold}."
+
+    return CircuitBreakerResult(
+        triggered=triggered,
+        eval_type=norm_type,
+        fix_loop_count=actual_count,
+        threshold=threshold,
+        status=status,
+        log_message=log_msg,
+        directive=directive,
+        task_graph_path=target_tg,
+        task_graph_updated=tg_updated,
+        diagnostic=diagnostic,
+    )
 
 
 def update_task_graph_progress(
@@ -4324,7 +5037,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--brief", action="store_true", help="Generate self-contained worker starter brief(s) for active frontier tickets ([BRIEF-01], [BRIEF-02], [EDGE-BRIEF-01])")
     parser.add_argument("--final-frontier-brief", action="store_true", help="Generate starter brief for final frontier ticket with completion reminders ([EDGE-BRIEF-01])")
     parser.add_argument("--eval-brief", dest="eval_brief", nargs="?", const="code-review", default=None, help="Generate contextual evaluation starter brief for fresh evaluation tab ([EVAL-01], [EVAL-02])")
+    parser.add_argument("--circuit-breaker", "--eval-circuit-breaker", dest="circuit_breaker", nargs="*", default=None, help="Evaluate evaluation remediation circuit breaker ([ERR-EVAL-01])")
+    parser.add_argument("--fix-loop-count", "--loop-count", dest="fix_loop_count", type=int, default=None, help="Fix loop iteration count for circuit breaker ([ERR-EVAL-01])")
     parser.add_argument("--dashboard", "--render-dashboard", dest="render_dashboard", action="store_true", help="Render Command Center visual task dashboard and contextual stream ([DASH-01], [DASH-02])")
+    parser.add_argument("--recover-dashboard", "--heal-dashboard", dest="recover_dashboard", action="store_true", help="Self-heal corrupted task-graph.md directly from issues/ ([ERR-DASH-01])")
     parser.add_argument("--validate-flags-only", action="store_true", help="Validate CLI flags mutual exclusion and exit")
     parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
@@ -4348,6 +5064,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     validator = ManifestValidator()
     root_arg = Path(args.root) if args.root else None
     tracker_arg = Path(args.tracker_dir) if args.tracker_dir else None
+
+    if getattr(args, "recover_dashboard", False):
+        search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
+        rec_res = recover_malformed_dashboard(search_target, root_dir=root_arg, validator=validator)
+        sys.stdout.write(rec_res.diagnostic + "\n\n" + rec_res.artifact + "\n")
+        return 0
 
     if getattr(args, "render_dashboard", False):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
@@ -4387,6 +5109,41 @@ def main(argv: Sequence[str] | None = None) -> int:
             validator=validator,
         )
         sys.stdout.write(brief_output + "\n")
+        return 0
+
+    if getattr(args, "circuit_breaker", None) is not None:
+        raw_cb = args.circuit_breaker
+        cb_type = "code-review"
+        cb_count = args.fix_loop_count if getattr(args, "fix_loop_count", None) is not None else 0
+
+        all_tokens: list[str] = []
+        if isinstance(raw_cb, list):
+            all_tokens.extend(raw_cb)
+        if getattr(args, "ticket_id", ""):
+            all_tokens.append(args.ticket_id)
+        if getattr(args, "commit_sha", ""):
+            all_tokens.append(args.commit_sha)
+        if getattr(args, "extra_tickets", None):
+            all_tokens.extend(args.extra_tickets)
+
+        for tok in all_tokens:
+            s_tok = str(tok).strip()
+            if s_tok.isdigit():
+                cb_count = int(s_tok)
+            elif any(k in s_tok.lower() for k in ("security", "audit")):
+                cb_type = "security-audit"
+            elif any(k in s_tok.lower() for k in ("code", "review")):
+                cb_type = "code-review"
+
+        search_target = tracker_arg or root_arg or REPO_ROOT
+        cb_res = evaluate_circuit_breaker(
+            cb_type,
+            fix_loop_count=cb_count,
+            task_graph_path=getattr(args, "artifact_path", None),
+            feature_dir=search_target,
+            root_dir=root_arg,
+        )
+        sys.stdout.write(cb_res.format_notice() + "\n")
         return 0
 
     if args.claim:

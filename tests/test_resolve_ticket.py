@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import re
 import unittest
 from pathlib import Path
 
@@ -5328,6 +5329,243 @@ class TestFormatEvaluationBrief(unittest.TestCase):
         self.assertIn("Phase: /security-audit", proc_under.stdout)
 
 
+class TestEvaluateCircuitBreaker(unittest.TestCase):
+    """
+    [ERR-EVAL-01] [EDGE-EVAL-01] Test suite for Evaluation Remediation Circuit Breaker
+    and Fast-Path Documentation Diffs in scripts/internal/resolve_ticket.py.
+    """
+
+    def setUp(self):
+        from scripts.internal.verify_integrity import ManifestValidator
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "operator-command-center-flow"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_feature_environment(self):
+        spec_content = (
+            "# Spec Delta: Operator Command Center\n\n"
+            "Target Domain: agy-matt\n"
+            "Target Spec: docs/specs/agy-matt/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[ERR-EVAL-01]**: Circuit breaker\n"
+            "- [ ] **[EDGE-EVAL-01]**: Docs only diff\n"
+        )
+        (self.feature_dir / "spec.md").write_text(spec_content, encoding="utf-8")
+
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md` |\n"
+            "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `spec.md` |\n"
+            "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `issues/*.md` |\n"
+            "| 4 | Implementation Swarm | ✅ completed (10/10 resolved) | `/implement <NN>` | Verified Commits |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `code-review.md` |\n"
+            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR |\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            "  T01[\"01: Core (Resolved)\"] --> T02[\"02: Service (Resolved)\"]\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core | None | ✅ resolved | abc1234 |\n"
+            "| 02 | Service | 01 | ✅ resolved | def5678 |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+        return tg_path
+
+    def test_evaluate_circuit_breaker_err_eval_01_triggers_on_threshold(self):
+        """
+        [ERR-EVAL-01] GIVEN a fresh evaluation session (/code-review) that attempts automated remediation via --fix,
+        WHEN the evaluation findings persist after two successive remediation attempts (fixLoopCount >= 2),
+        THEN the evaluation session MUST activate the remediation circuit breaker,
+        AND the evaluation session MUST halt automated remediation, log ESCALATION_CIRCUIT_BREAKER_TRIGGERED,
+        mark status as ⚠️ escalated-to-human in task-graph.md, and direct the operator to resolve the defect manually in the Command Center.
+        """
+        from scripts.internal.resolve_ticket import evaluate_circuit_breaker
+
+        tg_path = self._create_feature_environment()
+
+        result = evaluate_circuit_breaker(
+            "code-review",
+            fix_loop_count=2,
+            task_graph_path=tg_path,
+            root_dir=self.test_root,
+        )
+
+        self.assertTrue(result.triggered, "Circuit breaker must trigger when fixLoopCount >= 2")
+        self.assertTrue(result.is_triggered)
+        self.assertTrue(result.halt_remediation, "Automated remediation must be halted")
+        self.assertIn("ESCALATION_CIRCUIT_BREAKER_TRIGGERED", result.log_message)
+        self.assertIn("ESCALATION_CIRCUIT_BREAKER_TRIGGERED", result.diagnostic)
+        self.assertEqual(result.status, "⚠️ escalated-to-human")
+        self.assertIn("command center", result.directive.lower())
+        self.assertTrue(result.task_graph_updated)
+
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("⚠️ escalated-to-human", updated_tg)
+        self.assertIn("| 5 | Two-Axis Code Review | ⚠️ escalated-to-human |", updated_tg)
+
+    def test_evaluate_circuit_breaker_err_eval_01_does_not_trigger_below_threshold(self):
+        """
+        [ERR-EVAL-01] Validates that remediation attempts below the threshold (fixLoopCount < 2)
+        do not activate the circuit breaker, do not log escalation, and do not mark task-graph.md as escalated.
+        """
+        from scripts.internal.resolve_ticket import evaluate_circuit_breaker
+
+        tg_path = self._create_feature_environment()
+
+        result = evaluate_circuit_breaker(
+            "code-review",
+            fix_loop_count=1,
+            task_graph_path=tg_path,
+            root_dir=self.test_root,
+        )
+
+        self.assertFalse(result.triggered)
+        self.assertFalse(result.halt_remediation)
+        self.assertNotIn("ESCALATION_CIRCUIT_BREAKER_TRIGGERED", result.log_message)
+        self.assertNotEqual(result.status, "⚠️ escalated-to-human")
+        self.assertFalse(result.task_graph_updated)
+
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertNotIn("⚠️ escalated-to-human", updated_tg)
+        self.assertIn("⬜ pending", updated_tg)
+
+    def test_evaluate_circuit_breaker_err_eval_01_security_audit_phase(self):
+        """
+        [ERR-EVAL-01] Validates that circuit breaker correctly updates the Security Audit
+        phase in task-graph.md when triggered during /security-audit remediation.
+        """
+        from scripts.internal.resolve_ticket import evaluate_circuit_breaker
+
+        tg_path = self._create_feature_environment()
+
+        result = evaluate_circuit_breaker(
+            "security-audit",
+            fix_loop_count=2,
+            task_graph_path=tg_path,
+            root_dir=self.test_root,
+        )
+
+        self.assertTrue(result.triggered)
+        self.assertIn("ESCALATION_CIRCUIT_BREAKER_TRIGGERED", result.log_message)
+        self.assertEqual(result.status, "⚠️ escalated-to-human")
+
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 6 | Semantic Security Audit | ⚠️ escalated-to-human |", updated_tg)
+
+    def test_evaluate_circuit_breaker_err_eval_01_custom_threshold_and_flexibility(self):
+        """
+        [ERR-EVAL-01] Validates flexible arguments (count-first, custom threshold, kwargs).
+        """
+        from scripts.internal.resolve_ticket import evaluate_circuit_breaker
+
+        tg_path = self._create_feature_environment()
+
+        res1 = evaluate_circuit_breaker(3, "code-review", task_graph_path=tg_path, root_dir=self.test_root)
+        self.assertTrue(res1.triggered)
+        self.assertEqual(res1.fix_loop_count, 3)
+
+        res2 = evaluate_circuit_breaker("code-review", 1, threshold=3, task_graph_path=tg_path, root_dir=self.test_root)
+        self.assertFalse(res2.triggered)
+
+    def test_evaluate_circuit_breaker_edge_eval_01_documentation_diff_evaluation(self):
+        """
+        [EDGE-EVAL-01] GIVEN all implementation tickets reach resolved status for a specification that only
+        modified documentation or markdown artifacts,
+        WHEN evaluate_documentation_diff evaluates the changed files,
+        THEN it identifies that the diff contains zero executable application code or attack surface seams.
+        """
+        from scripts.internal.resolve_ticket import evaluate_documentation_diff
+
+        docs_diff = [
+            "docs/specs/agy-matt/spec.md",
+            "README.md",
+            "docs/adr/0014-single-ticket-micro-swarm-orchestration.md",
+            f".scratch/{self.feature_slug}/spec.md",
+        ]
+        res_docs = evaluate_documentation_diff(docs_diff)
+        self.assertTrue(res_docs[0])
+        self.assertTrue(res_docs.is_docs_only)
+        self.assertEqual(res_docs.non_doc_files, [])
+
+        code_diff = [
+            "docs/specs/agy-matt/spec.md",
+            "scripts/internal/resolve_ticket.py",
+            "src/api/auth.ts",
+        ]
+        res_code = evaluate_documentation_diff(code_diff)
+        self.assertFalse(res_code[0])
+        self.assertFalse(res_code.is_docs_only)
+        self.assertIn("scripts/internal/resolve_ticket.py", res_code.non_doc_files)
+        self.assertIn("src/api/auth.ts", res_code.non_doc_files)
+
+    def test_evaluate_circuit_breaker_edge_eval_01_expedited_brief_generation(self):
+        """
+        [EDGE-EVAL-01] Validates that format_evaluation_brief generates expedited verification notice
+        and fast-path verification instructions for documentation-only diffs across /code-review and /security-audit.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        tg_path = self._create_feature_environment()
+        doc_files = ["docs/specs/agy-matt/spec.md", "README.md", "docs/adr/0037.md"]
+
+        cr_brief = format_evaluation_brief(
+            "code-review",
+            self.feature_dir,
+            root_dir=self.test_root,
+            changed_files=doc_files,
+        )
+        self.assertIn("Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).", cr_brief)
+        self.assertIn("fast-path /code-review", cr_brief)
+
+        sec_brief = format_evaluation_brief(
+            "security-audit",
+            self.feature_dir,
+            root_dir=self.test_root,
+            changed_files=doc_files,
+        )
+        self.assertIn("Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).", sec_brief)
+        self.assertIn("fast-path /security-audit", sec_brief)
+        self.assertIn("None (Documentation-only diff - zero executable attack surface seams)", sec_brief)
+
+    def test_evaluate_circuit_breaker_cli_interface(self):
+        """
+        [ERR-EVAL-01] Validates resolve-ticket.sh --circuit-breaker CLI execution.
+        """
+        tg_path = self._create_feature_environment()
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "--circuit-breaker",
+                "code-review",
+                "2",
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertIn("ESCALATION_CIRCUIT_BREAKER_TRIGGERED", proc.stdout)
+        self.assertIn("⚠️ escalated-to-human", proc.stdout)
+        self.assertIn("Command Center", proc.stdout)
+
+
 class TestRenderTaskDashboard(unittest.TestCase):
     """
     [DASH-01] [DASH-02] Test suite for Command Center visual task dashboard renderer
@@ -6000,7 +6238,247 @@ class TestBatchReconcileTickets(unittest.TestCase):
         self.assertIn("02", proc.stdout)
 
 
+class TestRecoverMalformedDashboard(unittest.TestCase):
+    """
+    [ERR-DASH-01] [EDGE-DASH-01] Test suite for Command Center task dashboard
+    syntax self-healing recovery and completion rendering.
+    """
+
+    def setUp(self):
+        from scripts.internal.verify_integrity import ManifestValidator
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "test-dashboard-healing"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.validator = ManifestValidator()
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+
+        subprocess.run(["git", "init"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), check=True, capture_output=True)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None",
+        seam: str = "src/module.py#action",
+        verification: str = 'pytest tests/test_mod.py -k "test_action"',
+        scenario_tags: Sequence[str] | None = None,
+    ) -> Path:
+        tags = scenario_tags or ["SCENARIO-01"]
+        criteria_lines = "\n".join(
+            f"- [ ] **[{t}]**: GIVEN requirement for {t}, WHEN executed, THEN succeed."
+            for t in tags
+        )
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Context:** .scratch/{self.feature_slug}/spec.md\n"
+            f"**Seam:** {seam}\n"
+            f"**Verification:** {verification}\n"
+            f"**Guardrails:** Follow TDD Red-Green-Refactor, zero any.\n\n"
+            f"## What to build:\nFeature slice implementation.\n\n"
+            f"## Acceptance Criteria\n{criteria_lines}\n\n"
+            f"## Completion Protocol\n1. Verify behavior.\n"
+        )
+        p = self.issues_dir / filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_recover_malformed_dashboard_err_dash_01_corrupted_table_formatting(self):
+        """
+        [ERR-DASH-01] GIVEN an existing task-graph.md file that has corrupted markdown table formatting,
+        WHEN recover_malformed_dashboard or Command Center parses the task graph,
+        THEN the parser MUST reject the malformed schema with an actionable validation diagnostic,
+        AND the Command Center MUST self-heal by regenerating the status table and Mermaid DAG directly
+        from the authoritative source ticket files under .scratch/<feature-slug>/issues/ without data loss.
+        """
+        from scripts.internal.resolve_ticket import recover_malformed_dashboard
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="✅ resolved", blockers="None")
+        self._create_ticket("02-api.md", "02: API Client", status="ready-for-agent", blockers="01")
+
+        corrupted_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            "  T01[\"01: Core Architecture (Resolved)\"]\n"
+            "  T02[\"02: API Client (Frontier)\"]\n"
+            "  T01 --> T02\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Bad Column | Corrupted Row | Missing Pipes\n"
+            "corrupted line without table markup\n"
+        )
+        tg_file = self.feature_dir / "task-graph.md"
+        tg_file.write_text(corrupted_content, encoding="utf-8")
+
+        result = recover_malformed_dashboard(tg_file, root_dir=self.test_root)
+
+        self.assertTrue(result.was_malformed)
+        self.assertTrue(result.is_recovered)
+        self.assertIn("[ERR-DASH-01]", result.diagnostic)
+        self.assertIn("Actionable Recovery", result.diagnostic)
+
+        healed_content = tg_file.read_text(encoding="utf-8")
+        self.assertIn("```mermaid", healed_content)
+        self.assertIn("graph TD", healed_content)
+        self.assertIn("01: Core Architecture", healed_content)
+        self.assertIn("02: API Client", healed_content)
+        self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", healed_content)
+        self.assertIn("| 01 | Core Architecture |", healed_content)
+        self.assertIn("| 02 | API Client |", healed_content)
+
+        is_valid, errors = self.validator.validate_task_dashboard_content(healed_content)
+        self.assertTrue(is_valid, f"Expected healed dashboard to be valid, got errors: {errors}")
+
+    def test_recover_malformed_dashboard_err_dash_01_unparseable_mermaid_nodes(self):
+        """
+        [ERR-DASH-01] GIVEN an existing task-graph.md file that has unparseable Mermaid node definitions,
+        WHEN recover_malformed_dashboard parses the task graph,
+        THEN the parser MUST reject the malformed schema with an actionable validation diagnostic,
+        AND the Command Center MUST self-heal by regenerating the status table and Mermaid DAG directly
+        from authoritative source ticket files under .scratch/<feature-slug>/issues/ without data loss.
+        """
+        from scripts.internal.resolve_ticket import recover_malformed_dashboard
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None")
+        self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blockers="01")
+
+        corrupted_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            "  T01[\"01: Core Architecture (Unclosed quote\n"
+            "  T02[02: Service Layer with broken bracket\n"
+            "  T01 --> --> T02\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |\n"
+            "| 02 | Service Layer | 01 | blocked | - |\n"
+        )
+        tg_file = self.feature_dir / "task-graph.md"
+        tg_file.write_text(corrupted_content, encoding="utf-8")
+
+        result = recover_malformed_dashboard(self.feature_dir, root_dir=self.test_root)
+
+        self.assertTrue(result.was_malformed)
+        self.assertTrue(result.is_recovered)
+        self.assertIn("[ERR-DASH-01]", result.diagnostic)
+
+        healed_content = tg_file.read_text(encoding="utf-8")
+        self.assertIn("```mermaid", healed_content)
+        self.assertIn("graph TD", healed_content)
+        self.assertNotIn("--> -->", healed_content)
+        self.assertIn('T01["01: Core Architecture', healed_content)
+        self.assertIn('T02["02: Service Layer', healed_content)
+
+        is_valid, errors = self.validator.validate_task_dashboard_content(healed_content)
+        self.assertTrue(is_valid, f"Expected valid dashboard, got errors: {errors}")
+
+    def test_recover_malformed_dashboard_err_dash_01_render_task_dashboard_auto_self_heals(self):
+        """
+        [ERR-DASH-01] GIVEN an existing task-graph.md file that has corrupted markdown table formatting,
+        WHEN render_task_dashboard is invoked on the feature directory,
+        THEN it automatically rejects the malformed schema, self-heals task-graph.md on disk,
+        and returns the valid healed visual dashboard artifact.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None")
+
+        tg_file = self.feature_dir / "task-graph.md"
+        tg_file.write_text("corrupted content without table or mermaid", encoding="utf-8")
+
+        dashboard = render_task_dashboard(self.feature_dir, root_dir=self.test_root)
+
+        self.assertIn("```mermaid", dashboard.artifact)
+        self.assertIn("graph TD", dashboard.artifact)
+        self.assertIn("| Ticket | Title | Blockers | Status |", dashboard.artifact)
+
+        disk_content = tg_file.read_text(encoding="utf-8")
+        self.assertIn("```mermaid", disk_content)
+        self.assertIn("| Ticket | Title | Blockers | Status |", disk_content)
+        self.assertTrue(hasattr(dashboard, "recovery_diagnostic"))
+        self.assertIn("[ERR-DASH-01]", dashboard.recovery_diagnostic)
+
+    def test_recover_malformed_dashboard_edge_dash_01_all_resolved_completion_rendering(self):
+        """
+        [EDGE-DASH-01] GIVEN all implementation tickets in the task graph reach resolved status,
+        WHEN the Command Center renders the updated visual dashboard and chat stream,
+        THEN the Mermaid diagram in the task graph artifact MUST render all ticket nodes in completed/resolved styling,
+        AND the Command Center chat stream MUST NOT emit empty starter brief code fences,
+        AND the Command Center MUST emit a clean phase transition notice announcing full DAG completion
+        along with the recommended downstream evaluation starter brief.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved", blockers="None")
+        self._create_ticket("02-api.md", "02: API Client", status="resolved", blockers="01")
+
+        dashboard = render_task_dashboard(self.feature_dir, root_dir=self.test_root)
+
+        self.assertIn("```mermaid", dashboard.artifact)
+        self.assertIn("01: Core Architecture (Resolved)", dashboard.artifact)
+        self.assertIn("02: API Client (Resolved)", dashboard.artifact)
+        self.assertIn("✅ completed", dashboard.artifact)
+        self.assertIn("100% complete", dashboard.artifact)
+
+        empty_fence_pattern = re.compile(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n\s*(?:`{3,}|~{3,})")
+        self.assertIsNone(
+            empty_fence_pattern.search(dashboard.chat_stream),
+            f"Chat stream contains prohibited empty code fence: {dashboard.chat_stream}",
+        )
+
+        self.assertIn("All tickets in the task graph are resolved", dashboard.chat_stream)
+        self.assertIn("100% complete", dashboard.chat_stream)
+        self.assertIn("Phase 5", dashboard.chat_stream)
+
+        self.assertIn("/code-review", dashboard.chat_stream)
+        self.assertIn("Phase: /code-review", dashboard.chat_stream)
+        self.assertIn("Target Spec:", dashboard.chat_stream)
+        self.assertIn("Git Diff Range:", dashboard.chat_stream)
+        self.assertIn("Instruksi Pengerjaan:", dashboard.chat_stream)
+
+        self.assertTrue(dashboard.all_resolved)
+
+    def test_recover_malformed_dashboard_cli_seam(self):
+        """
+        Validates CLI execution for dashboard self-healing via resolve-ticket.sh --dashboard.
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None")
+
+        tg_file = self.feature_dir / "task-graph.md"
+        tg_file.write_text("corrupted content", encoding="utf-8")
+
+        proc = subprocess.run(
+            [str(self.script_path), "--dashboard", str(self.feature_dir), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("```mermaid", proc.stdout)
+        self.assertIn("graph TD", proc.stdout)
+        self.assertIn("01: Core Architecture", proc.stdout)
+
+        disk_content = tg_file.read_text(encoding="utf-8")
+        self.assertIn("```mermaid", disk_content)
+        self.assertIn("| Ticket | Title | Blockers | Status |", disk_content)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 

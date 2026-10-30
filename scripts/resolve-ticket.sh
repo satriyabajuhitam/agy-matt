@@ -57,6 +57,7 @@ Options:
   --brief                     Generate self-contained worker starter brief(s) ([BRIEF-01], [BRIEF-02], [EDGE-BRIEF-01])
   --final-frontier-brief      Generate starter brief for final frontier ticket with completion reminders ([EDGE-BRIEF-01])
   --eval-brief=<phase>        Generate contextual evaluation brief (/code-review, /security-audit, /pr) ([EVAL-01], [EVAL-02])
+  --circuit-breaker           Evaluate evaluation remediation circuit breaker threshold ([ERR-EVAL-01])
   --dashboard                 Render visual task dashboard artifact and contextual chat stream ([DASH-01], [DASH-02])
   --check-dag-only            Inspect DAG completion status without resolving
   --auto                      Full autonomous pipeline advancement ([CHECK-02])
@@ -121,7 +122,10 @@ main() {
         if [[ "$arg" == "--eval-brief" || "$arg" == --eval-brief=* ]]; then
             exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
         fi
-        if [[ "$arg" == "--dashboard" || "$arg" == "--render-dashboard" ]]; then
+        if [[ "$arg" == "--circuit-breaker" || "$arg" == --circuit-breaker=* || "$arg" == "--eval-circuit-breaker" || "$arg" == --eval-circuit-breaker=* ]]; then
+            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
+        fi
+        if [[ "$arg" == "--dashboard" || "$arg" == "--render-dashboard" || "$arg" == "--recover-dashboard" || "$arg" == "--heal-dashboard" ]]; then
             exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
         fi
         if [[ "$arg" == "--validate-flags-only" ]]; then
