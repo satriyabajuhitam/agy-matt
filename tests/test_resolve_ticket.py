@@ -3723,6 +3723,512 @@ graph TD
             tg_path.chmod(0o644)
 
 
+class TestVerifyCommitAndReconcile(unittest.TestCase):
+    """
+    [RECON-01] [ERR-RECON-01] Behavioral test suite for physical git commit verification
+    and self-healing task graph state reconciliation.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "recon-test-feat"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+
+        subprocess.run(["git", "init"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), check=True, capture_output=True)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _git_commit(self, message: str, filename: str = "change.txt", content: str = "data") -> str:
+        file_path = self.test_root / filename
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(content, encoding="utf-8")
+        subprocess.run(["git", "add", str(file_path)], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", message], cwd=str(self.test_root), check=True, capture_output=True)
+        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True)
+        return proc.stdout.strip()
+
+    def _create_ticket(self, filename: str, title: str, status: str = "ready-for-agent", blockers: str = "None (Frontier)") -> Path:
+        p = self.issues_dir / filename
+        p.write_text(
+            f"""# {title}
+
+**Status:** {status}
+**Blocked by:** {blockers}
+
+## What to build
+Implementation details for {title}.
+""",
+            encoding="utf-8",
+        )
+        return p
+
+    def _create_task_graph(self, ticket_01_status: str = "ready-for-agent", ticket_02_status: str = "blocked") -> Path:
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(
+            f"""# Task Graph: Recon Test
+
+## Dependency DAG
+```mermaid
+graph TD
+  T01["01: Core Architecture (Frontier)"] --> T02["02: Secondary Feature (Blocked)"]
+```
+
+## Status Progress Table
+| Ticket | Title | Blockers | Status | Verified Commit |
+| :--- | :--- | :--- | :--- | :--- |
+| 01 | Core Architecture | None (Frontier) | {ticket_01_status} | - |
+| 02 | Secondary Feature | 01 | {ticket_02_status} | - |
+""",
+            encoding="utf-8",
+        )
+        return tg_path
+
+    def test_verify_commit_and_reconcile_recon_01_self_healing_repair(self):
+        """
+        [RECON-01] GIVEN an operator reports completion of a ticket (e.g. '01')
+        WHEN physical git commit evidence exists on HEAD but ticket frontmatter or task-graph.md was not updated
+        THEN verify_commit_and_reconcile repairs ticket frontmatter to 'resolved', updates task-graph.md,
+        and re-evaluates the DAG to identify newly unblocked frontier tickets (Ticket 02).
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None (Frontier)")
+        ticket_02 = self._create_ticket("02-secondary.md", "02: Secondary Feature", status="ready-for-agent", blockers="01")
+        tg_path = self._create_task_graph(ticket_01_status="ready-for-agent", ticket_02_status="blocked")
+
+        commit_sha = self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
+
+        res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 0, f"Expected exit_code 0, got {res.exit_code}: {res.message}")
+        self.assertTrue(res.ok)
+        self.assertTrue(res.reconciled, "Expected reconciled=True when state was repaired on disk")
+        self.assertFalse(res.is_rejected)
+        self.assertEqual(res.verified_commit, commit_sha)
+        self.assertEqual(res.ticket_id, "01")
+        self.assertEqual(res.unblocked_frontier, ["02"], "DAG re-evaluation must identify ticket 02 as newly unblocked frontier")
+
+        t01_content = ticket_01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", t01_content)
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertIn("✅ resolved", tg_content)
+        self.assertIn(commit_sha, tg_content)
+        self.assertIn("(Resolved)", tg_content)
+
+        anchor_file = self.feature_dir / "session.json"
+        self.assertTrue(anchor_file.is_file(), "session.json anchor must be persisted")
+        anchor_data = json.loads(anchor_file.read_text(encoding="utf-8"))
+        self.assertIn(commit_sha, anchor_data.get("reviewedCommits", []))
+
+    def test_verify_commit_and_reconcile_recon_01_already_resolved_idempotent(self):
+        """
+        [RECON-01] GIVEN a ticket whose frontmatter and task-graph.md are already resolved
+        WHEN verify_commit_and_reconcile is called with valid commit on HEAD
+        THEN it verifies cleanly without error, returns reconciled=False, and returns unblocked frontier.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="resolved", blockers="None (Frontier)")
+        ticket_02 = self._create_ticket("02-secondary.md", "02: Secondary Feature", status="ready-for-agent", blockers="01")
+        commit_sha = self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
+        tg_path = self._create_task_graph(ticket_01_status="✅ resolved", ticket_02_status="ready-for-agent")
+
+        res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 0)
+        self.assertTrue(res.ok)
+        self.assertFalse(res.reconciled, "Expected reconciled=False when state was already resolved on disk")
+        self.assertFalse(res.is_rejected)
+        self.assertEqual(res.verified_commit, commit_sha)
+        self.assertEqual(res.unblocked_frontier, ["02"])
+
+    def test_verify_commit_and_reconcile_err_recon_01_rejection_when_zero_commits(self):
+        """
+        [ERR-RECON-01] GIVEN an operator reports completion of a ticket (e.g. '02')
+        WHEN Git HEAD has zero new commits or modifications associated with ticket 02
+        THEN verify_commit_and_reconcile MUST reject the completion claim with exit code != 0,
+        MUST alert the operator with an explicit warning, and MUST keep ticket status unmutated
+        without advancing the DAG frontier.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="resolved", blockers="None (Frontier)")
+        ticket_02 = self._create_ticket("02-secondary.md", "02: Secondary Feature", status="ready-for-agent", blockers="01")
+        tg_path = self._create_task_graph(ticket_01_status="✅ resolved", ticket_02_status="ready-for-agent")
+
+        # Git HEAD has commit for ticket 01, which is already reviewed in session.json
+        c1 = self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
+        anchor_file = self.feature_dir / "session.json"
+        anchor_file.write_text(
+            json.dumps({"feature": self.feature_slug, "reviewedCommits": [c1]}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        res = verify_commit_and_reconcile("02", root_dir=self.test_root)
+
+        self.assertNotEqual(res.exit_code, 0, "Must exit non-zero on rejection")
+        self.assertFalse(res.ok)
+        self.assertTrue(res.is_rejected, "is_rejected must be True")
+        self.assertFalse(res.reconciled)
+        self.assertIn("No physical git commit evidence was found on HEAD for ticket '02'", res.message)
+
+        # Ticket 02 status MUST remain unmutated (not resolved)
+        t02_content = ticket_02.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", t02_content)
+        self.assertNotIn("**Status:** resolved", t02_content)
+
+        # task-graph.md MUST NOT be updated to resolved
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertNotIn("| 02 | Secondary Feature | 01 | ✅ resolved", tg_content)
+
+    def test_verify_commit_and_reconcile_err_recon_01_nonexistent_commit_sha_rejected(self):
+        """
+        [ERR-RECON-01] Validates that passing an explicit invalid/nonexistent commit SHA is rejected.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+        self._git_commit("initial commit")
+
+        res = verify_commit_and_reconcile("01", commit_sha="deadbeef1234567890abcdef1234567890abcdef", root_dir=self.test_root)
+
+        self.assertNotEqual(res.exit_code, 0)
+        self.assertTrue(res.is_rejected)
+        self.assertIn("does not exist on Git HEAD or repository history", res.message)
+
+    def test_verify_commit_and_reconcile_cli_seam_resolve_ticket_sh(self):
+        """
+        [RECON-01] [ERR-RECON-01] Validates CLI execution seam via scripts/resolve-ticket.sh --reconcile.
+        """
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        ticket_02 = self._create_ticket("02-secondary.md", "02: Secondary Feature", status="ready-for-agent", blockers="01")
+        tg_path = self._create_task_graph()
+
+        commit_sha = self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
+
+        # 1. Success case with commit on HEAD
+        proc = subprocess.run(
+            [str(self.script_path), "01", "--reconcile", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("Reconciled ticket '01'", proc.stdout)
+
+        t01_content = ticket_01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", t01_content)
+
+        # 2. Rejection case for ticket 02 (zero commits for 02)
+        proc_err = subprocess.run(
+            [str(self.script_path), "02", "--reconcile", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_err.returncode, 1, f"Expected returncode 1, got {proc_err.returncode}")
+        self.assertIn("No physical git commit evidence was found on HEAD for ticket '02'", proc_err.stderr)
+
+    def test_verify_commit_and_reconcile_short_sha_normalized(self):
+        """Validates that a 7-character short commit SHA is properly verified and resolved to full SHA."""
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+        full_sha = self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
+
+        res = verify_commit_and_reconcile("01", commit_sha=full_sha[:7], root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0)
+        self.assertEqual(res.verified_commit, full_sha)
+        self.assertTrue(res.reconciled)
+
+    def test_verify_commit_and_reconcile_shorthand_references(self):
+        """Validates resolving tickets via shorthand like '#01' and 'ticket-01'."""
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+        full_sha = self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
+
+        res_hash = verify_commit_and_reconcile("#01", root_dir=self.test_root)
+        self.assertEqual(res_hash.exit_code, 0)
+        self.assertEqual(res_hash.ticket_id, "01")
+
+    def test_verify_commit_and_reconcile_flag_before_ticket_id(self):
+        """
+        [RECON-01] Validates that invoking scripts/resolve-ticket.sh with --reconcile before <ticket-id>
+        invokes reconciliation against Git HEAD.
+        """
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+        self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
+
+        proc = subprocess.run(
+            [str(self.script_path), "--reconcile", "01", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("Reconciled ticket '01'", proc.stdout)
+
+        t01_content = ticket_01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", t01_content)
+
+
+class TestFormatWorkerBrief(unittest.TestCase):
+    """
+    [BRIEF-01] [BRIEF-02] Test suite for Command Center structured worker starter brief generation
+    and multi-frontier provisioning.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "operator-command-center-flow"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blocked_by: str = "None (Frontier - can start immediately)",
+        context: str = ".scratch/operator-command-center-flow/spec.md#L28-L44",
+        seam: str = "scripts/internal/resolve_ticket.py#format_worker_brief",
+        verification: str = 'pytest tests/test_resolve_ticket.py -k "test_format_worker_brief" --maxfail=1',
+        scenario_tags: list[str] | None = None,
+    ) -> Path:
+        tags = scenario_tags or ["BRIEF-01", "BRIEF-02"]
+        criteria_lines = "\n".join(
+            f"- [ ] **[{t}]**: GIVEN requirement for {t}, WHEN executed, THEN succeed."
+            for t in tags
+        )
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blocked_by}\n"
+            f"**Context:** {context}\n"
+            f"**Seam:** {seam}\n"
+            f"**Verification:** {verification}\n"
+            f"**Guardrails:** Follow TDD Red-Green-Refactor, zero any, verify tsc --noEmit.\n\n"
+            f"## What to build:\nDemonstrable end-to-end behavior.\n\n"
+            f"## Acceptance Criteria\n{criteria_lines}\n\n"
+            f"## Completion Protocol\n1. Verify behavior.\n2. Commit to HEAD.\n"
+        )
+        p = self.issues_dir / filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_format_worker_brief_structured_block_single_ticket(self):
+        """
+        [BRIEF-01] GIVEN a task graph DAG with one or more unblocked frontier tickets under .scratch/<feature-slug>/issues/,
+        WHEN the Command Center evaluates the active frontier following ticket decomposition or operator report-back,
+        THEN the Command Center MUST generate a structured markdown code block for each unblocked frontier ticket,
+        AND the brief MUST contain explicit key-values for Target Ticket, Architectural Seam, Spec Scenario Tags, and Verification Gate,
+        AND the brief MUST contain explicit execution instructions directing the worker to run /implement <path>,
+        apply TDD, satisfy Double-Verification, commit to HEAD, update task-graph.md,
+        and conclude with Recommend-and-Stop without drafting downstream ticket prompts.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief
+
+        ticket_path = self._create_ticket(
+            "01-structured-worker-starter-brief.md",
+            "01: Structured Worker Starter Brief Generation",
+            status="ready-for-agent",
+            blocked_by="None (Frontier - can start immediately)",
+            context=".scratch/operator-command-center-flow/spec.md#L28-L44",
+            seam="scripts/internal/resolve_ticket.py#format_worker_brief",
+            verification='pytest tests/test_resolve_ticket.py -k "test_format_worker_brief" --maxfail=1',
+            scenario_tags=["BRIEF-01", "BRIEF-02"],
+        )
+
+        brief = format_worker_brief(ticket_path, root_dir=self.test_root)
+
+        # 1. Enclosed in a structured markdown code block
+        self.assertIn("```markdown", brief)
+
+        # 2. Key-Values required by [BRIEF-01]
+        self.assertIn("Target Ticket:", brief)
+        self.assertIn("01-structured-worker-starter-brief.md", brief)
+        self.assertIn("Architectural Seam:", brief)
+        self.assertIn("scripts/internal/resolve_ticket.py#format_worker_brief", brief)
+        self.assertIn("Spec Scenario Tags:", brief)
+        self.assertIn("[BRIEF-01]", brief)
+        self.assertIn("[BRIEF-02]", brief)
+        self.assertIn("Verification Gate:", brief)
+        self.assertIn('pytest tests/test_resolve_ticket.py -k "test_format_worker_brief" --maxfail=1', brief)
+
+        # 3. Execution instructions
+        self.assertIn("/implement", brief)
+        self.assertIn("01-structured-worker-starter-brief.md", brief)
+        self.assertIn("TDD", brief)
+        self.assertIn("Double-Verification", brief)
+        self.assertIn("commit", brief)
+        self.assertIn("HEAD", brief)
+        self.assertIn("task-graph.md", brief)
+        self.assertIn("Recommend-and-Stop", brief)
+        # Downstream prompt drafting prohibition
+        self.assertTrue(
+            "jangan membuat prompt untuk tiket selanjutnya" in brief.lower()
+            or "without drafting downstream" in brief.lower(),
+            "Brief must explicitly prohibit drafting downstream ticket starter prompts",
+        )
+
+    def test_format_worker_brief_multi_frontier_provisioning(self):
+        """
+        [BRIEF-02] GIVEN a task graph DAG with multiple independent unblocked frontier tickets (e.g. Ticket 02 and Ticket 03),
+        WHEN the Command Center emits the active frontier recommendations,
+        THEN the Command Center MUST output separate, self-contained starter briefs for each unblocked ticket,
+        AND the Command Center MUST present them in clear multi-frontier presentation format enabling the operator to
+        copy prompts into parallel fresh tabs or execute them sequentially in a single tab,
+        AND the Command Center MUST NOT serialize or suppress unblocked tickets prematurely.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief
+
+        ticket_02 = self._create_ticket(
+            "02-starter-brief-validation.md",
+            "02: Starter Brief Validation",
+            status="ready-for-agent",
+            blocked_by="None (Frontier - can start immediately)",
+            seam="scripts/internal/resolve_ticket.py#validate_ticket_for_brief",
+            verification='pytest tests/test_resolve_ticket.py -k "test_validate_ticket_for_brief" --maxfail=1',
+            scenario_tags=["ERR-BRIEF-01", "ERR-BRIEF-02"],
+        )
+        ticket_03 = self._create_ticket(
+            "03-final-frontier-brief.md",
+            "03: Final Frontier Single Ticket Brief",
+            status="ready-for-agent",
+            blocked_by="None (Frontier - can start immediately)",
+            seam="scripts/internal/resolve_ticket.py#format_final_frontier_brief",
+            verification='pytest tests/test_resolve_ticket.py -k "test_format_final_frontier_brief" --maxfail=1',
+            scenario_tags=["EDGE-BRIEF-01"],
+        )
+
+        briefs_output = format_worker_brief([ticket_02, ticket_03], root_dir=self.test_root)
+
+        # Output must contain separate starter briefs for each ticket
+        self.assertIn("02-starter-brief-validation.md", briefs_output)
+        self.assertIn("03-final-frontier-brief.md", briefs_output)
+
+        # Both code blocks present
+        code_block_count = briefs_output.count("```markdown")
+        self.assertGreaterEqual(code_block_count, 2, "Must contain separate markdown code blocks for each ticket")
+
+        # Both must have their specific seams, scenario tags, and verification gates
+        self.assertIn("scripts/internal/resolve_ticket.py#validate_ticket_for_brief", briefs_output)
+        self.assertIn("[ERR-BRIEF-01]", briefs_output)
+        self.assertIn("[ERR-BRIEF-02]", briefs_output)
+
+        self.assertIn("scripts/internal/resolve_ticket.py#format_final_frontier_brief", briefs_output)
+        self.assertIn("[EDGE-BRIEF-01]", briefs_output)
+
+        # Multi-frontier presentation format check (e.g. Frontier Option 1 / 2 or distinct ticket headers)
+        self.assertTrue(
+            ("Frontier Option 1" in briefs_output and "Frontier Option 2" in briefs_output)
+            or ("Ticket 02" in briefs_output and "Ticket 03" in briefs_output),
+            "Must format multi-frontier options clearly for parallel/serial execution",
+        )
+
+    def test_format_worker_brief_accepts_ticket_dict(self):
+        """
+        Validates that format_worker_brief accepts a raw ticket dictionary with metadata.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief
+
+        ticket_data = {
+            "id": "01",
+            "title": "Structured Worker Starter Brief",
+            "path": ".scratch/operator-command-center-flow/issues/01-structured-worker-starter-brief.md",
+            "seam": "scripts/internal/resolve_ticket.py#format_worker_brief",
+            "verification": 'pytest tests/test_resolve_ticket.py -k "test_format_worker_brief" --maxfail=1',
+            "scenario_tags": ["BRIEF-01", "BRIEF-02"],
+        }
+
+        brief = format_worker_brief(ticket_data)
+        self.assertIn("```markdown", brief)
+        self.assertIn("Target Ticket: .scratch/operator-command-center-flow/issues/01-structured-worker-starter-brief.md", brief)
+        self.assertIn("Architectural Seam: scripts/internal/resolve_ticket.py#format_worker_brief", brief)
+        self.assertIn("[BRIEF-01]", brief)
+        self.assertIn("[BRIEF-02]", brief)
+        self.assertIn("Verification Gate:", brief)
+        self.assertIn("/implement .scratch/operator-command-center-flow/issues/01-structured-worker-starter-brief.md", brief)
+
+    def test_format_worker_brief_from_directory_scans_and_filters_unblocked_frontier(self):
+        """
+        Validates that when given a feature directory, format_worker_brief scans tickets,
+        identifies active frontier tickets, and formats briefs only for unblocked tickets.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief
+
+        # Ticket 01 is resolved
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        # Ticket 02 is unblocked (blocked by 01)
+        self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blocked_by="01")
+        # Ticket 03 is blocked by 02
+        self._create_ticket("03-ui.md", "03: UI Layer", status="ready-for-agent", blocked_by="02")
+
+        # Create task graph
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| **01** | Core Architecture | None | `resolved` | abc1234 |\n"
+            "| **02** | Service Layer | 01 | `ready-for-agent` | - |\n"
+            "| **03** | UI Layer | 02 | `ready-for-agent` | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+        brief = format_worker_brief(self.feature_dir, root_dir=self.test_root)
+
+        # Ticket 02 is unblocked, so it should be included
+        self.assertIn("02-service.md", brief)
+        # Ticket 01 is resolved, so it should NOT be in starter briefs
+        self.assertNotIn("01-core.md", brief)
+        # Ticket 03 is still blocked by 02, so it should NOT be in starter briefs
+        self.assertNotIn("03-ui.md", brief)
+
+    def test_format_worker_brief_cli_flag(self):
+        """
+        Validates CLI execution seam via scripts/resolve-ticket.sh --brief.
+        """
+        ticket = self._create_ticket(
+            "01-core.md",
+            "01: Core Architecture",
+            status="ready-for-agent",
+            seam="src/core.py#init",
+            verification="pytest tests/test_core.py",
+            scenario_tags=["CORE-01"],
+        )
+        script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+
+        proc = subprocess.run(
+            [str(script_path), "--brief", str(ticket), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("```markdown", proc.stdout)
+        self.assertIn("Target Ticket:", proc.stdout)
+        self.assertIn("Architectural Seam: src/core.py#init", proc.stdout)
+        self.assertIn("[CORE-01]", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
 

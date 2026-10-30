@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import json
 import os
 import re
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -556,6 +557,45 @@ class ResolutionResult(tuple):
         return instance
 
 
+class ReconciliationResult(tuple):
+    """
+    [RECON-01] [ERR-RECON-01] Structured outcome of verify_commit_and_reconcile.
+    Subclasses 2-tuple (exit_code, message) for backward compatibility with tuple unpacking,
+    while exposing structured status attributes to eliminate string-matching Fowler smells.
+    """
+    exit_code: int
+    message: str
+    reconciled: bool
+    verified_commit: str
+    unblocked_frontier: list[str]
+    ticket_id: str
+    is_rejected: bool
+
+    def __new__(
+        cls,
+        exit_code: int,
+        message: str,
+        reconciled: bool = False,
+        verified_commit: str = "",
+        unblocked_frontier: list[str] | None = None,
+        ticket_id: str = "",
+        is_rejected: bool = False,
+    ) -> ReconciliationResult:
+        instance = super().__new__(cls, (exit_code, message))
+        instance.exit_code = exit_code
+        instance.message = message
+        instance.reconciled = reconciled
+        instance.verified_commit = verified_commit
+        instance.unblocked_frontier = unblocked_frontier if unblocked_frontier is not None else []
+        instance.ticket_id = ticket_id
+        instance.is_rejected = is_rejected
+        return instance
+
+    @property
+    def ok(self) -> bool:
+        return self.exit_code == 0
+
+
 class FilesystemIoErrorResult(ResolutionResult):
     """
     [ERR-LEAN-01] Structured outcome of filesystem write failure or permission denial handling.
@@ -1051,6 +1091,275 @@ def format_next_step_guidance(
         artifact_path=artifact_path,
     )
 
+
+def extract_ticket_scenario_tags(content: str) -> list[str]:
+    """
+    Extracts Living Spec scenario tags (e.g. ['BRIEF-01', 'BRIEF-02']) from ticket content.
+    Scans acceptance criteria checkboxes, bold scenario markers, and scenario citations.
+    """
+    tags: list[str] = []
+    for match in re.finditer(r"-\s*\[[ xX]\]\s*(?:\*\*)?\[([A-Za-z0-9_\-]+)\](?:\*\*)?", content):
+        tag = match.group(1).strip()
+        if tag and tag not in tags:
+            tags.append(tag)
+
+    if not tags:
+        ac_idx = content.find("## Acceptance Criteria")
+        search_slice = content[ac_idx:] if ac_idx != -1 else content
+        for match in re.finditer(r"\*\*\[([A-Za-z0-9_\-]+)\]\*\*", search_slice):
+            tag = match.group(1).strip()
+            if tag and tag not in tags:
+                tags.append(tag)
+
+    if not tags:
+        for match in re.finditer(r"(?://\s*)?Scenario:\s*\[([A-Za-z0-9_\-]+)\]", content, re.IGNORECASE):
+            tag = match.group(1).strip()
+            if tag and tag not in tags:
+                tags.append(tag)
+
+    return tags
+
+
+def _normalize_ticket_display_path(
+    path_val: Path | str,
+    root_dir: Path | str | None = None,
+) -> str:
+    """Normalizes ticket path relative to workspace or .scratch anchor."""
+    p = Path(path_val)
+    parts = p.parts
+    if ".scratch" in parts:
+        idx = parts.index(".scratch")
+        return "/".join(parts[idx:])
+
+    if root_dir:
+        try:
+            rel = p.resolve().relative_to(Path(root_dir).resolve())
+            return rel.as_posix()
+        except ValueError:
+            pass
+
+    try:
+        rel = p.resolve().relative_to(REPO_ROOT.resolve())
+        return rel.as_posix()
+    except ValueError:
+        pass
+
+    try:
+        rel = p.resolve().relative_to(Path.cwd().resolve())
+        return rel.as_posix()
+    except ValueError:
+        pass
+
+    return p.as_posix()
+
+
+def _parse_ticket_file_metadata(content: str, filename: str = "") -> dict[str, Any]:
+    """Parses ticket frontmatter, execution pointers, and scenario tags from markdown text."""
+    meta: dict[str, Any] = {}
+
+    title_m = re.search(r"^#+\s+(?:[0-9]{1,3}\s*:\s*)?(.+)$", content, re.MULTILINE)
+    meta["title"] = title_m.group(1).strip() if title_m else filename
+
+    m_id = re.match(r"^([0-9]{1,3})", filename)
+    if m_id:
+        meta["id"] = f"{int(m_id.group(1)):02d}"
+    else:
+        h1_id = re.search(r"^#+\s+([0-9]{1,3})\s*:", content, re.MULTILINE)
+        meta["id"] = f"{int(h1_id.group(1)):02d}" if h1_id else "01"
+
+    for match in re.finditer(
+        r"^[ \t]*(?:[-*][ \t]+)?\*\*([A-Za-z0-9_\s-]+?)\s*(?::\*\*|\*\*\s*:)[ \t]*(.*?)$",
+        content,
+        re.MULTILINE,
+    ):
+        k = match.group(1).strip().lower()
+        v = match.group(2).strip()
+        v = re.sub(r"<!--.*?-->", "", v).strip()
+        meta[k] = v
+
+    if content.strip().startswith("---"):
+        try:
+            fm_match = re.search(r"^---\s*\n(.*?)\n---", content.strip(), re.DOTALL)
+            if fm_match:
+                for line in fm_match.group(1).splitlines():
+                    if ":" in line:
+                        yk, yv = line.split(":", 1)
+                        meta[yk.strip().lower()] = yv.strip().strip('"\'')
+        except Exception:
+            pass
+
+    return {
+        "id": meta.get("id", "01"),
+        "title": meta.get("title", ""),
+        "seam": meta.get("seam", ""),
+        "verification": meta.get("verification", ""),
+        "context": meta.get("context", ""),
+        "status": meta.get("status", "ready-for-agent"),
+        "blocked_by": meta.get("blocked by", meta.get("blocked_by", "")),
+        "scenario_tags": extract_ticket_scenario_tags(content),
+    }
+
+
+def format_single_starter_prompt(
+    ticket: dict[str, Any],
+) -> str:
+    """Formats a single self-contained worker starter prompt enclosed in a markdown code fence."""
+    target_path = ticket.get("path") or f".scratch/<feature-slug>/issues/{ticket.get('id', 'NN')}.md"
+    seam = ticket.get("seam") or "<seam-path-or-public-interface>"
+    verification = ticket.get("verification") or "<npm test ... / tsc --noEmit>"
+
+    tags = ticket.get("scenario_tags") or []
+    if tags:
+        clean_tags = ", ".join(f"[{t.strip('[]')}]" for t in tags)
+        scenario_tags_val = f"// Scenario: {clean_tags}"
+    else:
+        scenario_tags_val = "// Scenario: [TAG-xx]"
+
+    tg_path = ticket.get("task_graph_path") or ".scratch/<feature-slug>/task-graph.md"
+
+    prompt = f"""```markdown
+Saya ingin menyelesaikan tiket berikut menggunakan metodologi agy-matt:
+
+Target Ticket: {target_path}
+Architectural Seam: {seam}
+Spec Scenario Tags: {scenario_tags_val}
+Verification Gate: {verification}
+
+Instruksi Pengerjaan:
+1. Jalankan /implement {target_path}
+2. Terapkan TDD Red-Green-Refactor dan pastikan skenario spec tercakup.
+3. Jalankan Double-Verification Gate hingga exit code 0.
+4. Lakukan atomic commit to HEAD dan update frontmatter tiket ke Status: resolved serta perbarui {tg_path}.
+5. PENTING: Jangan membuat prompt untuk tiket selanjutnya. Selesaikan giliran dengan Recommend-and-Stop: cukup konfirmasi bahwa tiket telah selesai dan rekomendasikan saya untuk melapor kembali ke sesi Command Center (CC).
+```"""
+    return prompt
+
+
+def format_worker_brief(
+    ticket_input: Path | str | dict[str, Any] | Sequence[Path | str | dict[str, Any]],
+    root_dir: Path | str | None = None,
+    validator: ManifestValidator | None = None,
+    feature_slug: str | None = None,
+    include_heading: bool = True,
+) -> str:
+    """
+    [BRIEF-01] [BRIEF-02] Synthesizes structured Self-Contained Worker Starter Brief(s)
+    for unblocked tickets on the active DAG frontier.
+    Guarantees that briefs include Target Ticket, Architectural Seam, Spec Scenario Tags,
+    Verification Gate, and strict completion instructions prohibiting downstream prompt generation.
+    Supports multi-frontier presentation for parallel or serial operator execution.
+    """
+    v = validator or ManifestValidator()
+    base_root = Path(root_dir) if root_dir else None
+
+    if isinstance(ticket_input, (str, Path)):
+        p = Path(ticket_input)
+        if not p.is_file() or p.name.lower() in ("task-graph.md", "task-graph.markdown") or p.is_dir():
+            target_search = p
+            if not target_search.exists() and base_root:
+                cand = base_root / p
+                if cand.exists():
+                    target_search = cand
+
+            scanned = v.scan_tickets_from_tracker(target_search)
+            frontier = v.calculate_unblocked_frontier(scanned)
+
+            if not frontier:
+                return "> ⏳ Standby: All active frontier tickets are currently in-progress or no unblocked tickets remain."
+
+            frontier_set = set(frontier)
+            unblocked_tickets: list[dict[str, Any]] = []
+            for t in scanned:
+                tid = str(t.get("id", "")).strip().lstrip("#")
+                if tid.lower().startswith("ticket-"):
+                    tid = tid[7:].strip()
+                if tid.isdigit():
+                    tid = f"{int(tid):02d}"
+                if tid in frontier_set:
+                    unblocked_tickets.append(t)
+
+            return format_worker_brief(
+                unblocked_tickets,
+                root_dir=base_root,
+                validator=v,
+                feature_slug=feature_slug,
+                include_heading=include_heading,
+            )
+
+    items: list[Path | str | dict[str, Any]]
+    if isinstance(ticket_input, (list, tuple)):
+        items = list(ticket_input)
+    else:
+        items = [ticket_input]
+
+    normalized_tickets: list[dict[str, Any]] = []
+    for item in items:
+        if isinstance(item, dict):
+            t_copy = dict(item)
+            p_val = t_copy.get("path", "")
+            if p_val:
+                t_copy["path"] = _normalize_ticket_display_path(p_val, root_dir=base_root)
+                if not t_copy.get("task_graph_path"):
+                    parts = Path(p_val).parts
+                    if ".scratch" in parts:
+                        s_idx = parts.index(".scratch")
+                        slug = parts[s_idx + 1] if len(parts) > s_idx + 1 else "feature"
+                        t_copy["task_graph_path"] = f".scratch/{slug}/task-graph.md"
+                if not t_copy.get("scenario_tags") and Path(p_val).is_file():
+                    try:
+                        t_copy["scenario_tags"] = extract_ticket_scenario_tags(Path(p_val).read_text(encoding="utf-8"))
+                    except Exception:
+                        pass
+            normalized_tickets.append(t_copy)
+            continue
+
+        p_item = Path(item)
+        if not p_item.is_file() and base_root:
+            cand = base_root / p_item
+            if cand.is_file():
+                p_item = cand
+            else:
+                matches = list(base_root.glob(f"**/{p_item.name}"))
+                if matches:
+                    p_item = matches[0]
+
+        if p_item.is_file():
+            content = p_item.read_text(encoding="utf-8")
+            meta = _parse_ticket_file_metadata(content, filename=p_item.name)
+            meta["path"] = _normalize_ticket_display_path(p_item, root_dir=base_root)
+            parts = p_item.parts
+            if ".scratch" in parts:
+                s_idx = parts.index(".scratch")
+                slug = parts[s_idx + 1] if len(parts) > s_idx + 1 else "feature"
+                meta["task_graph_path"] = f".scratch/{slug}/task-graph.md"
+            elif p_item.parent.name == "issues":
+                meta["task_graph_path"] = _normalize_ticket_display_path(p_item.parent.parent / "task-graph.md", root_dir=base_root)
+            normalized_tickets.append(meta)
+
+    if not normalized_tickets:
+        return "> ⏳ Standby: No valid frontier tickets could be formatted for starter brief emission."
+
+    if len(normalized_tickets) == 1:
+        t = normalized_tickets[0]
+        prompt = format_single_starter_prompt(t)
+        if include_heading:
+            tid = t.get("id", "01")
+            title = t.get("title", "")
+            return f"### 🎯 Starter Brief: Ticket {tid} - {title}\n\n{prompt}"
+        return prompt
+
+    brief_blocks: list[str] = []
+    for idx, t in enumerate(normalized_tickets, start=1):
+        tid = t.get("id", f"{idx:02d}")
+        title = t.get("title", f"Ticket {tid}")
+        prompt = format_single_starter_prompt(t)
+        if include_heading:
+            heading = f"### 🎯 Frontier Option {idx}: Ticket {tid} - {title}"
+            brief_blocks.append(f"{heading}\n\n{prompt}")
+        else:
+            brief_blocks.append(prompt)
+
+    return "\n\n".join(brief_blocks)
 
 
 def update_task_graph_progress(
@@ -1970,6 +2279,324 @@ def resolve_ticket_atomic(
     return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
 
 
+def verify_commit_and_reconcile(
+    ticket_ref: str,
+    root_dir: Path | str | None = None,
+    tracker_dir: Path | str | None = None,
+    commit_sha: str | None = None,
+    branch: str = "",
+    app_data_dir: Path | str | None = None,
+    lean_summary: bool = False,
+    git_dir: Path | str | None = None,
+) -> ReconciliationResult:
+    """
+    [RECON-01] [ERR-RECON-01] Verifies physical git commit evidence on HEAD and self-heals task graph state.
+    - Inspects Git HEAD (or specified commit SHA) to verify physical git commit evidence.
+    - If zero new commits or code modifications associated with the ticket exist on HEAD,
+      rejects the claim, returns an explicit rejection alert warning, and keeps ticket status unmutated ([ERR-RECON-01]).
+    - If new git commit evidence exists, verifies ticket frontmatter and task-graph.md status;
+      if either is un-resolved, repairs on-disk state in-place and re-evaluates the DAG to identify newly unblocked frontier tickets ([RECON-01]).
+    """
+    if not ticket_ref or not str(ticket_ref).strip():
+        return ReconciliationResult(1, "Error: ticket-id must be a non-empty string.", is_rejected=True)
+
+    clean_ref = str(ticket_ref).strip()
+    validator = ManifestValidator()
+
+    if tracker_dir and str(tracker_dir).strip():
+        search_dir = Path(tracker_dir).resolve()
+    elif root_dir and str(root_dir).strip():
+        search_dir = Path(root_dir).resolve()
+    else:
+        cwd = Path.cwd().resolve()
+        if (cwd / ".scratch").is_dir() or (cwd / "issues").is_dir() or cwd.name == "issues":
+            search_dir = cwd
+        elif (REPO_ROOT / ".scratch").is_dir() or (REPO_ROOT / "issues").is_dir():
+            search_dir = REPO_ROOT
+        else:
+            search_dir = cwd
+
+    if not search_dir.exists():
+        return ReconciliationResult(
+            1,
+            f"Error: Search directory does not exist: {search_dir}",
+            ticket_id=clean_ref,
+            is_rejected=True,
+        )
+
+    try:
+        ticket_path = validator.resolve_ticket_shorthand(search_dir, clean_ref)
+    except FileNotFoundError as fnf_err:
+        return ReconciliationResult(
+            1,
+            f"Error: Ticket '{clean_ref}' not found in {search_dir}: {fnf_err}",
+            ticket_id=clean_ref,
+            is_rejected=True,
+        )
+    except Exception as exc:
+        return ReconciliationResult(
+            1,
+            f"Error resolving ticket shorthand '{clean_ref}': {exc}",
+            ticket_id=clean_ref,
+            is_rejected=True,
+        )
+
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", ticket_path.stem)
+    canonical_id = f"{int(m.group(1)):02d}" if m else ticket_path.stem
+    numeric_id = int(m.group(1)) if m else None
+
+    issues_dir = ticket_path.parent
+    feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    target_repo = Path(git_dir).resolve() if git_dir else (
+        Path(root_dir).resolve() if root_dir else feature_dir
+    )
+    git_root: Path | None = None
+    curr = target_repo
+    while True:
+        if (curr / ".git").exists():
+            git_root = curr
+            break
+        if curr.parent == curr:
+            break
+        curr = curr.parent
+
+    if not git_root:
+        try:
+            p = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                cwd=str(target_repo),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if p.returncode == 0 and p.stdout.strip():
+                git_root = Path(p.stdout.strip())
+        except Exception:
+            pass
+
+    if not git_root:
+        git_root = target_repo
+
+    head_proc = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(git_root),
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    if head_proc.returncode != 0 or not head_proc.stdout.strip():
+        warning_msg = (
+            f"⚠️ Rejection Alert: No physical git commit evidence was found on HEAD for ticket '{canonical_id}'. "
+            f"The completion claim is rejected; ticket status remains unmutated."
+        )
+        return ReconciliationResult(1, warning_msg, ticket_id=canonical_id, is_rejected=True)
+
+    head_sha = head_proc.stdout.strip()
+
+    verified_sha: str | None = None
+    if commit_sha and str(commit_sha).strip():
+        clean_sha = str(commit_sha).strip()
+        verify_proc = subprocess.run(
+            ["git", "rev-parse", "--verify", f"{clean_sha}^{{commit}}"],
+            cwd=str(git_root),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if verify_proc.returncode != 0 or not verify_proc.stdout.strip():
+            warning_msg = (
+                f"⚠️ Rejection Alert: Specified commit '{clean_sha}' does not exist on Git HEAD or repository history for ticket '{canonical_id}'. "
+                f"The completion claim is rejected; ticket status remains unmutated."
+            )
+            return ReconciliationResult(1, warning_msg, ticket_id=canonical_id, is_rejected=True)
+        verified_sha = verify_proc.stdout.strip()
+    else:
+        anchor_data = _read_session_anchor_data(validator, feature_dir)
+        reviewed_commits: set[str] = set()
+        if anchor_data and isinstance(anchor_data.get("reviewedCommits"), list):
+            for c in anchor_data.get("reviewedCommits", []):
+                cs = str(c).strip().lower()
+                if cs:
+                    reviewed_commits.add(cs)
+
+        task_graph_candidates = [
+            feature_dir / "task-graph.md",
+            issues_dir / "task-graph.md",
+            search_dir / "task-graph.md",
+            search_dir / ".scratch" / feature_dir.name / "task-graph.md",
+            REPO_ROOT / ".scratch" / feature_dir.name / "task-graph.md",
+        ]
+        tg_file = next((c for c in task_graph_candidates if c.is_file()), None)
+        other_ticket_commits: dict[str, str] = {}
+        if tg_file:
+            try:
+                tg_ticks = parse_task_graph_tickets(tg_file)
+                for t in tg_ticks:
+                    t_id = str(t.get("id", "")).strip().lstrip("#")
+                    if t_id.isdigit():
+                        t_id = f"{int(t_id):02d}"
+                    c_sha = str(t.get("verified_commit", "")).strip()
+                    if c_sha and c_sha != "-":
+                        other_ticket_commits[t_id] = c_sha
+                        if t_id != canonical_id:
+                            reviewed_commits.add(c_sha.lower())
+            except Exception:
+                pass
+
+        if canonical_id in other_ticket_commits:
+            verified_sha = other_ticket_commits[canonical_id]
+        else:
+            log_proc = subprocess.run(
+                ["git", "log", "-n", "30", "--format=%H|%s"],
+                cwd=str(git_root),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if log_proc.returncode == 0 and log_proc.stdout.strip():
+                lines = [ln.strip() for ln in log_proc.stdout.strip().splitlines() if ln.strip()]
+                for line in lines:
+                    parts = line.split("|", 1)
+                    c_hash = parts[0].strip()
+                    c_subject = parts[1].strip() if len(parts) > 1 else ""
+
+                    matches_ticket = False
+                    if numeric_id is not None:
+                        pat = rf"(?i)\b(?:ticket|issue|feat|fix|refactor|test)?[^a-zA-Z0-9]*(?:0*{numeric_id}|{re.escape(canonical_id)})\b"
+                        if re.search(pat, c_subject):
+                            matches_ticket = True
+                    if not matches_ticket and canonical_id in c_subject:
+                        matches_ticket = True
+
+                    if matches_ticket:
+                        verified_sha = c_hash
+                        break
+
+                if not verified_sha and lines:
+                    head_line = lines[0]
+                    head_parts = head_line.split("|", 1)
+                    h_hash = head_parts[0].strip()
+                    h_subject = head_parts[1].strip() if len(head_parts) > 1 else ""
+
+                    mentions_other_ticket = False
+                    other_m = re.search(r"(?i)\b(?:ticket|issue|feat|fix)[^a-zA-Z0-9]*([0-9]{1,3})\b", h_subject)
+                    if other_m:
+                        other_id = int(other_m.group(1))
+                        if numeric_id is None or other_id != numeric_id:
+                            mentions_other_ticket = True
+
+                    if not mentions_other_ticket and h_hash.lower() not in reviewed_commits:
+                        verified_sha = h_hash
+
+    if not verified_sha:
+        warning_msg = (
+            f"⚠️ Rejection Alert: No physical git commit evidence was found on HEAD for ticket '{canonical_id}'. "
+            f"The completion claim is rejected; ticket status remains unmutated."
+        )
+        return ReconciliationResult(1, warning_msg, ticket_id=canonical_id, is_rejected=True)
+
+    ticket_content = ticket_path.read_text(encoding="utf-8")
+    curr_status = validator._extract_ticket_status_from_text(ticket_content)
+    is_frontmatter_resolved = validator._is_status_resolved(curr_status)
+
+    task_graph_candidates = [
+        feature_dir / "task-graph.md",
+        issues_dir / "task-graph.md",
+        search_dir / "task-graph.md",
+        search_dir / ".scratch" / feature_dir.name / "task-graph.md",
+        REPO_ROOT / ".scratch" / feature_dir.name / "task-graph.md",
+    ]
+    tg_file = next((c for c in task_graph_candidates if c.is_file()), None)
+
+    is_tg_resolved = False
+    if tg_file:
+        try:
+            tg_ticks = parse_task_graph_tickets(tg_file)
+            for t in tg_ticks:
+                t_id = str(t.get("id", "")).strip().lstrip("#")
+                if t_id.isdigit():
+                    t_id = f"{int(t_id):02d}"
+                if t_id == canonical_id:
+                    st = str(t.get("status", "")).strip()
+                    if validator._is_status_resolved(st):
+                        is_tg_resolved = True
+                    break
+        except Exception:
+            pass
+
+    needs_repair = (not is_frontmatter_resolved) or (not is_tg_resolved)
+
+    if needs_repair:
+        validator.update_ticket_status(ticket_path, "resolved")
+        seen_tg: set[Path] = set()
+        for tg_cand in task_graph_candidates:
+            if tg_cand.is_file():
+                res_tg = tg_cand.resolve()
+                if res_tg not in seen_tg:
+                    seen_tg.add(res_tg)
+                    update_task_graph_progress(
+                        res_tg,
+                        canonical_id,
+                        "✅ resolved",
+                        dag_complete=False,
+                        commit_sha=verified_sha,
+                        validator=validator,
+                    )
+
+        _record_verified_commit_in_anchor(
+            validator,
+            feature_dir,
+            verified_sha,
+        )
+
+        state_dir = feature_dir if (feature_dir / "execution-state.json").is_file() else issues_dir
+        _mark_execution_state_completed(state_dir)
+        reconciled = True
+    else:
+        _record_verified_commit_in_anchor(
+            validator,
+            feature_dir,
+            verified_sha,
+        )
+        reconciled = False
+
+    scanned_tickets = validator.scan_tickets_from_tracker(issues_dir)
+    unblocked_frontier = validator.calculate_unblocked_frontier(scanned_tickets)
+
+    if reconciled:
+        msg = (
+            f"✅ [RECON-01] Reconciled ticket '{canonical_id}' on disk (commit: '{verified_sha}'). "
+            f"DAG re-evaluated: newly unblocked frontier: {unblocked_frontier or 'None (All resolved)'}."
+        )
+    else:
+        msg = (
+            f"✅ [RECON-01] Verified ticket '{canonical_id}' on Git HEAD (commit: '{verified_sha}'). "
+            f"DAG re-evaluated: active frontier: {unblocked_frontier or 'None (All resolved)'}."
+        )
+
+    if lean_summary:
+        tg_target = tg_file or (feature_dir / "task-graph.md")
+        completion_extra = format_operator_handoff(
+            issues_dir,
+            validator=validator,
+            task_graph_path=tg_target,
+            lean_summary=True,
+        )
+        if completion_extra:
+            msg = f"{msg}\n\n{completion_extra}"
+
+    return ReconciliationResult(
+        0,
+        msg,
+        reconciled=reconciled,
+        verified_commit=verified_sha,
+        unblocked_frontier=unblocked_frontier,
+        ticket_id=canonical_id,
+        is_rejected=False,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="resolve-ticket.sh",
@@ -1985,6 +2612,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--stream", "--lean-stream", dest="lean_stream", action="store_true", help="Format handoff under Lean 2-Line Progress Stream Protocol ([LEAN-01])")
     parser.add_argument("--auto", action="store_true", help="Autonomous advancement mode ([CHECK-02])")
     parser.add_argument("--step", action="store_true", help="Single-step ticket execution mode ([CHECK-03])")
+    parser.add_argument("--reconcile", action="store_true", help="Reconcile ticket status against Git commit evidence on HEAD ([RECON-01])")
+    parser.add_argument("--brief", action="store_true", help="Generate self-contained worker starter brief(s) for active frontier tickets ([BRIEF-01], [BRIEF-02])")
     parser.add_argument("--validate-flags-only", action="store_true", help="Validate CLI flags mutual exclusion and exit")
     parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
@@ -2020,6 +2649,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write(f"Error checking DAG completion: {exc}\n")
             return 2
 
+    if getattr(args, "brief", False):
+        search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
+        brief_output = format_worker_brief(search_target, root_dir=root_arg, validator=validator)
+        sys.stdout.write(brief_output + "\n")
+        return 0
+
     if args.claim:
         if not args.ticket_id:
             parser.print_usage(sys.stderr)
@@ -2036,6 +2671,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             sys.stderr.write(res.message + "\n")
         return res.exit_code
+
+    if args.reconcile:
+        if not args.ticket_id:
+            parser.print_usage(sys.stderr)
+            sys.stderr.write("Error: <ticket-id> is required for --reconcile.\n")
+            return 1
+        recon_res = verify_commit_and_reconcile(
+            ticket_ref=args.ticket_id,
+            root_dir=root_arg,
+            tracker_dir=tracker_arg,
+            commit_sha=args.commit_sha or None,
+            branch=args.branch,
+            lean_summary=args.lean_summary,
+            app_data_dir=args.app_data_dir,
+        )
+        if recon_res.exit_code == 0:
+            sys.stdout.write(recon_res.message + "\n")
+        else:
+            sys.stderr.write(recon_res.message + "\n")
+        return recon_res.exit_code
 
     if not args.ticket_id or not args.commit_sha:
         parser.print_usage(sys.stderr)

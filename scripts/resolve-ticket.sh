@@ -53,6 +53,8 @@ Options:
   --lean, --lean-summary      Format handoff under Lean 3-Line Summary Protocol
   --stream, --lean-stream     Format handoff under Lean 2-Line Progress Stream Protocol ([LEAN-01])
   --claim                     Claim a ticket atomically (mark in-progress on disk)
+  --reconcile                 Reconcile ticket status against Git commit evidence on HEAD ([RECON-01])
+  --brief                     Generate self-contained worker starter brief(s) ([BRIEF-01], [BRIEF-02])
   --check-dag-only            Inspect DAG completion status without resolving
   --auto                      Full autonomous pipeline advancement ([CHECK-02])
   --step                      Single-step ticket execution mode ([CHECK-03])
@@ -102,6 +104,12 @@ main() {
             exit $?
         fi
         if [[ "$arg" == "--claim" ]]; then
+            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
+        fi
+        if [[ "$arg" == "--reconcile" ]]; then
+            exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
+        fi
+        if [[ "$arg" == "--brief" ]]; then
             exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
         fi
         if [[ "$arg" == "--validate-flags-only" ]]; then
