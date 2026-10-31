@@ -6871,6 +6871,127 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         self.assertIn("```mermaid", disk_content)
         self.assertIn("| Ticket | Title | Blockers | Status |", disk_content)
 
+    def test_recover_malformed_dashboard_clustered_subgraphs(self):
+        """
+        [ERR-DASH-CORRUPT] GIVEN an on-disk task-graph.md file corrupted by malformed Markdown table syntax,
+        truncated lines, or damaged Mermaid subgraph fences,
+        WHEN scripts/resolve-ticket.sh or scripts/claim-ticket.sh executes,
+        THEN the engine detects the schema corruption via validate_task_graph_schema,
+        outputs diagnostic '[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery',
+        and invokes recover_malformed_dashboard to reconstruct the complete Dual-Layer Clustered Subgraph Cockpit
+        directly from authoritative ticket files under .scratch/<feature-slug>/issues/,
+        preserving verified commit SHAs, active frontier states, and macro phase progress counters.
+        """
+        from scripts.internal.resolve_ticket import recover_malformed_dashboard, validate_task_graph_schema
+
+        claim_script = REPO_ROOT / "scripts" / "claim-ticket.sh"
+        resolve_script = self.script_path
+
+        # 1. Authoritative ticket setup
+        t1 = self._create_ticket("01-core.md", "01: Core Architecture", status="✅ resolved", blockers="None")
+        t1_content = t1.read_text(encoding="utf-8")
+        t1.write_text(t1_content.replace("**Status:** ✅ resolved", "**Status:** ✅ resolved\n**Verified Commit:** c0ffee1"), encoding="utf-8")
+
+        self._create_ticket("02-api.md", "02: API Client", status="ready-for-agent", blockers="01")
+        self._create_ticket("03-service.md", "03: Service Layer", status="ready-for-agent", blockers="02")
+
+        # 2. Corrupt task-graph.md on disk with damaged Mermaid subgraph fences, truncated lines, and mangled table syntax
+        corrupted_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "### Layer 1: Main Flow Lifecycle\n"
+            "| Phase | Name | Description | Status | Reference |\n"
+            "| :---: | :--- | :--- | :--- | :--- |\n"
+            "| 4 | Implementation | Build | 🟡 in-progress (1/3 resolved) | skills/implement/SKILL.md |\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            "  subgraph S_RESOLVED[\"✅ Completed & Verified\"]\n"
+            "    T01[\"01: Core Architecture (Resolved)\"]\n"
+            "  subgraph S_FRONTIER[\"🎯 Active Frontier (Ready to Start)\"]\n"
+            "    T02[\"02: API Client (Frontier)\"]\n"
+            "  %% Corrupted Mermaid block: missing end fences for subgraphs!\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None | ✅ resolved | c0ffee1\n"
+            "corrupted line without table markup\n"
+            "| 02 | API Client | 01 | ready-for-agent | - |\n"
+            "| 03 | Service Layer | 02 | ready-for-agent | - |\n"
+        )
+        tg_file = self.feature_dir / "task-graph.md"
+        tg_file.write_text(corrupted_content, encoding="utf-8")
+
+        # Verify initial corruption is rejected by validate_task_graph_schema
+        is_init_valid, init_errors = validate_task_graph_schema(corrupted_content)
+        self.assertFalse(is_init_valid, "Corrupted content must fail validate_task_graph_schema")
+        self.assertTrue(len(init_errors) > 0)
+
+        # 3. Test self-healing triggered by scripts/claim-ticket.sh
+        proc_claim = subprocess.run(
+            [str(claim_script), "02", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_claim.returncode, 0, f"claim-ticket.sh STDERR: {proc_claim.stderr}\nSTDOUT: {proc_claim.stdout}")
+        self.assertIn("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery", proc_claim.stdout)
+
+        # Inspect on-disk healed dashboard after claim
+        healed_claim_content = tg_file.read_text(encoding="utf-8")
+        is_claim_valid, claim_errors = validate_task_graph_schema(healed_claim_content)
+        self.assertTrue(is_claim_valid, f"Healed task graph must be schema-valid after claim, got errors: {claim_errors}")
+
+        # Assert complete Dual-Layer Clustered Subgraph Cockpit structure preserved
+        self.assertIn("Main Flow Lifecycle", healed_claim_content)
+        self.assertIn("🟡 in-progress (1/3 resolved)", healed_claim_content)
+        self.assertIn('subgraph S_RESOLVED["✅ Completed & Verified"]', healed_claim_content)
+        self.assertIn('subgraph S_IN_PROGRESS["🟡 In Progress"]', healed_claim_content)
+        self.assertIn('subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', healed_claim_content)
+        self.assertIn('subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]', healed_claim_content)
+        self.assertIn('T01["01: Core Architecture (Resolved)"]', healed_claim_content)
+        self.assertIn('T02["02: API Client (In Progress)"]', healed_claim_content)
+        self.assertIn('T03["03: Service Layer', healed_claim_content)
+
+        # Assert verified commit SHA preserved in status table
+        self.assertIn("| 01 | Core Architecture | None | ✅ resolved | c0ffee1 |", healed_claim_content)
+        self.assertIn("| 02 | API Client | 01 | 🟡 in-progress | - |", healed_claim_content)
+
+        # 4. Corrupt task-graph.md again before ticket resolution
+        tg_file.write_text("corrupted truncated line before resolve", encoding="utf-8")
+        _init_test_execution_state(self.feature_dir, ticket_id="02")
+
+        # 5. Test self-healing triggered by scripts/resolve-ticket.sh
+        proc_resolve = subprocess.run(
+            [str(resolve_script), "02", "beef999", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_resolve.returncode, 0, f"resolve-ticket.sh STDERR: {proc_resolve.stderr}\nSTDOUT: {proc_resolve.stdout}")
+        self.assertIn("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery", proc_resolve.stdout)
+
+        # Inspect on-disk healed dashboard after resolution
+        healed_resolve_content = tg_file.read_text(encoding="utf-8")
+        is_resolve_valid, resolve_errors = validate_task_graph_schema(healed_resolve_content)
+        self.assertTrue(is_resolve_valid, f"Healed task graph must be schema-valid after resolve, got errors: {resolve_errors}")
+
+        # Assert macro phase progress counters and frontier recalculation
+        self.assertIn("🟡 in-progress (2/3 resolved)", healed_resolve_content)
+        self.assertIn('T02["02: API Client (Resolved)"]', healed_resolve_content)
+        self.assertIn('T03["03: Service Layer (Frontier)"]', healed_resolve_content)
+        self.assertIn("| 01 | Core Architecture | None | ✅ resolved | c0ffee1 |", healed_resolve_content)
+        self.assertIn("| 02 | API Client | 01 | ✅ resolved | beef999 |", healed_resolve_content)
+
+        # 6. Test direct recover_malformed_dashboard seam recovery
+        rec_direct = recover_malformed_dashboard(tg_file, root_dir=self.test_root, force_heal=True)
+        self.assertTrue(rec_direct.is_recovered)
+        self.assertIn("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery", rec_direct.diagnostic)
+        self.assertEqual(rec_direct.total_tickets, 3)
+        self.assertEqual(rec_direct.resolved_tickets, 2)
+        self.assertEqual(rec_direct.frontier, ["03"])
+
+
 
 class TestCodeReviewRemediationStandardsAndSmells(unittest.TestCase):
     """

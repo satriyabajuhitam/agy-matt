@@ -2261,11 +2261,24 @@ def validate_task_graph_schema(
         errors.append("Missing or unclosed interactive Mermaid DAG block ('```mermaid ... ```')")
     else:
         mermaid_body = mermaid_match.group(1).strip()
+        sg_count = len(re.findall(r"\bsubgraph\b", mermaid_body))
+        end_count = len(re.findall(r"\bend\b", mermaid_body))
+        if sg_count != end_count:
+            errors.append(f"Damaged Mermaid subgraph fences: subgraph count ({sg_count}) does not match end count ({end_count})")
         lines = [l.strip() for l in mermaid_body.splitlines() if l.strip()]
         if not lines or not any("graph " in l for l in lines[:3]):
             errors.append("Mermaid block missing 'graph TD' orientation declaration")
         for line in lines:
             if line.startswith("%%") or line.startswith("graph ") or line.startswith("classDef ") or line.startswith("class "):
+                continue
+            if line.startswith("subgraph "):
+                sub_unquoted = line.replace("#quot;", "")
+                if sub_unquoted.count('"') % 2 != 0:
+                    errors.append(f"Damaged Mermaid subgraph fence declaration with unbalanced quotes: '{line}'")
+                if sub_unquoted.count("[") != sub_unquoted.count("]"):
+                    errors.append(f"Damaged Mermaid subgraph fence declaration with unbalanced brackets: '{line}'")
+                continue
+            if line == "end":
                 continue
             unquoted = line.replace("#quot;", "")
             if unquoted.count('"') % 2 != 0:
@@ -2291,6 +2304,66 @@ def validate_task_graph_schema(
         )
         if not sep_match:
             errors.append("Missing or corrupted markdown table separator row in status progress table")
+
+    content_lines = content.splitlines()
+    in_status_section = False
+    in_lifecycle_section = False
+    status_header_pipes: int | None = None
+    lifecycle_header_pipes: int | None = None
+
+    for raw_l in content_lines:
+        line_str = raw_l.strip()
+        lower_line = line_str.lower()
+        if "main flow lifecycle" in lower_line or "lifecycle tracker" in lower_line:
+            in_lifecycle_section = True
+            in_status_section = False
+            continue
+        elif "status progress table" in lower_line or ("status progress" in lower_line and line_str.startswith("#")):
+            in_status_section = True
+            in_lifecycle_section = False
+            continue
+        elif line_str.startswith("#") or "dependency dag" in lower_line:
+            in_lifecycle_section = False
+            in_status_section = False
+            continue
+
+        if in_status_section:
+            if not line_str:
+                continue
+            if line_str.startswith("```"):
+                in_status_section = False
+                continue
+            if "|" in line_str:
+                clean_pipes = line_str.replace(r"\|", "")
+                pipe_count = clean_pipes.count("|")
+                if not line_str.startswith("|") or not line_str.endswith("|"):
+                    errors.append(f"Mangled Markdown table syntax in status progress table (truncated line or missing terminating pipe): '{line_str}'")
+                elif status_header_pipes is None and ("ticket" in lower_line and "status" in lower_line):
+                    status_header_pipes = pipe_count
+                elif status_header_pipes is not None and not re.match(r"^\|(?:\s*:?-+:?\s*\|)+$", line_str):
+                    if pipe_count != status_header_pipes:
+                        errors.append(f"Mangled Markdown table syntax in status progress table (corrupted column count {pipe_count} vs {status_header_pipes}): '{line_str}'")
+            elif not line_str.startswith(">") and not line_str.startswith("<!--"):
+                errors.append(f"Malformed Markdown table syntax in status progress table (corrupted line without table markup): '{line_str}'")
+
+        if in_lifecycle_section:
+            if not line_str:
+                continue
+            if line_str.startswith("```"):
+                in_lifecycle_section = False
+                continue
+            if "|" in line_str:
+                clean_pipes = line_str.replace(r"\|", "")
+                pipe_count = clean_pipes.count("|")
+                if not line_str.startswith("|") or not line_str.endswith("|"):
+                    errors.append(f"Mangled Markdown table syntax in lifecycle table (truncated line or missing terminating pipe): '{line_str}'")
+                elif lifecycle_header_pipes is None and ("phase" in lower_line and "status" in lower_line):
+                    lifecycle_header_pipes = pipe_count
+                elif lifecycle_header_pipes is not None and not re.match(r"^\|(?:\s*:?-+:?\s*\|)+$", line_str):
+                    if pipe_count != lifecycle_header_pipes:
+                        errors.append(f"Mangled Markdown table syntax in lifecycle table (corrupted column count {pipe_count} vs {lifecycle_header_pipes}): '{line_str}'")
+            elif not line_str.startswith(">") and not line_str.startswith("<!--"):
+                errors.append(f"Malformed Markdown table syntax in lifecycle table (corrupted line without table markup): '{line_str}'")
 
     code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
     if any("/implement" in block for block in code_blocks):
@@ -2389,13 +2462,43 @@ def recover_malformed_dashboard(
     tg_display = _normalize_ticket_display_path(tg_file, root_dir=base_root) if tg_file else "task-graph.md"
     issues_display = _normalize_ticket_display_path(issues_dir, root_dir=base_root) if issues_dir else "issues"
     diagnostic = (
-        f"[ERR-DASH-01] Malformed task graph schema rejected in {tg_display}: {error_summary}. "
+        f"[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery. "
+        f"Malformed task graph schema rejected in {tg_display}: {error_summary}. "
         f"Actionable Recovery: Self-healing task-graph.md by regenerating directly from authoritative ticket files under {issues_display}."
     )
+    sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+    sys.stdout.flush()
+
+    existing_commits: dict[str, str] = {}
+    if existing_content:
+        for row_m in re.finditer(
+            r"^[ \t]*\|[ \t]*\*{0,2}(?:ticket-|issue-|#)?([0-9]{1,3})[a-zA-Z0-9_-]*\*{0,2}[ \t]*\|[ \t]*[^|]+?[ \t]*\|[ \t]*[^|]+?[ \t]*\|[ \t]*[^|]+?[ \t]*\|[ \t]*([^|]+?)[ \t]*\|",
+            existing_content,
+            re.MULTILINE,
+        ):
+            t_num = f"{int(row_m.group(1)):02d}"
+            c_val = row_m.group(2).strip("` \t")
+            if c_val and c_val != "-":
+                existing_commits[t_num] = c_val
+
+    phase_overrides: dict[int, str] = {}
+    if existing_content:
+        for p_m in re.finditer(r"^[ \t]*\|[ \t]*([1-8])[ \t]*\|[ \t]*[^|]+?[ \t]*\|[ \t]*([^|]+?)[ \t]*\|", existing_content, re.MULTILINE):
+            p_num = int(p_m.group(1))
+            p_stat = p_m.group(2).strip()
+            if any(k in p_stat for k in ("fix-loop", "escalated", "bypassed")):
+                phase_overrides[p_num] = p_stat
 
     scanned_tickets = v.scan_tickets_from_tracker(issues_dir)
     if scanned_tickets:
         topological_sort_tickets(scanned_tickets, validator=v, root_dir=base_root)
+        for st in scanned_tickets:
+            st_id = str(st.get("id", "")).strip().lstrip("#")
+            norm_id = f"{int(st_id):02d}" if st_id.isdigit() else st_id
+            curr_c = str(st.get("commit") or st.get("commit_sha") or "").strip()
+            if (not curr_c or curr_c == "-") and norm_id in existing_commits:
+                st["commit"] = existing_commits[norm_id]
+
     frontier_ids = v.calculate_unblocked_frontier(scanned_tickets)
     resolved_count = sum(1 for t in scanned_tickets if v._is_status_resolved(t.get("status", "")))
     all_resolved = len(scanned_tickets) > 0 and resolved_count >= len(scanned_tickets)
@@ -2405,6 +2508,8 @@ def recover_malformed_dashboard(
         tickets=scanned_tickets,
         active_frontier=frontier_ids,
         feature_slug=detected_slug,
+        phase_overrides=phase_overrides if phase_overrides else None,
+        session_anchor=feature_dir,
     )
 
     if write_back and tg_file:
@@ -4801,6 +4906,21 @@ def claim_ticket(
                 if resolved_tg not in seen_tg_paths:
                     seen_tg_paths.add(resolved_tg)
                     target_failing = tg_candidate
+                    try:
+                        tg_raw = resolved_tg.read_text(encoding="utf-8")
+                        is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
+                        if not is_valid:
+                            sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+                            sys.stdout.flush()
+                            recover_malformed_dashboard(
+                                resolved_tg,
+                                root_dir=search_dir,
+                                validator=validator,
+                                write_back=True,
+                                force_heal=True,
+                            )
+                    except Exception:
+                        pass
                     update_task_graph_progress(
                         resolved_tg,
                         canonical_id,
@@ -4983,6 +5103,21 @@ def resolve_ticket_atomic(
                     if resolved_tg not in seen_tg_paths:
                         seen_tg_paths.add(resolved_tg)
                         target_failing = tg_candidate
+                        try:
+                            tg_raw = resolved_tg.read_text(encoding="utf-8")
+                            is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
+                            if not is_valid:
+                                sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+                                sys.stdout.flush()
+                                recover_malformed_dashboard(
+                                    resolved_tg,
+                                    root_dir=search_dir,
+                                    validator=validator,
+                                    write_back=True,
+                                    force_heal=True,
+                                )
+                        except Exception:
+                            pass
                         update_task_graph_progress(
                             tg_candidate,
                             canonical_id,
@@ -5065,6 +5200,21 @@ def resolve_ticket_atomic(
                 if resolved_tg not in seen_tg_paths:
                     seen_tg_paths.add(resolved_tg)
                     target_failing = tg_candidate
+                    try:
+                        tg_raw = resolved_tg.read_text(encoding="utf-8")
+                        is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
+                        if not is_valid:
+                            sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+                            sys.stdout.flush()
+                            recover_malformed_dashboard(
+                                resolved_tg,
+                                root_dir=search_dir,
+                                validator=validator,
+                                write_back=True,
+                                force_heal=True,
+                            )
+                    except Exception:
+                        pass
                     update_task_graph_progress(
                         tg_candidate,
                         canonical_id,
