@@ -133,6 +133,16 @@ Write each ticket as a separate file under `.scratch/<feature-slug>/issues/<NN>-
   - `Verification`: Targeted test runner command isolating the test file or scenario tag (`npm test -- <file> -t "<tag>" --bail 1` or `pytest <file> -k "<tag>" --maxfail=1`). Broad repository test suites strictly prohibited.
   - `Guardrails`: Core TDD, compiler, and behavioral invariants.
 - **Enforce Scenario Ceiling ([UP-02])**: Ensure the ticket contains at most 2 Given/When/Then scenarios under `## Acceptance Criteria`.
+- **Enforce Completion Protocol ([UP-03])**:
+  - Every generated ticket file MUST conclude with `## Completion Protocol` specifying:
+    1. Targeted verification asserting clean exit code 0 (`Verification` command).
+    2. Static typing and compiler integrity with zero errors.
+    3. Commit verified slice to Git HEAD (`git commit -m "feat(<scope>): <description>"`).
+    4. Update ticket frontmatter to `Status: resolved` and update `.scratch/<feature-slug>/task-graph.md`.
+    5. Conclude turn with Recommend-and-Stop: emit a concise 2-line completion confirmation and advise the operator to report back to the Command Center (CC).
+- **Prohibition on Legacy Ticket Cloning ([CLONE-01])**:
+  - The ticket synthesizer is **strictly prohibited** from reading or copying markdown structures from legacy or arbitrary issue files across `.scratch/`.
+  - The ticket synthesizer **MUST ALWAYS** read and follow the canonical template in [`skills/to-tickets/resources/ticket-template-local.md`](./resources/ticket-template-local.md) (or `ticket-template-github.md`).
 
 #### B. GitHub Issues
 Publish each ticket as an issue using the `gh` CLI:
