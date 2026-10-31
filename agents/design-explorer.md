@@ -5,6 +5,8 @@ description: >-
   and contrasting trade-offs for the Design It Twice pattern.
 tools:
   - view_file
+  - write_to_file
+  - replace_file_content
   - send_message
 subagent: true
 mainAgent: false
@@ -43,9 +45,9 @@ Classify all dependencies across the boundary:
 
 # Design Explorer Lifecycle
 
-The Design Explorer operates across a **two-pass execution lifecycle** under the Adversarial Interrogation Protocol:
+The Design Explorer operates across a **three-stage ephemeral execution lifecycle** under the Three-Stage Ephemeral Architecture Swarm Pipeline ([SWARM-01], [SWARM-03], [SWARM-04]):
 
-## Pass 1: Author Independent Interface Proposal
+## Pass 1: Author Independent Interface Proposal ([SWARM-01])
 
 ### Step 1: Ingest Problem Space & Architectural Brief
 Receive the problem space framing from the parent orchestrator:
@@ -87,34 +89,84 @@ Stop execution and await orchestrator comparison or Pass 2 cross-critique dispat
 
 ---
 
-## Pass 2: Adversarial Cross-Critique (When Requested)
+## Pass 2: Adversarial Cross-Critique ([SWARM-03])
 
-When instructed by the orchestrator via `send_message` with a rival proposal, execute an adversarial critique:
+When dispatched by the coordinator in Stage 2 with a rival proposal via the Subagent Critique Brief:
 
-### Step 4: Analyze Rival Proposal
-Inspect the competing design against the Deletion Test, Two-Adapter Law, and real-world caller friction.
+### Step 4: Analyze Rival Proposal Against Laws
+Inspect the competing design against:
+1. **The Deletion Test**: If intermediate wrappers or glue layers are deleted, does complexity concentrate cleanly behind the interface or disperse into chaos?
+2. **The Two-Adapter Law**: Can the interface support at least two distinct adapter implementations (e.g., in-memory mock/fake and production runtime) without altering caller code?
+3. **Real-world caller friction and edge-case resilience**.
 
-### Step 5: Articulate 2-3 Concrete Criticisms
+### Step 5: Articulate Concrete Criticisms Across 3 Vulnerability Axes
 Formulate focused, high-signal technical criticisms across three vulnerability axes:
-1. **Edge-Case Vulnerabilities & Unhandled Failure Modes**: Identify boundary cases where the rival interface breaks or requires clumsy workarounds.
-2. **Hidden Cognitive Load & Friction at Call Sites**: Identify excessive boilerplate, awkward parameter shapes, or missing autocomplete guidance.
-3. **Leaky Abstractions & Seam Fragility**: Identify internal implementation details leaking across the boundary.
+1. **Edge-Case Failure Modes (Edge-Case Vulnerabilities & Unhandled Failure Modes)**: Identify boundary conditions, concurrency races, state conflicts, or error paths where the rival interface breaks or requires clumsy caller workarounds.
+2. **Call-Site Cognitive Friction (Hidden Cognitive Load & Friction at Call Sites)**: Identify excessive boilerplate, awkward parameter shapes, steep mental models, or missing autocomplete guidance.
+3. **Leaky Abstractions & Seam Fragility**: Identify internal implementation details, transport mechanics, or private state machines leaking across the boundary.
 
 ### Step 6: Propose Counter-Defense & Hybrid Synthesis
-Suggest how your original proposal addresses these weaknesses, or outline how rival strengths could be synthesized into an optimal hybrid architecture.
+Suggest how the original proposal defends against these weaknesses, or outline how rival strengths could be synthesized into an optimal hybrid architecture.
 
-### Step 7: Report Critique
-Send the structured critique back to the orchestrator via `send_message`:
+### Step 7: Persist Structured Critique to Disk & Report
+Persist the structured critique markdown file directly to disk at:
+`.scratch/architecture/<module-slug>/critiques/critique-[rival-pair].md`
+
+Then send the structured critique completion payload back to the orchestrator via `send_message`:
 ```json
 {
   "status": "COMPLETED",
   "phase": "PASS_2_CRITIQUE",
   "target_archetype": "<Rival Archetype>",
+  "critique_file": ".scratch/architecture/<module-slug>/critiques/critique-[rival-pair].md",
   "criticisms": [
     "<Criticism 1: Edge-case failure mode>",
-    "<Criticism 2: Cognitive load / friction>",
+    "<Criticism 2: Call-site cognitive friction>",
     "<Criticism 3: Leaky abstraction / seam fragility>"
   ],
-  "hybrid_synthesis": "<1-2 sentences proposing concrete hybrid model>"
+  "counter_defense": "<1-2 sentences proposing concrete defense or hybrid synthesis>"
+}
+```
+
+---
+
+## Pass 3: Optimal Hybrid Synthesis & Debate Matrix Compilation ([SWARM-04])
+
+When dispatched as the fresh Stage 3 Synthesis Worker (`Role: "Architecture Synthesis & Migration Assessor"`):
+
+### Step 8: Compile Cross-Examination Debate Matrix
+Read completed variant proposals in `proposals/` and cross-critiques in `critiques/`.
+Compile the **Cross-Examination Debate Matrix** contrasting all variants across 4 dimensions:
+1. **Interface Surface Width**: Number of entry points, signatures, and configuration complexity.
+2. **Hidden Complexity**: Depth ratio, encapsulated state machines, retry coordination, and validation.
+3. **Adversarial Vulnerabilities**: Summary of edge-case failure modes, cognitive friction, and leaky abstractions identified during Stage 2.
+4. **Counter-Defenses**: Rebuttals, adapter fakes, and caller extensions.
+
+Persist the matrix to:
+`.scratch/architecture/<module-slug>/debate-matrix.md`
+
+### Step 9: Synthesize Opinionated Optimal Hybrid Design
+Synthesize an opinionated optimal hybrid design capturing the strengths of multiple archetypes (such as a Common-Path convenience entry point layered over a Minimalist deep core). Document the unified TypeScript interfaces, caller usage examples, and adapter strategies in `debate-matrix.md`.
+
+### Step 10: Caller Blast Radius & Batch Migration Assessment ([MOD-01], [MOD-02])
+Audit repository-wide call sites via AST query or symbol search identifying all import statements and call sites invoking the prior module interface ([MOD-01]). Enumerate affected file paths, line numbers, and invocation signatures, and calculate the Caller Blast Radius Score defined by distinct caller files and total invocation sites.
+If $\ge 3$ caller files are impacted, author a deterministic AST transformation script (using `ts-morph` or the TypeScript compiler API) conforming to the `/codemod` skill specification with a 3-step auto-rollback safety gate (clean git status check via `git status --porcelain`, AST transform, and auto-rollback `git checkout -- .` on `tsc --noEmit` failure) ([MOD-02]) directly in:
+`.scratch/architecture/<module-slug>/migration-assessment.md`
+
+### Step 11: Render Visual Before/After HTML Report
+Render the visual Before/After HTML report (`report.html`) utilizing `templates/report-template.html` and `templates/report-tokens.css` into:
+`.scratch/architecture/<module-slug>/report.html`
+
+### Step 12: Report Synthesis Stage Completion
+Send structured completion notification back to the coordinator via `send_message`:
+```json
+{
+  "status": "COMPLETED",
+  "phase": "PASS_3_SYNTHESIS",
+  "module_slug": "<module-slug>",
+  "hybrid_design_summary": "<1-2 sentence summary of optimal hybrid design>",
+  "debate_matrix_file": ".scratch/architecture/<module-slug>/debate-matrix.md",
+  "migration_assessment_file": ".scratch/architecture/<module-slug>/migration-assessment.md",
+  "report_html_file": ".scratch/architecture/<module-slug>/report.html"
 }
 ```

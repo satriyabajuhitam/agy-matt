@@ -603,3 +603,36 @@ _Avoid_: Untestable bug, internal mocking workaround, shallow test compromise
 **Probe Registry Protocol**:
 The deterministic tracking mechanism (`probes.json`) recording every temporary `[DEBUG-xxxx]` instrumentation tag inserted into source code during diagnostic falsification, guaranteeing zero-probe pollution prior to ticket resolution via mechanical verification (`git grep '[DEBUG-'`).
 _Avoid_: Manual probe cleanup, console log pollution, forgotten debug statements
+
+**Multi-Perspective 'Design It Twice' Architecture Swarm**:
+The 3-stage subagent orchestration pipeline within `/improve-codebase-architecture` that adapts John Ousterhout's *Design It Twice* principle by deploying parallel ephemeral subagents (`design-explorer`) to explore competing interface archetypes (Stage 1), cross-critiquing them adversarially for failure modes and ergonomics (Stage 2), and synthesizing an optimal hybrid design with caller codemod migration assessment (Stage 3).
+_Avoid_: Single-perspective design, uninspected interface lock-in, superficial refactoring
+
+**Architecture Workspace Contract**:
+The standardized, canonical on-disk directory (`.scratch/architecture/<module-slug>/`) isolating all architectural exploration artifacts—including variant proposals (`proposals/`), rival critiques (`critiques/`), the cross-examination debate matrix (`debate-matrix.md`), caller migration assessment (`migration-assessment.md`), and the interactive HTML report (`report.html`)—preserving the filesystem as the single source of truth without polluting chat context or source trees.
+_Avoid_: In-memory architecture notes, chat transcript dumps, unorganized design scratchpads
+
+**Archetypal Design Briefs**:
+The structured contrasting mandates provided to Stage 1 `design-explorer` workers—Minimalist Deep Module (1-2 entry points, maximum encapsulation), Extensible Builder / Composable Pipeline (pluggable middleware, ports & adapters), and Common-Path Zero-Config (single-function convenience for 90% use cases)—preventing premature convergence on obvious or shallow interfaces.
+_Avoid_: Monolithic design brief, unstructured interface brainstorming, biased single prompt
+
+**Cross-Examination Debate Matrix**:
+The synthesized multi-dimensional comparison table compiled in Stage 3 from rival cross-critiques, evaluating competing interface proposals across interface surface width, hidden complexity, edge-case failure modes, call-site friction, leaky abstractions, and deletion test leverage.
+_Avoid_: Subjective pros/cons list, unverified architectural preference, informal design summary
+
+**Dual Architecture Execution Scopes**:
+The operational invocation model supporting both repository-wide structural discovery (`/improve-codebase-architecture`, which runs git churn scans and presents interactive visual candidate cards) and targeted module deepening (`/improve-codebase-architecture <module-path>`, which directly launches the 3-stage Design It Twice swarm for an explicit module seam), alongside the `--direct` single-turn escape hatch.
+_Avoid_: Rigid repo-only scanning, manual-only module selection, forced all-or-nothing exploration
+
+**Deterministic Task Graph Scaffolding**:
+Programmatic, zero-improvisation generation of `.scratch/<feature-slug>/task-graph.md` executed strictly via CLI runner (`resolve_ticket.py --render-dashboard`), eliminating LLM authoring drift, hallucinatory prompt sections, and structural schema corruption.
+_Avoid_: Manual task graph creation, LLM dashboard synthesis, free-text markdown drafting
+
+**Clustered Subgraph Cockpit**:
+A Mermaid `graph TD` architecture grouping ticket nodes into semantic visual subgraphs (`subgraph S_RESOLVED`, `subgraph S_FRONTIER`, `subgraph S_IN_PROGRESS`, `subgraph S_BLOCKED`) paired with explicit plaintext label annotations, providing theme-agnostic visual clustering without fragile CSS `classDef` rules.
+_Avoid_: Colored CSS graph, flat Mermaid DAG, unclustered ticket nodes
+
+**Topological DAG Integrity Gate**:
+An automated cycle and deadlock validator employing topological sorting (Kahn's Algorithm) to assert the acyclic property and reject circular blockers prior to writing or refreshing task graph artifacts on disk.
+_Avoid_: Blocker check, manual dependency review, unverified DAG topology
+

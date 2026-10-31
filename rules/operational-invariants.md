@@ -32,6 +32,7 @@
 - **Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**: Conclude on resolved; frontier draining barred.
 - **Phase 4 Completion Stop Gate ([STOP-01])**: Conclude with **Recommend-and-Stop** on 100% DAG; autonomous `/code-review` or `/pr` barred.
 - **Auto-Compaction Traversal Guard ([AIRGAP-03])**: Roadmap items cannot trigger phase transitions; Recommend-and-Stop mandatory.
+- **Architecture Downstream Phase Routing & Airgap Preservation ([ROUT-01], [ROUT-02], [ERR-ROUT-01], [AIRGAP-03])**: Upon Double-Verification Gate clearance, coordinator recommends downstream phase (`/to-spec --delta`, `/to-spec`, or `/implement`) and concludes immediately under Recommend-and-Stop; autonomous code edits or phase traversal barred.
 - **Never Reopen Settled Plans**: Settled specs, ADRs, tickets cannot be relitigated.
 
 ## 6. Binding Rule Pointers

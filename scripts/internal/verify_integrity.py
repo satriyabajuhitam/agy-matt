@@ -9997,6 +9997,104 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         invariants_scanned = 6
         return invariants_scanned, errors
 
+    def validate_track_35_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 35/39 Architecture Swarm, Subagent Brief Schemas, 
+        and Downstream Phase Routing & Airgap Invariants (ADR 0039, [ROUT-01], [ROUT-02], [ERR-ROUT-01], [AIRGAP-03]):
+        1. skills/improve-codebase-architecture/SKILL.md:
+           - Documents Three-Stage Ephemeral Swarm ([SWARM-01], [SWARM-03], [SWARM-04]).
+           - Documents 4-Tier Double-Verification Gate ([GATE-01], [GATE-02]).
+           - Documents Downstream Phase Boundary Routing ([ROUT-01]) with /to-spec --delta, /to-spec, /to-tickets, and /implement.
+           - Documents Recommend-and-Stop & Airgap Preservation ([ROUT-02], [ERR-ROUT-01], [AIRGAP-03]).
+           - Documents Domain Glossary Fallback ([EDGE-ROUT-01]) and Gate Clearance Pre-Condition ([ERR-ROUT-02]).
+        2. rules/subagent-orchestration.md:
+           - Declares Trigger E specifying Three-Stage Ephemeral Architecture Swarm Pipeline.
+           - Specifies Subagent Critique Brief schema (<role_and_objective>, <context_pointers>, <verification_gate>, <strict_guardrails>, <completion_protocol>).
+           - Specifies three vulnerability axes (Edge-Case Failure Modes, Call-Site Cognitive Friction, Leaky Abstractions).
+           - Specifies Stage 4 Double-Verification Gate (scripts/internal/verify_architecture_workspace.py).
+           - Specifies Stage 5 Downstream Phase Routing ([ROUT-01]) and Recommend-and-Stop / Airgap Preservation ([ROUT-02], [ERR-ROUT-01], [AIRGAP-03]).
+        3. rules/AGENTS.md & rules/operational-invariants.md:
+           - References Trigger E, Downstream Phase Routing ([ROUT-01]), and Recommend-and-Stop ([ROUT-02]).
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+
+        arch_skill = root_dir / "skills" / "improve-codebase-architecture" / "SKILL.md"
+        if not arch_skill.is_file():
+            errors.append(ValidationError(arch_skill, "TRACK35_ARCHITECTURE_SWARM_VIOLATION", "Missing required skill 'skills/improve-codebase-architecture/SKILL.md'"))
+        else:
+            try:
+                skill_content = arch_skill.read_text(encoding="utf-8")
+                if "Three-Stage" not in skill_content and "3-Stage" not in skill_content:
+                    errors.append(ValidationError(arch_skill, "TRACK35_ARCHITECTURE_SWARM_VIOLATION", "skills/improve-codebase-architecture/SKILL.md must document Three-Stage Swarm"))
+                if "[GATE-01]" not in skill_content:
+                    errors.append(ValidationError(arch_skill, "TRACK35_ARCHITECTURE_SWARM_VIOLATION", "skills/improve-codebase-architecture/SKILL.md must document Double-Verification Gate [GATE-01]"))
+                if "[ROUT-01]" not in skill_content:
+                    errors.append(ValidationError(arch_skill, "TRACK35_PHASE_ROUTING_VIOLATION", "skills/improve-codebase-architecture/SKILL.md must document Phase Boundary Routing [ROUT-01]"))
+                if "/to-spec --delta" not in skill_content:
+                    errors.append(ValidationError(arch_skill, "TRACK35_PHASE_ROUTING_VIOLATION", "skills/improve-codebase-architecture/SKILL.md must document /to-spec --delta"))
+                if "[ROUT-02]" not in skill_content:
+                    errors.append(ValidationError(arch_skill, "TRACK35_AIRGAP_VIOLATION", "skills/improve-codebase-architecture/SKILL.md must document Recommend-and-Stop [ROUT-02]"))
+                if "[AIRGAP-03]" not in skill_content and "[ERR-ROUT-01]" not in skill_content:
+                    errors.append(ValidationError(arch_skill, "TRACK35_AIRGAP_VIOLATION", "skills/improve-codebase-architecture/SKILL.md must enforce airgap against unauthorized traversal"))
+                if "[EDGE-ROUT-01]" not in skill_content:
+                    errors.append(ValidationError(arch_skill, "TRACK35_PHASE_ROUTING_VIOLATION", "skills/improve-codebase-architecture/SKILL.md must document unclassified domain fallback [EDGE-ROUT-01]"))
+                if "[ERR-ROUT-02]" not in skill_content:
+                    errors.append(ValidationError(arch_skill, "TRACK35_PHASE_ROUTING_VIOLATION", "skills/improve-codebase-architecture/SKILL.md must document gate pre-condition check [ERR-ROUT-02]"))
+            except Exception as exc:
+                errors.append(ValidationError(arch_skill, "FILE_READ_ERROR", f"Could not read {arch_skill.name}: {exc}"))
+
+        orch_rule = root_dir / "rules" / "subagent-orchestration.md"
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "TRACK35_ARCHITECTURE_SWARM_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                orch_content = orch_rule.read_text(encoding="utf-8")
+                match = re.search(r"###\s+Trigger\s+E:.*?(?=###\s+Trigger|\Z)", orch_content, re.DOTALL)
+                if not match:
+                    errors.append(ValidationError(orch_rule, "TRACK35_ARCHITECTURE_SWARM_VIOLATION", "rules/subagent-orchestration.md must declare Trigger E"))
+                else:
+                    trigger_e = match.group(0)
+                    if "Three-Stage Ephemeral Architecture Swarm" not in trigger_e and "Three-Stage" not in trigger_e:
+                        errors.append(ValidationError(orch_rule, "TRACK35_ARCHITECTURE_SWARM_VIOLATION", "rules/subagent-orchestration.md Trigger E must specify Three-Stage Architecture Swarm"))
+                    for tag in ("<role_and_objective>", "<context_pointers>", "<verification_gate>", "<strict_guardrails>", "<completion_protocol>"):
+                        if tag not in trigger_e:
+                            errors.append(ValidationError(orch_rule, "TRACK35_ARCHITECTURE_SWARM_VIOLATION", f"rules/subagent-orchestration.md Trigger E must define brief tag '{tag}'"))
+                    for axis in ("Edge-Case", "Call-Site", "Leaky Abstraction"):
+                        if axis.lower() not in trigger_e.lower():
+                            errors.append(ValidationError(orch_rule, "TRACK35_ARCHITECTURE_SWARM_VIOLATION", f"rules/subagent-orchestration.md Trigger E must define vulnerability axis '{axis}'"))
+                    if "[ROUT-01]" not in trigger_e:
+                        errors.append(ValidationError(orch_rule, "TRACK35_PHASE_ROUTING_VIOLATION", "rules/subagent-orchestration.md Trigger E must document Phase Boundary Routing [ROUT-01]"))
+                    if "[ROUT-02]" not in trigger_e:
+                        errors.append(ValidationError(orch_rule, "TRACK35_AIRGAP_VIOLATION", "rules/subagent-orchestration.md Trigger E must document Recommend-and-Stop [ROUT-02]"))
+            except Exception as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        agents_rule = root_dir / "rules" / "AGENTS.md"
+        if not agents_rule.is_file():
+            errors.append(ValidationError(agents_rule, "TRACK35_ARCHITECTURE_SWARM_VIOLATION", "Missing required rule 'rules/AGENTS.md'"))
+        else:
+            try:
+                agents_content = agents_rule.read_text(encoding="utf-8")
+                if "Trigger E" not in agents_content:
+                    errors.append(ValidationError(agents_rule, "TRACK35_ARCHITECTURE_SWARM_VIOLATION", "rules/AGENTS.md must reference Trigger E"))
+            except Exception as exc:
+                errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
+
+        op_rule = root_dir / "rules" / "operational-invariants.md"
+        if not op_rule.is_file():
+            errors.append(ValidationError(op_rule, "TRACK35_AIRGAP_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            try:
+                op_content = op_rule.read_text(encoding="utf-8")
+                if "[ROUT-01]" not in op_content and "Phase Routing" not in op_content and "Trigger E" not in op_content:
+                    errors.append(ValidationError(op_rule, "TRACK35_AIRGAP_VIOLATION", "rules/operational-invariants.md must reference Phase Routing or Trigger E"))
+            except Exception as exc:
+                errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
+
+        invariants_scanned = 7
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -10899,7 +10997,11 @@ def run_integrity_check(
     if verbose or not track34_errors:
         reporter.report_success("Track 34 bug diagnoser ephemeral swarm & orchestration invariants", track34_scanned)
 
-
+    # 3zn. Track 35 architecture swarm & phase routing invariants (ADR 0039, [ROUT-01], [ROUT-02], [AIRGAP-03])
+    track35_scanned, track35_errors = manifest_validator.validate_track_35_invariants(root_dir)
+    all_errors.extend(track35_errors)
+    if verbose or not track35_errors:
+        reporter.report_success("Track 35 architecture swarm & phase routing invariants", track35_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)
