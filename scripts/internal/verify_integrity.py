@@ -9383,10 +9383,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if "fix(security):" not in sec_content:
                 errors.append(ValidationError(security_audit_skill, "TRACK32_REMEDIATION_VIOLATION", "skills/security-audit/SKILL.md must specify commit prefix fix(security):"))
 
-        # --- Invariant 6: Strict PR Airgap Preservation during Active Remediation ([AIRGAP-02]) ---
+        # --- Invariant 6: Strict PR Airgap Preservation during Active Remediation ([AIRGAP-02], [AIRGAP-03]) ---
         if guard_content is not None:
             if "[AIRGAP-02]" not in guard_content:
                 errors.append(ValidationError(guardrails_rule, "TRACK32_AIRGAP_VIOLATION", "rules/gemini-behavior-guardrails.md must reference scenario [AIRGAP-02]"))
+            if "[AIRGAP-03]" not in guard_content:
+                errors.append(ValidationError(guardrails_rule, "TRACK32_AIRGAP_VIOLATION", "rules/gemini-behavior-guardrails.md must reference scenario [AIRGAP-03]"))
             if ".scratch/pr-body.md" not in guard_content or "gh pr create" not in guard_content:
                 errors.append(ValidationError(guardrails_rule, "TRACK32_AIRGAP_VIOLATION", "rules/gemini-behavior-guardrails.md must forbid .scratch/pr-body.md and gh pr create"))
             if not re.search(r"(?i)Recommend-and-Stop", guard_content):

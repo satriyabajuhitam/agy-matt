@@ -31,9 +31,10 @@
 - **Recommend-and-Stop Invariant**: Concludes turns without code edits.
 - **Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**: Conclude on resolved; frontier draining barred.
 - **Phase 4 Completion Stop Gate ([STOP-01])**: Conclude with **Recommend-and-Stop** on 100% DAG; autonomous `/code-review` or `/pr` barred.
+- **Auto-Compaction Traversal Guard ([AIRGAP-03])**: Roadmap items cannot trigger phase transitions; Recommend-and-Stop mandatory.
 - **Never Reopen Settled Plans**: Settled specs, ADRs, tickets cannot be relitigated.
 
 ## 6. Binding Rule Pointers
-- **Subagent Prompting Invariant**: Agent MUST inspect and follow `skills/writing-for-agents/SKILL.md`.
-- **Architectural Seam Invariant**: Agent MUST inspect and follow `skills/codebase-design/SKILL.md`.
-- **Code Review Invariant**: Agent MUST inspect and follow `skills/code-review/SKILL.md`.
+- **Subagent Prompting**: Follow `skills/writing-for-agents/SKILL.md`.
+- **Architectural Seams**: Follow `skills/codebase-design/SKILL.md`.
+- **Code Review**: Follow `skills/code-review/SKILL.md`.

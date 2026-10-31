@@ -7895,6 +7895,18 @@ class TestTrack32Integrity(unittest.TestCase):
         agents_content = self.agents_rule_path.read_text(encoding="utf-8")
         self.assertIn("[AIRGAP-02]", agents_content)
 
+    def test_airgap_03_auto_compaction_guardrail(self):
+        """[AIRGAP-03] rules/gemini-behavior-guardrails.md and rules/AGENTS.md codify Auto-Compaction Traversal Guard."""
+        self.assertTrue(self.guardrails_path.is_file())
+        content = self.guardrails_path.read_text(encoding="utf-8")
+        self.assertIn("[AIRGAP-03]", content)
+        self.assertIn("Auto-Compaction Traversal Guard", content)
+        self.assertIn("Next Steps", content)
+        self.assertIn("New Session Mandate", content)
+
+        agents_content = self.agents_rule_path.read_text(encoding="utf-8")
+        self.assertIn("[AIRGAP-03]", agents_content)
+
     def test_airgap_02_skills_codify_strict_pr_airgap_during_active_remediation(self):
         """[AIRGAP-02] Evaluation skills codify strict PR airgap during active remediation with --fix."""
         cr_content = self.code_review_path.read_text(encoding="utf-8")

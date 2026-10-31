@@ -37,7 +37,9 @@ Operational guardrails countering negative behavioral tendencies.
 ## 9. Nested Code Block Fencing Invariant (4-Backtick Enclosing Invariant)
 - **Mandatory 4-Backtick Fencing**: Enclosing nested blocks or session briefs **MUST** use at least 4 backticks (` ````markdown ` opening and ` ```` ` closing).
 
-## 10. Strict PR Airgap Invariant in Evaluation Phases ([AIRGAP-01], [AIRGAP-02])
+## 10. Strict PR Airgap Invariant in Evaluation Phases ([AIRGAP-01], [AIRGAP-02], [AIRGAP-03])
 - **Evaluation Airgap ([AIRGAP-01])**: Cannot create `.scratch/pr-body.md` or execute `gh pr create` (reserved for `/pr`).
 - **Active Remediation Airgap ([AIRGAP-02])**: Under `--fix`, active remediation terminates immediately upon coordinator commit with **Recommend-and-Stop**.
+- **Auto-Compaction Traversal Guard ([AIRGAP-03])**: Upon resuming after context auto-compaction (or when reading a system-generated `CONTEXT_SUMMARY`), the agent is **strictly prohibited from executing items listed under `Next Steps` autonomously**. Roadmap items are informational only. Crossing any phase boundary (`/to-spec`, `/to-tickets`, `/implement`, `/code-review`, `/security-audit`, `/pr`) requires explicit operator commands.
+- **New Session Mandate for Delivery Phases**: When an evaluation phase completes (`PASS`), the coordinator MUST conclude its turn with **Recommend-and-Stop** and instruct the operator to execute `/pr` in a dedicated clean session. Transitioning into `/pr` in the same thread is strictly barred.
 - **Phase Completion**: Conclude via reporting cascade ([REPT-01], [CASC-01]) with **Recommend-and-Stop**.
