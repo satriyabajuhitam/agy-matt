@@ -7879,7 +7879,7 @@ class TestOrphanAndSelfReferentialBlockers(unittest.TestCase):
             f"Warnings must contain [ERR-DAG-ORPHAN] identifying missing blocker 99 and ticket 02, got: {res.warnings}",
         )
 
-        # 2. Frontier calculation: Ticket 02 must NOT be stalled by orphan blocker 99
+        # 2. Frontier calculation: Ticket 01 and 02 are unblocked; orphan blocker 99 must NOT stall calculation
         validator = ManifestValidator()
         tickets = validator.scan_tickets_from_tracker(self.feature_dir)
         frontier = validator.calculate_unblocked_frontier(tickets)
@@ -7940,6 +7940,43 @@ class TestOrphanAndSelfReferentialBlockers(unittest.TestCase):
         with self.assertRaises(DagCycleError) as ctx:
             validate_ticket_blockers(self_ref_dict)
         self.assertIn("Deadlock detected: Self-referential blocker loop detected for ticket 03. A ticket cannot block itself.", str(ctx.exception))
+
+        # 4. Dict using 'number' key instead of 'id' with self-reference
+        number_key_dict = [
+            {"number": 2, "blocked_by": "02"},
+        ]
+        res_num = validate_ticket_blockers(number_key_dict, raise_on_cycle=False)
+        self.assertFalse(res_num.is_valid)
+        self.assertEqual(res_num.self_referential_tickets, ["02"])
+
+        # 5. Case-insensitive slug self-reference
+        case_slug_dict = [
+            {"id": "CORE", "blocked_by": "core"},
+        ]
+        res_case = validate_ticket_blockers(case_slug_dict, raise_on_cycle=False)
+        self.assertFalse(res_case.is_valid)
+        self.assertEqual(res_case.self_referential_tickets, ["CORE"])
+        self.assertEqual(res_case.orphan_blockers, [])
+
+        # 6. Comma-delimited string with whitespace and mixed self-referential + orphan blockers
+        mixed_dict = [
+            {"id": "01", "blocked_by": "None"},
+            {"id": "02", "blocked_by": " 01 , 02 , 99 "},
+        ]
+        res_mixed = validate_ticket_blockers(mixed_dict, raise_on_cycle=False)
+        self.assertFalse(res_mixed.is_valid)
+        self.assertEqual(res_mixed.self_referential_tickets, ["02"])
+        self.assertEqual(res_mixed.orphan_blockers, [("02", "99")])
+
+        # 7. Multiple self-referential tickets in same batch
+        multi_self_ref = [
+            {"id": "02", "blocked_by": "02"},
+            {"id": "03", "blocked_by": "03"},
+        ]
+        res_multi = validate_ticket_blockers(multi_self_ref, raise_on_cycle=False)
+        self.assertFalse(res_multi.is_valid)
+        self.assertEqual(sorted(res_multi.self_referential_tickets), ["02", "03"])
+        self.assertEqual(len(res_multi.errors), 2)
 
 
 if __name__ == "__main__":

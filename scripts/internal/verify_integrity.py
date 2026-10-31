@@ -6416,7 +6416,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         resolved_ids: set[str] = set()
         all_known_ids: set[str] = set()
         for t in norm_tickets:
-            tid = str(t.get("id", "")).strip().lstrip("#")
+            raw_id = (
+                t.get("id")
+                if t.get("id") is not None
+                else (t.get("number") if t.get("number") is not None else t.get("ticket"))
+            )
+            tid = str(raw_id or "").strip().lstrip("#")
             if tid.lower().startswith("ticket-"):
                 tid = tid[7:].strip()
             if tid.isdigit():
@@ -6429,7 +6434,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         frontier: list[str] = []
         for t in norm_tickets:
-            tid = str(t.get("id", "")).strip().lstrip("#")
+            raw_id = (
+                t.get("id")
+                if t.get("id") is not None
+                else (t.get("number") if t.get("number") is not None else t.get("ticket"))
+            )
+            tid = str(raw_id or "").strip().lstrip("#")
             if tid.lower().startswith("ticket-"):
                 tid = tid[7:].strip()
             if tid.isdigit():
@@ -6438,7 +6448,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if self._is_status_resolved(status):
                 continue
 
-            clean_blockers = self._parse_blocker_ids(t.get("blockers"))
+            raw_b = t.get("blockers") or t.get("blocked_by") or t.get("Blocked by")
+            clean_blockers = self._parse_blocker_ids(raw_b)
             existing_blockers = [b for b in clean_blockers if b in all_known_ids and b != tid]
             if all(b in resolved_ids for b in existing_blockers):
                 frontier.append(tid)

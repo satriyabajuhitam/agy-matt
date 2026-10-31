@@ -2640,6 +2640,37 @@ class BlockerValidationResult:
         )
 
 
+def _canonical_ticket_id(val: Any) -> str:
+    s = str(val or "").strip().lstrip("#")
+    if s.lower().startswith("ticket-"):
+        s = s[7:].strip()
+    if s.isdigit():
+        return f"{int(s):02d}"
+    return s.lower()
+
+
+def _extract_ticket_id(t: dict[str, Any]) -> str:
+    raw_id = (
+        t.get("id")
+        if t.get("id") is not None
+        else (t.get("number") if t.get("number") is not None else t.get("ticket"))
+    )
+    raw_id_s = str(raw_id or "").strip().lstrip("#")
+    if raw_id_s.lower().startswith("ticket-"):
+        raw_id_s = raw_id_s[7:].strip()
+    if raw_id_s.isdigit():
+        return f"{int(raw_id_s):02d}"
+    if raw_id_s:
+        return raw_id_s
+    if t.get("path"):
+        stem = Path(t["path"]).stem
+        m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", stem, re.IGNORECASE)
+        return f"{int(m.group(1)):02d}" if m else stem
+    raw_title = str(t.get("title", ""))
+    m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", raw_title, re.IGNORECASE)
+    return f"{int(m.group(1)):02d}" if m else raw_title
+
+
 def validate_ticket_blockers(
     tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
     *,
@@ -2662,25 +2693,13 @@ def validate_ticket_blockers(
 
     ticket_map: dict[str, dict[str, Any]] = {}
     blockers_map: dict[str, list[str]] = {}
+    canon_to_tid: dict[str, str] = {}
 
     for t in scanned_tickets:
-        raw_id = str(t.get("id", "")).strip().lstrip("#")
-        if raw_id.lower().startswith("ticket-"):
-            raw_id = raw_id[7:].strip()
-        if raw_id.isdigit():
-            tid = f"{int(raw_id):02d}"
-        elif raw_id:
-            tid = raw_id
-        elif t.get("path"):
-            stem = Path(t["path"]).stem
-            m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", stem, re.IGNORECASE)
-            tid = f"{int(m.group(1)):02d}" if m else stem
-        else:
-            raw_title = str(t.get("title", ""))
-            m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", raw_title, re.IGNORECASE)
-            tid = f"{int(m.group(1)):02d}" if m else raw_title
-
+        tid = _extract_ticket_id(t)
+        canon_tid = _canonical_ticket_id(tid)
         ticket_map[tid] = t
+        canon_to_tid[canon_tid] = tid
         raw_blockers = t.get("blockers") or t.get("blocked_by") or t.get("Blocked by") or []
         blockers_map[tid] = list(v._parse_blocker_ids(raw_blockers))
 
@@ -2689,20 +2708,27 @@ def validate_ticket_blockers(
     errors: list[str] = []
 
     for tid in all_ids:
-        if tid in blockers_map.get(tid, []):
-            self_referential_tickets.append(tid)
-            err_msg = (
-                f"[ERR-DAG-CYCLE] Deadlock detected: Self-referential blocker loop "
-                f"detected for ticket {tid}. A ticket cannot block itself."
-            )
-            errors.append(err_msg)
+        canon_tid = _canonical_ticket_id(tid)
+        clean_blockers = blockers_map.get(tid, [])
+        for b in clean_blockers:
+            if _canonical_ticket_id(b) == canon_tid:
+                if tid not in self_referential_tickets:
+                    self_referential_tickets.append(tid)
+                    err_msg = (
+                        f"[ERR-DAG-CYCLE] Deadlock detected: Self-referential blocker loop "
+                        f"detected for ticket {tid}. A ticket cannot block itself."
+                    )
+                    errors.append(err_msg)
+                break
 
     orphan_blockers: list[tuple[str, str]] = []
     warnings: list[str] = []
 
     for tid in all_ids:
+        canon_tid = _canonical_ticket_id(tid)
         for b in blockers_map.get(tid, []):
-            if b != tid and b not in ticket_map:
+            canon_b = _canonical_ticket_id(b)
+            if canon_b != canon_tid and canon_b not in canon_to_tid:
                 orphan_blockers.append((tid, b))
                 warn_msg = (
                     f"[ERR-DAG-ORPHAN] Warning: Ticket {tid} references non-existent "
@@ -2764,38 +2790,31 @@ def topological_sort_tickets(
 
     ticket_map: dict[str, dict[str, Any]] = {}
     blockers_map: dict[str, set[str]] = {}
+    canon_to_tid: dict[str, str] = {}
 
     for t in scanned_tickets:
-        raw_id = str(t.get("id", "")).strip().lstrip("#")
-        if raw_id.lower().startswith("ticket-"):
-            raw_id = raw_id[7:].strip()
-        if raw_id.isdigit():
-            tid = f"{int(raw_id):02d}"
-        elif raw_id:
-            tid = raw_id
-        elif t.get("path"):
-            stem = Path(t["path"]).stem
-            m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", stem, re.IGNORECASE)
-            tid = f"{int(m.group(1)):02d}" if m else stem
-        else:
-            raw_title = str(t.get("title", ""))
-            m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", raw_title, re.IGNORECASE)
-            tid = f"{int(m.group(1)):02d}" if m else raw_title
-
+        tid = _extract_ticket_id(t)
+        canon_tid = _canonical_ticket_id(tid)
         ticket_map[tid] = t
+        canon_to_tid[canon_tid] = tid
         raw_blockers = t.get("blockers") or t.get("blocked_by") or t.get("Blocked by") or []
         blockers_map[tid] = set(v._parse_blocker_ids(raw_blockers))
 
     all_node_ids = set(ticket_map.keys())
     in_degree: dict[str, int] = {
-        tid: len([b for b in blockers_map[tid] if b in all_node_ids])
+        tid: len([
+            b for b in blockers_map[tid]
+            if _canonical_ticket_id(b) in canon_to_tid and _canonical_ticket_id(b) != _canonical_ticket_id(tid)
+        ])
         for tid in all_node_ids
     }
     dependents: dict[str, list[str]] = {tid: [] for tid in all_node_ids}
     for tid in all_node_ids:
         for b in blockers_map[tid]:
-            if b in all_node_ids:
-                dependents[b].append(tid)
+            canon_b = _canonical_ticket_id(b)
+            if canon_b in canon_to_tid and canon_b != _canonical_ticket_id(tid):
+                target_tid = canon_to_tid[canon_b]
+                dependents[target_tid].append(tid)
 
     ready_queue: list[str] = sorted(
         [tid for tid in all_node_ids if in_degree[tid] == 0],
