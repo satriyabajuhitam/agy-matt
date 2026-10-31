@@ -8296,8 +8296,180 @@ class TestOrphanAndSelfReferentialBlockers(unittest.TestCase):
         self.assertEqual(len(res_multi.errors), 2)
 
 
+class TestDeterministicCliScaffolding(unittest.TestCase):
+    """
+    [DISK-01] [ERR-SCAFFOLD-EMPTY] Test suite for mandatory deterministic CLI task graph scaffolding.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "scaffold-test-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_sample_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blocked_by: str = "None",
+        context: str = ".scratch/scaffold-test-feature/spec.md#L10-L20",
+        seam: str = "scripts/internal/resolve_ticket.py#main",
+        verification: str = 'python3 -m unittest tests/test_resolve_ticket.py -k "test_deterministic_cli_scaffolding" -f',
+    ) -> Path:
+        issues_dir = self.feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blocked_by}\n"
+            f"**Context:** {context}\n"
+            f"**Seam:** {seam}\n"
+            f"**Verification:** {verification}\n"
+            f"**Guardrails:** Follow TDD Red-Green-Refactor, zero any.\n\n"
+            f"## What to build:\nTest ticket.\n\n"
+            f"## Acceptance Criteria\n- [ ] **[DISK-01]**: Verify scaffolding.\n\n"
+            f"## Completion Protocol\n1. Verify exit code 0.\n2. Commit to HEAD.\n"
+        )
+        p = issues_dir / filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_deterministic_cli_scaffolding_disk_01(self):
+        """
+        [DISK-01] Mandatory deterministic CLI task graph scaffolding on ticket deconstruction.
+        Verifies python3 scripts/internal/resolve_ticket.py --render-dashboard .scratch/<feature-slug>
+        scans ticket frontmatter, validates topological acyclicity, writes canonical Dual-Layer
+        Clustered Subgraph Cockpit with Phase 1-3 completed, Phase 4 in-progress (0/N resolved),
+        and review phases pending.
+        """
+        self._create_sample_ticket(
+            "01-prune.md",
+            "01: [PRUNE] Eliminate Legacy Wrappers",
+            status="ready-for-agent",
+            blocked_by="None",
+        )
+        self._create_sample_ticket(
+            "02-core.md",
+            "02: Core Feature Implementation",
+            status="ready-for-agent",
+            blocked_by="01",
+        )
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(self.script_path),
+                "--render-dashboard",
+                f".scratch/{self.feature_slug}",
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+
+        task_graph_file = self.feature_dir / "task-graph.md"
+        self.assertTrue(task_graph_file.exists(), f"task-graph.md must exist at {task_graph_file}")
+
+        tg_content = task_graph_file.read_text(encoding="utf-8")
+
+        # Layer 1: Macro Main Flow Lifecycle Tracker checks
+        self.assertIn("| 1 | Inception & Grilling | ✅ completed |", tg_content)
+        self.assertIn("| 2 | Living / Delta Spec | ✅ completed |", tg_content)
+        self.assertIn("| 3 | Ticket Decomposition | ✅ completed |", tg_content)
+        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/2 resolved) |", tg_content)
+        self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", tg_content)
+        self.assertIn("| 6 | Semantic Security Audit | ⬜ pending |", tg_content)
+        self.assertIn("| 7 | Pull Request & Sync | ⬜ pending |", tg_content)
+        self.assertIn("| 8 | Retrospective | ⬜ pending |", tg_content)
+
+        # Layer 2: Clustered Subgraphs
+        self.assertIn('subgraph S_RESOLVED["✅ Completed & Verified"]', tg_content)
+        self.assertIn('subgraph S_IN_PROGRESS["🟡 In Progress"]', tg_content)
+        self.assertIn('subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', tg_content)
+        self.assertIn('subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]', tg_content)
+        self.assertIn("T01 --> T02", tg_content)
+
+    def test_deterministic_cli_scaffolding_err_scaffold_empty_missing_dir(self):
+        """
+        [ERR-SCAFFOLD-EMPTY] Deterministic scaffolding rejection when issues directory is missing.
+        Aborts with exit code 1, emits [ERR-SCAFFOLD-EMPTY] diagnostic, and refuses to synthesize
+        an empty or hallucinated task-graph.md.
+        """
+        non_existent_slug = "empty-feature-missing-dir"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(self.script_path),
+                "--render-dashboard",
+                f".scratch/{non_existent_slug}",
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        expected_diag = f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{non_existent_slug}/issues/. Deconstruct spec before rendering dashboard."
+        self.assertIn(expected_diag, proc.stderr + proc.stdout)
+
+        task_graph_file = self.test_root / ".scratch" / non_existent_slug / "task-graph.md"
+        self.assertFalse(task_graph_file.exists(), f"task-graph.md must NOT be created when issues dir is missing")
+
+    def test_deterministic_cli_scaffolding_err_scaffold_empty_zero_tickets(self):
+        """
+        [ERR-SCAFFOLD-EMPTY] Deterministic scaffolding rejection when issues directory contains zero .md ticket files.
+        Aborts with exit code 1, emits [ERR-SCAFFOLD-EMPTY] diagnostic, and refuses to synthesize
+        an empty or hallucinated task-graph.md.
+        """
+        empty_issues_slug = "empty-feature-zero-tickets"
+        empty_issues_dir = self.test_root / ".scratch" / empty_issues_slug / "issues"
+        empty_issues_dir.mkdir(parents=True, exist_ok=True)
+        # Write a non-md file to ensure non-markdown files are not treated as tickets
+        (empty_issues_dir / "notes.txt").write_text("not a ticket", encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(self.script_path),
+                "--render-dashboard",
+                f".scratch/{empty_issues_slug}",
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        expected_diag = f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{empty_issues_slug}/issues/. Deconstruct spec before rendering dashboard."
+        self.assertIn(expected_diag, proc.stderr + proc.stdout)
+
+        task_graph_file = self.test_root / ".scratch" / empty_issues_slug / "task-graph.md"
+        self.assertFalse(task_graph_file.exists(), f"task-graph.md must NOT be created when zero tickets exist")
+
+    def test_deterministic_cli_scaffolding_python_api_raises_scaffold_empty_error(self):
+        """
+        [ERR-SCAFFOLD-EMPTY] Verifies render_task_dashboard raises ScaffoldEmptyError
+        when called with a feature directory lacking ticket files.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard, ScaffoldEmptyError
+
+        missing_slug_dir = self.test_root / ".scratch" / "missing-feature"
+        with self.assertRaises(ScaffoldEmptyError) as ctx:
+            render_task_dashboard(missing_slug_dir, root_dir=self.test_root)
+        self.assertIn("[ERR-SCAFFOLD-EMPTY]", str(ctx.exception))
+        self.assertIn("No ticket files found in .scratch/missing-feature/issues/.", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

@@ -138,6 +138,14 @@ class DagCycleError(ValueError):
         self.cycle_tickets = list(cycle_tickets) if cycle_tickets else []
 
 
+class ScaffoldEmptyError(ValueError):
+    """
+    [ERR-SCAFFOLD-EMPTY] Raised when rendering or scaffolding a task dashboard for a feature slug
+    lacking ticket files under .scratch/<feature-slug>/issues/.
+    """
+    pass
+
+
 def validate_cli_flags(
     argv_or_args: Sequence[str] | argparse.Namespace | dict[str, Any] | None = None,
     *,
@@ -2458,6 +2466,13 @@ def recover_malformed_dashboard(
             tickets=scanned,
         )
 
+    md_files = [f for f in issues_dir.glob("*.md") if f.is_file()] if issues_dir.is_dir() else []
+    if not issues_dir.is_dir() or len(md_files) == 0:
+        slug_name = feature_dir.name if feature_dir else "unknown"
+        raise ScaffoldEmptyError(
+            f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{slug_name}/issues/. Deconstruct spec before rendering dashboard."
+        )
+
     error_summary = "; ".join(errors) if errors else "file missing on disk"
     tg_display = _normalize_ticket_display_path(tg_file, root_dir=base_root) if tg_file else "task-graph.md"
     issues_display = _normalize_ticket_display_path(issues_dir, root_dir=base_root) if issues_dir else "issues"
@@ -2982,40 +2997,58 @@ def render_task_dashboard(
     if isinstance(tickets_or_tracker, (str, Path)):
         p = Path(tickets_or_tracker)
         if not p.is_absolute() and base_root:
-            cand = base_root / p
-            if cand.exists():
-                p = cand
+            p = base_root / p
+
+        if not detected_slug:
+            parts = Path(tickets_or_tracker).parts
+            if ".scratch" in parts:
+                idx = parts.index(".scratch")
+                if idx + 1 < len(parts):
+                    detected_slug = parts[idx + 1]
+            if not detected_slug:
+                detected_slug = p.name if p.name != "issues" else p.parent.name
 
         if p.is_dir():
-            target_issues = p / "issues" if (p / "issues").is_dir() else p
+            target_issues = p / "issues" if (p / "issues").is_dir() else (p if p.name == "issues" else p / "issues")
             tracker_dir = target_issues
-            tg_disk_file = p / "task-graph.md"
-            scanned_tickets = v.scan_tickets_from_tracker(target_issues)
-            if not detected_slug:
-                parts = p.parts
-                if ".scratch" in parts:
-                    idx = parts.index(".scratch")
-                    if idx + 1 < len(parts):
-                        detected_slug = parts[idx + 1]
-                if not detected_slug:
-                    detected_slug = p.name
+            tg_disk_file = p / "task-graph.md" if p.name != "issues" else p.parent / "task-graph.md"
         elif p.is_file():
             if p.name.lower() in ("task-graph.md", "task-graph.markdown"):
                 tg_disk_file = p
-                parent_issues = p.parent / "issues" if (p.parent / "issues").is_dir() else p.parent
-                tracker_dir = parent_issues
-                scanned_tickets = v.scan_tickets_from_tracker(parent_issues)
+                target_issues = p.parent / "issues" if (p.parent / "issues").is_dir() else p.parent
+                tracker_dir = target_issues
                 if not detected_slug:
                     detected_slug = p.parent.name
             else:
                 tracker_dir = p.parent
-                scanned_tickets = v.scan_tickets_from_tracker(tracker_dir)
+                target_issues = tracker_dir
                 if not detected_slug:
                     detected_slug = p.parent.parent.name if p.parent.name == "issues" else p.parent.name
         else:
-            scanned_tickets = []
+            target_issues = p / "issues"
+            tracker_dir = target_issues
+            tg_disk_file = p / "task-graph.md"
+
+        md_files = [f for f in target_issues.glob("*.md") if f.is_file()] if target_issues.is_dir() else []
+        if not target_issues.is_dir() or len(md_files) == 0:
+            slug_name = detected_slug or "unknown"
+            raise ScaffoldEmptyError(
+                f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{slug_name}/issues/. Deconstruct spec before rendering dashboard."
+            )
+
+        scanned_tickets = v.scan_tickets_from_tracker(target_issues)
+        if not scanned_tickets:
+            slug_name = detected_slug or "unknown"
+            raise ScaffoldEmptyError(
+                f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{slug_name}/issues/. Deconstruct spec before rendering dashboard."
+            )
     elif isinstance(tickets_or_tracker, (list, tuple)):
         scanned_tickets = list(tickets_or_tracker)
+        if not scanned_tickets:
+            slug_name = detected_slug or "unknown"
+            raise ScaffoldEmptyError(
+                f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{slug_name}/issues/. Deconstruct spec before rendering dashboard."
+            )
     else:
         scanned_tickets = [tickets_or_tracker]
 
@@ -6169,6 +6202,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         except DagCycleError as exc:
             sys.stderr.write(str(exc) + "\n")
             return 1
+        except ScaffoldEmptyError as exc:
+            sys.stderr.write(str(exc) + "\n")
+            return 1
 
     if getattr(args, "render_dashboard", False):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
@@ -6177,6 +6213,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stdout.write(dash_res.artifact + "\n\n" + dash_res.chat_stream + "\n")
             return 0
         except DagCycleError as exc:
+            sys.stderr.write(str(exc) + "\n")
+            return 1
+        except ScaffoldEmptyError as exc:
             sys.stderr.write(str(exc) + "\n")
             return 1
 
