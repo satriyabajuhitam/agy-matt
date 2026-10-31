@@ -3723,6 +3723,202 @@ graph TD
         finally:
             tg_path.chmod(0o644)
 
+    def _create_clustered_task_graph(self) -> Path:
+        content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |\n"
+            "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/test/spec.md` |\n"
+            "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/test/issues/*.md` |\n"
+            "| 4 | Implementation Swarm | 🟡 in-progress (0/2 resolved) | `/implement <NN>` | Verified Commits on HEAD |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/test/code-review.md` |\n"
+            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/test/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+            "| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  subgraph S_RESOLVED["✅ Completed & Verified"]\n'
+            "    %% None\n"
+            "  end\n\n"
+            '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+            "    %% None\n"
+            "  end\n\n"
+            '  subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]\n'
+            '    T01["01: Core Architecture (Frontier)"]\n'
+            "  end\n\n"
+            '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n'
+            '    T02["02: Worker Service"]\n'
+            "  end\n\n"
+            "  T01 --> T02\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |\n"
+            "| 02 | Worker Service | 01 | blocked | - |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(content, encoding="utf-8")
+        return tg_path
+
+    def test_claim_ticket_subgraph_migration_claim_01(self):
+        """
+        [CLAIM-01] GIVEN a task graph partitioned into clustered subgraphs,
+        WHEN claiming an active frontier ticket via claim_ticket,
+        THEN the ticket frontmatter is updated to '**Status:** in-progress',
+        AND the ticket node declaration is migrated out of S_FRONTIER into S_IN_PROGRESS with label annotation '(In Progress)',
+        AND the status progress table row is updated to '🟡 in-progress',
+        AND empty subgraphs are sanitized with '%% None'.
+        """
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="blocked", blocked_by="01")
+        tg_path = self._create_clustered_task_graph()
+
+        res = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0, f"claim_ticket failed: {res.message}")
+        self.assertIn("claimed on disk", res.message)
+
+        ticket_content = ticket1.read_text(encoding="utf-8")
+        self.assertIn("**Status:** in-progress", ticket_content)
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        mermaid_match = re.search(r"```mermaid\s*\n(.*?)```", tg_content, re.DOTALL)
+        self.assertIsNotNone(mermaid_match)
+        mermaid_block = mermaid_match.group(1)
+
+        # S_IN_PROGRESS contains T01 with (In Progress) and no %% None
+        inp_match = re.search(r'subgraph S_IN_PROGRESS\["🟡 In Progress"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
+        self.assertIsNotNone(inp_match)
+        self.assertIn('T01["01: Core Architecture (In Progress)"]', inp_match.group(1))
+        self.assertNotIn("%% None", inp_match.group(1))
+
+        # S_FRONTIER no longer contains T01 and emits %% None as it is now empty
+        fro_match = re.search(r'subgraph S_FRONTIER\["🎯 Active Frontier \(Ready to Start\)"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
+        self.assertIsNotNone(fro_match)
+        self.assertNotIn("T01", fro_match.group(1))
+        self.assertIn("%% None", fro_match.group(1))
+
+        # S_BLOCKED still contains T02
+        blk_match = re.search(r'subgraph S_BLOCKED\["⏳ Blocked \(Waiting Dependencies\)"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
+        self.assertIsNotNone(blk_match)
+        self.assertIn('T02["02: Worker Service"]', blk_match.group(1))
+
+        # Table row status updated to 🟡 in-progress
+        self.assertIn("| 01 | Core Architecture | None (Frontier) | 🟡 in-progress | - |", tg_content)
+
+    def test_claim_ticket_subgraph_migration_edge_claim_race_in_progress(self):
+        """
+        [EDGE-CLAIM-RACE] GIVEN a ticket already marked 'Status: in-progress',
+        WHEN claim_ticket is invoked on that ticket,
+        THEN the command detects the existing active state,
+        outputs an informative diagnostic,
+        and exits cleanly with exit code 0 idempotently without mutating states or duplicating nodes.
+        """
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_content_initial = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+            '    T01["01: Core Architecture (In Progress)"]\n'
+            "  end\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None | 🟡 in-progress | - |\n"
+        )
+        tg_path.write_text(tg_content_initial, encoding="utf-8")
+
+        res = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0)
+        self.assertIn("already in-progress", res.message.lower())
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertEqual(tg_content.count("T01"), 1)
+        self.assertEqual(tg_content.count("(In Progress)"), 1)
+
+    def test_claim_ticket_subgraph_migration_edge_claim_race_resolved(self):
+        """
+        [EDGE-CLAIM-RACE] GIVEN a ticket already marked 'Status: resolved' with a verified commit SHA,
+        WHEN claim_ticket is invoked on that ticket,
+        THEN the command detects the existing terminal state,
+        outputs an informative diagnostic,
+        and exits cleanly with exit code 0 idempotently without mutating verified commit SHAs or duplicating nodes.
+        """
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        ticket_content_initial = (
+            "# 01: Core Architecture\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** none\n"
+            "**Verified Commit:** deadbeef123\n"
+            "**Context:** spec.md#L1\n"
+            "**Seam:** seam.py\n"
+            "**Verification:** verify.sh\n"
+            "**Guardrails:** strict\n"
+        )
+        ticket1 = self.issues_dir / "01-core.md"
+        ticket1.write_text(ticket_content_initial, encoding="utf-8")
+
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_content_initial = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  subgraph S_RESOLVED["✅ Completed & Verified"]\n'
+            '    T01["01: Core Architecture (Resolved)"]\n'
+            "  end\n\n"
+            '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+            "    %% None\n"
+            "  end\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None | ✅ resolved | deadbeef123 |\n"
+        )
+        tg_path.write_text(tg_content_initial, encoding="utf-8")
+
+        res = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0)
+        self.assertIn("already resolved", res.message.lower())
+
+        # Ticket file must remain intact
+        self.assertEqual(ticket1.read_text(encoding="utf-8"), ticket_content_initial)
+
+        # Task graph must remain intact with verified commit SHA preserved
+        self.assertEqual(tg_path.read_text(encoding="utf-8"), tg_content_initial)
+
+    def test_claim_ticket_subgraph_migration_via_cli(self):
+        """
+        [CLAIM-01] Validates scripts/claim-ticket.sh migrates clustered subgraph nodes via CLI execution.
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_ticket("02-worker.md", "02: Worker Service", status="blocked", blocked_by="01")
+        tg_path = self._create_clustered_task_graph()
+
+        proc = subprocess.run(
+            ["bash", str(self.claim_script), "01", "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+        self.assertIn("claimed on disk", proc.stdout)
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertIn('T01["01: Core Architecture (In Progress)"]', tg_content)
+        self.assertIn("🟡 in-progress", tg_content)
+
+
 
 class TestVerifyCommitAndReconcile(unittest.TestCase):
     """

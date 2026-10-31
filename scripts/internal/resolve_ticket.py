@@ -3742,6 +3742,168 @@ def evaluate_circuit_breaker(
     )
 
 
+def _migrate_clustered_subgraph_node(
+    text: str,
+    canonical_id: str,
+    num_val: int | None = None,
+    target_subgraph: str = "S_IN_PROGRESS",
+    new_suffix: str = "(In Progress)",
+    scanned_tickets: Sequence[dict[str, Any]] | None = None,
+) -> tuple[str, bool]:
+    """
+    [CLAIM-01] [RES-01] Migrates a ticket node declaration between clustered Mermaid subgraphs
+    (S_RESOLVED, S_IN_PROGRESS, S_FRONTIER, S_BLOCKED) and ensures empty subgraphs contain
+    clean '%% None' placeholder comments.
+    """
+    mermaid_pattern = re.compile(r"(```mermaid[ \t]*\r?\n)(.*?)(\r?\n[ \t]*```)", re.DOTALL)
+    m = mermaid_pattern.search(text)
+    if not m:
+        return text, False
+
+    body = m.group(2)
+    if not re.search(r"^[ \t]*subgraph\s+S_", body, re.MULTILINE):
+        return text, False
+
+    target_ids: list[str] = []
+    if num_val is not None:
+        target_ids.append(rf"T0*{num_val}")
+        target_ids.append(rf"ticket-0*{num_val}")
+    target_ids.append(rf"{re.escape(canonical_id)}")
+    combined_prefix = "|".join(target_ids)
+    node_decl_pattern = re.compile(
+        rf'^[ \t]*((?:{combined_prefix})\s*\[)(["\']?)(.*?)\2(\])[ \t]*$',
+        re.IGNORECASE,
+    )
+
+    lines = body.splitlines()
+    top_lines: list[str] = []
+    subgraph_order: list[str] = []
+    subgraph_headers: dict[str, str] = {}
+    subgraph_nodes: dict[str, list[str]] = {}
+    trailing_lines: list[str] = []
+
+    current_sg: str | None = None
+    seen_any_sg = False
+    found_node_line: str | None = None
+
+    for line in lines:
+        stripped = line.strip()
+        m_sg = re.match(r"^[ \t]*subgraph\s+([A-Za-z0-9_]+)(\[.*?\])?[ \t]*$", line)
+        if m_sg:
+            current_sg = m_sg.group(1)
+            seen_any_sg = True
+            if current_sg not in subgraph_order:
+                subgraph_order.append(current_sg)
+                subgraph_nodes[current_sg] = []
+            subgraph_headers[current_sg] = line
+            continue
+
+        if re.match(r"^[ \t]*end\b", line) and current_sg:
+            current_sg = None
+            continue
+
+        if current_sg is not None:
+            if stripped.startswith("%% None"):
+                continue
+            if node_decl_pattern.match(stripped):
+                found_node_line = stripped
+                continue
+            if stripped:
+                subgraph_nodes[current_sg].append(stripped)
+        else:
+            if not seen_any_sg:
+                if stripped:
+                    top_lines.append(line)
+            else:
+                if node_decl_pattern.match(stripped):
+                    found_node_line = stripped
+                    continue
+                if stripped:
+                    trailing_lines.append(stripped)
+
+    # Determine node variable and updated label
+    if found_node_line:
+        m_decl = node_decl_pattern.match(found_node_line)
+        m_var = re.match(r"^[ \t]*([A-Za-z0-9_]+)", found_node_line)
+        node_var = m_var.group(1) if m_var else (f"T{num_val:02d}" if num_val is not None else f"T{canonical_id}")
+        raw_label = m_decl.group(3) if m_decl else ""
+        clean_label = re.sub(
+            r"\s*[\(\[](?:Frontier|Ready|In[- ]Progress|Resolved|Blocked)[\)\]]\s*$",
+            "",
+            raw_label,
+            flags=re.IGNORECASE,
+        ).strip()
+    else:
+        node_var = f"T{num_val:02d}" if num_val is not None else f"T{canonical_id}"
+        ticket_title = ""
+        if scanned_tickets:
+            for st in scanned_tickets:
+                st_id = str(st.get("id", "")).strip().lstrip("#")
+                if st_id.isdigit():
+                    st_id = f"{int(st_id):02d}"
+                if st_id == canonical_id or (num_val is not None and st_id == f"{num_val:02d}"):
+                    raw_title = str(st.get("title", ""))
+                    if ":" in raw_title:
+                        ticket_title = raw_title.split(":", 1)[1].strip()
+                    else:
+                        ticket_title = raw_title.strip()
+                    break
+        clean_label = f"{canonical_id}: {ticket_title}".strip() if ticket_title else canonical_id
+
+    new_label = f"{clean_label} {new_suffix}".strip()
+    new_node_decl = f'T{re.sub(r"^T", "", node_var)}["{new_label}"]'
+
+    canonical_headers = {
+        "S_RESOLVED": 'subgraph S_RESOLVED["✅ Completed & Verified"]',
+        "S_IN_PROGRESS": 'subgraph S_IN_PROGRESS["🟡 In Progress"]',
+        "S_FRONTIER": 'subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]',
+        "S_BLOCKED": 'subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]',
+    }
+
+    if target_subgraph not in subgraph_order:
+        subgraph_order.append(target_subgraph)
+        subgraph_nodes[target_subgraph] = []
+        subgraph_headers[target_subgraph] = f"  {canonical_headers.get(target_subgraph, f'subgraph {target_subgraph}')}"
+
+    # Add the migrated node to target subgraph
+    subgraph_nodes[target_subgraph].append(new_node_decl)
+
+    def _sort_key(node_str: str) -> tuple[int, str]:
+        m_k = re.search(r'\bT([0-9]{1,4})\b', node_str)
+        return (int(m_k.group(1)), node_str) if m_k else (9999, node_str)
+
+    subgraph_nodes[target_subgraph].sort(key=_sort_key)
+
+    out_body_lines: list[str] = []
+    if top_lines:
+        out_body_lines.extend(top_lines)
+    else:
+        out_body_lines.append("graph TD")
+
+    for sg in subgraph_order:
+        hdr = subgraph_headers.get(sg, f"  subgraph {sg}").strip()
+        out_body_lines.append(f"  {hdr}")
+        nodes = subgraph_nodes.get(sg, [])
+        if not nodes:
+            out_body_lines.append("    %% None")
+        else:
+            for n in nodes:
+                out_body_lines.append(f"    {n.strip()}")
+        out_body_lines.append("  end")
+        out_body_lines.append("")
+
+    if trailing_lines:
+        for tr in trailing_lines:
+            out_body_lines.append(f"  {tr.strip()}")
+
+    new_body = "\n".join(out_body_lines).rstrip()
+    if new_body == body.strip():
+        return text, False
+
+    new_text = text[:m.start(2)] + new_body + text[m.end(2):]
+    return new_text, True
+
+
 def update_task_graph_progress(
     task_graph_path: Path | str,
     ticket_ref: str,
@@ -3804,6 +3966,10 @@ def update_task_graph_progress(
         content = path.read_text(encoding="utf-8")
     except OSError:
         return False
+
+    has_clustered_subgraphs = bool(
+        re.search(r"^[ \t]*subgraph\s+S_", content, re.MULTILINE)
+    )
 
     newline = "\r\n" if "\r\n" in content else "\n"
     lines = content.splitlines()
@@ -3935,8 +4101,8 @@ def update_task_graph_progress(
                 updated_lines.append(line)
                 continue
 
-        if not stripped.startswith("|"):
-            target_ids: list[str] = []
+        if not stripped.startswith("|") and not has_clustered_subgraphs:
+            target_ids = []
             if num_val is not None:
                 target_ids.append(rf"T0*{num_val}")
                 target_ids.append(rf"ticket-0*{num_val}")
@@ -3984,6 +4150,21 @@ def update_task_graph_progress(
             joined_text,
             flags=re.MULTILINE,
         )
+
+    if has_clustered_subgraphs:
+        target_subgraph = "S_IN_PROGRESS" if is_in_progress else "S_RESOLVED"
+        new_suffix = "(In Progress)" if is_in_progress else "(Resolved)"
+        migrated_text, did_migrate = _migrate_clustered_subgraph_node(
+            joined_text,
+            canonical_id=canonical_id,
+            num_val=num_val,
+            target_subgraph=target_subgraph,
+            new_suffix=new_suffix,
+            scanned_tickets=scanned_tickets,
+        )
+        if did_migrate:
+            joined_text = migrated_text
+            graph_updated = True
 
     if joined_text != content:
         return _atomic_write_file(path, joined_text, raise_on_error=raise_on_error)
@@ -4454,6 +4635,21 @@ def claim_ticket(
 
     issues_dir = ticket_path.parent
     feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    try:
+        raw_ticket_text = ticket_path.read_text(encoding="utf-8")
+        meta = validator._parse_ticket_markdown(raw_ticket_text, ticket_path.stem)
+        existing_status = meta.get("Status", meta.get("status", "")).strip()
+    except Exception:
+        existing_status = ""
+
+    if validator._is_status_resolved(existing_status):
+        diagnostic = f"ℹ️ [EDGE-CLAIM-RACE] Ticket '{canonical_id}' is already resolved (status: '{existing_status}'). Claim skipped."
+        return ResolutionResult(0, diagnostic, dispatched=False, suppressed=False)
+
+    if validator._is_status_in_progress(existing_status):
+        diagnostic = f"ℹ️ [EDGE-CLAIM-RACE] Ticket '{canonical_id}' is already in-progress (status: '{existing_status}'). Claim is idempotent."
+        return ResolutionResult(0, diagnostic, dispatched=False, suppressed=False)
 
     # [ERR-DRAIN-01] Detect circular dependencies in task graph DAG before claiming
     cycle_check = detect_dag_cycles(feature_dir)
