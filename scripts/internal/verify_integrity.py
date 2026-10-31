@@ -6379,6 +6379,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return frontier
 
+    def topological_sort_tickets(self, tickets: list[dict | Path | str] | Path | str) -> list[str]:
+        """
+        [DAG-01] [ERR-DAG-CYCLE] Computes deterministic topological sort order of tickets using Kahn's algorithm
+        and validates that the task graph is a directed acyclic graph (DAG) with zero cycles.
+        """
+        from scripts.internal.resolve_ticket import topological_sort_tickets
+        return topological_sort_tickets(tickets, validator=self)
+
     def write_canonical_task_dashboard(
         self,
         tracker_dir_or_feature_dir: Path | str,
@@ -6404,6 +6412,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         except Exception:
             pass
         tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+        if tickets:
+            self.topological_sort_tickets(tickets)
         frontier = self.calculate_unblocked_frontier(tickets)
         dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
 
@@ -6486,6 +6496,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 return "", [], False
         feature_slug = feature_dir.name
         tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+        if tickets:
+            self.topological_sort_tickets(tickets)
         frontier = self.calculate_unblocked_frontier(tickets)
         total_tickets = len(tickets)
         resolved_count = sum(
@@ -6881,6 +6893,45 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return len(errors) == 0, errors
 
+    def load_task_graph_template(
+        self,
+        template_path: Path | str | None = None,
+        *,
+        root_dir: Path | str | None = None,
+    ) -> tuple[str, str | None]:
+        """
+        [ERR-TMPL-IO] Reads canonical task graph template from disk, trapping missing or unreadable file conditions.
+        When skills/to-tickets/resources/task-graph-template.md is missing or unreadable, returns diagnostic:
+          [ERR-TMPL-NOT-FOUND] Canonical task graph template missing at skills/to-tickets/resources/task-graph-template.md
+        and gracefully falls back to built-in programmatic template strings without throwing unhandled exceptions.
+
+        Returns:
+            tuple[content: str, diagnostic: str | None]
+        """
+        base_root = Path(root_dir) if root_dir else REPO_ROOT
+        if template_path is None:
+            target = base_root / "skills" / "to-tickets" / "resources" / "task-graph-template.md"
+            display_str = "skills/to-tickets/resources/task-graph-template.md"
+        else:
+            target = Path(template_path)
+            if not target.is_absolute():
+                target = base_root / target
+            try:
+                display_str = target.relative_to(base_root).as_posix()
+            except ValueError:
+                display_str = target.as_posix() if hasattr(target, "as_posix") else str(target)
+
+        if not target.is_file():
+            diagnostic = f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {display_str}"
+            return DEFAULT_TASK_GRAPH_TEMPLATE, diagnostic
+
+        try:
+            content = target.read_text(encoding="utf-8")
+            return content, None
+        except Exception as exc:
+            diagnostic = f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {display_str}: {exc}"
+            return DEFAULT_TASK_GRAPH_TEMPLATE, diagnostic
+
     def validate_task_graph_template_contract(
         self,
         template_or_content: Path | str | None = None,
@@ -6900,33 +6951,53 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         base_root = Path(root_dir) if root_dir else REPO_ROOT
 
         content = ""
+        display_path = "skills/to-tickets/resources/task-graph-template.md"
         if template_or_content is None:
             tmpl_file = base_root / "skills" / "to-tickets" / "resources" / "task-graph-template.md"
             if not tmpl_file.is_file():
-                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {tmpl_file}"]
+                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {display_path}"]
             try:
                 content = tmpl_file.read_text(encoding="utf-8")
             except Exception as exc:
-                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing or unreadable: {exc}"]
+                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {display_path}: {exc}"]
         elif isinstance(template_or_content, Path):
+            try:
+                target_disp = template_or_content.relative_to(base_root).as_posix()
+            except ValueError:
+                target_disp = template_or_content.as_posix()
             if not template_or_content.is_file():
-                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {template_or_content}"]
+                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {target_disp}"]
             try:
                 content = template_or_content.read_text(encoding="utf-8")
             except Exception as exc:
-                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing or unreadable: {exc}"]
+                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {target_disp}: {exc}"]
         else:
             s = str(template_or_content)
-            if "\n" not in s and (s.endswith(".md") or (base_root / s).is_file()):
+            is_path = False
+            if "\n" not in s and len(s) < 1024:
+                cand = Path(s) if Path(s).is_absolute() else base_root / s
+                if cand.is_file() or s.endswith((".md", ".markdown")):
+                    is_path = True
+
+            if is_path:
                 p = Path(s) if Path(s).is_absolute() else base_root / s
+                try:
+                    target_disp = p.relative_to(base_root).as_posix()
+                except ValueError:
+                    target_disp = p.as_posix()
                 if not p.is_file():
-                    return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {p}"]
+                    return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {target_disp}"]
                 try:
                     content = p.read_text(encoding="utf-8")
                 except Exception as exc:
-                    return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing or unreadable: {exc}"]
+                    return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {target_disp}: {exc}"]
             else:
                 content = s
+
+        if not content or not content.strip():
+            return False, [
+                "[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (template content is empty)"
+            ]
 
         code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
         has_prompt_fence = False
@@ -6946,16 +7017,59 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if not has_l1_table:
             errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing Layer 1 Lifecycle table)")
 
-        has_mermaid = bool(re.search(r"(?:`{3,}|~{3,})mermaid\s*\n\s*graph\s+TD", content, re.IGNORECASE))
-        has_subgraphs = all(
-            sg in content for sg in ("subgraph S_RESOLVED", "subgraph S_IN_PROGRESS", "subgraph S_FRONTIER", "subgraph S_BLOCKED")
-        )
-        if not has_mermaid or not has_subgraphs:
-            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing Layer 2 Clustered Subgraphs in Mermaid graph TD)")
+        mermaid_match = re.search(r"(?:`{3,}|~{3,})mermaid\s*\n(.*?)(?:`{3,}|~~~)", content, re.DOTALL | re.IGNORECASE)
+        if not mermaid_match:
+            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing or unclosed Layer 2 interactive Mermaid DAG block)")
+        else:
+            mermaid_body = mermaid_match.group(1)
+            has_graph_td = bool(re.search(r"^\s*graph\s+TD\b", mermaid_body, re.MULTILINE | re.IGNORECASE))
+            required_subgraphs = ("subgraph S_RESOLVED", "subgraph S_IN_PROGRESS", "subgraph S_FRONTIER", "subgraph S_BLOCKED")
+            missing_subgraphs = [sg for sg in required_subgraphs if sg not in mermaid_body]
+            if not has_graph_td or missing_subgraphs:
+                errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing Layer 2 Clustered Subgraphs in Mermaid graph TD)")
+            else:
+                sg_count = len(re.findall(r"\bsubgraph\b", mermaid_body))
+                end_count = len(re.findall(r"\bend\b", mermaid_body))
+                if sg_count > end_count:
+                    errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (unclosed subgraphs in Mermaid graph TD)")
 
         has_status_table = bool(re.search(r"\|\s*Ticket\s*\|\s*Title\s*\|\s*Blockers\s*\|\s*Status\s*\|\s*Verified Commit\s*\|", content, re.IGNORECASE))
         if not has_status_table:
             errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing 5-column status progress table)")
+
+        lines = content.splitlines()
+        in_status_section = False
+        in_lifecycle_section = False
+        for line in lines:
+            line_str = line.strip()
+            if "Main Flow Lifecycle" in line_str:
+                in_lifecycle_section = True
+                in_status_section = False
+                continue
+            elif "Status Progress Table" in line_str:
+                in_status_section = True
+                in_lifecycle_section = False
+                continue
+            elif line_str.startswith("#") or "Dependency DAG" in line_str:
+                in_lifecycle_section = False
+                in_status_section = False
+                continue
+
+            if in_lifecycle_section:
+                if "|" in line_str:
+                    clean_pipes = line_str.replace(r"\|", "")
+                    pipe_count = clean_pipes.count("|")
+                    if not line_str.startswith("|") or not line_str.endswith("|") or pipe_count != 6:
+                        errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (mangled Markdown table pipes in Lifecycle table)")
+                        break
+
+            if in_status_section:
+                if "|" in line_str:
+                    clean_pipes = line_str.replace(r"\|", "")
+                    pipe_count = clean_pipes.count("|")
+                    if not line_str.startswith("|") or not line_str.endswith("|") or pipe_count != 6:
+                        errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (mangled Markdown table pipes in status progress table)")
+                        break
 
         return len(errors) == 0, errors
 
@@ -10510,6 +10624,64 @@ def validate_task_graph_template_contract(
     return v.validate_task_graph_template_contract(template_or_content, root_dir=root_dir)
 
 
+DEFAULT_TASK_GRAPH_TEMPLATE: str = (
+    "# Task Graph: Feature Dashboard\n\n"
+    "## 🧭 Main Flow Lifecycle\n"
+    "| # | Phase | Status | Command | Deliverable |\n"
+    "| :-: | :--- | :---: | :--- | :--- |\n"
+    "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |\n"
+    "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/<slug>/spec.md` |\n"
+    "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/<slug>/issues/*.md` |\n"
+    "| 4 | Implementation Swarm | 🟡 in-progress (0/N resolved) | `/implement <NN>` | Verified Commits on HEAD |\n"
+    "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/<slug>/code-review.md` |\n"
+    "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/<slug>/security-audit.md` |\n"
+    "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+    "| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |\n\n"
+    "## Dependency DAG\n"
+    "```mermaid\n"
+    "graph TD\n"
+    '  subgraph S_RESOLVED["✅ Completed & Verified"]\n'
+    "    %% None\n"
+    "  end\n\n"
+    '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+    "    %% None\n"
+    "  end\n\n"
+    '  subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]\n'
+    '    T01["01: Core Architecture Slice (Frontier)"]\n'
+    "  end\n\n"
+    '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n'
+    '    T02["02: Dependent Engine Slice"]\n'
+    "  end\n\n"
+    "  T01 --> T02\n"
+    "```\n\n"
+    "## Status Progress Table\n"
+    "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+    "| :--- | :--- | :--- | :--- | :--- |\n"
+    "| 01 | Core Architecture Slice | None (Frontier) | ready-for-agent | - |\n"
+    "| 02 | Dependent Engine Slice | 01 | blocked | - |\n"
+)
+
+
+def load_task_graph_template(
+    template_path: Path | str | None = None,
+    *,
+    root_dir: Path | str | None = None,
+    validator: ManifestValidator | None = None,
+) -> tuple[str, str | None]:
+    """
+    [ERR-TMPL-IO] Reads canonical task graph template from disk, trapping missing or unreadable file conditions.
+    When skills/to-tickets/resources/task-graph-template.md is missing or unreadable, returns diagnostic:
+      [ERR-TMPL-NOT-FOUND] Canonical task graph template missing at skills/to-tickets/resources/task-graph-template.md
+    and gracefully falls back to built-in programmatic template strings without throwing unhandled exceptions.
+
+    Returns:
+        tuple[content: str, diagnostic: str | None]
+    """
+    v = validator or ManifestValidator()
+    return v.load_task_graph_template(template_path=template_path, root_dir=root_dir)
+
+
+
 class LinkIntegrityValidator:
     """
     Validates offline internal Markdown links and anchors across the plugin.
@@ -10857,6 +11029,15 @@ def run_integrity_check(
     if verbose or not tt_errors:
         reporter.report_success("ticket templates execution contract metadata", tt_scanned)
 
+    # 3b2. Canonical task graph template contract schema integrity ([TMPL-01], [ERR-TMPL-CORRUPT], [EDGE-TMPL-PROMPT-FENCE])
+    tmpl_ok, tmpl_errors = manifest_validator.validate_task_graph_template_contract(root_dir=root_dir)
+    if not tmpl_ok:
+        tmpl_file = root_dir / "skills" / "to-tickets" / "resources" / "task-graph-template.md"
+        for err in tmpl_errors:
+            all_errors.append(ValidationError(tmpl_file, "TASK_GRAPH_TEMPLATE_CONTRACT_VIOLATION", err))
+    if verbose or tmpl_ok:
+        reporter.report_success("task graph cockpit template contract & subgraph schema", 1)
+
     project_gate_path = root_dir / ".agents" / "matt-gate.json"
     if project_gate_path.exists():
         p_gate_errors = manifest_validator.validate_gate_config(project_gate_path)
@@ -11145,9 +11326,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verbose", "-v", action="store_true", help="Display verbose validation logging")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI color output")
     parser.add_argument("--check-collisions", action="store_true", help="Execute pairwise skill collision gate check")
+    parser.add_argument("--validate-template", action="store_true", help="Validate canonical task graph template contract schema integrity")
 
     args = parser.parse_args(argv)
     root_dir = args.root.resolve()
+
+    if getattr(args, "validate_template", False):
+        v = ManifestValidator()
+        is_ok, tmpl_errors = v.validate_task_graph_template_contract(root_dir=root_dir)
+        if is_ok:
+            print("✅ [TMPL-01] Canonical task graph template adheres to Dual-Layer Cockpit contract.")
+            return 0
+        else:
+            for err in tmpl_errors:
+                print(f"❌ {err}", file=sys.stderr)
+            return 1
+
     return run_integrity_check(
         root_dir,
         verbose=args.verbose,

@@ -29,6 +29,8 @@ try:
         parse_frontmatter,
         FrontmatterParseError,
         validate_task_graph_template_contract,
+        DEFAULT_TASK_GRAPH_TEMPLATE,
+        load_task_graph_template,
     )
 except ImportError:
     try:
@@ -37,11 +39,15 @@ except ImportError:
             parse_frontmatter,
             FrontmatterParseError,
             validate_task_graph_template_contract,
+            DEFAULT_TASK_GRAPH_TEMPLATE,
+            load_task_graph_template,
         )
     except ImportError:
         ManifestValidator = None  # type: ignore[assignment]
         parse_frontmatter = None  # type: ignore[assignment]
         validate_task_graph_template_contract = None  # type: ignore[assignment]
+        DEFAULT_TASK_GRAPH_TEMPLATE = ""  # type: ignore[assignment]
+        load_task_graph_template = None  # type: ignore[assignment]
         class FrontmatterParseError(Exception):  # type: ignore[no-redef]
             pass
 
@@ -117,6 +123,19 @@ class CliFlagValidationResult:
             f"CliFlagValidationResult(is_valid={self.is_valid}, "
             f"exit_code={self.exit_code}, flags={self.flags}, diagnostic={self.diagnostic!r})"
         )
+
+
+class DagCycleError(ValueError):
+    """
+    [ERR-DAG-CYCLE] Raised when a circular blocking dependency or deadlock
+    is detected across task graph tickets during topological sorting.
+    """
+    cycle_tickets: list[str]
+
+    def __init__(self, message: str, cycle_tickets: Sequence[str] | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.cycle_tickets = list(cycle_tickets) if cycle_tickets else []
 
 
 def validate_cli_flags(
@@ -2220,6 +2239,7 @@ class DashboardRecoveryResult(TaskDashboardResult):
         return self.diagnostic
 
 
+
 def validate_task_graph_schema(
     content: str,
     validator: ManifestValidator | None = None,
@@ -2374,6 +2394,8 @@ def recover_malformed_dashboard(
     )
 
     scanned_tickets = v.scan_tickets_from_tracker(issues_dir)
+    if scanned_tickets:
+        topological_sort_tickets(scanned_tickets, validator=v, root_dir=base_root)
     frontier_ids = v.calculate_unblocked_frontier(scanned_tickets)
     resolved_count = sum(1 for t in scanned_tickets if v._is_status_resolved(t.get("status", "")))
     all_resolved = len(scanned_tickets) > 0 and resolved_count >= len(scanned_tickets)
@@ -2435,6 +2457,189 @@ def recover_malformed_dashboard(
     )
 
 
+def _find_cycle_nodes(nodes: set[str], blockers_map: dict[str, set[str]]) -> set[str]:
+    """
+    Finds all nodes belonging to circular dependency cycles within the unresolved nodes.
+    Uses Tarjan's strongly connected components algorithm to strictly isolate the cycle nodes
+    from downstream tickets.
+    """
+    adj: dict[str, list[str]] = {u: [] for u in nodes}
+    for u in nodes:
+        for b in blockers_map.get(u, set()):
+            if b in nodes:
+                adj[b].append(u)
+
+    index = 0
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    on_stack: dict[str, bool] = {u: False for u in nodes}
+    stack: list[str] = []
+    sccs: list[list[str]] = []
+
+    def strongconnect(v: str) -> None:
+        nonlocal index
+        indices[v] = index
+        lowlink[v] = index
+        index += 1
+        stack.append(v)
+        on_stack[v] = True
+
+        for w in adj.get(v, []):
+            if w not in indices:
+                strongconnect(w)
+                lowlink[v] = min(lowlink[v], lowlink[w])
+            elif on_stack[w]:
+                lowlink[v] = min(lowlink[v], indices[w])
+
+        if lowlink[v] == indices[v]:
+            scc: list[str] = []
+            while True:
+                w = stack.pop()
+                on_stack[w] = False
+                scc.append(w)
+                if w == v:
+                    break
+            sccs.append(scc)
+
+    for node in sorted(nodes):
+        if node not in indices:
+            strongconnect(node)
+
+    cycle_nodes: set[str] = set()
+    for scc in sccs:
+        if len(scc) > 1:
+            cycle_nodes.update(scc)
+        elif len(scc) == 1:
+            u = scc[0]
+            if u in blockers_map.get(u, set()):
+                cycle_nodes.add(u)
+
+    return cycle_nodes if cycle_nodes else set(nodes)
+
+
+def topological_sort_tickets(
+    tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
+    *,
+    validator: ManifestValidator | None = None,
+    root_dir: Path | str | None = None,
+) -> list[str]:
+    """
+    [DAG-01] [ERR-DAG-CYCLE] Computes deterministic topological sort order of tickets using Kahn's algorithm
+    and validates that the task graph is a directed acyclic graph (DAG) with zero cycles.
+    If a circular dependency cycle is detected, immediately halts with DagCycleError and diagnostic:
+    '[ERR-DAG-CYCLE] Deadlock detected: Circular dependency detected involving ticket(s): <cycle-ticket-ids>. Please resolve blockers.'
+    """
+    v = validator or ManifestValidator()
+    base_root = Path(root_dir) if root_dir else None
+
+    scanned_tickets: list[dict[str, Any]] = []
+    if isinstance(tickets_or_tracker, (str, Path)):
+        p = Path(tickets_or_tracker)
+        if not p.is_absolute() and base_root:
+            cand = base_root / p
+            if cand.exists():
+                p = cand
+
+        if p.is_dir():
+            target_issues = p / "issues" if (p / "issues").is_dir() else p
+            scanned_tickets = v.scan_tickets_from_tracker(target_issues)
+        elif p.is_file():
+            if p.name.lower() in ("task-graph.md", "task-graph.markdown"):
+                parent_issues = p.parent / "issues" if (p.parent / "issues").is_dir() else p.parent
+                scanned_tickets = v.scan_tickets_from_tracker(parent_issues)
+            else:
+                t_dict = v._read_ticket_with_retry_and_fallback(p)
+                if t_dict:
+                    scanned_tickets = [t_dict]
+    elif isinstance(tickets_or_tracker, (list, tuple)):
+        for item in tickets_or_tracker:
+            if isinstance(item, dict):
+                scanned_tickets.append(dict(item))
+            elif isinstance(item, (str, Path)):
+                p = Path(item)
+                if not p.is_absolute() and base_root:
+                    cand = base_root / p
+                    if cand.exists():
+                        p = cand
+                if p.is_file():
+                    t_dict = v._read_ticket_with_retry_and_fallback(p)
+                    if t_dict:
+                        scanned_tickets.append(t_dict)
+                elif p.is_dir():
+                    scanned_tickets.extend(v.scan_tickets_from_tracker(p))
+    elif isinstance(tickets_or_tracker, dict):
+        scanned_tickets = [dict(tickets_or_tracker)]
+
+    if not scanned_tickets:
+        return []
+
+    ticket_map: dict[str, dict[str, Any]] = {}
+    blockers_map: dict[str, set[str]] = {}
+
+    for t in scanned_tickets:
+        raw_id = str(t.get("id", "")).strip().lstrip("#")
+        if raw_id.lower().startswith("ticket-"):
+            raw_id = raw_id[7:].strip()
+        if raw_id.isdigit():
+            tid = f"{int(raw_id):02d}"
+        elif raw_id:
+            tid = raw_id
+        elif t.get("path"):
+            stem = Path(t["path"]).stem
+            m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", stem, re.IGNORECASE)
+            tid = f"{int(m.group(1)):02d}" if m else stem
+        else:
+            raw_title = str(t.get("title", ""))
+            m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", raw_title, re.IGNORECASE)
+            tid = f"{int(m.group(1)):02d}" if m else raw_title
+
+        ticket_map[tid] = t
+        raw_blockers = t.get("blockers") or t.get("blocked_by") or t.get("Blocked by") or []
+        blockers_map[tid] = set(v._parse_blocker_ids(raw_blockers))
+
+    def _node_sort_key(node_id: str) -> tuple[int, str]:
+        clean = node_id.strip().lstrip("#")
+        if clean.lower().startswith("ticket-"):
+            clean = clean[7:].strip()
+        return (int(clean), node_id) if clean.isdigit() else (9999, node_id)
+
+    all_node_ids = set(ticket_map.keys())
+    in_degree: dict[str, int] = {
+        tid: len([b for b in blockers_map[tid] if b in all_node_ids])
+        for tid in all_node_ids
+    }
+    dependents: dict[str, list[str]] = {tid: [] for tid in all_node_ids}
+    for tid in all_node_ids:
+        for b in blockers_map[tid]:
+            if b in all_node_ids:
+                dependents[b].append(tid)
+
+    ready_queue: list[str] = sorted(
+        [tid for tid in all_node_ids if in_degree[tid] == 0],
+        key=_node_sort_key,
+    )
+
+    topological_order: list[str] = []
+    while ready_queue:
+        curr = ready_queue.pop(0)
+        topological_order.append(curr)
+        for dep in sorted(dependents[curr], key=_node_sort_key):
+            in_degree[dep] -= 1
+            if in_degree[dep] == 0:
+                ready_queue.append(dep)
+                ready_queue.sort(key=_node_sort_key)
+
+    if len(topological_order) < len(all_node_ids):
+        unresolved = all_node_ids - set(topological_order)
+        cycle_nodes = _find_cycle_nodes(unresolved, blockers_map)
+        cycle_ids_sorted = sorted(cycle_nodes, key=_node_sort_key)
+        cycle_str = ", ".join(cycle_ids_sorted)
+        msg = f"[ERR-DAG-CYCLE] Deadlock detected: Circular dependency detected involving ticket(s): {cycle_str}. Please resolve blockers."
+        raise DagCycleError(msg, cycle_tickets=cycle_ids_sorted)
+
+    return topological_order
+
+
 def render_task_dashboard(
     tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
     active_frontier: Sequence[str | int] | None = None,
@@ -2446,6 +2651,7 @@ def render_task_dashboard(
     validator: ManifestValidator | None = None,
     root_dir: Path | str | None = None,
     include_heading: bool = True,
+    write_back: bool = True,
 ) -> TaskDashboardResult:
     """
     [DASH-01] [DASH-02] [DASH-03] [ERR-DASH-01] [EDGE-DASH-01] Command Center visual task dashboard renderer and contextual chat handoff stream.
@@ -2518,6 +2724,8 @@ def render_task_dashboard(
                 )
                 recovery_diagnostic = rec_res.diagnostic
                 scanned_tickets = rec_res.tickets
+        except DagCycleError:
+            raise
         except Exception:
             pass
 
@@ -2559,6 +2767,9 @@ def render_task_dashboard(
             except Exception:
                 pass
 
+    if scanned_tickets:
+        topological_sort_tickets(scanned_tickets, validator=v, root_dir=base_root)
+
     all_resolved = total_tickets > 0 and resolved_count >= total_tickets
 
     artifact = v.render_task_dashboard(
@@ -2570,8 +2781,9 @@ def render_task_dashboard(
         remediation_subrow=remediation_subrow,
     )
 
-    if recovery_diagnostic and tg_disk_file:
+    if tg_disk_file and (write_back or recovery_diagnostic):
         try:
+            tg_disk_file.parent.mkdir(parents=True, exist_ok=True)
             tg_disk_file.write_text(artifact, encoding="utf-8")
         except Exception:
             pass
@@ -5215,6 +5427,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
     parser.add_argument("--claim", action="store_true", help="Claim a ticket atomically (mark in-progress on disk)")
+    parser.add_argument("--validate-template", dest="validate_template", action="store_true", help="Validate canonical task graph template contract schema integrity ([TMPL-01], [ERR-TMPL-CORRUPT])")
     parser.add_argument("--client-path", default="", help=argparse.SUPPRESS)
     parser.add_argument("--timeout", type=float, default=15.0, help=argparse.SUPPRESS)
     parser.add_argument("--current-conversation-id", default=None, help=argparse.SUPPRESS)
@@ -5235,17 +5448,36 @@ def main(argv: Sequence[str] | None = None) -> int:
     root_arg = Path(args.root) if args.root else None
     tracker_arg = Path(args.tracker_dir) if args.tracker_dir else None
 
+    if getattr(args, "validate_template", False):
+        target_root = tracker_arg or root_arg or REPO_ROOT
+        is_ok, tmpl_errors = validate_task_graph_template_contract(root_dir=target_root)
+        if is_ok:
+            sys.stdout.write("✅ [TMPL-01] Canonical task graph template adheres to Dual-Layer Cockpit contract.\n")
+            return 0
+        else:
+            for err in tmpl_errors:
+                sys.stderr.write(f"❌ {err}\n")
+            return 1
+
     if getattr(args, "recover_dashboard", False):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
-        rec_res = recover_malformed_dashboard(search_target, root_dir=root_arg, validator=validator)
-        sys.stdout.write(rec_res.diagnostic + "\n\n" + rec_res.artifact + "\n")
-        return 0
+        try:
+            rec_res = recover_malformed_dashboard(search_target, root_dir=root_arg, validator=validator)
+            sys.stdout.write(rec_res.diagnostic + "\n\n" + rec_res.artifact + "\n")
+            return 0
+        except DagCycleError as exc:
+            sys.stderr.write(str(exc) + "\n")
+            return 1
 
     if getattr(args, "render_dashboard", False):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
-        dash_res = render_task_dashboard(search_target, root_dir=root_arg, validator=validator)
-        sys.stdout.write(dash_res.artifact + "\n\n" + dash_res.chat_stream + "\n")
-        return 0
+        try:
+            dash_res = render_task_dashboard(search_target, root_dir=root_arg, validator=validator)
+            sys.stdout.write(dash_res.artifact + "\n\n" + dash_res.chat_stream + "\n")
+            return 0
+        except DagCycleError as exc:
+            sys.stderr.write(str(exc) + "\n")
+            return 1
 
     if args.check_dag_only:
         search_target = tracker_arg or root_arg or REPO_ROOT
