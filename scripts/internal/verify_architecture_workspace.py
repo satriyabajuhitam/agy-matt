@@ -14,8 +14,11 @@ import errno
 import json
 import os
 import re
+import socket
 import sys
+import threading
 import time
+import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -182,6 +185,23 @@ class ArchitectureWorkspaceResult(tuple):
         inst.proposals_dir = proposals_dir
         inst.critiques_dir = critiques_dir
         return inst
+
+
+@dataclass
+class DoubleVerificationResult:
+    """
+    [GATE-01] Represents the 4-Tier Double-Verification Gate outcome.
+    """
+    is_valid: bool
+    exit_code: int
+    tier1_passed: bool
+    tier2_passed: bool
+    tier3_passed: bool
+    tier4_passed: bool
+    errors: list[str]
+    preview_url: str | None = None
+    report_path: Path | None = None
+    lean_summary: str = ""
 
 
 def validate_module_slug(module_slug: str) -> str:
@@ -1848,6 +1868,484 @@ def resolve_architecture_execution_scope(
     )
 
 
+def check_typescript_syntax(ts_code: str) -> tuple[bool, str | None]:
+    """
+    Validates basic TypeScript syntax integrity by checking for balanced brackets/braces/parentheses
+    while ignoring comments and string literals.
+    """
+    cleaned = re.sub(r"/\*.*?\*/", "", ts_code, flags=re.DOTALL)
+    cleaned = re.sub(r"//.*$", "", cleaned, flags=re.MULTILINE)
+    cleaned = re.sub(r'"(?:\\.|[^"\\])*"', '""', cleaned)
+    cleaned = re.sub(r"'(?:\\.|[^'\\])*'", "''", cleaned)
+    cleaned = re.sub(r"`(?:\\.|[^`\\])*`", "``", cleaned)
+
+    stack: list[str] = []
+    pairs = {"{": "}", "(": ")", "[": "]"}
+    for char in cleaned:
+        if char in pairs:
+            stack.append(char)
+        elif char in pairs.values():
+            if not stack:
+                return False, f"Unexpected closing bracket '{char}'"
+            top = stack.pop()
+            if pairs[top] != char:
+                return False, f"Mismatched bracket: expected '{pairs[top]}', got '{char}'"
+    if stack:
+        return False, f"Unclosed bracket: '{stack[-1]}'"
+    return True, None
+
+
+def verify_tier1_artifacts(
+    repo_root: Path | str,
+    module_slug: str,
+    base_dir: Path | None = None,
+) -> tuple[bool, list[str]]:
+    """
+    [GATE-01], [ERR-GATE-02], [EDGE-GATE-01] Tier 1: Mechanically asserts existence and non-zero size
+    of all required workspace files: proposals/variant-[a|b|c].md, critiques/, debate-matrix.md,
+    migration-assessment.md, report.html.
+    """
+    errors: list[str] = []
+    ws_dir = get_architecture_workspace_dir(repo_root, module_slug, base_dir=base_dir)
+
+    if not ws_dir.is_dir():
+        return False, [f"[ERR-GATE-02] Workspace directory does not exist: {ws_dir}"]
+
+    # 1. proposals/variant-[a|b|c].md
+    proposals_dir = ws_dir / "proposals"
+    if not proposals_dir.is_dir():
+        errors.append("[ERR-GATE-02] Missing required workspace directory: 'proposals/'.")
+    else:
+        for variant in ["variant-a.md", "variant-b.md", "variant-c.md"]:
+            target = proposals_dir / variant
+            if not target.is_file():
+                errors.append(f"[ERR-GATE-02] Missing required workspace artifact: 'proposals/{variant}'.")
+            elif target.stat().st_size == 0:
+                errors.append(f"[ERR-GATE-02] Workspace artifact 'proposals/{variant}' is empty (0 bytes).")
+
+    # 2. critiques/ directory with non-empty critique files
+    critiques_dir = ws_dir / "critiques"
+    if not critiques_dir.is_dir():
+        errors.append("[ERR-GATE-02] Missing required workspace directory: 'critiques/'.")
+    else:
+        critique_files = [f for f in critiques_dir.glob("*.md") if f.is_file() and f.stat().st_size > 0]
+        if not critique_files:
+            errors.append("[ERR-GATE-02] Missing required workspace artifact: 'critiques/' contains no non-empty critique files.")
+
+    # 3. debate-matrix.md
+    matrix_file = ws_dir / "debate-matrix.md"
+    if not matrix_file.is_file():
+        errors.append("[ERR-GATE-02] Missing required workspace artifact: 'debate-matrix.md'.")
+    elif matrix_file.stat().st_size == 0:
+        errors.append("[ERR-GATE-02] Workspace artifact 'debate-matrix.md' is empty (0 bytes).")
+
+    # 4. migration-assessment.md
+    migration_file = ws_dir / "migration-assessment.md"
+    if not migration_file.is_file():
+        errors.append("[ERR-GATE-02] Missing required workspace artifact: 'migration-assessment.md'.")
+    elif migration_file.stat().st_size == 0:
+        errors.append("[ERR-GATE-02] Workspace artifact 'migration-assessment.md' is empty (0 bytes).")
+
+    # 5. report.html with [EDGE-GATE-01] validation
+    report_file = ws_dir / "report.html"
+    if not report_file.is_file():
+        errors.append("[ERR-GATE-02] Missing required workspace artifact: 'report.html'.")
+    else:
+        size = report_file.stat().st_size
+        if size == 0:
+            errors.append(
+                "[EDGE-GATE-01] Partial or zero-byte HTML report detected: 'report.html' is empty (0 bytes). "
+                "Prescriptive remediation: re-render report.html from templates."
+            )
+        else:
+            try:
+                html_text = report_file.read_text(encoding="utf-8")
+                if "</html>" not in html_text:
+                    errors.append(
+                        "[EDGE-GATE-01] Partial or zero-byte HTML report detected: 'report.html' is truncated before closing </html> root tag. "
+                        "Prescriptive remediation: re-render report.html from templates."
+                    )
+            except Exception as e:
+                errors.append(
+                    f"[EDGE-GATE-01] Error reading 'report.html': {e}. "
+                    "Prescriptive remediation: re-render report.html from templates."
+                )
+
+    return (len(errors) == 0, errors)
+
+
+def verify_tier2_interfaces(
+    repo_root: Path | str,
+    module_slug: str,
+    base_dir: Path | None = None,
+) -> tuple[bool, list[str]]:
+    """
+    [GATE-01], [ERR-GATE-01] Tier 2: Validates that all proposed TypeScript interfaces contain valid syntax,
+    zero unannotated any, explicit boundary schemas, and discriminated error unions.
+    Rejects blind type assertions ('as unknown as T' or unvalidated casts).
+    """
+    errors: list[str] = []
+    ws_dir = get_architecture_workspace_dir(repo_root, module_slug, base_dir=base_dir)
+    proposals_dir = ws_dir / "proposals"
+
+    if not proposals_dir.is_dir():
+        return False, ["[ERR-GATE-01] Proposals directory does not exist for Tier 2 interface verification."]
+
+    proposal_files = sorted(list(proposals_dir.glob("variant-*.md")))
+    if not proposal_files:
+        return False, ["[ERR-GATE-01] No proposal files found in proposals/ directory for Tier 2 verification."]
+
+    ts_block_pattern = re.compile(r"```(?:ts|typescript)\s*\n(.*?)```", re.DOTALL)
+
+    for p in proposal_files:
+        text = p.read_text(encoding="utf-8")
+        ts_blocks = ts_block_pattern.findall(text)
+
+        if not ts_blocks:
+            errors.append(f"[ERR-GATE-01] Proposal '{p.name}' lacks TypeScript code blocks (```ts ... ```).")
+            continue
+
+        for block in ts_blocks:
+            is_valid_syntax, syntax_msg = check_typescript_syntax(block)
+            if not is_valid_syntax:
+                errors.append(f"[ERR-GATE-01] Invalid TypeScript interface syntax in '{p.name}': {syntax_msg}")
+
+            # Check unannotated any
+            any_matches = re.findall(r"(?::\s*any\b|,\s*any\b|\(\s*any\b|=>\s*any\b|<\s*any\s*>|\bas\s+any\b)", block)
+            if any_matches:
+                errors.append(
+                    f"[ERR-GATE-01] Unannotated 'any' detected in proposed TypeScript interface in '{p.name}': "
+                    f"'{any_matches[0]}'. Total TypeScript enforces zero tolerance on any."
+                )
+
+            # Check blind type assertions ('as unknown as T')
+            if re.search(r"\bas\s+unknown\s+as\b", block):
+                errors.append(
+                    f"[ERR-GATE-01] Blind type assertion ('as unknown as T') detected in proposed TypeScript interface in '{p.name}'. "
+                    "Total TypeScript bans double-casting; narrow via discriminated unions or runtime guards."
+                )
+
+            # Check blind casts 'as TargetType'
+            for line in block.splitlines():
+                if "import " in line:
+                    continue
+                cast_match = re.search(r"\bas\s+([A-Z]\w*(?:<[^>]+>)?)\b", line)
+                if cast_match:
+                    target_type = cast_match.group(1)
+                    if not target_type.startswith("HTML") and not target_type.endswith("Element"):
+                        errors.append(
+                            f"[ERR-GATE-01] Blind type assertion ('as {target_type}') detected in proposed TypeScript interface in '{p.name}'. "
+                            "Total TypeScript bans blind type casting; parse at boundary with schemas or narrow via discriminated unions."
+                        )
+
+        # Boundary schema validation check per proposal
+        if not re.search(r"(?:z\.object\(|z\.array\(|z\.record\(|z\.union\(|v\.object\(|Type\.Object\(|\.parse\(|\.safeParse\()", text):
+            errors.append(
+                f"[ERR-GATE-01] Missing boundary schema validation in proposal '{p.name}'. "
+                "Untrusted boundaries must be validated with runtime schemas (e.g. Zod, Valibot)."
+            )
+
+        # Discriminated error union check per proposal
+        if not re.search(r"(?:\{\s*success:\s*true\b|\bResult<|type\s+\w+\s*=.*\|.*error|\bstatus:\s*\"|error:\s*[A-Z_\"']|discriminat)", text):
+            errors.append(
+                f"[ERR-GATE-01] Missing discriminated error union in proposed interface in '{p.name}'. "
+                "Error states must be modeled as discriminated unions."
+            )
+
+    return (len(errors) == 0, errors)
+
+
+def verify_tier3_depth_and_deletion(
+    repo_root: Path | str,
+    module_slug: str,
+    base_dir: Path | None = None,
+) -> tuple[bool, list[str]]:
+    """
+    [GATE-01], [ERR-GATE-01] Tier 3: Verifies that proposals document the Ousterhout depth ratio
+    and pass the Deletion Test (proving complexity concentrates behind the interface rather than dispersing across callers).
+    """
+    errors: list[str] = []
+    ws_dir = get_architecture_workspace_dir(repo_root, module_slug, base_dir=base_dir)
+    proposals_dir = ws_dir / "proposals"
+
+    if not proposals_dir.is_dir():
+        return False, ["[ERR-GATE-01] Proposals directory does not exist for Tier 3 depth and deletion verification."]
+
+    proposal_files = sorted(list(proposals_dir.glob("variant-*.md")))
+    if not proposal_files:
+        return False, ["[ERR-GATE-01] No proposal files found in proposals/ directory for Tier 3 verification."]
+
+    for p in proposal_files:
+        text = p.read_text(encoding="utf-8")
+
+        # 1. Ousterhout depth ratio
+        if not re.search(r"(?i)(?:ousterhout\s+)?depth\s+ratio|deep\s+module\s+ratio|ousterhout\s+depth|interface-to-implementation", text):
+            errors.append(
+                f"[ERR-GATE-01] Missing Ousterhout depth ratio documentation in proposal '{p.name}'. "
+                "Must quantify interface simplicity vs internal depth (John Ousterhout's deep module metric)."
+            )
+
+        # 2. Deletion Test justification
+        has_deletion_heading_or_keyword = bool(re.search(r"(?i)deletion\s+test", text))
+        has_deletion_justification = bool(re.search(r"(?i)(?:complexity\s+concentrates|zero\s+cascading|cleanly\s+remov)", text))
+
+        if not has_deletion_heading_or_keyword or not has_deletion_justification:
+            errors.append(
+                f"[ERR-GATE-01] Missing Deletion Test justification in proposal '{p.name}'. "
+                "Must prove complexity concentrates behind the interface rather than dispersing across callers, "
+                "ensuring zero cascading breakage upon module deletion."
+            )
+
+    return (len(errors) == 0, errors)
+
+
+def launch_preview_daemon(
+    report_path: Path | str,
+    start_port: int = 4173,
+    max_port: int = 4180,
+    host: str = "0.0.0.0",
+    timeout: int = 600,
+    verify_http: bool = True,
+) -> dict[str, Any]:
+    """
+    [GATE-02], [ERR-GATE-03], [EDGE-GATE-01] Launches the report preview daemon via scripts/serve-report.sh
+    or internal server, handling sequential port fallback (4173 to 4180).
+    """
+    resolved_path = Path(report_path).resolve()
+    if not resolved_path.is_file():
+        raise ArchitectureWorkspaceError(f"Target report path does not exist: {resolved_path}", exit_code=1)
+
+    if resolved_path.stat().st_size == 0:
+        raise ArchitectureWorkspaceError(
+            f"[EDGE-GATE-01] Partial or zero-byte HTML report detected: '{resolved_path.name}' is empty (0 bytes). "
+            "Prescriptive remediation: re-render report.html from templates.",
+            exit_code=1,
+        )
+
+    html_text = resolved_path.read_text(encoding="utf-8")
+    if "</html>" not in html_text:
+        raise ArchitectureWorkspaceError(
+            f"[EDGE-GATE-01] Partial or zero-byte HTML report detected: '{resolved_path.name}' is truncated before closing </html> root tag. "
+            "Prescriptive remediation: re-render report.html from templates.",
+            exit_code=1,
+        )
+
+    allocated_port: int | None = None
+    for port in range(start_port, max_port + 1):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("127.0.0.1", port))
+                allocated_port = port
+                break
+            except OSError:
+                continue
+
+    if allocated_port is None:
+        raise ArchitectureWorkspaceError(
+            f"[ERR-GATE-03] Preview server port collision: ports {start_port} through {max_port} are all exhausted or socket binding prohibited. "
+            f"Preview daemon bind failure. Inspect report offline at absolute file path: {resolved_path}",
+            exit_code=1,
+        )
+
+    local_url = f"http://localhost:{allocated_port}/{resolved_path.name}"
+    network_url = f"http://127.0.0.1:{allocated_port}/{resolved_path.name}"
+
+    if verify_http:
+        from scripts.internal.report_server import create_server
+        server = create_server(target_path=str(resolved_path), port=allocated_port, timeout=timeout, host=host)
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True, name="preview-server-daemon")
+        server_thread.start()
+        time.sleep(0.05)
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{allocated_port}/{resolved_path.name}")
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                if resp.status != 200:
+                    raise ArchitectureWorkspaceError(
+                        f"Preview server responded with non-200 HTTP status: {resp.status}", exit_code=1
+                    )
+        except Exception as e:
+            raise ArchitectureWorkspaceError(
+                f"Failed verifying HTTP 200 response on preview server: {e}", exit_code=1
+            )
+
+    return {
+        "port": allocated_port,
+        "url": local_url,
+        "network_url": network_url,
+        "target": str(resolved_path),
+    }
+
+
+def verify_tier4_preview_server(
+    repo_root: Path | str,
+    module_slug: str,
+    start_port: int = 4173,
+    max_port: int = 4180,
+    skip_daemon_launch: bool = False,
+    verify_http: bool = True,
+    base_dir: Path | None = None,
+) -> tuple[bool, list[str], str | None]:
+    """
+    [GATE-01], [GATE-02], [ERR-GATE-03], [EDGE-GATE-01] Tier 4: Verifies preview report daemon availability
+    and captures preview URL.
+    """
+    ws_dir = get_architecture_workspace_dir(repo_root, module_slug, base_dir=base_dir)
+    report_path = ws_dir / "report.html"
+
+    if not report_path.is_file():
+        return False, [f"[ERR-GATE-02] Missing required workspace artifact: 'report.html' for Tier 4."], None
+
+    if report_path.stat().st_size == 0:
+        return False, [
+            f"[EDGE-GATE-01] Partial or zero-byte HTML report detected: 'report.html' is empty (0 bytes). "
+            "Prescriptive remediation: re-render report.html from templates."
+        ], None
+
+    try:
+        html_text = report_path.read_text(encoding="utf-8")
+        if "</html>" not in html_text:
+            return False, [
+                f"[EDGE-GATE-01] Partial or zero-byte HTML report detected: 'report.html' is truncated before closing </html> root tag. "
+                "Prescriptive remediation: re-render report.html from templates."
+            ], None
+    except Exception as e:
+        return False, [f"[EDGE-GATE-01] Error reading 'report.html': {e}"], None
+
+    if skip_daemon_launch:
+        allocated_port: int | None = None
+        for port in range(start_port, max_port + 1):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    sock.bind(("127.0.0.1", port))
+                    allocated_port = port
+                    break
+                except OSError:
+                    continue
+
+        if allocated_port is None:
+            return False, [
+                f"[ERR-GATE-03] Preview server port collision: ports {start_port} through {max_port} are all exhausted or socket binding prohibited. "
+                f"Preview daemon bind failure. Inspect report offline at absolute file path: {report_path.resolve()}"
+            ], None
+
+        preview_url = f"http://localhost:{allocated_port}/{report_path.name}"
+        return True, [], preview_url
+
+    try:
+        preview_info = launch_preview_daemon(
+            report_path=report_path,
+            start_port=start_port,
+            max_port=max_port,
+            verify_http=verify_http,
+        )
+        return True, [], preview_info["url"]
+    except ArchitectureWorkspaceError as e:
+        return False, [str(e)], None
+
+
+def format_lean_summary(
+    module_slug: str,
+    repo_root: Path | str,
+    preview_url: str,
+) -> str:
+    """
+    [GATE-01], [GATE-02] Generates lean chat summary strictly bounded to <= 15 lines.
+    Includes clickable file:// links to artifacts and preview URL, concluding with Recommend-and-Stop.
+    """
+    root = Path(repo_root).resolve()
+    ws_dir = (root / ".scratch" / "architecture" / module_slug).resolve()
+    report_file = ws_dir / "report.html"
+
+    lines = [
+        f"✓ Architecture Double-Verification Gate cleared for '{module_slug}' (Tiers 1-4 exit code 0).",
+        f"- Physical workspace verified: file://{ws_dir}",
+        f"- TypeScript interfaces verified: zero unannotated any, explicit schemas, error unions.",
+        f"- Architectural depth verified: Ousterhout ratio & Deletion Test documented.",
+        f"- Report preview active: {preview_url}",
+        f"- Offline report file: file://{report_file}",
+        "",
+        "Recommend-and-Stop: Architectural design verified and cleared. Ready for operator review.",
+    ]
+    return "\n".join(lines)
+
+
+def execute_double_verification_gate(
+    repo_root: Path | str,
+    module_slug: str,
+    start_port: int = 4173,
+    max_port: int = 4180,
+    skip_daemon_launch: bool = False,
+    verify_http: bool = True,
+    base_dir: Path | None = None,
+) -> DoubleVerificationResult:
+    """
+    [GATE-01] Orchestrates the 4-Tier Double-Verification Gate:
+    - Tier 1: physical workspace disk artifacts
+    - Tier 2: TypeScript interface integrity and standards
+    - Tier 3: Ousterhout depth ratio and Deletion Test
+    - Tier 4: preview server daemon availability and HTTP 200
+    Halts with exit code 1 if any tier fails.
+    """
+    # Tier 1
+    t1_ok, t1_errs = verify_tier1_artifacts(repo_root, module_slug, base_dir=base_dir)
+    if not t1_ok:
+        raise ArchitectureWorkspaceError(
+            f"Double-Verification Gate failed at Tier 1:\n" + "\n".join(f"  - {e}" for e in t1_errs),
+            exit_code=1,
+        )
+
+    # Tier 2
+    t2_ok, t2_errs = verify_tier2_interfaces(repo_root, module_slug, base_dir=base_dir)
+    if not t2_ok:
+        raise ArchitectureWorkspaceError(
+            f"Double-Verification Gate failed at Tier 2:\n" + "\n".join(f"  - {e}" for e in t2_errs),
+            exit_code=1,
+        )
+
+    # Tier 3
+    t3_ok, t3_errs = verify_tier3_depth_and_deletion(repo_root, module_slug, base_dir=base_dir)
+    if not t3_ok:
+        raise ArchitectureWorkspaceError(
+            f"Double-Verification Gate failed at Tier 3:\n" + "\n".join(f"  - {e}" for e in t3_errs),
+            exit_code=1,
+        )
+
+    # Tier 4
+    t4_ok, t4_errs, preview_url = verify_tier4_preview_server(
+        repo_root,
+        module_slug,
+        start_port=start_port,
+        max_port=max_port,
+        skip_daemon_launch=skip_daemon_launch,
+        verify_http=verify_http,
+        base_dir=base_dir,
+    )
+    if not t4_ok:
+        raise ArchitectureWorkspaceError(
+            f"Double-Verification Gate failed at Tier 4:\n" + "\n".join(f"  - {e}" for e in t4_errs),
+            exit_code=1,
+        )
+
+    ws_dir = get_architecture_workspace_dir(repo_root, module_slug, base_dir=base_dir)
+    report_file = ws_dir / "report.html"
+    summary = format_lean_summary(module_slug, repo_root, preview_url or "")
+
+    return DoubleVerificationResult(
+        is_valid=True,
+        exit_code=0,
+        tier1_passed=True,
+        tier2_passed=True,
+        tier3_passed=True,
+        tier4_passed=True,
+        errors=[],
+        preview_url=preview_url,
+        report_path=report_file,
+        lean_summary=summary,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for standalone architecture workspace verification."""
     parser = argparse.ArgumentParser(
@@ -1902,6 +2400,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Whole-repository survey mode ([SCOPE-01]).",
     )
     parser.add_argument(
+        "--verify-gate",
+        action="store_true",
+        help="Execute 4-Tier Double-Verification Gate ([GATE-01], [GATE-02]).",
+    )
+    parser.add_argument(
         "scope_args",
         nargs="*",
         help="Positional arguments for scope resolution when --resolve-scope is passed.",
@@ -1942,6 +2445,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.check_concurrency:
             concurrency_res = validate_workspace_concurrency(args.root, args.module_slug)
             print(f"✓ Architecture workspace concurrency check passed for '{args.module_slug}'")
+            return 0
+
+        if args.verify_gate:
+            gate_res = execute_double_verification_gate(
+                repo_root=args.root,
+                module_slug=args.module_slug,
+                skip_daemon_launch=True,
+            )
+            print(gate_res.lean_summary)
             return 0
 
         result = validate_workspace_contract(

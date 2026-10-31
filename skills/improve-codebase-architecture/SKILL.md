@@ -243,10 +243,40 @@ Prior to Stage 1 dispatch, the workspace lifecycle guarantees deterministic isol
 6. **Visual HTML Report Generation ([SWARM-04])**:
    - Renders the visual Before/After HTML report (`report.html`) into `.scratch/architecture/<module-slug>/report.html` utilizing `templates/report-template.html` and `templates/report-tokens.css` for preview via `scripts/serve-report.sh`.
 
-### Step 5: Double-Verification Gate & Cockpit Presentation
-1. The coordinator independently verifies all workspace artifacts on disk via `scripts/internal/verify_architecture_workspace.py`.
-2. Validates Total TypeScript standards (zero `any`, boundary schemas).
-3. Chat output in the primary session is strictly bounded to a **Lean Summary $\le 15$ lines** with clickable `file://` links and the local preview URL, concluding with **Recommend-and-Stop**.
+### Step 5: Double-Verification Gate & Cockpit Presentation ([GATE-01], [GATE-02], [ERR-GATE-01], [ERR-GATE-02], [ERR-GATE-03], [EDGE-GATE-01])
+
+Prior to presenting findings or recommendations to the operator, the Pipeline Coordinator executes the deterministic **4-Tier Double-Verification Gate** via `scripts/internal/verify_architecture_workspace.py --verify-gate`:
+
+1. **Tier 1: Physical Workspace Artifacts ([GATE-01], [ERR-GATE-02], [EDGE-GATE-01])**:
+   - Mechanically asserts existence and non-zero size of all required workspace files on disk:
+     - `proposals/variant-[a|b|c].md` (`proposals/variant-a.md`, `proposals/variant-b.md`, `proposals/variant-c.md`)
+     - `critiques/` directory containing structured critique markdown files
+     - `debate-matrix.md`
+     - `migration-assessment.md`
+     - `report.html`
+   - If any required file is missing or 0 bytes, the gate halts with exit code 1 (`[ERR-GATE-02]`).
+   - If `report.html` is 0 bytes or truncated before closing `</html>` root tag, the verification gate halts with exit code 1 and returns a prescriptive error to re-render `report.html` from templates (`[EDGE-GATE-01]`).
+
+2. **Tier 2: TypeScript Interface Integrity & Total TypeScript Standards ([GATE-01], [ERR-GATE-01])**:
+   - Validates that all proposed TypeScript interfaces contain valid syntax, zero unannotated `any`, explicit boundary schemas, and discriminated error unions.
+   - Rejects blind type assertions (`as unknown as T` or unvalidated casts).
+   - If syntactic or typing violations are detected, halts with exit code 1, emitting specific syntactic or architectural violation details (`[ERR-GATE-01]`).
+
+3. **Tier 3: Ousterhout Depth Ratio & Deletion Test Metrics ([GATE-01], [ERR-GATE-01])**:
+   - Verifies that proposals explicitly document the Ousterhout depth ratio, quantifying interface simplicity vs internal depth.
+   - Verifies that proposals pass the Deletion Test justification, proving complexity concentrates behind the interface rather than dispersing across callers with zero cascading caller breakage.
+   - If Deletion Test justification or Ousterhout depth ratio is missing, halts with exit code 1 (`[ERR-GATE-01]`).
+
+4. **Tier 4: Preview Server Daemon Launch & URL Confirmation ([GATE-01], [GATE-02], [ERR-GATE-03], [EDGE-GATE-01])**:
+   - Launches the report preview daemon via `scripts/serve-report.sh .scratch/architecture/<module-slug>/report.html` (binding sequentially from port 4173).
+   - Verifies HTTP 200 response on the assigned preview port.
+   - Port collision fallback: If default preview server port 4173 is already bound, automatically attempts binding to incremental fallback ports (4174 through 4180) (`[ERR-GATE-03]`).
+   - If all fallback ports are exhausted or socket binding is prohibited, halts with exit code 1 and reports preview daemon bind failure while outputting the absolute file path for offline browser inspection (`[ERR-GATE-03]`).
+   - Captures the exact reachable localhost or LAN preview URL (`[GATE-02]`).
+
+5. **Gate Clearance & Lean Summary ([GATE-01], [GATE-02])**:
+   - Upon all 4 tiers passing cleanly with exit code 0, the coordinator declares verification clearance.
+   - Emits a strictly bounded **Lean Chat Summary $\le 15$ lines** in the primary conversation with clickable `file://` links to workspace artifacts and the confirmed preview URL, concluding with **Recommend-and-Stop**.
 
 ---
 

@@ -63,6 +63,14 @@ from scripts.internal.verify_architecture_workspace import (
     generate_codemod_recipe,
     compile_migration_assessment,
     validate_migration_assessment_content,
+    DoubleVerificationResult,
+    execute_double_verification_gate,
+    verify_tier1_artifacts,
+    verify_tier2_interfaces,
+    verify_tier3_depth_and_deletion,
+    verify_tier4_preview_server,
+    launch_preview_daemon,
+    format_lean_summary,
 )
 
 
@@ -1695,6 +1703,439 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         code_err_not_found = main(["--root", str(self.repo_root), "--resolve-scope", "src/auth/absent-file.ts"])
         self.assertEqual(code_err_not_found, 1)
 
+    def _create_valid_gate_workspace(self, module_slug: str = "order-pipeline") -> Path:
+        """Helper to create a fully compliant architecture workspace for Double-Verification Gate."""
+        ws_paths = init_architecture_workspace(self.repo_root, module_slug)
+        ws_dir = Path(ws_paths["workspace"])
+        proposals_dir = ws_dir / "proposals"
+        critiques_dir = ws_dir / "critiques"
+
+        proposal_template = """# {title}
+
+## 1. Architectural Seam & Problem Context
+Encapsulates order intake, pricing logic, and transaction boundaries.
+
+## 2. Public Interface Definition (TypeScript Signature)
+```ts
+import { z } from "zod";
+
+export const OrderSchema = z.object({
+  id: z.string().min(1),
+  amountCents: z.number().int().positive(),
+});
+export type Order = z.infer<typeof OrderSchema>;
+
+export type OrderError = "INSUFFICIENT_FUNDS" | "DUPLICATE_ORDER";
+
+export type OrderResult =
+  | { success: true; orderId: string; timestamp: number }
+  | { success: false; error: OrderError };
+
+export interface OrderPipeline {
+  submitOrder(order: Order): Promise<OrderResult>;
+  cancelOrder(orderId: string): Promise<OrderResult>;
+}
+```
+
+## 3. Ousterhout Depth Ratio & Interface Simplicity
+Ousterhout depth ratio: 8.2. Interface simplicity (2 simple entry points) conceals internal complexity of validation stages, currency conversion, locking, and audit persistence across 380 lines.
+
+## 4. Deletion Test Justification
+Passes the Deletion Test: complexity concentrates behind the interface rather than dispersing across callers. Removing the module directory leaves exactly 2 call sites in the API router cleanly removable with zero cascading breakage across other subsystems.
+
+## 5. Archetypal Trade-Offs
+Minimalist surface area requires extensions to be added directly to internal modules.
+"""
+
+        (proposals_dir / "variant-a.md").write_text(
+            proposal_template.replace("{title}", "Variant A (Minimalist Deep Module)"), encoding="utf-8"
+        )
+        (proposals_dir / "variant-b.md").write_text(
+            proposal_template.replace("{title}", "Variant B (Extensible Builder)"), encoding="utf-8"
+        )
+        (proposals_dir / "variant-c.md").write_text(
+            proposal_template.replace("{title}", "Variant C (Common-Path Zero-Config)"), encoding="utf-8"
+        )
+
+        critique_content = """# Stage 2 Cross-Examination Critique
+
+## 1. Edge-Case Failure Modes & Unhandled Vulnerabilities
+Evaluated edge-case failure modes under network partition and duplicate payloads.
+
+## 2. Hidden Cognitive Friction & Call-Site Burden
+Audited call-site cognitive friction and cognitive load for client callers.
+
+## 3. Leaky Abstractions & Seam Fragility
+No leaky abstraction detected across the public boundary.
+
+## 4. Deletion Test Evaluation
+Conforms to Deletion Test with zero cascading breakage.
+
+## 5. Two-Adapter Law Compliance
+Verifies Two-Adapter Law with distinct production and in-memory test adapters.
+"""
+        (critiques_dir / "variant-a-critique.md").write_text(critique_content, encoding="utf-8")
+        (critiques_dir / "variant-b-critique.md").write_text(critique_content, encoding="utf-8")
+        (critiques_dir / "variant-c-critique.md").write_text(critique_content, encoding="utf-8")
+
+        debate_content = """# Cross-Examination Debate Matrix
+
+| Variant | Interface Surface Width | Hidden Complexity | Adversarial Vulnerabilities | Counter-Defenses |
+|---|---|---|---|---|
+| Variant A | 2 entry points | State machine | Edge cases | Schema guard |
+| Variant B | Builder pattern | Middleware | Configuration overhead | Defaults |
+| Variant C | Single function | Deep engine | Extensibility ceiling | Escape hatch |
+
+## Optimal Hybrid Design
+Layer a Common-Path entry point over the Variant A Minimalist Deep core.
+"""
+        (ws_dir / "debate-matrix.md").write_text(debate_content, encoding="utf-8")
+
+        migration_content = """# Migration Assessment
+## Caller Blast Radius Score
+- Distinct Caller Files: 1
+- Total Invocation Sites: 2
+
+## Affected Call Sites
+- `src/api/routes.ts`: line 42: `submitOrder(order)`
+"""
+        (ws_dir / "migration-assessment.md").write_text(migration_content, encoding="utf-8")
+
+        html_content = render_report_html(
+            repo_root=self.repo_root,
+            module_slug=module_slug,
+            module_title="Order Intake Pipeline",
+            debate_matrix_content=debate_content,
+            hybrid_summary="Common-Path layered over Minimalist Deep core.",
+        )
+        (ws_dir / "report.html").write_text(html_content, encoding="utf-8")
+
+        return ws_dir
+
+    def test_GATE_01_four_tier_verification_execution_and_gate_clearance(self) -> None:
+        """
+        [GATE-01]: GIVEN Stage 3 has completed its synthesis and migration assessment,
+        WHEN the coordinator triggers the Double-Verification Gate,
+        THEN Tier 1 mechanically asserts existence and non-zero size of all required workspace files
+        (proposals/variant-[a|b|c].md, critiques/, debate-matrix.md, migration-assessment.md, report.html),
+        AND Tier 2 validates that all proposed TypeScript interfaces contain valid syntax, zero unannotated any,
+        explicit boundary schemas, and discriminated error unions,
+        AND Tier 3 verifies that proposals document the Ousterhout depth ratio and pass the Deletion Test,
+        AND Tier 4 launches scripts/serve-report.sh and verifies HTTP 200 response on the assigned preview port,
+        AND upon all 4 tiers passing with exit code 0, the coordinator declares verification clearance.
+        """
+        content = self.skill_content
+
+        self.assertIn("[GATE-01]", content)
+        self.assertIn("Double-Verification Gate", content)
+        self.assertRegex(content, r"(?is)tier\s*1.*?workspace\s+files|tier\s*1.*?(?:physical\s+disk|physical\s+workspace)")
+        self.assertRegex(content, r"(?is)tier\s*2.*?typescript\s+interface|zero\s+unannotated\s+any")
+        self.assertRegex(content, r"(?is)tier\s*3.*?ousterhout\s+depth|deletion\s+test")
+        self.assertRegex(content, r"(?is)tier\s*4.*?serve-report\.sh|http\s+200")
+        self.assertRegex(content, r"(?i)exit\s+code\s+0")
+
+        module_slug = "order-pipeline"
+        self._create_valid_gate_workspace(module_slug)
+
+        # Execute programmatic 4-tier verification gate
+        result = execute_double_verification_gate(
+            repo_root=self.repo_root,
+            module_slug=module_slug,
+            start_port=4173,
+            max_port=4180,
+            skip_daemon_launch=True,
+        )
+
+        self.assertIsInstance(result, DoubleVerificationResult)
+        self.assertTrue(result.is_valid)
+        self.assertEqual(result.exit_code, 0)
+        self.assertTrue(result.tier1_passed)
+        self.assertTrue(result.tier2_passed)
+        self.assertTrue(result.tier3_passed)
+        self.assertTrue(result.tier4_passed)
+        self.assertEqual(result.errors, [])
+        self.assertIsNotNone(result.preview_url)
+        self.assertIn("4173", result.preview_url)
+
+        # Lean summary protocol (bounded to <= 15 lines)
+        self.assertIsNotNone(result.lean_summary)
+        summary_lines = result.lean_summary.strip().splitlines()
+        self.assertLessEqual(len(summary_lines), 15, "Chat output must be strictly bounded to <= 15 lines")
+        self.assertIn("file://", result.lean_summary)
+        self.assertIn(result.preview_url, result.lean_summary)
+
+    def test_GATE_02_preview_server_daemon_launch_and_url_confirmation(self) -> None:
+        """
+        [GATE-02]: GIVEN valid HTML report generated at .scratch/architecture/<module-slug>/report.html,
+        WHEN Tier 4 executes,
+        THEN the coordinator starts the report preview daemon via scripts/serve-report.sh,
+        AND the script returns a reachable localhost or LAN preview URL,
+        AND the coordinator captures the exact URL for inclusion in the lean chat summary.
+        """
+        content = self.skill_content
+
+        self.assertIn("[GATE-02]", content)
+        self.assertIn("scripts/serve-report.sh", content)
+        self.assertRegex(content, r"(?i)preview\s+url")
+        self.assertRegex(content, r"(?i)lean\s+(?:chat\s+)?summary|15\s+lines")
+
+        module_slug = "preview-module"
+        ws_dir = self._create_valid_gate_workspace(module_slug)
+        report_file = ws_dir / "report.html"
+
+        # Test launch_preview_daemon helper
+        preview_info = launch_preview_daemon(
+            report_path=report_file,
+            start_port=4173,
+            max_port=4180,
+            verify_http=False,
+        )
+
+        self.assertIn("url", preview_info)
+        self.assertIn("port", preview_info)
+        self.assertIn("http://localhost:", preview_info["url"])
+        self.assertTrue(preview_info["url"].endswith("/report.html"))
+
+    def test_ERR_GATE_01_rejection_of_invalid_typescript_syntax_or_missing_deletion_test(self) -> None:
+        """
+        [ERR-GATE-01]: GIVEN an architecture proposal containing invalid TypeScript syntax,
+        blind type assertions (as unknown as T), unannotated any, or omitting the Deletion Test justification,
+        WHEN Tier 2 or Tier 3 executes,
+        THEN the gate fails with exit code 1, emitting specific syntactic or architectural violation details,
+        AND the coordinator rejects the proposal, returning it to Stage 3 for remediation,
+        AND no summary is delivered to the operator until all verification checks pass cleanly.
+        """
+        content = self.skill_content
+
+        self.assertIn("[ERR-GATE-01]", content)
+        self.assertRegex(content, r"(?i)invalid\s+typescript|blind\s+type\s+assertion|unannotated\s+any")
+        self.assertRegex(content, r"(?i)deletion\s+test\s+justification")
+        self.assertRegex(content, r"(?i)exit\s+code\s+1")
+
+        module_slug = "bad-ts-module"
+        ws_dir = self._create_valid_gate_workspace(module_slug)
+        proposal_a = ws_dir / "proposals" / "variant-a.md"
+
+        # 1. Proposal with unannotated any
+        bad_any_content = proposal_a.read_text(encoding="utf-8").replace(
+            "export interface OrderPipeline {",
+            "export interface OrderPipeline {\n  handleAny(data: any): any;",
+        )
+        proposal_a.write_text(bad_any_content, encoding="utf-8")
+        tier2_ok, tier2_errs = verify_tier2_interfaces(self.repo_root, module_slug)
+        self.assertFalse(tier2_ok)
+        self.assertTrue(any("any" in err.lower() for err in tier2_errs))
+
+        # 2. Proposal with blind type assertion (as unknown as T)
+        bad_assertion_content = proposal_a.read_text(encoding="utf-8").replace(
+            "handleAny(data: any): any;",
+            "badCast(data: string): OrderResult {\n    return data as unknown as OrderResult;\n  }",
+        )
+        proposal_a.write_text(bad_assertion_content, encoding="utf-8")
+        tier2_ok, tier2_errs = verify_tier2_interfaces(self.repo_root, module_slug)
+        self.assertFalse(tier2_ok)
+        self.assertTrue(any("as unknown as" in err.lower() or "blind type assertion" in err.lower() for err in tier2_errs))
+
+        # 3. Proposal with missing boundary schema
+        proposal_no_schema = proposal_a.read_text(encoding="utf-8").replace("import { z } from \"zod\";", "").replace("z.object", "// no schema")
+        proposal_a.write_text(proposal_no_schema, encoding="utf-8")
+        tier2_ok, tier2_errs = verify_tier2_interfaces(self.repo_root, module_slug)
+        self.assertFalse(tier2_ok)
+        self.assertTrue(any("schema" in err.lower() for err in tier2_errs))
+
+        # Restore valid proposal A, then corrupt Deletion Test (Tier 3)
+        self._create_valid_gate_workspace(module_slug)
+        proposal_no_deletion = proposal_a.read_text(encoding="utf-8").replace(
+            "## 4. Deletion Test Justification", "## 4. Alternate Notes"
+        ).replace("Deletion Test", "Skipped Section")
+        proposal_a.write_text(proposal_no_deletion, encoding="utf-8")
+
+        tier3_ok, tier3_errs = verify_tier3_depth_and_deletion(self.repo_root, module_slug)
+        self.assertFalse(tier3_ok)
+        self.assertTrue(any("deletion test" in err.lower() for err in tier3_errs))
+
+        # Test execute_double_verification_gate failure with exit code 1
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx:
+            execute_double_verification_gate(
+                repo_root=self.repo_root,
+                module_slug=module_slug,
+                skip_daemon_launch=True,
+            )
+        self.assertEqual(ctx.exception.exit_code, 1)
+
+    def test_ERR_GATE_02_missing_required_workspace_disk_artifacts(self) -> None:
+        """
+        [ERR-GATE-02]: GIVEN a completed swarm where debate-matrix.md or migration-assessment.md
+        failed to write to .scratch/architecture/<module-slug>/,
+        WHEN Tier 1 executes,
+        THEN the gate detects the missing file(s) and halts with exit code 1,
+        AND the coordinator reports the missing workspace artifact and blocks presentation to the operator,
+        AND the gate prevents partial or corrupted design handoffs.
+        """
+        content = self.skill_content
+
+        self.assertIn("[ERR-GATE-02]", content)
+        self.assertRegex(content, r"(?i)missing\s+required\s+workspace|debate-matrix\.md|migration-assessment\.md")
+        self.assertRegex(content, r"(?i)halts\s+with\s+exit\s+code\s+1")
+
+        module_slug = "missing-files-module"
+        ws_dir = self._create_valid_gate_workspace(module_slug)
+
+        # Remove debate-matrix.md
+        (ws_dir / "debate-matrix.md").unlink()
+        tier1_ok, tier1_errs = verify_tier1_artifacts(self.repo_root, module_slug)
+        self.assertFalse(tier1_ok)
+        self.assertTrue(any("debate-matrix.md" in err for err in tier1_errs))
+
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx_matrix:
+            execute_double_verification_gate(
+                repo_root=self.repo_root,
+                module_slug=module_slug,
+                skip_daemon_launch=True,
+            )
+        self.assertEqual(ctx_matrix.exception.exit_code, 1)
+        self.assertIn("debate-matrix.md", str(ctx_matrix.exception))
+
+        # Restore matrix, remove migration-assessment.md
+        (ws_dir / "debate-matrix.md").write_text("# Matrix", encoding="utf-8")
+        (ws_dir / "migration-assessment.md").unlink()
+        tier1_ok, tier1_errs = verify_tier1_artifacts(self.repo_root, module_slug)
+        self.assertFalse(tier1_ok)
+        self.assertTrue(any("migration-assessment.md" in err for err in tier1_errs))
+
+    def test_ERR_GATE_03_preview_server_port_collision_and_fallback_exhaustion(self) -> None:
+        """
+        [ERR-GATE-03]: GIVEN the default preview server port (4173) is already bound by an existing process,
+        WHEN Tier 4 executes scripts/serve-report.sh,
+        THEN the preview server script automatically attempts binding to incremental fallback ports (4174 through 4180),
+        AND if all fallback ports are exhausted or socket binding is prohibited by system policy, the verification gate halts with exit code 1,
+        AND the coordinator reports the preview daemon bind failure while outputting the absolute file path for offline browser inspection.
+        """
+        import socket
+
+        content = self.skill_content
+
+        self.assertIn("[ERR-GATE-03]", content)
+        self.assertRegex(content, r"(?i)4173|4174\s+through\s+4180|incremental\s+fallback\s+ports")
+        self.assertRegex(content, r"(?i)exhausted|bind\s+failure")
+        self.assertRegex(content, r"(?i)offline\s+browser\s+inspection|absolute\s+file\s+path")
+
+        module_slug = "port-collision-module"
+        ws_dir = self._create_valid_gate_workspace(module_slug)
+        report_file = ws_dir / "report.html"
+
+        # Bind 4173 to force fallback to 4174
+        s_4173 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s_4173.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s_4173.bind(("127.0.0.1", 4173))
+            s_4173.listen(1)
+
+            # launch_preview_daemon should find 4174
+            preview_info = launch_preview_daemon(
+                report_path=report_file,
+                start_port=4173,
+                max_port=4180,
+                verify_http=False,
+            )
+            self.assertEqual(preview_info["port"], 4174)
+        finally:
+            s_4173.close()
+
+        # Simulate exhaustion of ports 4173 through 4180
+        sockets: list[socket.socket] = []
+        try:
+            for p in range(4173, 4181):
+                try:
+                    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    s.bind(("127.0.0.1", p))
+                    s.listen(1)
+                    sockets.append(s)
+                except OSError:
+                    pass
+
+            with self.assertRaises(ArchitectureWorkspaceError) as ctx_exhausted:
+                launch_preview_daemon(
+                    report_path=report_file,
+                    start_port=4173,
+                    max_port=4180,
+                    verify_http=False,
+                )
+            self.assertEqual(ctx_exhausted.exception.exit_code, 1)
+            self.assertIn("[ERR-GATE-03]", str(ctx_exhausted.exception))
+            self.assertIn(str(report_file.resolve()), str(ctx_exhausted.exception))
+        finally:
+            for s in sockets:
+                s.close()
+
+    def test_EDGE_GATE_01_partial_or_zero_byte_html_report_generation_detection(self) -> None:
+        """
+        [EDGE-GATE-01]: GIVEN a synthesized report.html that is empty (0 bytes) or truncated before closing the </html> root tag,
+        WHEN Tier 1 and Tier 4 inspect the generated HTML artifact,
+        THEN the verification gate detects the incomplete file payload and fails with exit code 1,
+        AND the coordinator returns the task to Stage 3 with a prescriptive error to re-render report.html from templates,
+        AND the gate prevents broken or partial reports from being launched on the preview server.
+        """
+        content = self.skill_content
+
+        self.assertIn("[EDGE-GATE-01]", content)
+        self.assertRegex(content, r"(?i)0\s+bytes|empty|truncated.*?</html>")
+        self.assertRegex(content, r"(?i)re-render\s+`?report\.html`?\s+from\s+templates")
+        self.assertRegex(content, r"(?i)exit\s+code\s+1")
+
+        module_slug = "edge-html-module"
+        ws_dir = self._create_valid_gate_workspace(module_slug)
+        report_file = ws_dir / "report.html"
+
+        # 1. Zero-byte (0 bytes) report.html
+        report_file.write_text("", encoding="utf-8")
+        tier1_ok, tier1_errs = verify_tier1_artifacts(self.repo_root, module_slug)
+        self.assertFalse(tier1_ok)
+        self.assertTrue(any("[EDGE-GATE-01]" in err and "empty" in err.lower() for err in tier1_errs))
+
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx_empty:
+            execute_double_verification_gate(
+                repo_root=self.repo_root,
+                module_slug=module_slug,
+                skip_daemon_launch=True,
+            )
+        self.assertEqual(ctx_empty.exception.exit_code, 1)
+        self.assertIn("re-render report.html from templates", str(ctx_empty.exception))
+
+        # 2. Truncated report.html missing </html> tag
+        report_file.write_text("<!doctype html><html><body><h1>Incomplete</h1>", encoding="utf-8")
+        tier1_ok, tier1_errs = verify_tier1_artifacts(self.repo_root, module_slug)
+        self.assertFalse(tier1_ok)
+        self.assertTrue(any("[EDGE-GATE-01]" in err and "</html>" in err for err in tier1_errs))
+
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx_truncated:
+            execute_double_verification_gate(
+                repo_root=self.repo_root,
+                module_slug=module_slug,
+                skip_daemon_launch=True,
+            )
+        self.assertEqual(ctx_truncated.exception.exit_code, 1)
+        self.assertIn("re-render report.html from templates", str(ctx_truncated.exception))
+
+    def test_GATE_CLI_execution_via_main(self) -> None:
+        """
+        Validates CLI execution of Double-Verification Gate via main() with --verify-gate.
+        """
+        from scripts.internal.verify_architecture_workspace import main
+
+        module_slug = "cli-gate-module"
+        self._create_valid_gate_workspace(module_slug)
+
+        code_pass = main(["--root", str(self.repo_root), "--module-slug", module_slug, "--verify-gate"])
+        self.assertEqual(code_pass, 0)
+
+        # Corrupt file
+        (self.repo_root / ".scratch" / "architecture" / module_slug / "debate-matrix.md").unlink()
+        code_fail = main(["--root", str(self.repo_root), "--module-slug", module_slug, "--verify-gate"])
+        self.assertEqual(code_fail, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
+

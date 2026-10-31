@@ -623,3 +623,16 @@ _Avoid_: Subjective pros/cons list, unverified architectural preference, informa
 **Dual Architecture Execution Scopes**:
 The operational invocation model supporting both repository-wide structural discovery (`/improve-codebase-architecture`, which runs git churn scans and presents interactive visual candidate cards) and targeted module deepening (`/improve-codebase-architecture <module-path>`, which directly launches the 3-stage Design It Twice swarm for an explicit module seam), alongside the `--direct` single-turn escape hatch.
 _Avoid_: Rigid repo-only scanning, manual-only module selection, forced all-or-nothing exploration
+
+**Deterministic Task Graph Scaffolding**:
+Programmatic, zero-improvisation generation of `.scratch/<feature-slug>/task-graph.md` executed strictly via CLI runner (`resolve_ticket.py --render-dashboard`), eliminating LLM authoring drift, hallucinatory prompt sections, and structural schema corruption.
+_Avoid_: Manual task graph creation, LLM dashboard synthesis, free-text markdown drafting
+
+**Clustered Subgraph Cockpit**:
+A Mermaid `graph TD` architecture grouping ticket nodes into semantic visual subgraphs (`subgraph S_RESOLVED`, `subgraph S_FRONTIER`, `subgraph S_IN_PROGRESS`, `subgraph S_BLOCKED`) paired with explicit plaintext label annotations, providing theme-agnostic visual clustering without fragile CSS `classDef` rules.
+_Avoid_: Colored CSS graph, flat Mermaid DAG, unclustered ticket nodes
+
+**Topological DAG Integrity Gate**:
+An automated cycle and deadlock validator employing topological sorting (Kahn's Algorithm) to assert the acyclic property and reject circular blockers prior to writing or refreshing task graph artifacts on disk.
+_Avoid_: Blocker check, manual dependency review, unverified DAG topology
+
