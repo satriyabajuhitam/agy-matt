@@ -13,7 +13,24 @@ Diagnosing hard bugs, non-deterministic race conditions, and performance regress
 
 Codified in [ADR 0038](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0038-three-stage-ephemeral-bug-isolator-and-falsification-engine.md) and aligned with the swarm paradigms of [ADR 0031](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md), [ADR 0032](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0032-evaluation-phase-resilience-and-ephemeral-remediation.md), and [ADR 0034](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0034-adversarial-spec-auditor-and-seam-verification.md), this specification establishes the **Three-Stage Ephemeral Bug Isolator Swarm**, **Diagnostic Workspace Contract**, **Attack the Premise Circuit Breaker**, **Probe Registry Protocol**, and **Architectural Seam Finding Protocol** within `/diagnosing-bugs`. The primary conversation thread acts strictly as a lean Pipeline Coordinator delegating heavy diagnostic work across pristine ephemeral subagents, ensuring zero monolithic debugging in the primary session, bounded chat summaries ($\le 15$ lines), and deterministic regression locks.
 
+## User Stories
+- **As a Developer facing a critical bug**, I want an autonomous diagnostic swarm to isolate a fast (< 5s), deterministic reproduction script before theorizing about root causes, so that debugging is anchored to empirical signal rather than speculative guessing.
+- **As a System Maintainer**, I want diagnostic investigations to execute within isolated, ephemeral subagent contexts and write structured artifacts to disk (`.scratch/diagnostics/<bug-id>/`), so that the primary conversation thread never suffers context saturation or rolling truncation amnesia.
+- **As an Architectural Custodian**, I want the agent to halt immediately when two consecutive patches fail against the reproduction command, formulate the underlying shared premise, and run a targeted falsification probe before attempting any further edits, preventing looping repair cycles.
+- **As a Quality Engineer**, I want all temporary debug instrumentation probes (`[DEBUG-xxxx]`) mechanically tracked in `probes.json` and purged before resolution, guaranteeing zero debug log pollution in source files.
+- **As a Codebase Architect**, I want the agent to refuse shallow internal mocking when no legitimate public seam exists, recording an Architectural Seam Finding and escalating to `/improve-codebase-architecture` for module interface deepening.
+
+## Testing Seams
+The following physical seams in the codebase are exercised and verified by this specification:
+
+- `skills/diagnosing-bugs/SKILL.md`: Core skill runbook defining the 6 diagnostic phases, Three-Stage Ephemeral Swarm orchestration, Attack the Premise circuit breaker, and probe cleanup gates.
+- `agents/bug-diagnoser.md`: Dedicated Bug Diagnoser subagent manifest and system prompt enforcing the Iron Invariant, 2-failure circuit breaker, and Three-Tag handoff contract.
+- `rules/subagent-orchestration.md`: Subagent orchestration rules codifying Trigger C (Tough Bugs, Race Conditions, & Regressions) and ephemeral isolation protocols.
+- `scripts/internal/verify_integrity.py`: Zero-dependency mechanical validator asserting presence of swarm invariants, probe cleanup verification, and circuit breaker schemas.
+- `tests/test_bug_diagnoser_swarm.py`: Greenfield public test suite interface contract (vertical slice scaffolding, to be created in Ticket 01) validating end-to-end swarm lifecycle, circuit breaker tripping, and probe registry integrity.
+
 ## Requirements
+
 ### Requirement: Three-Stage Ephemeral Swarm Orchestration
 The `/diagnosing-bugs` skill and engine SHALL operate as a Three-Stage Ephemeral Swarm where bug investigation is decoupled into Stage 1 (Ephemeral Isolator Worker - `bug-diagnoser`), Stage 2 (Adversarial Hypothesis & Falsification Worker), and Stage 3 (Opt-in Regression & Fix Worker - `spec-implementer`), coordinated by the primary Pipeline Coordinator without primary context window saturation.
 
@@ -61,6 +78,8 @@ The `/diagnosing-bugs` skill and engine SHALL operate as a Three-Stage Ephemeral
 - AND the coordinator spawns a brand-new subagent instance via `invoke_subagent` with a clean conversation ID and 0 prior tokens
 - AND if an attempt to message the prior subagent is detected, the runtime halts the operation citing `[EPHM-02]`
 
+---
+
 ### Requirement: Execution Scopes & Direct Mode Bypass
 The diagnostic engine SHALL support flexible execution scopes, providing a default full lifecycle execution (Stage 1 $\to$ Stage 2 $\to$ Stage 3), an observational `--diagnose-only` scope halting after root cause confirmation, and a `--direct` hotfix escape hatch for trivial deterministic regressions.
 
@@ -104,6 +123,8 @@ The diagnostic engine SHALL support flexible execution scopes, providing a defau
 - WHEN an external trigger attempts to spawn a parallel background diagnostic swarm on the same workspace
 - THEN the execution coordinator enforces a session mutex lock (`.scratch/diagnostics/.lock`)
 - AND the second invocation is queued or rejected with a clean concurrency warning preventing conflicting file mutations
+
+---
 
 ### Requirement: Diagnostic Workspace & Probe Registry Protocol
 All diagnostic artifacts SHALL be encapsulated under `.scratch/diagnostics/<bug-id>/`, and all temporary debug log statements injected into code SHALL be registered in `probes.json` and mechanically purged prior to resolution.
@@ -154,6 +175,8 @@ All diagnostic artifacts SHALL be encapsulated under `.scratch/diagnostics/<bug-
 - THEN the probe generator derives unique, non-colliding probe IDs using UUID-based or nanosecond-timestamped tags (`[DEBUG-<uuid8>]`)
 - AND each worker registers its probes in its respective isolated `.scratch/diagnostics/<bug-id>/probes.json` without cross-worker collision
 
+---
+
 ### Requirement: Attack the Premise Circuit Breaker & Human Escalation
 When two consecutive fix attempts or hypothesis predictions fail against the deterministic reproduction command, the engine MUST trip the Attack the Premise Circuit Breaker, strictly barring a third patch attempt until the shared underlying premise is explicitly isolated and empirically falsified.
 
@@ -201,6 +224,8 @@ When two consecutive fix attempts or hypothesis predictions fail against the det
 - THEN the coordinator aggregates the failure counter across both component attempts
 - AND the circuit breaker trips immediately, barring a third attempt across any component until the shared distributed premise is falsified
 
+---
+
 ### Requirement: Architectural Seam Finding & Module Deepening Escalation
 The diagnostic engine SHALL validate that regression tests exercise defects at legitimate public module seams; if no clean public seam exists without mocking internal private implementation details, the engine MUST record an Architectural Seam Finding and escalate to `/improve-codebase-architecture`.
 
@@ -246,6 +271,8 @@ The diagnostic engine SHALL validate that regression tests exercise defects at l
 - WHEN Stage 3 determines the appropriate public test seam
 - THEN the worker selects the highest consumer-facing boundary encompassing both packages
 - AND the worker documents why lower-level isolated unit tests are insufficient to prevent regression
+
+---
 
 ### Requirement: Double-Verification Gate & Bounded Output
 The primary Pipeline Coordinator MUST independently execute the reproduction script and test suite on HEAD in the primary session, verify zero remaining debug probes, and constrain chat output to a lean summary of 15 lines or fewer before concluding with Recommend-and-Stop.
@@ -293,6 +320,8 @@ The primary Pipeline Coordinator MUST independently execute the reproduction scr
 - WHEN the Double-Verification Gate executes `git status --porcelain` and `git grep '[DEBUG-'`
 - THEN the gate asserts that only legitimate fix files and regression tests are modified
 - AND if untracked probe files or stray scratch logs exist outside `.scratch/diagnostics/`, the gate halts resolution until the tree is sanitized
+
+---
 
 ### Requirement: Mechanical Integrity Evaluator & Plugin Test Suite Verification
 The mechanical integrity validator (`scripts/internal/verify_integrity.py`) and pytest suite (`tests/test_bug_diagnoser_swarm.py`) SHALL verify that `/diagnosing-bugs` runbooks, subagent definitions, and orchestration rules strictly enforce the Three-Stage Ephemeral Swarm, Diagnostic Workspace, Attack the Premise, and Probe Registry protocols.
