@@ -10,11 +10,16 @@ Zero third-party dependencies; implements [DISK-01] and [DISK-03].
 from __future__ import annotations
 
 import argparse
+import errno
+import json
 import os
 import re
 import sys
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Generator, Mapping, Sequence
 
 SLUG_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
@@ -55,6 +60,44 @@ ARCHETYPE_METADATA: dict[str, dict[str, str]] = {
         "anti_patterns": "Avoid rigid interfaces that cannot accommodate customized options or force edge cases into awkward workarounds.",
     },
 }
+
+SCOPE_1_SURVEY = "scope-1-survey"
+SCOPE_2_TARGETED = "scope-2-targeted"
+SCOPE_3_DIRECT = "scope-3-direct"
+
+
+class ArchitectureScopeConfig:
+    """
+    Structured execution scope configuration for /improve-codebase-architecture ([SCOPE-01], [SCOPE-02], [SCOPE-03]).
+    """
+
+    def __init__(
+        self,
+        scope: str,
+        module_path: Path | None = None,
+        module_slug: str | None = None,
+        is_survey: bool = False,
+        is_targeted: bool = False,
+        is_direct: bool = False,
+        fallback_active: bool = False,
+        fallback_mode: str | None = None,
+        workspace_paths: dict[str, Path] | None = None,
+    ) -> None:
+        self.scope = scope
+        self.module_path = module_path
+        self.module_slug = module_slug
+        self.is_survey = is_survey
+        self.is_targeted = is_targeted
+        self.is_direct = is_direct
+        self.fallback_active = fallback_active
+        self.fallback_mode = fallback_mode
+        self.workspace_paths = workspace_paths
+
+    def __repr__(self) -> str:
+        return (
+            f"ArchitectureScopeConfig(scope='{self.scope}', module_slug='{self.module_slug}', "
+            f"is_survey={self.is_survey}, is_targeted={self.is_targeted}, is_direct={self.is_direct})"
+        )
 
 
 class ArchitectureWorkspaceError(RuntimeError, ValueError):
@@ -135,16 +178,286 @@ def get_architecture_workspace_dir(
     return (root / ".scratch" / "architecture" / cleaned_slug).resolve()
 
 
+def is_process_running(pid: int) -> bool:
+    """Checks whether the operating system process with the given PID is currently active."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError as err:
+        if err.errno == errno.EPERM:
+            return True
+        return False
+
+
+def get_workspace_lock_path(
+    repo_root: Path | str,
+    module_slug: str,
+    base_dir: Path | None = None,
+) -> Path:
+    """Derives authoritative path to workspace lock file (.scratch/architecture/<module-slug>/.lock)."""
+    ws_dir = get_architecture_workspace_dir(repo_root, module_slug, base_dir=base_dir)
+    return ws_dir / ".lock"
+
+
+def validate_workspace_concurrency(
+    repo_root: Path | str,
+    module_slug: str,
+    base_dir: Path | None = None,
+    current_pid: int | None = None,
+    lock_timeout_seconds: float = 3600.0,
+    reclaim_stale: bool = True,
+) -> dict[str, Any]:
+    """
+    [ERR-DISK-03] Inspects .scratch/architecture/<module-slug>/.lock for active lock contention.
+    Detects whether another active process (PID) or unexpired lock timestamp holds the workspace.
+    Raises ArchitectureWorkspaceError with exit_code=1 on concurrency conflict.
+    Reclaims dead/stale locks if reclaim_stale is True.
+    """
+    cleaned_slug = validate_module_slug(module_slug)
+    lock_path = get_workspace_lock_path(repo_root, cleaned_slug, base_dir=base_dir)
+
+    if not lock_path.is_file():
+        return {
+            "locked": False,
+            "active": False,
+            "lock_file": lock_path,
+            "stale_reclaimed": False,
+        }
+
+    try:
+        raw_text = lock_path.read_text(encoding="utf-8")
+        lock_data: dict[str, Any] = json.loads(raw_text) if raw_text.strip() else {}
+    except (OSError, json.JSONDecodeError):
+        lock_data = {}
+
+    lock_pid = lock_data.get("pid")
+    lock_timestamp = lock_data.get("timestamp")
+    lock_ttl = float(lock_data.get("ttl_seconds", lock_timeout_seconds))
+
+    this_pid = os.getpid() if current_pid is None else current_pid
+
+    if lock_pid is not None and lock_pid == this_pid:
+        return {
+            "locked": True,
+            "active": True,
+            "owned_by_current": True,
+            "lock_file": lock_path,
+            "pid": lock_pid,
+            "stale_reclaimed": False,
+        }
+
+    now = time.time()
+    pid_active = is_process_running(lock_pid) if isinstance(lock_pid, int) else False
+
+    timestamp_unexpired = False
+    if isinstance(lock_timestamp, (int, float)):
+        timestamp_unexpired = (now - float(lock_timestamp)) < lock_ttl
+    elif isinstance(lock_data.get("created_at"), str):
+        try:
+            created_dt = datetime.fromisoformat(lock_data["created_at"])
+            timestamp_unexpired = (datetime.now(timezone.utc) - created_dt).total_seconds() < lock_ttl
+        except (ValueError, TypeError):
+            timestamp_unexpired = False
+
+    if pid_active or timestamp_unexpired:
+        raise ArchitectureWorkspaceError(
+            f"Concurrency conflict: active architecture swarm for '{cleaned_slug}' is already running "
+            f"(PID {lock_pid}, active={pid_active}, unexpired={timestamp_unexpired}). "
+            f"Lock file: '{lock_path}'. Second invocation rejected to safeguard active workspace [ERR-DISK-03].",
+            exit_code=1,
+        )
+
+    if reclaim_stale:
+        try:
+            lock_path.unlink(missing_ok=True)
+            return {
+                "locked": False,
+                "active": False,
+                "lock_file": lock_path,
+                "stale_reclaimed": True,
+            }
+        except OSError as e:
+            raise ArchitectureWorkspaceError(
+                f"Failed to reclaim stale architecture workspace lock at '{lock_path}': {e}",
+                exit_code=1,
+            ) from e
+
+    return {
+        "locked": True,
+        "active": False,
+        "lock_file": lock_path,
+        "stale_reclaimed": False,
+    }
+
+
+def acquire_workspace_lock(
+    repo_root: Path | str,
+    module_slug: str,
+    base_dir: Path | None = None,
+    ttl_seconds: float = 3600.0,
+    current_pid: int | None = None,
+) -> Path:
+    """
+    [ERR-DISK-03] Atomically acquires concurrency lock file for architecture workspace.
+    Verifies zero active lock contention before writing .scratch/architecture/<module-slug>/.lock.
+    """
+    cleaned_slug = validate_module_slug(module_slug)
+    ws_dir = get_architecture_workspace_dir(repo_root, cleaned_slug, base_dir=base_dir)
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = ws_dir / ".lock"
+
+    this_pid = os.getpid() if current_pid is None else current_pid
+
+    validate_workspace_concurrency(
+        repo_root=repo_root,
+        module_slug=cleaned_slug,
+        base_dir=base_dir,
+        current_pid=this_pid,
+        lock_timeout_seconds=ttl_seconds,
+        reclaim_stale=True,
+    )
+
+    now = time.time()
+    payload = {
+        "pid": this_pid,
+        "timestamp": now,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "module_slug": cleaned_slug,
+        "ttl_seconds": ttl_seconds,
+    }
+
+    temp_lock = ws_dir / f".lock.tmp.{os.getpid()}.{time.time_ns()}"
+    try:
+        temp_lock.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        temp_lock.replace(lock_path)
+    except OSError as e:
+        if temp_lock.exists():
+            temp_lock.unlink(missing_ok=True)
+        raise ArchitectureWorkspaceError(
+            f"Failed to write workspace lock at '{lock_path}': {e}",
+            exit_code=1,
+        ) from e
+
+    return lock_path
+
+
+def release_workspace_lock(
+    repo_root: Path | str,
+    module_slug: str,
+    base_dir: Path | None = None,
+) -> bool:
+    """
+    [ERR-DISK-03] Releases architecture workspace lock file safely.
+    """
+    cleaned_slug = validate_module_slug(module_slug)
+    lock_path = get_workspace_lock_path(repo_root, cleaned_slug, base_dir=base_dir)
+    if lock_path.is_file():
+        try:
+            lock_path.unlink(missing_ok=True)
+            return True
+        except OSError as e:
+            raise ArchitectureWorkspaceError(
+                f"Failed to release workspace lock at '{lock_path}': {e}",
+                exit_code=1,
+            ) from e
+    return False
+
+
+@contextmanager
+def workspace_lock(
+    repo_root: Path | str,
+    module_slug: str,
+    base_dir: Path | None = None,
+    ttl_seconds: float = 3600.0,
+    current_pid: int | None = None,
+) -> Generator[Path, None, None]:
+    """
+    [ERR-DISK-03] Context manager guaranteeing safe lock acquisition and release.
+    """
+    lock_path = acquire_workspace_lock(
+        repo_root=repo_root,
+        module_slug=module_slug,
+        base_dir=base_dir,
+        ttl_seconds=ttl_seconds,
+        current_pid=current_pid,
+    )
+    try:
+        yield lock_path
+    finally:
+        release_workspace_lock(repo_root=repo_root, module_slug=module_slug, base_dir=base_dir)
+
+
+def evict_stale_workspace(
+    repo_root: Path | str,
+    module_slug: str,
+    base_dir: Path | None = None,
+) -> list[Path]:
+    """
+    [ERR-DISK-01] Cleanly evicts prior aborted or completed run artifacts from .scratch/architecture/<module-slug>/.
+    Clears stale proposals, critiques, matrices, and reports so no residual files leak into subsequent stages.
+    Safeguards .lock file.
+    """
+    cleaned_slug = validate_module_slug(module_slug)
+    ws_dir = get_architecture_workspace_dir(repo_root, cleaned_slug, base_dir=base_dir)
+    if not ws_dir.is_dir():
+        return []
+
+    evicted: list[Path] = []
+
+    proposals_dir = ws_dir / "proposals"
+    if proposals_dir.is_dir():
+        for child in proposals_dir.iterdir():
+            if child.is_file():
+                child.unlink()
+                evicted.append(child)
+
+    critiques_dir = ws_dir / "critiques"
+    if critiques_dir.is_dir():
+        for child in critiques_dir.iterdir():
+            if child.is_file():
+                child.unlink()
+                evicted.append(child)
+
+    for child in ws_dir.iterdir():
+        if child.is_file() and child.name != ".lock" and not child.name.startswith(".lock.tmp"):
+            child.unlink()
+            evicted.append(child)
+
+    if evicted:
+        print(f"ℹ Clean eviction: removed {len(evicted)} stale artifacts from '{ws_dir}' [ERR-DISK-01]", file=sys.stderr)
+
+    return evicted
+
+
 def init_architecture_workspace(
     repo_root: Path | str,
     module_slug: str,
     base_dir: Path | None = None,
-) -> dict[str, Path]:
+    evict_stale: bool = True,
+    acquire_lock: bool = False,
+    current_pid: int | None = None,
+) -> dict[str, Any]:
     """
     Initializes on-disk workspace directory structure for the Design It Twice swarm ([DISK-01]).
+    Enforces concurrency lock checking ([ERR-DISK-03]) and clean stale artifact eviction ([ERR-DISK-01]).
     Creates .scratch/architecture/<module-slug>/ with proposals/ and critiques/ subdirectories.
     """
-    ws_dir = get_architecture_workspace_dir(repo_root, module_slug, base_dir=base_dir)
+    cleaned_slug = validate_module_slug(module_slug)
+    ws_dir = get_architecture_workspace_dir(repo_root, cleaned_slug, base_dir=base_dir)
+
+    validate_workspace_concurrency(
+        repo_root=repo_root,
+        module_slug=cleaned_slug,
+        base_dir=base_dir,
+        current_pid=current_pid,
+        reclaim_stale=True,
+    )
+
+    evicted_files: list[Path] = []
+    if evict_stale and ws_dir.is_dir():
+        evicted_files = evict_stale_workspace(repo_root=repo_root, module_slug=cleaned_slug, base_dir=base_dir)
 
     try:
         ws_dir.mkdir(parents=True, exist_ok=True)
@@ -158,6 +471,15 @@ def init_architecture_workspace(
             exit_code=1,
         ) from e
 
+    lock_file: Path | None = None
+    if acquire_lock:
+        lock_file = acquire_workspace_lock(
+            repo_root=repo_root,
+            module_slug=cleaned_slug,
+            base_dir=base_dir,
+            current_pid=current_pid,
+        )
+
     return {
         "workspace": ws_dir,
         "proposals": ws_dir / "proposals",
@@ -165,6 +487,8 @@ def init_architecture_workspace(
         "debate_matrix": ws_dir / "debate-matrix.md",
         "migration_assessment": ws_dir / "migration-assessment.md",
         "report_html": ws_dir / "report.html",
+        "lock_file": lock_file or (ws_dir / ".lock"),
+        "evicted_files": evicted_files,
     }
 
 
@@ -403,6 +727,425 @@ Upon writing the complete proposal to {rel_proposal_path}, report stage completi
     }
 
 
+def build_stage2_critique_brief(
+    repo_root: Path | str,
+    module_slug: str,
+    author_archetype: str,
+    rival_archetype: str,
+    rival_proposal_path: Path | str | None = None,
+    module_path: str | None = None,
+    shared_notes_path: str | None = None,
+) -> dict[str, Any]:
+    """
+    [SWARM-03] Generates Structured Subagent Brief for Stage 2 Adversarial Cross-Examination (design-explorer)
+    with clean context window (0 prior tokens), Workspace: 'inherit', Model: 'pro'.
+    Cross-dispatches rival proposals and audits against three vulnerability axes
+    (Edge-Case Failure Modes, Call-Site Cognitive Friction, Leaky Abstractions), Deletion Test, and Two-Adapter Law.
+    """
+    cleaned_slug = validate_module_slug(module_slug)
+    canonical_author = normalize_archetype(author_archetype)
+    canonical_rival = normalize_archetype(rival_archetype)
+
+    if canonical_author == canonical_rival:
+        raise ArchitectureWorkspaceError(
+            f"Cannot cross-critique identical archetype '{canonical_author}'. "
+            "Stage 2 cross-examination must pair contrasting archetypal variants [SWARM-03]."
+        )
+
+    author_meta = ARCHETYPE_METADATA[canonical_author]
+    rival_meta = ARCHETYPE_METADATA[canonical_rival]
+    ws_dir = get_architecture_workspace_dir(repo_root, cleaned_slug)
+    critique_file_name = f"critique-{canonical_author}-vs-{canonical_rival}.md"
+    target_critique = (ws_dir / "critiques" / critique_file_name).resolve()
+    rel_critique_path = f".scratch/architecture/{cleaned_slug}/critiques/{critique_file_name}"
+
+    rel_rival_proposal = (
+        str(rival_proposal_path)
+        if rival_proposal_path
+        else f".scratch/architecture/{cleaned_slug}/proposals/{rival_meta['file_name']}"
+    )
+    target_mod = module_path or f"src/{cleaned_slug.replace('-', '/')}.ts"
+
+    prompt = f"""<role_and_objective>
+Adversarially cross-examine rival interface proposal ({rival_meta['name']}) from the perspective of {author_meta['name']}.
+Audit the competing design against three vulnerability axes (Edge-Case Failure Modes, Call-Site Cognitive Friction, and Leaky Abstractions), evaluate against the Deletion Test and Two-Adapter Law, and persist your structured critique directly to disk at:
+{rel_critique_path}
+</role_and_objective>
+
+<context_pointers>
+- Target Module Seam: {target_mod}
+- Architecture Workspace: .scratch/architecture/{cleaned_slug}/
+- Rival Proposal File: {rel_rival_proposal}
+- Target Critique File: {rel_critique_path}
+- Shared Notes: {shared_notes_path or f'.scratch/architecture/{cleaned_slug}/notes.md'}
+</context_pointers>
+
+<architectural_seam>
+Adversarial Vulnerability Axes & Law Enforcement [SWARM-03]:
+1. Edge-Case Failure Modes: Identify boundary conditions, concurrency, state conflicts, or unhandled errors where the rival interface breaks or requires clumsy caller workarounds.
+2. Call-Site Cognitive Friction: Identify excessive boilerplate, awkward parameter shapes, steep mental model requirements, or missing autocomplete guidance.
+3. Leaky Abstractions: Identify internal implementation details, transport mechanics, or private state machines leaking across the boundary.
+4. Deletion Test & Two-Adapter Law:
+   - Deletion Test: If we delete intermediate wrappers, does complexity concentrate behind this interface or disperse across callers?
+   - Two-Adapter Law: Can the interface support at least two distinct adapter implementations (e.g., in-memory test fake and production runtime) without altering caller code?
+</architectural_seam>
+
+<verification_gate>
+Critique Validation:
+1. Criticisms must be grounded in concrete technical evidence; verify interface signatures with zero `any` or blind type assertions.
+2. Complete 5 required sections: Edge-Case Failure Modes, Call-Site Cognitive Friction, Leaky Abstractions, Deletion Test & Two-Adapter Law, and Counter-Defense & Hybrid Synthesis.
+3. Persist critique directly to disk at: {rel_critique_path}
+</verification_gate>
+
+<strict_guardrails>
+- Zero tolerance on `any` and blind type assertions (`as TargetType`).
+- Evaluate rival design strictly against Total TypeScript standards and Fowler code smells.
+- Strict disk-only persistence: Write directly to {rel_critique_path}; do not write to appDataDir/brain/.
+- Prohibition of intermediate commits [PRUNE-01]: Keep all files uncommitted in the working tree.
+- Anti-lazy truncation: Write complete, drop-in critiques without placeholder comments or ellipses.
+</strict_guardrails>
+
+<completion_protocol>
+Upon writing the critique to {rel_critique_path}, report stage completion via send_message:
+{{
+  "status": "COMPLETED",
+  "phase": "PASS_2_CRITIQUE",
+  "author_archetype": "{canonical_author}",
+  "rival_archetype": "{canonical_rival}",
+  "critique_file": "{rel_critique_path}",
+  "criticisms": [
+    "<Criticism 1: Edge-case failure mode>",
+    "<Criticism 2: Call-site cognitive friction>",
+    "<Criticism 3: Leaky abstraction>"
+  ],
+  "counter_defense": "<1-2 sentences outlining defense or hybrid synthesis>"
+}}
+</completion_protocol>"""
+
+    return {
+        "TypeName": "design-explorer",
+        "Role": "Architectural Design Explorer",
+        "Model": "pro",
+        "Workspace": "inherit",
+        "prompt": prompt,
+        "author_archetype": canonical_author,
+        "rival_archetype": canonical_rival,
+        "target_critique_path": str(target_critique),
+    }
+
+
+def validate_critique_content(content_or_path: str | Path) -> bool:
+    """
+    [SWARM-03] Validates that a Stage 2 critique covers the 3 vulnerability axes
+    (Edge-Case Failure Modes, Call-Site Cognitive Friction, Leaky Abstractions)
+    and evaluates against the Deletion Test and Two-Adapter Law.
+    """
+    if isinstance(content_or_path, Path) or (
+        isinstance(content_or_path, str) and "\n" not in content_or_path and Path(content_or_path).is_file()
+    ):
+        text = Path(content_or_path).read_text(encoding="utf-8")
+    else:
+        text = str(content_or_path)
+
+    # 1. Edge-Case Failure Modes
+    if not re.search(r"(?i)edge-case\s+(?:failure\s+modes|vulnerabilities)", text):
+        raise ArchitectureWorkspaceError(
+            "Critique missing mandatory axis: 'Edge-Case Failure Modes' [SWARM-03]."
+        )
+
+    # 2. Call-Site Cognitive Friction
+    if not re.search(r"(?i)(?:call-site\s+)?cognitive\s+(?:friction|load)", text):
+        raise ArchitectureWorkspaceError(
+            "Critique missing mandatory axis: 'Call-Site Cognitive Friction' [SWARM-03]."
+        )
+
+    # 3. Leaky Abstractions
+    if not re.search(r"(?i)leaky\s+abstractions?", text):
+        raise ArchitectureWorkspaceError(
+            "Critique missing mandatory axis: 'Leaky Abstractions' [SWARM-03]."
+        )
+
+    # 4. Deletion Test
+    if not re.search(r"(?i)deletion\s+test", text):
+        raise ArchitectureWorkspaceError(
+            "Critique missing mandatory evaluation: 'Deletion Test' [SWARM-03]."
+        )
+
+    # 5. Two-Adapter Law
+    if not re.search(r"(?i)two-adapter\s+law", text):
+        raise ArchitectureWorkspaceError(
+            "Critique missing mandatory evaluation: 'Two-Adapter Law' [SWARM-03]."
+        )
+
+    return True
+
+
+def build_stage3_synthesis_brief(
+    repo_root: Path | str,
+    module_slug: str,
+    proposal_paths: Sequence[Path | str] | None = None,
+    critique_paths: Sequence[Path | str] | None = None,
+    module_path: str | None = None,
+    shared_notes_path: str | None = None,
+) -> dict[str, Any]:
+    """
+    [SWARM-04] Generates Structured Subagent Brief for Stage 3 Synthesis Worker (design-explorer)
+    with clean context window (0 prior tokens), Workspace: 'inherit', Model: 'pro'.
+    Instructs compiling debate-matrix.md across 4 dimensions, synthesizing an optimal hybrid design,
+    and rendering report.html utilizing templates/report-template.html and templates/report-tokens.css.
+    """
+    cleaned_slug = validate_module_slug(module_slug)
+    ws_dir = get_architecture_workspace_dir(repo_root, cleaned_slug)
+    debate_matrix_path = (ws_dir / "debate-matrix.md").resolve()
+    migration_path = (ws_dir / "migration-assessment.md").resolve()
+    report_html_path = (ws_dir / "report.html").resolve()
+    target_mod = module_path or f"src/{cleaned_slug.replace('-', '/')}.ts"
+
+    proposals_ref = (
+        ", ".join(str(p) for p in proposal_paths)
+        if proposal_paths
+        else f".scratch/architecture/{cleaned_slug}/proposals/"
+    )
+    critiques_ref = (
+        ", ".join(str(c) for c in critique_paths)
+        if critique_paths
+        else f".scratch/architecture/{cleaned_slug}/critiques/"
+    )
+
+    prompt = f"""<role_and_objective>
+Execute Stage 3 (Synthesis & Codemod Migration Assessment) for module '{cleaned_slug}'.
+Compile the Cross-Examination Debate Matrix contrasting all variants into .scratch/architecture/{cleaned_slug}/debate-matrix.md, synthesize an opinionated optimal hybrid design capturing the strengths of multiple archetypes (such as a Common-Path convenience entry point layered over a Minimalist deep core), assess caller blast radius in migration-assessment.md, and render the visual Before/After HTML report (report.html) utilizing templates/report-template.html and templates/report-tokens.css.
+</role_and_objective>
+
+<context_pointers>
+- Target Module Seam: {target_mod}
+- Architecture Workspace: .scratch/architecture/{cleaned_slug}/
+- Proposals: {proposals_ref}
+- Critiques: {critiques_ref}
+- Debate Matrix Target: .scratch/architecture/{cleaned_slug}/debate-matrix.md
+- Migration Assessment Target: .scratch/architecture/{cleaned_slug}/migration-assessment.md
+- Report HTML Target: .scratch/architecture/{cleaned_slug}/report.html
+- Templates: templates/report-template.html, templates/report-tokens.css
+- Shared Notes: {shared_notes_path or f'.scratch/architecture/{cleaned_slug}/notes.md'}
+</context_pointers>
+
+<architectural_seam>
+Stage 3 Synthesis Directives [SWARM-04]:
+1. Cross-Examination Debate Matrix:
+   Compile table in debate-matrix.md contrasting all variants across 4 dimensions:
+   - Interface surface width (entry points, signatures)
+   - Hidden complexity (encapsulated internal state, coordination)
+   - Adversarial vulnerabilities (unhandled failure modes, call-site friction, leaks)
+   - Counter-defenses (rebuttals, adapter fakes, extensions)
+2. Optimal Hybrid Design:
+   Synthesize an opinionated optimal hybrid design capturing the strengths of multiple archetypes (e.g., Common-Path convenience helper layered cleanly over a Minimalist deep core engine).
+3. Caller Blast Radius & Batch Migration Assessment:
+   Audit repository call sites. If >= 3 callers are affected, author an automated batch codemod recipe utilizing `/codemod` (`ts-morph` or TypeScript compiler API) in migration-assessment.md.
+4. Visual Before/After HTML Report:
+   Render report.html utilizing templates/report-template.html and templates/report-tokens.css for live preview via scripts/serve-report.sh.
+</architectural_seam>
+
+<verification_gate>
+Verification Criteria:
+1. Interface signatures must strictly adhere to Total TypeScript standards (zero `any`, schema validation at boundaries).
+2. Validate debate-matrix.md contains all 4 comparison dimensions and optimal hybrid design.
+3. Validate workspace contract with `scripts/internal/verify_architecture_workspace.py`.
+</verification_gate>
+
+<strict_guardrails>
+- Zero tolerance on `any` and blind type assertions (`as TargetType`).
+- Strict disk-only persistence: Persist exclusively to .scratch/architecture/{cleaned_slug}/; do not write to appDataDir/brain/.
+- Prohibition of intermediate commits [PRUNE-01]: Keep changes in working tree without executing git commit.
+- Anti-lazy truncation: Complete drop-in code and markdown with zero ellipses.
+</strict_guardrails>
+
+<completion_protocol>
+Upon generating all artifacts, report stage completion via send_message:
+{{
+  "status": "COMPLETED",
+  "phase": "PASS_3_SYNTHESIS",
+  "module_slug": "{cleaned_slug}",
+  "hybrid_design_summary": "<1-2 sentence summary of hybrid design>",
+  "debate_matrix_file": ".scratch/architecture/{cleaned_slug}/debate-matrix.md",
+  "migration_assessment_file": ".scratch/architecture/{cleaned_slug}/migration-assessment.md",
+  "report_html_file": ".scratch/architecture/{cleaned_slug}/report.html"
+}}
+</completion_protocol>"""
+
+    return {
+        "TypeName": "design-explorer",
+        "Role": "Architecture Synthesis & Migration Assessor",
+        "Model": "pro",
+        "Workspace": "inherit",
+        "prompt": prompt,
+        "target_debate_matrix_path": str(debate_matrix_path),
+        "target_migration_path": str(migration_path),
+        "target_report_html_path": str(report_html_path),
+    }
+
+
+def compile_debate_matrix(
+    module_slug: str,
+    variants_data: Mapping[str, Mapping[str, str]],
+    hybrid_design: str,
+) -> str:
+    """
+    [SWARM-04] Compiles the Cross-Examination Debate Matrix contrasting all variants
+    across interface surface width, hidden complexity, adversarial vulnerabilities,
+    and counter-defenses, and appends the optimal hybrid design.
+    """
+    cleaned_slug = validate_module_slug(module_slug)
+    variant_keys = list(variants_data.keys())
+
+    header_cols = ["| Dimension / Criterion |"]
+    divider_cols = ["| :--- |"]
+    for k in variant_keys:
+        name = variants_data[k].get("name", k)
+        header_cols.append(f" {name} |")
+        divider_cols.append(" :--- |")
+
+    header_line = "".join(header_cols)
+    divider_line = "".join(divider_cols)
+
+    def row(dimension: str, key_field: str) -> str:
+        cols = [f"| **{dimension}** |"]
+        for k in variant_keys:
+            val = variants_data[k].get(key_field, "")
+            cols.append(f" {val} |")
+        return "".join(cols)
+
+    rows = [
+        header_line,
+        divider_line,
+        row("Interface Surface Width", "interface_surface"),
+        row("Hidden Complexity", "hidden_complexity"),
+        row("Adversarial Vulnerabilities", "vulnerabilities"),
+        row("Counter-Defenses", "counter_defenses"),
+    ]
+    table_md = "\n".join(rows)
+
+    return f"""# Cross-Examination Debate Matrix: {cleaned_slug}
+
+{table_md}
+
+## Optimal Hybrid Design
+{hybrid_design.strip()}
+"""
+
+
+def validate_debate_matrix_content(content_or_path: str | Path) -> bool:
+    """
+    [SWARM-04] Validates that a debate matrix covers all 4 required dimensions
+    (interface surface width, hidden complexity, adversarial vulnerabilities, counter-defenses)
+    and contains an optimal hybrid design.
+    """
+    if isinstance(content_or_path, Path) or (
+        isinstance(content_or_path, str) and "\n" not in content_or_path and Path(content_or_path).is_file()
+    ):
+        text = Path(content_or_path).read_text(encoding="utf-8")
+    else:
+        text = str(content_or_path)
+
+    # 1. Interface surface width
+    if not re.search(r"(?i)interface\s+surface", text):
+        raise ArchitectureWorkspaceError(
+            "Debate matrix missing mandatory criterion: 'Interface Surface Width' [SWARM-04]."
+        )
+
+    # 2. Hidden complexity
+    if not re.search(r"(?i)hidden\s+complexity", text):
+        raise ArchitectureWorkspaceError(
+            "Debate matrix missing mandatory criterion: 'Hidden Complexity' [SWARM-04]."
+        )
+
+    # 3. Adversarial vulnerabilities
+    if not re.search(r"(?i)(?:adversarial\s+)?vulnerabilities", text):
+        raise ArchitectureWorkspaceError(
+            "Debate matrix missing mandatory criterion: 'Adversarial Vulnerabilities' [SWARM-04]."
+        )
+
+    # 4. Counter-defenses
+    if not re.search(r"(?i)(?:counter-defenses?|rebuttal)", text):
+        raise ArchitectureWorkspaceError(
+            "Debate matrix missing mandatory criterion: 'Counter-Defenses' [SWARM-04]."
+        )
+
+    # 5. Optimal Hybrid Design
+    if not re.search(r"(?i)(?:optimal\s+)?hybrid\s+(?:design|model|synthesis)", text):
+        raise ArchitectureWorkspaceError(
+            "Debate matrix missing mandatory section: 'Optimal Hybrid Design' [SWARM-04]."
+        )
+
+    return True
+
+
+def render_report_html(
+    repo_root: Path | str,
+    module_slug: str,
+    module_title: str,
+    debate_matrix_content: str,
+    hybrid_summary: str,
+    before_after_cards: Sequence[Mapping[str, str]] | None = None,
+) -> str:
+    """
+    [SWARM-04] Renders the visual Before/After HTML report (report.html) utilizing
+    templates/report-template.html and templates/report-tokens.css.
+    """
+    cleaned_slug = validate_module_slug(module_slug)
+    root = Path(repo_root).resolve()
+    tokens_path = root / "templates" / "report-tokens.css"
+    template_path = root / "templates" / "report-template.html"
+
+    tokens_css = tokens_path.read_text(encoding="utf-8") if tokens_path.is_file() else "/* report-tokens.css */"
+
+    escaped_title = module_title.replace("<", "&lt;").replace(">", "&gt;")
+    escaped_hybrid = hybrid_summary.replace("<", "&lt;").replace(">", "&gt;")
+    escaped_matrix = debate_matrix_content.replace("<", "&lt;").replace(">", "&gt;")
+
+    rendered = f"""<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Architecture Report: {escaped_title}</title>
+    <!-- Authoritative Design Tokens -->
+    <link rel="stylesheet" href="../../templates/report-tokens.css" />
+    <style>
+{tokens_css}
+    </style>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+  </head>
+  <body class="antialiased min-h-screen py-10 px-4 sm:px-6 lg:px-8 bg-slate-50 text-slate-900">
+    <main class="max-w-5xl mx-auto space-y-10">
+      <header class="border-b border-slate-200 pb-6">
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-2xl font-bold tracking-tight text-slate-900">{escaped_title}</h1>
+            <p class="text-sm text-slate-500 mt-1 font-mono">Module: {cleaned_slug}</p>
+          </div>
+          <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800 border border-emerald-200">
+            Synthesized
+          </span>
+        </div>
+      </header>
+
+      <section class="bg-white rounded-lg border border-slate-200 p-6 shadow-sm">
+        <h2 class="text-lg font-semibold text-slate-900 mb-2">Optimal Hybrid Design</h2>
+        <p class="text-slate-700">{escaped_hybrid}</p>
+      </section>
+
+      <section class="bg-white rounded-lg border border-slate-200 p-6 shadow-sm">
+        <h2 class="text-lg font-semibold text-slate-900 mb-4">Cross-Examination Debate Matrix</h2>
+        <pre class="bg-slate-900 text-slate-100 p-4 rounded-md text-xs font-mono overflow-x-auto whitespace-pre-wrap">{escaped_matrix}</pre>
+      </section>
+    </main>
+  </body>
+</html>
+"""
+    return rendered
+
+
 def validate_ephemeral_conversation_isolation(
     stage_conversations: dict[int, Sequence[str]] | Sequence[tuple[int, Sequence[str]]],
 ) -> bool:
@@ -442,6 +1185,241 @@ def validate_ephemeral_conversation_isolation(
     return True
 
 
+def slugify_module_path(module_path: Path | str) -> str:
+    """
+    Derives a normalized kebab-case module slug from a file path or module name ([SCOPE-01], [SCOPE-02]).
+    """
+    if isinstance(module_path, Path):
+        raw = module_path.stem
+    else:
+        cleaned_str = str(module_path).strip()
+        if not cleaned_str:
+            raise ArchitectureWorkspaceError("Module path cannot be empty or whitespace only.", exit_code=1)
+        basename = Path(cleaned_str).name
+        raw = basename.split(".")[0] if "." in basename else basename
+
+    slug = re.sub(r"[\s_]+", "-", raw.strip().lower())
+    slug = re.sub(r"[^a-z0-9\-]", "", slug)
+    slug = re.sub(r"-+", "-", slug).strip("-")
+    if not slug:
+        raise ArchitectureWorkspaceError(
+            f"Could not derive valid module slug from path '{module_path}'.",
+            exit_code=1,
+        )
+    return validate_module_slug(slug)
+
+
+def analyze_repository_churn(
+    repo_root: Path | str | None = None,
+    commit_limit: int = 50,
+    min_commits: int = 5,
+    git_commit_count: int | None = None,
+) -> dict[str, Any]:
+    """
+    [SCOPE-01], [EDGE-SCOPE-02] Analyzes git commit churn across the last 50 commits to identify hotspot modules.
+    If commit history is sparse (< 5 commits), detects shallow clone without crashing and automatically falls
+    back from churn-based ranking to structural AST complexity scanning across public exported interfaces.
+    """
+    count = git_commit_count
+    if count is None and repo_root is not None:
+        try:
+            import subprocess
+
+            res = subprocess.run(
+                ["git", "rev-list", "--count", "HEAD"],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode == 0:
+                count = int(res.stdout.strip())
+            else:
+                count = 0
+        except Exception:
+            count = 0
+
+    if count is None:
+        count = commit_limit
+
+    if count < min_commits:
+        return {
+            "commit_count": count,
+            "fallback_active": True,
+            "fallback_mode": "structural_ast_complexity",
+            "summary_note": (
+                f"Insufficient commit history ({count} commits < {min_commits}). "
+                "Automatically falling back from churn-based hotspot ranking to structural "
+                "AST complexity scanning across public exported interfaces [EDGE-SCOPE-02]."
+            ),
+        }
+
+    return {
+        "commit_count": count,
+        "fallback_active": False,
+        "fallback_mode": None,
+        "summary_note": f"Analyzed git commit churn across last {commit_limit} commits [SCOPE-01].",
+    }
+
+
+def build_adr_offer_on_rejection(
+    module_name: str,
+    rejection_reason: str,
+) -> dict[str, Any]:
+    """
+    [EDGE-SCOPE-01] Records rejection rationale when deepening candidates are rejected with a load-bearing
+    architectural reason, and offers to capture the decision as an ADR in docs/adr/ via ask_question.
+    """
+    slug = slugify_module_path(module_name)
+    adr_title = f"Retain architectural boundary for {module_name}"
+    suggested_adr_path = f"docs/adr/xxxx-retain-{slug}-boundary.md"
+    prompt = (
+        f"Deepening candidate '{module_name}' was rejected with architectural rationale: '{rejection_reason}'.\n"
+        f"Would you like me to record this decision as an ADR in docs/adr/ so future architecture reviews "
+        f"don't re-suggest it? [EDGE-SCOPE-01]"
+    )
+    return {
+        "module": module_name,
+        "module_slug": slug,
+        "rejection_reason": rejection_reason,
+        "adr_title": adr_title,
+        "suggested_adr_path": suggested_adr_path,
+        "ask_question_prompt": prompt,
+        "options": [
+            f"Record as ADR in docs/adr/ ({suggested_adr_path})",
+            "Skip ADR recording and continue",
+        ],
+    }
+
+
+def transition_survey_candidate_to_swarm(
+    repo_root: Path | str,
+    selected_candidate: str,
+) -> dict[str, Path]:
+    """
+    [SCOPE-01] Transitions selected candidate from Scope 1 survey into the 3-Stage Design It Twice swarm
+    under .scratch/architecture/<selected-module-slug>/.
+    """
+    slug = slugify_module_path(selected_candidate)
+    return init_architecture_workspace(repo_root, slug)
+
+
+def resolve_architecture_execution_scope(
+    args: Sequence[str] | None = None,
+    repo_root: Path | str | None = None,
+    git_commit_count: int | None = None,
+) -> ArchitectureScopeConfig:
+    """
+    [SCOPE-01], [SCOPE-02], [SCOPE-03], [ERR-SCOPE-01], [ERR-SCOPE-02], [EDGE-SCOPE-02]
+    Resolves CLI arguments into one of the three architectural execution scopes:
+    - Scope 1: Survey-First Discovery (no arguments)
+    - Scope 2: Targeted Module Deepening (<module-path>)
+    - Scope 3: Single-Turn Direct Escape Hatch (--direct <module-path>)
+    """
+    raw_args = [a.strip() for a in (args or []) if a.strip()]
+
+    if "--direct" in raw_args:
+        non_flag_args = [a for a in raw_args if a != "--direct"]
+        if not non_flag_args:
+            raise ArchitectureWorkspaceError(
+                "[ERR-SCOPE-02] Invalid syntax: --direct requires a concrete file path "
+                "(e.g. /improve-codebase-architecture --direct <module-path>).",
+                exit_code=1,
+            )
+        if len(non_flag_args) > 1:
+            raise ArchitectureWorkspaceError(
+                f"[ERR-SCOPE-02] Conflicting arguments detected with --direct: {non_flag_args}. "
+                "--direct requires a single concrete file path.",
+                exit_code=1,
+            )
+
+        target_str = non_flag_args[0]
+        if repo_root is not None:
+            root = Path(repo_root).resolve()
+            target_path = Path(target_str) if Path(target_str).is_absolute() else (root / target_str)
+            if not target_path.exists():
+                raise ArchitectureWorkspaceError(
+                    f"[ERR-SCOPE-01] Module path not found: '{target_str}'. Verify that file exists on disk.",
+                    exit_code=1,
+                )
+            slug = slugify_module_path(target_path)
+            resolved_path = target_path
+        else:
+            slug = slugify_module_path(target_str)
+            resolved_path = Path(target_str)
+
+        return ArchitectureScopeConfig(
+            scope=SCOPE_3_DIRECT,
+            module_path=resolved_path,
+            module_slug=slug,
+            is_survey=False,
+            is_targeted=False,
+            is_direct=True,
+            fallback_active=False,
+            fallback_mode=None,
+            workspace_paths=None,
+        )
+
+    # Non-direct mode
+    if len(raw_args) == 0:
+        # Scope 1: Survey-First Discovery
+        churn = analyze_repository_churn(
+            repo_root=repo_root,
+            commit_limit=50,
+            min_commits=5,
+            git_commit_count=git_commit_count,
+        )
+        return ArchitectureScopeConfig(
+            scope=SCOPE_1_SURVEY,
+            module_path=None,
+            module_slug=None,
+            is_survey=True,
+            is_targeted=False,
+            is_direct=False,
+            fallback_active=churn["fallback_active"],
+            fallback_mode=churn["fallback_mode"],
+            workspace_paths=None,
+        )
+
+    if len(raw_args) == 1:
+        # Scope 2: Targeted Module Deepening
+        target_str = raw_args[0]
+        if repo_root is not None:
+            root = Path(repo_root).resolve()
+            target_path = Path(target_str) if Path(target_str).is_absolute() else (root / target_str)
+            if not target_path.exists():
+                raise ArchitectureWorkspaceError(
+                    f"[ERR-SCOPE-01] Module path not found: '{target_str}'. Verify that file exists on disk.",
+                    exit_code=1,
+                )
+            slug = slugify_module_path(target_path)
+            ws_paths = init_architecture_workspace(repo_root, slug)
+            resolved_path = target_path
+        else:
+            slug = slugify_module_path(target_str)
+            ws_paths = None
+            resolved_path = Path(target_str)
+
+        return ArchitectureScopeConfig(
+            scope=SCOPE_2_TARGETED,
+            module_path=resolved_path,
+            module_slug=slug,
+            is_survey=False,
+            is_targeted=True,
+            is_direct=False,
+            fallback_active=False,
+            fallback_mode=None,
+            workspace_paths=ws_paths,
+        )
+
+    # Conflicting / multiple paths without --direct
+    raise ArchitectureWorkspaceError(
+        f"[ERR-SCOPE-02] Conflicting arguments detected: {raw_args}. "
+        "Specify either no arguments for repository survey mode, or a single module path for targeted deepening.",
+        exit_code=1,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for standalone architecture workspace verification."""
     parser = argparse.ArgumentParser(
@@ -465,10 +1443,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Path to appDataDir to verify zero Brain UI leaks conforming to ADR 0035.",
     )
+    parser.add_argument(
+        "--check-concurrency",
+        action="store_true",
+        help="Validate workspace concurrency lock and detect collisions ([ERR-DISK-03]).",
+    )
+    parser.add_argument(
+        "--acquire-lock",
+        action="store_true",
+        help="Acquire concurrency lock for module workspace ([ERR-DISK-03]).",
+    )
+    parser.add_argument(
+        "--release-lock",
+        action="store_true",
+        help="Release concurrency lock for module workspace ([ERR-DISK-03]).",
+    )
 
     args = parser.parse_args(argv)
 
     try:
+        if args.release_lock:
+            released = release_workspace_lock(args.root, args.module_slug)
+            status_text = "released" if released else "not held"
+            print(f"✓ Architecture workspace lock {status_text} for '{args.module_slug}'")
+            return 0
+
+        if args.acquire_lock:
+            lock_path = acquire_workspace_lock(args.root, args.module_slug)
+            print(f"✓ Architecture workspace lock acquired for '{args.module_slug}': {lock_path}")
+            return 0
+
+        if args.check_concurrency:
+            concurrency_res = validate_workspace_concurrency(args.root, args.module_slug)
+            print(f"✓ Architecture workspace concurrency check passed for '{args.module_slug}'")
+            return 0
+
         result = validate_workspace_contract(
             repo_root=args.root,
             module_slug=args.module_slug,

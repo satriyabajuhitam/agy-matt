@@ -14,7 +14,9 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -28,12 +30,32 @@ from scripts.internal.verify_architecture_workspace import (
     ARCHETYPE_VARIANT_C,
     ArchitectureWorkspaceError,
     ArchitectureWorkspaceResult,
+    acquire_workspace_lock,
     build_stage1_design_explorer_brief,
+    build_stage2_critique_brief,
+    build_stage3_synthesis_brief,
+    compile_debate_matrix,
+    evict_stale_workspace,
     init_architecture_workspace,
+    release_workspace_lock,
+    render_report_html,
+    validate_critique_content,
+    validate_debate_matrix_content,
     validate_ephemeral_conversation_isolation,
+    validate_workspace_concurrency,
     validate_workspace_contract,
     validate_workspace_paths,
+    workspace_lock,
     write_workspace_artifact,
+    SCOPE_1_SURVEY,
+    SCOPE_2_TARGETED,
+    SCOPE_3_DIRECT,
+    ArchitectureScopeConfig,
+    analyze_repository_churn,
+    build_adr_offer_on_rejection,
+    resolve_architecture_execution_scope,
+    slugify_module_path,
+    transition_survey_candidate_to_swarm,
 )
 
 
@@ -237,6 +259,337 @@ class TestSWARMThreeStageArchitecturePipeline(unittest.TestCase):
         # Verify workspace contract holds
         contract_result = validate_workspace_contract(self.repo_root, module_slug)
         self.assertTrue(contract_result.is_valid, f"Contract should be valid, got errors: {contract_result.errors}")
+
+    def test_SWARM_03_adversarial_cross_critique_dispatch(self) -> None:
+        """
+        [SWARM-03]: GIVEN variant proposals generated on disk in Stage 1,
+        WHEN the coordinator executes Stage 2 (Adversarial Cross-Examination),
+        THEN the coordinator cross-dispatches rival proposals to fresh subagents using the standardized Subagent Critique Brief,
+        AND each worker audits the rival design against three vulnerability axes: Edge-Case Failure Modes, Call-Site Cognitive Friction, and Leaky Abstractions,
+        AND each worker evaluates the rival design against the Deletion Test and Two-Adapter Law,
+        AND workers persist structured critique markdown files directly to .scratch/architecture/<module-slug>/critiques/.
+        """
+        content = self.skill_content
+
+        # Verifies skill markdown contains [SWARM-03] and required invariants
+        self.assertIn("[SWARM-03]", content)
+        self.assertRegex(content, r"(?i)subagent\s+critique\s+brief|adversarial\s+cross-examination")
+        self.assertRegex(content, r"(?i)edge-case\s+failure\s+modes|edge-case\s+vulnerabilities")
+        self.assertRegex(content, r"(?i)call-site\s+cognitive\s+friction|cognitive\s+load")
+        self.assertRegex(content, r"(?i)leaky\s+abstractions")
+        self.assertIn("Deletion Test", content)
+        self.assertIn("Two-Adapter Law", content)
+        self.assertRegex(content, r"\.scratch/architecture/<module-slug>/critiques/|\.scratch/architecture/.*?/critiques/")
+
+        # Verify agents/design-explorer.md documentation
+        agent_path = REPO_ROOT / "agents" / "design-explorer.md"
+        self.assertTrue(agent_path.is_file(), "agents/design-explorer.md must exist")
+        agent_content = agent_path.read_text(encoding="utf-8")
+        self.assertIn("[SWARM-03]", agent_content)
+        self.assertRegex(agent_content, r"(?i)edge-case\s+(?:failure\s+modes|vulnerabilities)")
+        self.assertRegex(agent_content, r"(?i)cognitive\s+(?:friction|load)")
+        self.assertRegex(agent_content, r"(?i)leaky\s+abstractions")
+        self.assertIn("Deletion Test", agent_content)
+        self.assertIn("Two-Adapter Law", agent_content)
+        self.assertIn(".scratch/architecture/<module-slug>/critiques/", agent_content)
+
+        # Verify rules/subagent-orchestration.md Trigger E documentation
+        rules_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(rules_path.is_file(), "rules/subagent-orchestration.md must exist")
+        rules_content = rules_path.read_text(encoding="utf-8")
+        self.assertIn("[SWARM-03]", rules_content)
+        self.assertRegex(rules_content, r"(?i)edge-case\s+(?:failure\s+modes|vulnerabilities)")
+        self.assertRegex(rules_content, r"(?i)cognitive\s+(?:friction|load)")
+        self.assertRegex(rules_content, r"(?i)leaky\s+abstractions")
+        self.assertIn("Deletion Test", rules_content)
+        self.assertIn("Two-Adapter Law", rules_content)
+
+        # Programmatic helper verification: build_stage2_critique_brief
+        module_slug = "auth-session-manager"
+        init_architecture_workspace(self.repo_root, module_slug)
+
+        # Reject identical archetype self-critique
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx_identical:
+            build_stage2_critique_brief(
+                repo_root=self.repo_root,
+                module_slug=module_slug,
+                author_archetype=ARCHETYPE_VARIANT_A,
+                rival_archetype=ARCHETYPE_VARIANT_A,
+            )
+        self.assertIn("identical", str(ctx_identical.exception).lower())
+
+        # Reject unknown archetype
+        with self.assertRaises(ArchitectureWorkspaceError):
+            build_stage2_critique_brief(
+                repo_root=self.repo_root,
+                module_slug=module_slug,
+                author_archetype=ARCHETYPE_VARIANT_A,
+                rival_archetype="unknown-rival",
+            )
+
+        # Valid brief construction
+        brief = build_stage2_critique_brief(
+            repo_root=self.repo_root,
+            module_slug=module_slug,
+            author_archetype=ARCHETYPE_VARIANT_A,
+            rival_archetype=ARCHETYPE_VARIANT_B,
+            module_path="src/auth/session.ts",
+        )
+
+        self.assertEqual(brief["TypeName"], "design-explorer")
+        self.assertEqual(brief["Model"], "pro")
+        self.assertEqual(brief["Workspace"], "inherit")
+        self.assertEqual(brief["author_archetype"], ARCHETYPE_VARIANT_A)
+        self.assertEqual(brief["rival_archetype"], ARCHETYPE_VARIANT_B)
+        self.assertTrue(brief["target_critique_path"].endswith("critique-variant-a-vs-variant-b.md"))
+
+        prompt = brief["prompt"]
+        self.assertIn("<role_and_objective>", prompt)
+        self.assertIn("<context_pointers>", prompt)
+        self.assertIn("<architectural_seam>", prompt)
+        self.assertIn("<verification_gate>", prompt)
+        self.assertIn("<strict_guardrails>", prompt)
+        self.assertIn("<completion_protocol>", prompt)
+        self.assertIn("Edge-Case Failure Modes", prompt)
+        self.assertIn("Call-Site Cognitive Friction", prompt)
+        self.assertIn("Leaky Abstractions", prompt)
+        self.assertIn("Deletion Test", prompt)
+        self.assertIn("Two-Adapter Law", prompt)
+        self.assertIn(".scratch/architecture/auth-session-manager/critiques/", prompt)
+
+        # Validation helper: validate_critique_content
+        valid_critique = """# Critique: Variant A auditing Variant B
+## 1. Edge-Case Failure Modes
+Under concurrent token refresh, builder chain drops intermediate cancellation tokens.
+## 2. Call-Site Cognitive Friction
+Callers must assemble 4 builder stages just to inspect standard session status.
+## 3. Leaky Abstractions
+Exposes internal state machine transition states to caller callbacks.
+## 4. Deletion Test & Two-Adapter Law
+Fails deletion test because complexity scatters into builder stages; satisfies two-adapter law via fake adapter.
+## 5. Counter-Defense & Hybrid Synthesis
+Recommend wrapping extensible builder inside a minimalist deep module entry point.
+"""
+        self.assertTrue(validate_critique_content(valid_critique))
+
+        invalid_critique_missing_axes = """# Incomplete Critique
+Just some informal notes without required axes or deletion test.
+"""
+        with self.assertRaises(ArchitectureWorkspaceError):
+            validate_critique_content(invalid_critique_missing_axes)
+
+    def test_SWARM_04_optimal_hybrid_synthesis_and_debate_matrix(self) -> None:
+        """
+        [SWARM-04]: GIVEN completed proposals in proposals/ and critiques in critiques/,
+        WHEN Stage 3 (Synthesis Worker) executes,
+        THEN the worker compiles the Cross-Examination Debate Matrix contrasting all variants across interface surface width, hidden complexity, adversarial vulnerabilities, and counter-defenses into .scratch/architecture/<module-slug>/debate-matrix.md,
+        AND the worker synthesizes an opinionated optimal hybrid design capturing the strengths of multiple archetypes (such as a Common-Path convenience entry point layered over a Minimalist deep core),
+        AND the worker renders the visual Before/After HTML report (report.html) utilizing templates/report-template.html and templates/report-tokens.css.
+        """
+        content = self.skill_content
+
+        # Verifies skill markdown contains [SWARM-04] and required invariants
+        self.assertIn("[SWARM-04]", content)
+        self.assertIn("debate-matrix.md", content)
+        self.assertRegex(content, r"(?i)interface\s+surface")
+        self.assertRegex(content, r"(?i)hidden\s+complexity")
+        self.assertRegex(content, r"(?i)adversarial\s+vulnerabilities|vulnerabilities")
+        self.assertRegex(content, r"(?i)counter-defenses|rebuttal")
+        self.assertRegex(content, r"(?i)optimal\s+hybrid\s+design|hybrid\s+model")
+        self.assertIn("report.html", content)
+        self.assertIn("templates/report-template.html", content)
+        self.assertIn("templates/report-tokens.css", content)
+
+        # Verify agents/design-explorer.md documentation
+        agent_path = REPO_ROOT / "agents" / "design-explorer.md"
+        agent_content = agent_path.read_text(encoding="utf-8")
+        self.assertIn("[SWARM-04]", agent_content)
+        self.assertIn("debate-matrix.md", agent_content)
+        self.assertIn("report.html", agent_content)
+        self.assertRegex(agent_content, r"(?i)optimal\s+hybrid")
+
+        # Verify rules/subagent-orchestration.md Trigger E documentation
+        rules_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        rules_content = rules_path.read_text(encoding="utf-8")
+        self.assertIn("[SWARM-04]", rules_content)
+        self.assertIn("debate-matrix.md", rules_content)
+        self.assertRegex(rules_content, r"(?i)optimal\s+hybrid")
+
+        # Programmatic helper verification: build_stage3_synthesis_brief
+        module_slug = "auth-session-manager"
+        init_architecture_workspace(self.repo_root, module_slug)
+
+        brief = build_stage3_synthesis_brief(
+            repo_root=self.repo_root,
+            module_slug=module_slug,
+            module_path="src/auth/session.ts",
+        )
+
+        self.assertEqual(brief["TypeName"], "design-explorer")
+        self.assertEqual(brief["Model"], "pro")
+        self.assertEqual(brief["Workspace"], "inherit")
+        self.assertEqual(brief["Role"], "Architecture Synthesis & Migration Assessor")
+        self.assertTrue(brief["target_debate_matrix_path"].endswith("debate-matrix.md"))
+        self.assertTrue(brief["target_report_html_path"].endswith("report.html"))
+
+        prompt = brief["prompt"]
+        self.assertIn("<role_and_objective>", prompt)
+        self.assertIn("<context_pointers>", prompt)
+        self.assertIn("<architectural_seam>", prompt)
+        self.assertIn("<verification_gate>", prompt)
+        self.assertIn("<strict_guardrails>", prompt)
+        self.assertIn("<completion_protocol>", prompt)
+        self.assertIn("debate-matrix.md", prompt)
+        self.assertIn("interface surface width", prompt.lower())
+        self.assertIn("hidden complexity", prompt.lower())
+        self.assertIn("adversarial vulnerabilities", prompt.lower())
+        self.assertIn("counter-defenses", prompt.lower())
+        self.assertIn("optimal hybrid design", prompt.lower())
+        self.assertIn("report.html", prompt)
+        self.assertIn("templates/report-template.html", prompt)
+        self.assertIn("templates/report-tokens.css", prompt)
+
+        # Helper verification: compile_debate_matrix & validate_debate_matrix_content
+        matrix_md = compile_debate_matrix(
+            module_slug=module_slug,
+            variants_data={
+                "variant-a": {
+                    "name": "Variant A (Minimalist Deep Module)",
+                    "interface_surface": "1-2 functions (createSessionManager)",
+                    "hidden_complexity": "Maximum (encapsulates cache, token exchange, retries)",
+                    "vulnerabilities": "Rigid for callers requiring customized middleware hooks",
+                    "counter_defenses": "Provide plugin callback slot while keeping core seam deep",
+                },
+                "variant-b": {
+                    "name": "Variant B (Extensible Builder)",
+                    "interface_surface": "Fluent builder with 6 chained methods",
+                    "hidden_complexity": "Moderate (callers assemble pipeline steps)",
+                    "vulnerabilities": "Call-site friction; boilerplate for standard common path",
+                    "counter_defenses": "Provide predefined factory preset for common case",
+                },
+            },
+            hybrid_design="Common-Path convenience helper layered cleanly over a Minimalist deep core engine.",
+        )
+        self.assertIn("| Dimension / Criterion |", matrix_md)
+        self.assertIn("Interface Surface Width", matrix_md)
+        self.assertIn("Hidden Complexity", matrix_md)
+        self.assertIn("Adversarial Vulnerabilities", matrix_md)
+        self.assertIn("Counter-Defenses", matrix_md)
+        self.assertIn("Optimal Hybrid Design", matrix_md)
+        self.assertTrue(validate_debate_matrix_content(matrix_md))
+
+        # Helper verification: render_report_html
+        report_html = render_report_html(
+            repo_root=self.repo_root,
+            module_slug=module_slug,
+            module_title="Auth Session Manager Deepening",
+            debate_matrix_content=matrix_md,
+            hybrid_summary="Common-Path layered over Minimalist core",
+        )
+        self.assertIn("<!doctype html>", report_html.lower())
+        self.assertIn("report-tokens.css", report_html)
+        self.assertIn("Auth Session Manager Deepening", report_html)
+        self.assertIn("Optimal Hybrid Design", report_html)
+
+    def test_adversarial_cross_critique_and_synthesis(self) -> None:
+        """
+        Target Seam Seam-Binding: tests/test_architecture_swarm.py#test_adversarial_cross_critique_and_synthesis.
+        Verifies Stage 2 Adversarial Cross-Examination ([SWARM-03]) and Stage 3 Optimal Hybrid Synthesis ([SWARM-04])
+        end-to-end within the Architecture Workspace Contract.
+        """
+        module_slug = "order-dispatch-coordinator"
+        ws_paths = init_architecture_workspace(self.repo_root, module_slug)
+        ws_dir = ws_paths["workspace"]
+
+        # Stage 1: Proposals on disk
+        write_workspace_artifact(
+            self.repo_root,
+            module_slug,
+            "proposals/variant-a.md",
+            "# Variant A (Minimalist Deep Module)\nexport interface OrderDispatcher { dispatch(order: Order): Promise<DispatchResult>; }",
+        )
+        write_workspace_artifact(
+            self.repo_root,
+            module_slug,
+            "proposals/variant-b.md",
+            "# Variant B (Extensible Pipeline)\nexport class OrderPipelineBuilder { addStage(stage: Stage): this; build(): Pipeline; }",
+        )
+
+        # Stage 2: Generate brief and write valid critiques to disk
+        critique_brief_ab = build_stage2_critique_brief(
+            repo_root=self.repo_root,
+            module_slug=module_slug,
+            author_archetype=ARCHETYPE_VARIANT_A,
+            rival_archetype=ARCHETYPE_VARIANT_B,
+        )
+        self.assertTrue(critique_brief_ab["target_critique_path"].endswith("critique-variant-a-vs-variant-b.md"))
+
+        critique_content_ab = """# Critique: Variant A evaluating Variant B
+## 1. Edge-Case Failure Modes
+Pipeline builder lacks transactional rollback when third stage fails asynchronously.
+## 2. Call-Site Cognitive Friction
+Every caller must manually wire 4 stages even for standard priority orders.
+## 3. Leaky Abstractions
+Exposes internal stage queue buffer objects directly to caller callbacks.
+## 4. Deletion Test & Two-Adapter Law
+Fails deletion test by scattering dispatch logic across 5 files; meets two-adapter law via mock stage.
+## 5. Counter-Defense & Hybrid Synthesis
+Layer a single-call dispatch function over the extensible pipeline stages.
+"""
+        write_workspace_artifact(
+            self.repo_root,
+            module_slug,
+            "critiques/critique-variant-a-vs-variant-b.md",
+            critique_content_ab,
+        )
+        self.assertTrue(validate_critique_content(critique_content_ab))
+
+        # Stage 3: Generate synthesis brief, debate matrix, and report.html
+        synth_brief = build_stage3_synthesis_brief(
+            repo_root=self.repo_root,
+            module_slug=module_slug,
+        )
+        self.assertEqual(synth_brief["Role"], "Architecture Synthesis & Migration Assessor")
+
+        debate_matrix_md = compile_debate_matrix(
+            module_slug=module_slug,
+            variants_data={
+                "variant-a": {
+                    "name": "Variant A (Minimalist)",
+                    "interface_surface": "1 entry point",
+                    "hidden_complexity": "High internal queue and retry logic",
+                    "vulnerabilities": "Inflexible for custom priority stages",
+                    "counter_defenses": "Add optional middleware pipeline hook",
+                },
+                "variant-b": {
+                    "name": "Variant B (Extensible)",
+                    "interface_surface": "Fluent builder with 5 methods",
+                    "hidden_complexity": "Low-to-moderate; logic in caller wiring",
+                    "vulnerabilities": "High cognitive friction and boilerplate",
+                    "counter_defenses": "Provide default pipeline presets",
+                },
+            },
+            hybrid_design="Common-Path convenience dispatch method layered over extensible deep stage pipeline core.",
+        )
+        write_workspace_artifact(self.repo_root, module_slug, "debate-matrix.md", debate_matrix_md)
+        self.assertTrue(validate_debate_matrix_content(debate_matrix_md))
+
+        report_html_content = render_report_html(
+            repo_root=self.repo_root,
+            module_slug=module_slug,
+            module_title="Order Dispatch Deepening",
+            debate_matrix_content=debate_matrix_md,
+            hybrid_summary="Common-Path layered over Extensible core",
+        )
+        write_workspace_artifact(self.repo_root, module_slug, "report.html", report_html_content)
+        write_workspace_artifact(self.repo_root, module_slug, "migration-assessment.md", "# Migration Assessment\n0 callers affected.")
+
+        # Validate complete workspace contract passes
+        contract_res = validate_workspace_contract(self.repo_root, module_slug)
+        self.assertTrue(contract_res.is_valid, f"Contract should pass: {contract_res.errors}")
+        self.assertTrue((ws_dir / "critiques" / "critique-variant-a-vs-variant-b.md").is_file())
+        self.assertTrue((ws_dir / "debate-matrix.md").is_file())
+        self.assertTrue((ws_dir / "report.html").is_file())
 
 
 class TestDISKArchitectureWorkspaceContract(unittest.TestCase):
@@ -483,6 +836,523 @@ class TestDISKArchitectureWorkspaceContract(unittest.TestCase):
         adr_text = adr_path.read_text(encoding="utf-8")
         self.assertIn("Architecture Workspace Contract", adr_text)
         self.assertIn(".scratch/architecture/<module-slug>/", adr_text)
+
+
+class TestERR_DISKArchitectureWorkspaceConcurrency(unittest.TestCase):
+    """
+    Test suite validating Architecture Workspace Contract & Lock Concurrency Protection
+    ([ERR-DISK-01], [ERR-DISK-03]).
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_arch_concurrency_")
+        self.repo_root = Path(self.temp_dir).resolve()
+        (self.repo_root / "src").mkdir(parents=True, exist_ok=True)
+        self.skill_path = REPO_ROOT / "skills" / "improve-codebase-architecture" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file())
+        self.skill_content = self.skill_path.read_text(encoding="utf-8")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_workspace_concurrency_and_locks(self) -> None:
+        """
+        Target Seam Seam-Binding: tests/test_architecture_swarm.py#test_workspace_concurrency_and_locks.
+        Validates [ERR-DISK-03] concurrency contention detection, active lock rejection with exit code 1,
+        and lock release / lifecycle.
+        """
+        module_slug = "order-processing-engine"
+        init_architecture_workspace(self.repo_root, module_slug)
+
+        # 1. Acquire workspace lock
+        lock_file = acquire_workspace_lock(self.repo_root, module_slug)
+        self.assertTrue(lock_file.is_file(), ".lock file must exist after acquisition")
+
+        lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
+        self.assertIn("pid", lock_data)
+        self.assertIn("timestamp", lock_data)
+        self.assertEqual(lock_data["module_slug"], module_slug)
+
+        # 2. Concurrency collision: A second process/caller attempts validation/initiation
+        simulated_other_pid = os.getpid() + 9999
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx_conflict:
+            validate_workspace_concurrency(
+                self.repo_root,
+                module_slug,
+                current_pid=simulated_other_pid,
+            )
+        self.assertEqual(ctx_conflict.exception.exit_code, 1)
+        self.assertIn("concurrency conflict", str(ctx_conflict.exception).lower())
+        self.assertIn(str(lock_data["pid"]), str(ctx_conflict.exception))
+
+        # 3. Concurrent initialization is also rejected with exit code 1
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx_init:
+            init_architecture_workspace(
+                self.repo_root,
+                module_slug,
+                current_pid=simulated_other_pid,
+            )
+        self.assertEqual(ctx_init.exception.exit_code, 1)
+
+        # 4. Release lock cleanly
+        released = release_workspace_lock(self.repo_root, module_slug)
+        self.assertTrue(released)
+        self.assertFalse(lock_file.is_file())
+
+        # 5. Subsequent concurrency check passes after release
+        status = validate_workspace_concurrency(self.repo_root, module_slug)
+        self.assertFalse(status["active"])
+
+    def test_ERR_DISK_01_stale_workspace_cache_eviction(self) -> None:
+        """
+        [ERR-DISK-01]: GIVEN an existing directory .scratch/architecture/<module-slug>/ from a previous aborted or completed run,
+        WHEN a new architecture swarm is launched for the same <module-slug>,
+        THEN the engine archives or evicts stale workspace contents cleanly prior to Stage 1 dispatch,
+        AND no residual proposal files from prior runs leak into current cross-examination critiques,
+        AND the initialization logs clean eviction of prior artifacts.
+        """
+        module_slug = "auth-session-cache"
+        ws_paths = init_architecture_workspace(self.repo_root, module_slug)
+        ws_dir = ws_paths["workspace"]
+
+        # Populate with stale artifacts from a prior run
+        stale_proposal_1 = ws_dir / "proposals" / "variant-old.md"
+        stale_proposal_2 = ws_dir / "proposals" / "variant-a.md"
+        stale_critique = ws_dir / "critiques" / "critique-stale.md"
+        stale_matrix = ws_dir / "debate-matrix.md"
+        stale_report = ws_dir / "report.html"
+        stale_notes = ws_dir / "stale_notes.txt"
+
+        for f in [stale_proposal_1, stale_proposal_2, stale_critique, stale_matrix, stale_report, stale_notes]:
+            f.write_text("prior aborted run data", encoding="utf-8")
+
+        # Re-initialize workspace (simulating new swarm launch for same module slug)
+        new_ws = init_architecture_workspace(self.repo_root, module_slug, evict_stale=True)
+        self.assertIn("evicted_files", new_ws)
+        evicted_names = [p.name for p in new_ws["evicted_files"]]
+        self.assertIn("variant-old.md", evicted_names)
+        self.assertIn("critique-stale.md", evicted_names)
+        self.assertIn("debate-matrix.md", evicted_names)
+        self.assertIn("report.html", evicted_names)
+
+        # Proposals and critiques directories must now be clean
+        self.assertEqual(list((ws_dir / "proposals").iterdir()), [])
+        self.assertEqual(list((ws_dir / "critiques").iterdir()), [])
+        self.assertFalse(stale_matrix.exists())
+        self.assertFalse(stale_report.exists())
+
+    def test_ERR_DISK_03_active_pid_concurrency_collision_rejection(self) -> None:
+        """
+        [ERR-DISK-03]: Active PID in .lock file must trigger concurrency collision error with exit code 1.
+        """
+        module_slug = "payment-router"
+        ws_paths = init_architecture_workspace(self.repo_root, module_slug)
+        ws_dir = ws_paths["workspace"]
+
+        # Write active lock with current active PID
+        active_lock_path = ws_dir / ".lock"
+        active_lock_path.write_text(
+            json.dumps({
+                "pid": os.getpid(),
+                "timestamp": time.time(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "module_slug": module_slug,
+                "ttl_seconds": 3600,
+            }),
+            encoding="utf-8",
+        )
+
+        simulated_second_caller_pid = os.getpid() + 12345
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx:
+            validate_workspace_concurrency(
+                self.repo_root,
+                module_slug,
+                current_pid=simulated_second_caller_pid,
+            )
+        self.assertEqual(ctx.exception.exit_code, 1)
+        self.assertIn("concurrency conflict", str(ctx.exception).lower())
+
+    def test_ERR_DISK_03_unexpired_timestamp_concurrency_collision_rejection(self) -> None:
+        """
+        [ERR-DISK-03]: Unexpired lock timestamp triggers collision rejection even if PID is not active.
+        """
+        module_slug = "user-profile-sync"
+        ws_paths = init_architecture_workspace(self.repo_root, module_slug)
+        ws_dir = ws_paths["workspace"]
+
+        # Write lock with simulated non-existent PID but unexpired timestamp (created 5 seconds ago)
+        dead_pid = 99999999
+        active_lock_path = ws_dir / ".lock"
+        active_lock_path.write_text(
+            json.dumps({
+                "pid": dead_pid,
+                "timestamp": time.time() - 5.0,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "module_slug": module_slug,
+                "ttl_seconds": 3600,
+            }),
+            encoding="utf-8",
+        )
+
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx:
+            validate_workspace_concurrency(
+                self.repo_root,
+                module_slug,
+                current_pid=os.getpid(),
+                lock_timeout_seconds=3600.0,
+            )
+        self.assertEqual(ctx.exception.exit_code, 1)
+        self.assertIn("concurrency conflict", str(ctx.exception).lower())
+
+    def test_ERR_DISK_03_stale_lock_reclamation(self) -> None:
+        """
+        [ERR-DISK-03]: Dead PID AND expired timestamp constitutes a stale lock that is safely reclaimed.
+        """
+        module_slug = "inventory-ledger"
+        ws_paths = init_architecture_workspace(self.repo_root, module_slug)
+        ws_dir = ws_paths["workspace"]
+
+        # Write stale lock: dead PID and expired timestamp (created 7200 seconds ago, ttl=3600)
+        dead_pid = 99999999
+        stale_lock_path = ws_dir / ".lock"
+        stale_lock_path.write_text(
+            json.dumps({
+                "pid": dead_pid,
+                "timestamp": time.time() - 7200.0,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "module_slug": module_slug,
+                "ttl_seconds": 3600,
+            }),
+            encoding="utf-8",
+        )
+
+        status = validate_workspace_concurrency(
+            self.repo_root,
+            module_slug,
+            current_pid=os.getpid(),
+            lock_timeout_seconds=3600.0,
+            reclaim_stale=True,
+        )
+        self.assertTrue(status.get("stale_reclaimed", False))
+        self.assertFalse(stale_lock_path.exists())
+
+    def test_ERR_DISK_03_workspace_lock_context_manager(self) -> None:
+        """
+        [ERR-DISK-03]: workspace_lock context manager guarantees safe acquisition and release.
+        """
+        module_slug = "checkout-flow"
+        init_architecture_workspace(self.repo_root, module_slug)
+
+        lock_path = self.repo_root / ".scratch" / "architecture" / module_slug / ".lock"
+        self.assertFalse(lock_path.exists())
+
+        with workspace_lock(self.repo_root, module_slug) as acquired_lock:
+            self.assertTrue(acquired_lock.is_file())
+            self.assertEqual(acquired_lock, lock_path)
+
+        self.assertFalse(lock_path.exists(), "Lock must be released upon exiting context")
+
+    def test_ERR_DISK_01_and_03_in_skill_markdown(self) -> None:
+        """
+        Verifies [ERR-DISK-01] and [ERR-DISK-03] requirements and invariants are codified in SKILL.md.
+        """
+        content = self.skill_content
+        self.assertIn("[ERR-DISK-01]", content)
+        self.assertIn("[ERR-DISK-03]", content)
+        self.assertRegex(content, r"(?i)clean\s+stale\s+cache\s+eviction|evicts\s+all\s+prior\s+aborted")
+        self.assertRegex(content, r"(?i)concurrency\s+lock|collision\s+prevention")
+        self.assertIn(".scratch/architecture/<module-slug>/.lock", content)
+
+    def test_ERR_DISK_03_cli_concurrency_and_lock_operations(self) -> None:
+        """
+        [ERR-DISK-03]: CLI handles --acquire-lock, --check-concurrency, and --release-lock.
+        """
+        from scripts.internal.verify_architecture_workspace import main
+
+        module_slug = "cli-lock-module"
+        init_architecture_workspace(self.repo_root, module_slug)
+
+        # Acquire lock via CLI
+        code_acquire = main(["--root", str(self.repo_root), "--module-slug", module_slug, "--acquire-lock"])
+        self.assertEqual(code_acquire, 0)
+        lock_file = self.repo_root / ".scratch" / "architecture" / module_slug / ".lock"
+        self.assertTrue(lock_file.is_file())
+
+        # Check concurrency passes for owning process
+        code_check = main(["--root", str(self.repo_root), "--module-slug", module_slug, "--check-concurrency"])
+        self.assertEqual(code_check, 0)
+
+        # Release lock via CLI
+        code_release = main(["--root", str(self.repo_root), "--module-slug", module_slug, "--release-lock"])
+        self.assertEqual(code_release, 0)
+        self.assertFalse(lock_file.is_file())
+
+
+class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
+    """
+    Test suite validating the Dual Architecture Execution Scopes & Workflow Integration
+    ([SCOPE-01], [SCOPE-02], [SCOPE-03], [ERR-SCOPE-01], [EDGE-SCOPE-01], [ERR-SCOPE-02], [EDGE-SCOPE-02]).
+    Enforces Survey-First Discovery (Scope 1), Targeted Module Deepening (Scope 2),
+    and Single-Turn Direct Escape Hatch (Scope 3).
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_scope_pipeline_")
+        self.repo_root = Path(self.temp_dir).resolve()
+        (self.repo_root / "src" / "auth").mkdir(parents=True, exist_ok=True)
+        (self.repo_root / "src" / "utils").mkdir(parents=True, exist_ok=True)
+        self.skill_path = REPO_ROOT / "skills" / "improve-codebase-architecture" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/improve-codebase-architecture/SKILL.md must exist")
+        self.skill_content = self.skill_path.read_text(encoding="utf-8")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_dual_execution_scopes(self) -> None:
+        """
+        Target Seam Seam-Binding: tests/test_architecture_swarm.py#test_dual_execution_scopes.
+        Exercises dual operational execution scopes across Scope 1 (Survey-First Discovery),
+        Scope 2 (Targeted Module Deepening), and Scope 3 (--direct single-turn hotfix).
+        """
+        # Scope 1: Survey mode without path arguments
+        scope1_cfg = resolve_architecture_execution_scope([], repo_root=self.repo_root, git_commit_count=50)
+        self.assertEqual(scope1_cfg.scope, SCOPE_1_SURVEY)
+        self.assertTrue(scope1_cfg.is_survey)
+        self.assertFalse(scope1_cfg.is_targeted)
+        self.assertFalse(scope1_cfg.is_direct)
+        self.assertIsNone(scope1_cfg.module_path)
+        self.assertFalse(scope1_cfg.fallback_active)
+
+        # Transition survey candidate to swarm
+        candidate_ws = transition_survey_candidate_to_swarm(self.repo_root, "src/auth/session-token.ts")
+        self.assertTrue(candidate_ws["workspace"].is_dir())
+        self.assertTrue(candidate_ws["proposals"].is_dir())
+        self.assertTrue(candidate_ws["critiques"].is_dir())
+
+        # Scope 2: Targeted mode with explicit path
+        sample_file = self.repo_root / "src" / "auth" / "session-token.ts"
+        sample_file.write_text("export interface SessionToken {}", encoding="utf-8")
+        scope2_cfg = resolve_architecture_execution_scope(["src/auth/session-token.ts"], repo_root=self.repo_root)
+        self.assertEqual(scope2_cfg.scope, SCOPE_2_TARGETED)
+        self.assertTrue(scope2_cfg.is_targeted)
+        self.assertFalse(scope2_cfg.is_survey)
+        self.assertEqual(scope2_cfg.module_slug, "session-token")
+        self.assertIsNotNone(scope2_cfg.workspace_paths)
+        self.assertTrue(scope2_cfg.workspace_paths["workspace"].is_dir())
+
+        # Scope 3: Direct mode
+        helper_file = self.repo_root / "src" / "utils" / "string-formatter.ts"
+        helper_file.write_text("export function formatStr(): string { return ''; }", encoding="utf-8")
+        scope3_cfg = resolve_architecture_execution_scope(["--direct", "src/utils/string-formatter.ts"], repo_root=self.repo_root)
+        self.assertEqual(scope3_cfg.scope, SCOPE_3_DIRECT)
+        self.assertTrue(scope3_cfg.is_direct)
+        self.assertEqual(scope3_cfg.module_slug, "string-formatter")
+
+    def test_SCOPE_01_whole_repo_survey_discovery_and_transition(self) -> None:
+        """
+        [SCOPE-01]: GIVEN an operator invoking /improve-codebase-architecture without path arguments,
+        WHEN Phase 1 (Scoping & Churn Analysis) executes,
+        THEN the engine analyzes git commit churn across the last 50 commits to identify hotspot modules,
+        AND the engine generates visual candidate cards in .scratch/reports/<timestamp>.html and launches scripts/serve-report.sh,
+        AND the coordinator prompts the operator for candidate selection via ask_question,
+        AND upon operator selection, the engine automatically transitions the chosen module into the 3-Stage Design It Twice swarm under .scratch/architecture/<selected-module-slug>/.
+        """
+        content = self.skill_content
+
+        # Verifies skill markdown contains [SCOPE-01] and workflow invariants
+        self.assertIn("[SCOPE-01]", content)
+        self.assertRegex(content, r"(?i)last\s+50\s+commits|commit\s+churn")
+        self.assertRegex(content, r"\.scratch/reports/.*?\.html|\.scratch/reports/<timestamp>")
+        self.assertIn("scripts/serve-report.sh", content)
+        self.assertIn("ask_question", content)
+        self.assertIn(".scratch/architecture/<selected-module-slug>/", content)
+
+        # Programmatic helper: resolve_architecture_execution_scope
+        scope_cfg = resolve_architecture_execution_scope([], repo_root=self.repo_root, git_commit_count=50)
+        self.assertEqual(scope_cfg.scope, SCOPE_1_SURVEY)
+        self.assertTrue(scope_cfg.is_survey)
+        self.assertIsNone(scope_cfg.module_path)
+        self.assertIsNone(scope_cfg.module_slug)
+
+        # Transition candidate to swarm
+        ws_paths = transition_survey_candidate_to_swarm(self.repo_root, "src/billing/payment-gateway.ts")
+        expected_ws = self.repo_root / ".scratch" / "architecture" / "payment-gateway"
+        self.assertEqual(ws_paths["workspace"], expected_ws)
+        self.assertTrue(expected_ws.is_dir())
+        self.assertTrue(ws_paths["proposals"].is_dir())
+        self.assertTrue(ws_paths["critiques"].is_dir())
+
+    def test_SCOPE_02_targeted_module_deepening_direct_invocation(self) -> None:
+        """
+        [SCOPE-02]: GIVEN an operator invoking /improve-codebase-architecture <module-path> with an explicit module path,
+        WHEN the command executes,
+        THEN the engine bypasses repository-wide git churn analysis and initial survey report generation,
+        AND the engine immediately initializes .scratch/architecture/<module-slug>/,
+        AND the engine directly launches the 3-Stage Design It Twice swarm targeting the specified module seam.
+        """
+        content = self.skill_content
+
+        # Verifies skill markdown contains [SCOPE-02] and direct targeted invariants
+        self.assertIn("[SCOPE-02]", content)
+        self.assertRegex(content, r"(?i)bypasses\s+repository-wide|bypasses.*?churn")
+        self.assertRegex(content, r"(?i)immediately\s+initializes.*?\.scratch/architecture/")
+        self.assertRegex(content, r"(?i)directly\s+launches.*?swarm")
+
+        # Create target file on disk
+        target_file = self.repo_root / "src" / "auth" / "token-service.ts"
+        target_file.write_text("export interface TokenService { verify(): boolean; }", encoding="utf-8")
+
+        # Resolve targeted execution scope
+        scope_cfg = resolve_architecture_execution_scope(["src/auth/token-service.ts"], repo_root=self.repo_root)
+        self.assertEqual(scope_cfg.scope, SCOPE_2_TARGETED)
+        self.assertTrue(scope_cfg.is_targeted)
+        self.assertFalse(scope_cfg.is_survey)
+        self.assertEqual(scope_cfg.module_slug, "token-service")
+        self.assertIsNotNone(scope_cfg.workspace_paths)
+
+        expected_ws = self.repo_root / ".scratch" / "architecture" / "token-service"
+        self.assertEqual(scope_cfg.workspace_paths["workspace"], expected_ws)
+        self.assertTrue(expected_ws.is_dir())
+        self.assertTrue(scope_cfg.workspace_paths["proposals"].is_dir())
+        self.assertTrue(scope_cfg.workspace_paths["critiques"].is_dir())
+
+    def test_SCOPE_03_single_turn_direct_escape_hatch(self) -> None:
+        """
+        [SCOPE-03]: GIVEN an operator invoking /improve-codebase-architecture --direct <module-path> for a minor internal helper,
+        WHEN the command executes,
+        THEN the coordinator is permitted to sketch an improved deep interface directly in the primary session in a single turn without spawning background subagents,
+        AND the coordinator verifies the proposal against Total TypeScript standards and the Deletion Test,
+        AND the coordinator presents the sketch and concludes with Recommend-and-Stop.
+        """
+        content = self.skill_content
+
+        # Verifies skill markdown contains [SCOPE-03] and direct mode invariants
+        self.assertIn("[SCOPE-03]", content)
+        self.assertIn("--direct", content)
+        self.assertRegex(content, r"(?i)single-turn|single\s+turn")
+        self.assertIn("Total TypeScript", content)
+        self.assertIn("Deletion Test", content)
+        self.assertIn("Recommend-and-Stop", content)
+
+        # Create target file on disk
+        util_file = self.repo_root / "src" / "utils" / "date-parser.ts"
+        util_file.write_text("export function parseDate(d: string): Date { return new Date(d); }", encoding="utf-8")
+
+        scope_cfg = resolve_architecture_execution_scope(["--direct", "src/utils/date-parser.ts"], repo_root=self.repo_root)
+        self.assertEqual(scope_cfg.scope, SCOPE_3_DIRECT)
+        self.assertTrue(scope_cfg.is_direct)
+        self.assertEqual(scope_cfg.module_slug, "date-parser")
+
+    def test_ERR_SCOPE_01_non_existent_module_path_rejection(self) -> None:
+        """
+        [ERR-SCOPE-01]: GIVEN an operator invoking /improve-codebase-architecture <module-path>,
+        WHEN <module-path> does not exist on disk or resolves to an invalid target,
+        THEN the path validator intercepts the command with exit code 1,
+        AND the coordinator emits an actionable error message indicating the file was not found,
+        AND no subagents or architecture scratch directories are spawned.
+        """
+        content = self.skill_content
+
+        self.assertIn("[ERR-SCOPE-01]", content)
+        self.assertRegex(content, r"(?i)does\s+not\s+exist|file\s+not\s+found|non-existent")
+        self.assertRegex(content, r"(?i)exit\s+code\s+1")
+
+        non_existent_path = "src/auth/ghost-service.ts"
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx:
+            resolve_architecture_execution_scope([non_existent_path], repo_root=self.repo_root)
+
+        self.assertEqual(ctx.exception.exit_code, 1)
+        self.assertIn("not found", str(ctx.exception).lower())
+        self.assertIn(non_existent_path, str(ctx.exception))
+
+        # Confirm scratch directory was NOT spawned
+        ws_candidate = self.repo_root / ".scratch" / "architecture" / "ghost-service"
+        self.assertFalse(ws_candidate.exists(), "No architecture workspace should be initialized on invalid path")
+
+    def test_EDGE_SCOPE_01_survey_candidate_rejection_and_adr_recording_offer(self) -> None:
+        """
+        [EDGE-SCOPE-01]: GIVEN an operator reviewing candidate cards generated during Scope 1 survey,
+        WHEN the operator rejects the deepening candidates with a load-bearing architectural reason,
+        THEN the coordinator records the rejection rationale,
+        AND the coordinator offers to capture the decision as an ADR in docs/adr/ via ask_question to prevent future reviews from re-suggesting the rejected pattern.
+        """
+        content = self.skill_content
+
+        self.assertIn("[EDGE-SCOPE-01]", content)
+        self.assertRegex(content, r"(?i)rejection\s+rationale|rejects\s+the\s+deepening")
+        self.assertIn("docs/adr/", content)
+        self.assertIn("ask_question", content)
+
+        offer = build_adr_offer_on_rejection(
+            module_name="token-service",
+            rejection_reason="Regulatory compliance model mandates separate deployment units for token generation.",
+        )
+        self.assertEqual(offer["module"], "token-service")
+        self.assertIn("Regulatory compliance", offer["rejection_reason"])
+        self.assertIn("docs/adr/", offer["suggested_adr_path"])
+        self.assertIn("ask_question_prompt", offer)
+        self.assertIn("[EDGE-SCOPE-01]", offer["ask_question_prompt"])
+        self.assertIn("options", offer)
+        self.assertTrue(len(offer["options"]) >= 2)
+
+    def test_ERR_SCOPE_02_ambiguous_or_conflicting_execution_flags(self) -> None:
+        """
+        [ERR-SCOPE-02]: GIVEN an operator invoking /improve-codebase-architecture with conflicting arguments,
+        such as passing --direct without specifying a target <module-path> or combining survey mode with targeted deepening flags,
+        WHEN the CLI argument parser processes the command,
+        THEN the argument validator rejects the command with exit code 1,
+        AND the coordinator emits precise syntax usage showing that --direct requires a concrete file path,
+        AND the engine halts prior to initiating churn analysis or directory creation.
+        """
+        content = self.skill_content
+
+        self.assertIn("[ERR-SCOPE-02]", content)
+        self.assertRegex(content, r"(?i)conflicting\s+arguments|--direct\s+without\s+specifying")
+        self.assertRegex(content, r"(?i)exit\s+code\s+1")
+
+        # --direct with no path
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx_no_path:
+            resolve_architecture_execution_scope(["--direct"], repo_root=self.repo_root)
+        self.assertEqual(ctx_no_path.exception.exit_code, 1)
+        self.assertIn("--direct requires a concrete file path", str(ctx_no_path.exception))
+
+        # Too many arguments with --direct
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx_too_many:
+            resolve_architecture_execution_scope(["--direct", "file1.ts", "file2.ts"], repo_root=self.repo_root)
+        self.assertEqual(ctx_too_many.exception.exit_code, 1)
+
+        # Conflicting arguments without --direct (more than 1 target path)
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx_conflicting:
+            resolve_architecture_execution_scope(["file1.ts", "file2.ts"], repo_root=self.repo_root)
+        self.assertEqual(ctx_conflicting.exception.exit_code, 1)
+        self.assertIn("conflicting", str(ctx_conflicting.exception).lower())
+
+    def test_EDGE_SCOPE_02_shallow_or_sparse_commit_history_fallback(self) -> None:
+        """
+        [EDGE-SCOPE-02]: GIVEN a newly initialized repository or shallow git clone (--depth 1) containing fewer than 5 commits,
+        WHEN Phase 1 (Scoping & Churn Analysis) executes git log -n 50,
+        THEN the churn analyzer detects insufficient commit history (< 5 commits) without crashing,
+        AND the engine automatically falls back from churn-based hotspot ranking to structural AST complexity scanning across public exported interfaces,
+        AND the coordinator informs the operator of the fallback mode in the survey summary report.
+        """
+        content = self.skill_content
+
+        self.assertIn("[EDGE-SCOPE-02]", content)
+        self.assertRegex(content, r"(?i)fewer\s+than\s+5\s+commits|< 5 commits|shallow\s+git\s+clone")
+        self.assertRegex(content, r"(?i)structural\s+ast\s+complexity")
+        self.assertRegex(content, r"(?i)without\s+crashing")
+
+        # Sparse history (< 5 commits)
+        churn_sparse = analyze_repository_churn(repo_root=self.repo_root, git_commit_count=3)
+        self.assertTrue(churn_sparse["fallback_active"])
+        self.assertEqual(churn_sparse["fallback_mode"], "structural_ast_complexity")
+        self.assertIn("[EDGE-SCOPE-02]", churn_sparse["summary_note"])
+        self.assertIn("AST complexity", churn_sparse["summary_note"])
+
+        # Sufficient history (>= 5 commits)
+        churn_normal = analyze_repository_churn(repo_root=self.repo_root, git_commit_count=50)
+        self.assertFalse(churn_normal["fallback_active"])
+        self.assertIsNone(churn_normal["fallback_mode"])
 
 
 if __name__ == "__main__":
