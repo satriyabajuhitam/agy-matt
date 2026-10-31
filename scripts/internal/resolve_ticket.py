@@ -24,13 +24,30 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 try:
-    from scripts.internal.verify_integrity import ManifestValidator, parse_frontmatter, FrontmatterParseError
+    from scripts.internal.verify_integrity import (
+        ManifestValidator,
+        parse_frontmatter,
+        FrontmatterParseError,
+        validate_task_graph_template_contract,
+        DEFAULT_TASK_GRAPH_TEMPLATE,
+        load_task_graph_template,
+    )
 except ImportError:
     try:
-        from verify_integrity import ManifestValidator, parse_frontmatter, FrontmatterParseError  # type: ignore[no-redef]
+        from verify_integrity import (  # type: ignore[no-redef]
+            ManifestValidator,
+            parse_frontmatter,
+            FrontmatterParseError,
+            validate_task_graph_template_contract,
+            DEFAULT_TASK_GRAPH_TEMPLATE,
+            load_task_graph_template,
+        )
     except ImportError:
         ManifestValidator = None  # type: ignore[assignment]
         parse_frontmatter = None  # type: ignore[assignment]
+        validate_task_graph_template_contract = None  # type: ignore[assignment]
+        DEFAULT_TASK_GRAPH_TEMPLATE = ""  # type: ignore[assignment]
+        load_task_graph_template = None  # type: ignore[assignment]
         class FrontmatterParseError(Exception):  # type: ignore[no-redef]
             pass
 
@@ -106,6 +123,27 @@ class CliFlagValidationResult:
             f"CliFlagValidationResult(is_valid={self.is_valid}, "
             f"exit_code={self.exit_code}, flags={self.flags}, diagnostic={self.diagnostic!r})"
         )
+
+
+class DagCycleError(ValueError):
+    """
+    [ERR-DAG-CYCLE] Raised when a circular blocking dependency or deadlock
+    is detected across task graph tickets during topological sorting.
+    """
+    cycle_tickets: list[str]
+
+    def __init__(self, message: str, cycle_tickets: Sequence[str] | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.cycle_tickets = list(cycle_tickets) if cycle_tickets else []
+
+
+class ScaffoldEmptyError(ValueError):
+    """
+    [ERR-SCAFFOLD-EMPTY] Raised when rendering or scaffolding a task dashboard for a feature slug
+    lacking ticket files under .scratch/<feature-slug>/issues/.
+    """
+    pass
 
 
 def validate_cli_flags(
@@ -1057,11 +1095,14 @@ def parse_task_graph_tickets(task_graph_path: Path | str) -> list[dict[str, Any]
         return []
 
     tickets: list[dict[str, Any]] = []
+    status_table_match = re.search(r"##\s*Status\s*Progress\s*Table.*", content, re.DOTALL | re.IGNORECASE)
+    search_content = status_table_match.group(0) if status_table_match else content
+
     table_row_regex = re.compile(
-        r"^\s*\|\s*\*{0,2}(?:ticket-|issue-|#)?([0-9]{1,3})\*{0,2}\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|(?:\s*([^|\r\n]+?)\s*\|)?",
+        r"^\s*\|\s*\*{0,2}(?:\[\s*)?(?:ticket-|issue-|#)?([0-9]{1,3})(?:\s*\]\([^)]+\))?\*{0,2}\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|(?:\s*([^|\r\n]+?)\s*\|)?",
         re.MULTILINE,
     )
-    for match in table_row_regex.finditer(content):
+    for match in table_row_regex.finditer(search_content):
         tid_num = match.group(1).strip()
         tid = f"{int(tid_num):02d}"
         title = match.group(2).strip()
@@ -2209,6 +2250,215 @@ class DashboardRecoveryResult(TaskDashboardResult):
         return self.diagnostic
 
 
+class LegacyUpgradeResult(DashboardRecoveryResult):
+    """
+    [EDGE-UPGRADE-01] Structured outcome of legacy flat task graph upgrade to Clustered Subgraphs.
+    Inherits from DashboardRecoveryResult, TaskDashboardResult, and str for 100% backward compatibility.
+    """
+    is_upgraded: bool
+
+    def __new__(
+        cls,
+        artifact: str,
+        chat_stream: str = "",
+        frontier: list[str] | None = None,
+        all_resolved: bool = False,
+        total_tickets: int = 0,
+        resolved_tickets: int = 0,
+        recovery_diagnostic: str = "",
+        *,
+        is_upgraded: bool = True,
+        is_recovered: bool = True,
+        was_malformed: bool = False,
+        diagnostic: str = "",
+        errors: Sequence[str] | None = None,
+        task_graph_path: Path | str | None = None,
+        feature_dir: Path | str | None = None,
+        tickets: Sequence[dict[str, Any]] | None = None,
+    ) -> LegacyUpgradeResult:
+        diag = diagnostic or recovery_diagnostic
+        instance = super().__new__(
+            cls,
+            artifact=artifact,
+            chat_stream=chat_stream,
+            frontier=frontier,
+            all_resolved=all_resolved,
+            total_tickets=total_tickets,
+            resolved_tickets=resolved_tickets,
+            recovery_diagnostic=diag,
+            is_recovered=is_recovered,
+            was_malformed=was_malformed,
+            diagnostic=diag,
+            errors=errors,
+            task_graph_path=task_graph_path,
+            feature_dir=feature_dir,
+            tickets=tickets,
+        )
+        instance.is_upgraded = is_upgraded
+        return instance
+
+
+def is_legacy_task_graph(content: str) -> bool:
+    """
+    [EDGE-UPGRADE-01] Detects if a task-graph.md artifact uses pre-ADR-0040 legacy formatting
+    (flat unclustered Mermaid nodes, missing canonical S_* subgraphs, or CSS classDef styling).
+    """
+    if not content or not content.strip():
+        return False
+
+    mermaid_m = re.search(r"```mermaid\s*\n(.*?)```", content, re.DOTALL | re.IGNORECASE)
+    if not mermaid_m:
+        return False
+
+    body = mermaid_m.group(1)
+
+    if re.search(r"\bclassDef\b", body) or re.search(r"\bclass\s+[a-zA-Z0-9_-]+\s+[a-zA-Z0-9_-]+", body):
+        return True
+    if re.search(r":::[a-zA-Z0-9_-]+", body):
+        return True
+
+    canonical_subgraphs = (
+        "subgraph S_RESOLVED",
+        "subgraph S_IN_PROGRESS",
+        "subgraph S_FRONTIER",
+        "subgraph S_BLOCKED",
+    )
+    for sg in canonical_subgraphs:
+        if sg not in body:
+            return True
+
+    return False
+
+
+def extract_task_graph_evidence(
+    content: str,
+) -> tuple[dict[str, str], dict[str, str], dict[int, str], dict[int, str]]:
+    """
+    [EDGE-UPGRADE-01] [EDGE-UPGRADE-CONFLICT] Extracts historical evidence from existing task-graph.md
+    prior to rebuilding or upgrading:
+    - existing_commits: historical verified commit SHAs mapped by normalized ticket ID (e.g. '01': 'abc1234')
+    - existing_statuses: historical ticket statuses mapped by normalized ticket ID (e.g. '01': 'resolved')
+    - phase_overrides: manual phase status overrides from Layer 1 table or annotations (e.g. 1: '⏭️ bypassed')
+    - deliverable_overrides: custom deliverable paths from Layer 1 table (e.g. 1: 'custom/glossary.md')
+    """
+    existing_commits: dict[str, str] = {}
+    existing_statuses: dict[str, str] = {}
+    phase_overrides: dict[int, str] = {}
+    deliverable_overrides: dict[int, str] = {}
+
+    if not content or not content.strip():
+        return existing_commits, existing_statuses, phase_overrides, deliverable_overrides
+
+    in_status_table = False
+    in_lifecycle_table = False
+
+    for raw_line in content.splitlines():
+        line_s = raw_line.strip()
+        lower_l = line_s.lower()
+        if "main flow lifecycle" in lower_l or "lifecycle tracker" in lower_l:
+            in_lifecycle_table = True
+            in_status_table = False
+            continue
+        elif "status progress table" in lower_l or ("status progress" in lower_l and line_s.startswith("#")):
+            in_status_table = True
+            in_lifecycle_table = False
+            continue
+        elif line_s.startswith("#") or "dependency dag" in lower_l:
+            in_lifecycle_table = False
+            in_status_table = False
+            continue
+
+        if in_status_table and line_s.startswith("|"):
+            parts = [c.strip() for c in line_s.split("|")]
+            if len(parts) >= 7:
+                col1 = parts[1]
+                col3_blockers = parts[3]
+                col4_status = parts[4]
+                col5_commit = parts[5].strip("` \t")
+
+                lower_col1 = col1.lower()
+                if any(h in lower_col1 for h in ("ticket", "---", ":---", ":---:")) or ("status" in col4_status.lower() and "blocker" in col3_blockers.lower()):
+                    continue
+
+                m_id = re.search(r"\b([0-9]{1,3})\b", col1)
+                if not m_id:
+                    m_id = re.search(r"\[([0-9]{1,3})\]", col1)
+                if m_id:
+                    norm_id = f"{int(m_id.group(1)):02d}"
+                else:
+                    norm_id = re.sub(r"[\[\]\(\)*`#]", "", col1).strip()
+                    if not norm_id:
+                        continue
+
+                if col5_commit and col5_commit != "-":
+                    existing_commits[norm_id] = col5_commit
+
+                if col4_status:
+                    clean_s = col4_status.strip("`* \t")
+                    if clean_s.startswith("✅"):
+                        clean_s = clean_s[1:].strip("`* \t")
+                    elif clean_s.startswith("🟡"):
+                        clean_s = clean_s[1:].strip("`* \t")
+                    existing_statuses[norm_id] = clean_s
+
+        elif in_lifecycle_table and line_s.startswith("|"):
+            parts = [c.strip() for c in line_s.split("|")]
+            if len(parts) >= 7:
+                col1 = parts[1]
+                col3_status = parts[3]
+                col5_deliv = parts[5]
+
+                m_p = re.match(r"^([1-8])$", col1)
+                if m_p:
+                    p_num = int(m_p.group(1))
+                    if col3_status:
+                        if any(k in col3_status.lower() for k in ("bypassed", "fix-loop", "escalated", "skipped")):
+                            phase_overrides[p_num] = col3_status
+                        elif p_num in (1, 2, 3) and "completed" not in col3_status.lower():
+                            phase_overrides[p_num] = col3_status
+                        elif p_num in (5, 6) and any(k in col3_status.lower() for k in ("in-progress", "completed")):
+                            phase_overrides[p_num] = col3_status
+
+                    if col5_deliv and col5_deliv != "-":
+                        deliverable_overrides[p_num] = col5_deliv
+
+    # 3. Check for text annotations: Phase <N>: <status> (e.g. <!-- Phase 1: bypassed --> or - Phase 1: bypassed)
+    for text_m in re.finditer(
+        r"(?:^|[\n\r*-]|<!--|\b)Phase\s*([1-8])\s*:\s*([^\n\r,|>-]+)",
+        content,
+        re.IGNORECASE,
+    ):
+        p_num = int(text_m.group(1))
+        raw_status = text_m.group(2).strip("`* \t")
+        if raw_status:
+            if "bypassed" in raw_status.lower() and not raw_status.startswith("⏭️"):
+                phase_overrides[p_num] = f"⏭️ {raw_status}"
+            else:
+                phase_overrides[p_num] = raw_status
+
+    # 4. Fallback status from Mermaid node labels or CSS classes
+    mermaid_m = re.search(r"```mermaid\s*\n(.*?)```", content, re.DOTALL | re.IGNORECASE)
+    if mermaid_m:
+        body = mermaid_m.group(1)
+        for node_m in re.finditer(r'T?([0-9]{1,3})\["([^"]+)"\]', body):
+            n_id = f"{int(node_m.group(1)):02d}"
+            label = node_m.group(2)
+            if "(Resolved)" in label and n_id not in existing_statuses:
+                existing_statuses[n_id] = "resolved"
+            elif "(In Progress)" in label and n_id not in existing_statuses:
+                existing_statuses[n_id] = "in-progress"
+
+        for cls_m in re.finditer(r"class\s+T?([0-9]{1,3})\s+([a-zA-Z0-9_-]+)", body):
+            n_id = f"{int(cls_m.group(1)):02d}"
+            c_name = cls_m.group(2).lower()
+            if "resolved" in c_name and n_id not in existing_statuses:
+                existing_statuses[n_id] = "resolved"
+            elif ("in_progress" in c_name or "in-progress" in c_name) and n_id not in existing_statuses:
+                existing_statuses[n_id] = "in-progress"
+
+    return existing_commits, existing_statuses, phase_overrides, deliverable_overrides
+
+
 def validate_task_graph_schema(
     content: str,
     validator: ManifestValidator | None = None,
@@ -2230,11 +2480,24 @@ def validate_task_graph_schema(
         errors.append("Missing or unclosed interactive Mermaid DAG block ('```mermaid ... ```')")
     else:
         mermaid_body = mermaid_match.group(1).strip()
+        sg_count = len(re.findall(r"\bsubgraph\b", mermaid_body))
+        end_count = len(re.findall(r"\bend\b", mermaid_body))
+        if sg_count != end_count:
+            errors.append(f"Damaged Mermaid subgraph fences: subgraph count ({sg_count}) does not match end count ({end_count})")
         lines = [l.strip() for l in mermaid_body.splitlines() if l.strip()]
         if not lines or not any("graph " in l for l in lines[:3]):
             errors.append("Mermaid block missing 'graph TD' orientation declaration")
         for line in lines:
             if line.startswith("%%") or line.startswith("graph ") or line.startswith("classDef ") or line.startswith("class "):
+                continue
+            if line.startswith("subgraph "):
+                sub_unquoted = line.replace("#quot;", "")
+                if sub_unquoted.count('"') % 2 != 0:
+                    errors.append(f"Damaged Mermaid subgraph fence declaration with unbalanced quotes: '{line}'")
+                if sub_unquoted.count("[") != sub_unquoted.count("]"):
+                    errors.append(f"Damaged Mermaid subgraph fence declaration with unbalanced brackets: '{line}'")
+                continue
+            if line == "end":
                 continue
             unquoted = line.replace("#quot;", "")
             if unquoted.count('"') % 2 != 0:
@@ -2261,12 +2524,75 @@ def validate_task_graph_schema(
         if not sep_match:
             errors.append("Missing or corrupted markdown table separator row in status progress table")
 
+    content_lines = content.splitlines()
+    in_status_section = False
+    in_lifecycle_section = False
+    status_header_pipes: int | None = None
+    lifecycle_header_pipes: int | None = None
+
+    for raw_l in content_lines:
+        line_str = raw_l.strip()
+        lower_line = line_str.lower()
+        if "main flow lifecycle" in lower_line or "lifecycle tracker" in lower_line:
+            in_lifecycle_section = True
+            in_status_section = False
+            continue
+        elif "status progress table" in lower_line or ("status progress" in lower_line and line_str.startswith("#")):
+            in_status_section = True
+            in_lifecycle_section = False
+            continue
+        elif line_str.startswith("#") or "dependency dag" in lower_line:
+            in_lifecycle_section = False
+            in_status_section = False
+            continue
+
+        if in_status_section:
+            if not line_str:
+                continue
+            if line_str.startswith("```"):
+                in_status_section = False
+                continue
+            if "|" in line_str:
+                clean_pipes = line_str.replace(r"\|", "")
+                pipe_count = clean_pipes.count("|")
+                if not line_str.startswith("|") or not line_str.endswith("|"):
+                    errors.append(f"Mangled Markdown table syntax in status progress table (truncated line or missing terminating pipe): '{line_str}'")
+                elif status_header_pipes is None and ("ticket" in lower_line and "status" in lower_line):
+                    status_header_pipes = pipe_count
+                elif status_header_pipes is not None and not re.match(r"^\|(?:\s*:?-+:?\s*\|)+$", line_str):
+                    if pipe_count != status_header_pipes:
+                        errors.append(f"Mangled Markdown table syntax in status progress table (corrupted column count {pipe_count} vs {status_header_pipes}): '{line_str}'")
+            elif not line_str.startswith(">") and not line_str.startswith("<!--"):
+                errors.append(f"Malformed Markdown table syntax in status progress table (corrupted line without table markup): '{line_str}'")
+
+        if in_lifecycle_section:
+            if not line_str:
+                continue
+            if line_str.startswith("```"):
+                in_lifecycle_section = False
+                continue
+            if "|" in line_str:
+                clean_pipes = line_str.replace(r"\|", "")
+                pipe_count = clean_pipes.count("|")
+                if not line_str.startswith("|") or not line_str.endswith("|"):
+                    errors.append(f"Mangled Markdown table syntax in lifecycle table (truncated line or missing terminating pipe): '{line_str}'")
+                elif lifecycle_header_pipes is None and ("phase" in lower_line and "status" in lower_line):
+                    lifecycle_header_pipes = pipe_count
+                elif lifecycle_header_pipes is not None and not re.match(r"^\|(?:\s*:?-+:?\s*\|)+$", line_str):
+                    if pipe_count != lifecycle_header_pipes:
+                        errors.append(f"Mangled Markdown table syntax in lifecycle table (corrupted column count {pipe_count} vs {lifecycle_header_pipes}): '{line_str}'")
+            elif not line_str.startswith(">") and not line_str.startswith("<!--"):
+                errors.append(f"Malformed Markdown table syntax in lifecycle table (corrupted line without table markup): '{line_str}'")
+
     code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
     if any("/implement" in block for block in code_blocks):
         errors.append("Task graph artifact contains prohibited starter prompt code block with '/implement'")
 
     if re.search(r"^#+\s*(?:Ready-to-Run\s+)?Starter\s+Prompt", content, re.MULTILINE | re.IGNORECASE):
         errors.append("Task graph artifact contains prohibited 'Ready-to-Run Starter Prompt' section")
+
+    if re.search(r"^#+\s*Layer\s+3", content, re.MULTILINE | re.IGNORECASE):
+        errors.append("Task graph artifact contains prohibited 'Layer 3' handoff section")
 
     return len(errors) == 0, errors
 
@@ -2328,7 +2654,8 @@ def recover_malformed_dashboard(
             existing_content = ""
 
     is_valid, errors = validate_task_graph_schema(existing_content, validator=v)
-    was_malformed = (not is_valid) or (not file_existed)
+    is_legacy = is_legacy_task_graph(existing_content)
+    was_malformed = (not is_valid) or (not file_existed) or is_legacy
 
     if not was_malformed and not force_heal:
         scanned = v.scan_tickets_from_tracker(issues_dir)
@@ -2351,15 +2678,55 @@ def recover_malformed_dashboard(
             tickets=scanned,
         )
 
+    md_files = [f for f in issues_dir.glob("*.md") if f.is_file()] if issues_dir.is_dir() else []
+    if not issues_dir.is_dir() or len(md_files) == 0:
+        slug_name = feature_dir.name if feature_dir else "unknown"
+        raise ScaffoldEmptyError(
+            f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{slug_name}/issues/. Deconstruct spec before rendering dashboard."
+        )
+
     error_summary = "; ".join(errors) if errors else "file missing on disk"
     tg_display = _normalize_ticket_display_path(tg_file, root_dir=base_root) if tg_file else "task-graph.md"
     issues_display = _normalize_ticket_display_path(issues_dir, root_dir=base_root) if issues_dir else "issues"
-    diagnostic = (
-        f"[ERR-DASH-01] Malformed task graph schema rejected in {tg_display}: {error_summary}. "
-        f"Actionable Recovery: Self-healing task-graph.md by regenerating directly from authoritative ticket files under {issues_display}."
-    )
+    if not is_valid:
+        diagnostic = (
+            f"[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery. "
+            f"Malformed task graph schema rejected in {tg_display}: {error_summary}. "
+            f"Actionable Recovery: Regenerated Dual-Layer Clustered Subgraph Cockpit from authoritative ticket files in {issues_display}."
+        )
+    elif is_legacy:
+        diagnostic = (
+            f"[UPGRADE-01] Legacy flat task graph detected in {tg_display}, "
+            f"automatically upgraded to native Clustered Subgraphs preserving historical commits and lifecycle state."
+        )
+    else:
+        diagnostic = (
+            f"[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery. "
+            f"Malformed task graph schema rejected in {tg_display}: {error_summary}. "
+            f"Actionable Recovery: Regenerated Dual-Layer Clustered Subgraph Cockpit from authoritative ticket files in {issues_display}."
+        )
+
+    existing_commits, existing_statuses, phase_overrides, deliverable_overrides = extract_task_graph_evidence(existing_content)
 
     scanned_tickets = v.scan_tickets_from_tracker(issues_dir)
+    if scanned_tickets:
+        topological_sort_tickets(scanned_tickets, validator=v, root_dir=base_root)
+        for st in scanned_tickets:
+            st_id = str(st.get("id", "")).strip().lstrip("#")
+            norm_id = f"{int(st_id):02d}" if st_id.isdigit() else st_id
+            curr_c = str(st.get("commit") or st.get("commit_sha") or "").strip()
+            if (not curr_c or curr_c == "-") and norm_id in existing_commits:
+                st["commit"] = existing_commits[norm_id]
+            curr_s = str(st.get("status", "")).strip()
+            if norm_id in existing_commits and existing_commits[norm_id] != "-":
+                st["status"] = "resolved"
+            elif norm_id in existing_statuses:
+                ex_s = existing_statuses[norm_id]
+                if v._is_status_resolved(ex_s):
+                    st["status"] = "resolved"
+                elif v._is_status_in_progress(ex_s) and not v._is_status_resolved(curr_s):
+                    st["status"] = "in-progress"
+
     frontier_ids = v.calculate_unblocked_frontier(scanned_tickets)
     resolved_count = sum(1 for t in scanned_tickets if v._is_status_resolved(t.get("status", "")))
     all_resolved = len(scanned_tickets) > 0 and resolved_count >= len(scanned_tickets)
@@ -2369,6 +2736,9 @@ def recover_malformed_dashboard(
         tickets=scanned_tickets,
         active_frontier=frontier_ids,
         feature_slug=detected_slug,
+        phase_overrides=phase_overrides if phase_overrides else None,
+        session_anchor=feature_dir,
+        deliverable_overrides=deliverable_overrides if deliverable_overrides else None,
     )
 
     if write_back and tg_file:
@@ -2404,7 +2774,8 @@ def recover_malformed_dashboard(
             feature_slug=detected_slug,
         )
 
-    return DashboardRecoveryResult(
+    res_cls = LegacyUpgradeResult if (is_legacy and is_valid) else DashboardRecoveryResult
+    return res_cls(
         artifact=healed_dashboard,
         chat_stream=chat_stream,
         frontier=frontier_ids,
@@ -2421,6 +2792,433 @@ def recover_malformed_dashboard(
     )
 
 
+def upgrade_legacy_task_graph(
+    target_or_path: Path | str,
+    *,
+    root_dir: Path | str | None = None,
+    validator: ManifestValidator | None = None,
+    write_back: bool = True,
+) -> LegacyUpgradeResult:
+    """
+    [EDGE-UPGRADE-01] [EDGE-UPGRADE-CONFLICT] Seamless legacy upgrade in scripts/internal/resolve_ticket.py
+    allowing older pre-ADR-0040 feature directories containing flat unclustered Mermaid graphs
+    or CSS classes to be automatically upgraded to native Clustered Subgraphs (S_RESOLVED,
+    S_IN_PROGRESS, S_FRONTIER, S_BLOCKED) upon rescan, while preserving all historical verified
+    commit SHAs, phase overrides, deliverable paths, and ticket statuses.
+    """
+    rec_res = recover_malformed_dashboard(
+        target_or_path,
+        root_dir=root_dir,
+        validator=validator,
+        force_heal=True,
+        write_back=write_back,
+    )
+    if isinstance(rec_res, LegacyUpgradeResult):
+        return rec_res
+    return LegacyUpgradeResult(
+        artifact=rec_res.artifact,
+        chat_stream=rec_res.chat_stream,
+        frontier=rec_res.frontier,
+        all_resolved=rec_res.all_resolved,
+        total_tickets=rec_res.total_tickets,
+        resolved_tickets=rec_res.resolved_tickets,
+        is_upgraded=True,
+        is_recovered=rec_res.is_recovered,
+        was_malformed=rec_res.was_malformed,
+        diagnostic=rec_res.diagnostic,
+        errors=rec_res.errors,
+        task_graph_path=rec_res.task_graph_path,
+        feature_dir=rec_res.feature_dir,
+        tickets=rec_res.tickets,
+    )
+
+
+def _find_cycle_nodes(nodes: set[str], blockers_map: dict[str, set[str]]) -> set[str]:
+    """
+    Finds all nodes belonging to circular dependency cycles within the unresolved nodes.
+    Uses Tarjan's strongly connected components algorithm to strictly isolate the cycle nodes
+    from downstream tickets.
+    """
+    adj: dict[str, list[str]] = {u: [] for u in nodes}
+    for u in nodes:
+        for b in blockers_map.get(u, set()):
+            if b in nodes:
+                adj[b].append(u)
+
+    index = 0
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    on_stack: dict[str, bool] = {u: False for u in nodes}
+    stack: list[str] = []
+    sccs: list[list[str]] = []
+
+    def strongconnect(v: str) -> None:
+        nonlocal index
+        indices[v] = index
+        lowlink[v] = index
+        index += 1
+        stack.append(v)
+        on_stack[v] = True
+
+        for w in adj.get(v, []):
+            if w not in indices:
+                strongconnect(w)
+                lowlink[v] = min(lowlink[v], lowlink[w])
+            elif on_stack[w]:
+                lowlink[v] = min(lowlink[v], indices[w])
+
+        if lowlink[v] == indices[v]:
+            scc: list[str] = []
+            while True:
+                w = stack.pop()
+                on_stack[w] = False
+                scc.append(w)
+                if w == v:
+                    break
+            sccs.append(scc)
+
+    for node in sorted(nodes):
+        if node not in indices:
+            strongconnect(node)
+
+    cycle_nodes: set[str] = set()
+    for scc in sccs:
+        if len(scc) > 1:
+            cycle_nodes.update(scc)
+        elif len(scc) == 1:
+            u = scc[0]
+            if u in blockers_map.get(u, set()):
+                cycle_nodes.add(u)
+
+    return cycle_nodes if cycle_nodes else set(nodes)
+
+
+def _node_sort_key(node_id: str) -> tuple[int, str]:
+    clean = node_id.strip().lstrip("#")
+    if clean.lower().startswith("ticket-"):
+        clean = clean[7:].strip()
+    return (int(clean), node_id) if clean.isdigit() else (9999, node_id)
+
+
+def _normalize_scanned_tickets(
+    tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
+    validator: ManifestValidator | None = None,
+    root_dir: Path | str | None = None,
+) -> list[dict[str, Any]]:
+    v = validator or ManifestValidator()
+    base_root = Path(root_dir) if root_dir else None
+
+    scanned_tickets: list[dict[str, Any]] = []
+    if isinstance(tickets_or_tracker, (str, Path)):
+        p = Path(tickets_or_tracker)
+        if not p.is_absolute() and base_root:
+            cand = base_root / p
+            if cand.exists():
+                p = cand
+
+        if p.is_dir():
+            target_issues = p / "issues" if (p / "issues").is_dir() else p
+            scanned_tickets = v.scan_tickets_from_tracker(target_issues)
+        elif p.is_file():
+            if p.name.lower() in ("task-graph.md", "task-graph.markdown"):
+                parent_issues = p.parent / "issues" if (p.parent / "issues").is_dir() else p.parent
+                scanned_tickets = v.scan_tickets_from_tracker(parent_issues)
+            else:
+                t_dict = v._read_ticket_with_retry_and_fallback(p)
+                if t_dict:
+                    scanned_tickets = [t_dict]
+    elif isinstance(tickets_or_tracker, (list, tuple)):
+        for item in tickets_or_tracker:
+            if isinstance(item, dict):
+                scanned_tickets.append(dict(item))
+            elif isinstance(item, (str, Path)):
+                p = Path(item)
+                if not p.is_absolute() and base_root:
+                    cand = base_root / p
+                    if cand.exists():
+                        p = cand
+                if p.is_file():
+                    t_dict = v._read_ticket_with_retry_and_fallback(p)
+                    if t_dict:
+                        scanned_tickets.append(t_dict)
+                elif p.is_dir():
+                    scanned_tickets.extend(v.scan_tickets_from_tracker(p))
+    elif isinstance(tickets_or_tracker, dict):
+        scanned_tickets = [dict(tickets_or_tracker)]
+
+    return scanned_tickets
+
+
+class BlockerValidationResult:
+    """
+    [EDGE-DAG-SELF-REF] [ERR-DAG-ORPHAN] Structured outcome of ticket blocker integrity validation.
+    Detects self-referential blocker loops and orphan blocker references across decomposed tickets.
+    """
+    is_valid: bool
+    self_referential_tickets: list[str]
+    orphan_blockers: list[tuple[str, str]]
+    warnings: list[str]
+    errors: list[str]
+    diagnostic: str
+
+    def __init__(
+        self,
+        is_valid: bool,
+        self_referential_tickets: Sequence[str] | None = None,
+        orphan_blockers: Sequence[tuple[str, str]] | None = None,
+        warnings: Sequence[str] | None = None,
+        errors: Sequence[str] | None = None,
+        diagnostic: str = "",
+    ) -> None:
+        self.is_valid = is_valid
+        self.self_referential_tickets = list(self_referential_tickets or [])
+        self.orphan_blockers = list(orphan_blockers or [])
+        self.warnings = list(warnings or [])
+        self.errors = list(errors or [])
+        self.diagnostic = diagnostic
+
+    @property
+    def ok(self) -> bool:
+        return self.is_valid
+
+    @property
+    def has_orphans(self) -> bool:
+        return bool(self.orphan_blockers)
+
+    @property
+    def has_self_ref(self) -> bool:
+        return bool(self.self_referential_tickets)
+
+    def format_warnings(self) -> str:
+        return "\n".join(self.warnings)
+
+    def format_errors(self) -> str:
+        return "\n".join(self.errors)
+
+    def __bool__(self) -> bool:
+        return self.is_valid
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter((self.is_valid, self.warnings, self.errors))
+
+    def __getitem__(self, index: int) -> Any:
+        return (self.is_valid, self.warnings, self.errors)[index]
+
+    def __len__(self) -> int:
+        return 3
+
+    def __repr__(self) -> str:
+        return (
+            f"BlockerValidationResult(is_valid={self.is_valid}, "
+            f"self_referential_tickets={self.self_referential_tickets!r}, "
+            f"orphan_blockers={self.orphan_blockers!r}, "
+            f"warnings={self.warnings!r}, errors={self.errors!r})"
+        )
+
+
+def _canonical_ticket_id(val: Any) -> str:
+    s = str(val or "").strip().lstrip("#")
+    if s.lower().startswith("ticket-"):
+        s = s[7:].strip()
+    if s.isdigit():
+        return f"{int(s):02d}"
+    return s.lower()
+
+
+def _extract_ticket_id(t: dict[str, Any]) -> str:
+    raw_id = (
+        t.get("id")
+        if t.get("id") is not None
+        else (t.get("number") if t.get("number") is not None else t.get("ticket"))
+    )
+    raw_id_s = str(raw_id or "").strip().lstrip("#")
+    if raw_id_s.lower().startswith("ticket-"):
+        raw_id_s = raw_id_s[7:].strip()
+    if raw_id_s.isdigit():
+        return f"{int(raw_id_s):02d}"
+    if raw_id_s:
+        return raw_id_s
+    if t.get("path"):
+        stem = Path(t["path"]).stem
+        m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", stem, re.IGNORECASE)
+        return f"{int(m.group(1)):02d}" if m else stem
+    raw_title = str(t.get("title", ""))
+    m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", raw_title, re.IGNORECASE)
+    return f"{int(m.group(1)):02d}" if m else raw_title
+
+
+def validate_ticket_blockers(
+    tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
+    *,
+    validator: ManifestValidator | None = None,
+    root_dir: Path | str | None = None,
+    raise_on_cycle: bool = True,
+    emit_warnings: bool = True,
+) -> BlockerValidationResult:
+    """
+    [EDGE-DAG-SELF-REF] [ERR-DAG-ORPHAN] Validates ticket blocker dependencies for:
+    1. Single-node self-referential blocker loops (Ticket 02 blocked by 02).
+       Halts immediately with DagCycleError and diagnostic:
+       '[ERR-DAG-CYCLE] Deadlock detected: Self-referential blocker loop detected for ticket <id>. A ticket cannot block itself.'
+    2. Orphan blocker references (referencing ticket IDs that do not exist in the feature directory).
+       Emits actionable warning diagnostic:
+       '[ERR-DAG-ORPHAN] Warning: Ticket <id> references non-existent blocker ticket '<blocker>'. Blocker reference ignored.'
+    """
+    v = validator or ManifestValidator()
+    scanned_tickets = _normalize_scanned_tickets(tickets_or_tracker, validator=v, root_dir=root_dir)
+
+    ticket_map: dict[str, dict[str, Any]] = {}
+    blockers_map: dict[str, list[str]] = {}
+    canon_to_tid: dict[str, str] = {}
+
+    for t in scanned_tickets:
+        tid = _extract_ticket_id(t)
+        canon_tid = _canonical_ticket_id(tid)
+        ticket_map[tid] = t
+        canon_to_tid[canon_tid] = tid
+        raw_blockers = t.get("blockers") or t.get("blocked_by") or t.get("Blocked by") or []
+        blockers_map[tid] = list(v._parse_blocker_ids(raw_blockers))
+
+    all_ids = sorted(ticket_map.keys(), key=_node_sort_key)
+    self_referential_tickets: list[str] = []
+    errors: list[str] = []
+
+    for tid in all_ids:
+        canon_tid = _canonical_ticket_id(tid)
+        clean_blockers = blockers_map.get(tid, [])
+        for b in clean_blockers:
+            if _canonical_ticket_id(b) == canon_tid:
+                if tid not in self_referential_tickets:
+                    self_referential_tickets.append(tid)
+                    err_msg = (
+                        f"[ERR-DAG-CYCLE] Deadlock detected: Self-referential blocker loop "
+                        f"detected for ticket {tid}. A ticket cannot block itself."
+                    )
+                    errors.append(err_msg)
+                break
+
+    orphan_blockers: list[tuple[str, str]] = []
+    warnings: list[str] = []
+
+    for tid in all_ids:
+        canon_tid = _canonical_ticket_id(tid)
+        for b in blockers_map.get(tid, []):
+            canon_b = _canonical_ticket_id(b)
+            if canon_b != canon_tid and canon_b not in canon_to_tid:
+                orphan_blockers.append((tid, b))
+                warn_msg = (
+                    f"[ERR-DAG-ORPHAN] Warning: Ticket {tid} references non-existent "
+                    f"blocker ticket '{b}'. Blocker reference ignored."
+                )
+                warnings.append(warn_msg)
+
+    if emit_warnings and warnings:
+        for w in warnings:
+            sys.stderr.write(w + "\n")
+
+    if self_referential_tickets and raise_on_cycle:
+        first_tid = self_referential_tickets[0]
+        cycle_str = ", ".join(sorted(self_referential_tickets, key=_node_sort_key))
+        msg = (
+            f"[ERR-DAG-CYCLE] Deadlock detected: Self-referential blocker loop "
+            f"detected for ticket {first_tid}. A ticket cannot block itself. "
+            f"Deadlock detected: Circular dependency detected involving ticket(s): {cycle_str}. Please resolve blockers."
+        )
+        raise DagCycleError(msg, cycle_tickets=sorted(self_referential_tickets, key=_node_sort_key))
+
+    is_valid = len(errors) == 0
+    diagnostic = "\n".join(errors + warnings)
+    return BlockerValidationResult(
+        is_valid=is_valid,
+        self_referential_tickets=self_referential_tickets,
+        orphan_blockers=orphan_blockers,
+        warnings=warnings,
+        errors=errors,
+        diagnostic=diagnostic,
+    )
+
+
+def topological_sort_tickets(
+    tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
+    *,
+    validator: ManifestValidator | None = None,
+    root_dir: Path | str | None = None,
+) -> list[str]:
+    """
+    [DAG-01] [ERR-DAG-CYCLE] Computes deterministic topological sort order of tickets using Kahn's algorithm
+    and validates that the task graph is a directed acyclic graph (DAG) with zero cycles.
+    If a circular dependency cycle is detected, immediately halts with DagCycleError and diagnostic:
+    '[ERR-DAG-CYCLE] Deadlock detected: Circular dependency detected involving ticket(s): <cycle-ticket-ids>. Please resolve blockers.'
+    """
+    v = validator or ManifestValidator()
+    scanned_tickets = _normalize_scanned_tickets(tickets_or_tracker, validator=v, root_dir=root_dir)
+
+    if not scanned_tickets:
+        return []
+
+    validate_ticket_blockers(
+        scanned_tickets,
+        validator=v,
+        root_dir=root_dir,
+        raise_on_cycle=True,
+        emit_warnings=True,
+    )
+
+    ticket_map: dict[str, dict[str, Any]] = {}
+    blockers_map: dict[str, set[str]] = {}
+    canon_to_tid: dict[str, str] = {}
+
+    for t in scanned_tickets:
+        tid = _extract_ticket_id(t)
+        canon_tid = _canonical_ticket_id(tid)
+        ticket_map[tid] = t
+        canon_to_tid[canon_tid] = tid
+        raw_blockers = t.get("blockers") or t.get("blocked_by") or t.get("Blocked by") or []
+        blockers_map[tid] = set(v._parse_blocker_ids(raw_blockers))
+
+    all_node_ids = set(ticket_map.keys())
+    in_degree: dict[str, int] = {
+        tid: len([
+            b for b in blockers_map[tid]
+            if _canonical_ticket_id(b) in canon_to_tid and _canonical_ticket_id(b) != _canonical_ticket_id(tid)
+        ])
+        for tid in all_node_ids
+    }
+    dependents: dict[str, list[str]] = {tid: [] for tid in all_node_ids}
+    for tid in all_node_ids:
+        for b in blockers_map[tid]:
+            canon_b = _canonical_ticket_id(b)
+            if canon_b in canon_to_tid and canon_b != _canonical_ticket_id(tid):
+                target_tid = canon_to_tid[canon_b]
+                dependents[target_tid].append(tid)
+
+    ready_queue: list[str] = sorted(
+        [tid for tid in all_node_ids if in_degree[tid] == 0],
+        key=_node_sort_key,
+    )
+
+    topological_order: list[str] = []
+    while ready_queue:
+        curr = ready_queue.pop(0)
+        topological_order.append(curr)
+        for dep in sorted(dependents[curr], key=_node_sort_key):
+            in_degree[dep] -= 1
+            if in_degree[dep] == 0:
+                ready_queue.append(dep)
+                ready_queue.sort(key=_node_sort_key)
+
+    if len(topological_order) < len(all_node_ids):
+        unresolved = all_node_ids - set(topological_order)
+        cycle_nodes = _find_cycle_nodes(unresolved, blockers_map)
+        cycle_ids_sorted = sorted(cycle_nodes, key=_node_sort_key)
+        cycle_str = ", ".join(cycle_ids_sorted)
+        msg = f"[ERR-DAG-CYCLE] Deadlock detected: Circular dependency detected involving ticket(s): {cycle_str}. Please resolve blockers."
+        raise DagCycleError(msg, cycle_tickets=cycle_ids_sorted)
+
+    return topological_order
+
+
+
 def render_task_dashboard(
     tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
     active_frontier: Sequence[str | int] | None = None,
@@ -2429,9 +3227,11 @@ def render_task_dashboard(
     phase_overrides: dict[int | str, str] | None = None,
     session_anchor: dict[str, Any] | Path | str | None = None,
     remediation_subrow: dict[str, Any] | None = None,
+    deliverable_overrides: dict[int | str, str] | None = None,
     validator: ManifestValidator | None = None,
     root_dir: Path | str | None = None,
     include_heading: bool = True,
+    write_back: bool = True,
 ) -> TaskDashboardResult:
     """
     [DASH-01] [DASH-02] [DASH-03] [ERR-DASH-01] [EDGE-DASH-01] Command Center visual task dashboard renderer and contextual chat handoff stream.
@@ -2454,48 +3254,68 @@ def render_task_dashboard(
     if isinstance(tickets_or_tracker, (str, Path)):
         p = Path(tickets_or_tracker)
         if not p.is_absolute() and base_root:
-            cand = base_root / p
-            if cand.exists():
-                p = cand
+            p = base_root / p
+
+        if not detected_slug:
+            parts = Path(tickets_or_tracker).parts
+            if ".scratch" in parts:
+                idx = parts.index(".scratch")
+                if idx + 1 < len(parts):
+                    detected_slug = parts[idx + 1]
+            if not detected_slug:
+                detected_slug = p.name if p.name != "issues" else p.parent.name
 
         if p.is_dir():
-            target_issues = p / "issues" if (p / "issues").is_dir() else p
+            target_issues = p / "issues" if (p / "issues").is_dir() else (p if p.name == "issues" else p / "issues")
             tracker_dir = target_issues
-            tg_disk_file = p / "task-graph.md"
-            scanned_tickets = v.scan_tickets_from_tracker(target_issues)
-            if not detected_slug:
-                parts = p.parts
-                if ".scratch" in parts:
-                    idx = parts.index(".scratch")
-                    if idx + 1 < len(parts):
-                        detected_slug = parts[idx + 1]
-                if not detected_slug:
-                    detected_slug = p.name
+            tg_disk_file = p / "task-graph.md" if p.name != "issues" else p.parent / "task-graph.md"
         elif p.is_file():
             if p.name.lower() in ("task-graph.md", "task-graph.markdown"):
                 tg_disk_file = p
-                parent_issues = p.parent / "issues" if (p.parent / "issues").is_dir() else p.parent
-                tracker_dir = parent_issues
-                scanned_tickets = v.scan_tickets_from_tracker(parent_issues)
+                target_issues = p.parent / "issues" if (p.parent / "issues").is_dir() else p.parent
+                tracker_dir = target_issues
                 if not detected_slug:
                     detected_slug = p.parent.name
             else:
                 tracker_dir = p.parent
-                scanned_tickets = v.scan_tickets_from_tracker(tracker_dir)
+                target_issues = tracker_dir
                 if not detected_slug:
                     detected_slug = p.parent.parent.name if p.parent.name == "issues" else p.parent.name
         else:
-            scanned_tickets = []
+            target_issues = p / "issues"
+            tracker_dir = target_issues
+            tg_disk_file = p / "task-graph.md"
+
+        md_files = [f for f in target_issues.glob("*.md") if f.is_file()] if target_issues.is_dir() else []
+        if not target_issues.is_dir() or len(md_files) == 0:
+            slug_name = detected_slug or "unknown"
+            raise ScaffoldEmptyError(
+                f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{slug_name}/issues/. Deconstruct spec before rendering dashboard."
+            )
+
+        scanned_tickets = v.scan_tickets_from_tracker(target_issues)
+        if not scanned_tickets:
+            slug_name = detected_slug or "unknown"
+            raise ScaffoldEmptyError(
+                f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{slug_name}/issues/. Deconstruct spec before rendering dashboard."
+            )
     elif isinstance(tickets_or_tracker, (list, tuple)):
         scanned_tickets = list(tickets_or_tracker)
     else:
         scanned_tickets = [tickets_or_tracker]
 
+    existing_commits: dict[str, str] = {}
+    existing_statuses: dict[str, str] = {}
+    extracted_phase_overrides: dict[int, str] = {}
+    extracted_deliverables: dict[int, str] = {}
+
     if tg_disk_file and tg_disk_file.is_file():
         try:
             tg_raw = tg_disk_file.read_text(encoding="utf-8")
+            existing_commits, existing_statuses, extracted_phase_overrides, extracted_deliverables = extract_task_graph_evidence(tg_raw)
             is_tg_valid, _ = validate_task_graph_schema(tg_raw, validator=v)
-            if not is_tg_valid:
+            is_legacy = is_legacy_task_graph(tg_raw)
+            if not is_tg_valid or is_legacy:
                 rec_res = recover_malformed_dashboard(
                     tg_disk_file,
                     root_dir=base_root,
@@ -2504,6 +3324,8 @@ def render_task_dashboard(
                 )
                 recovery_diagnostic = rec_res.diagnostic
                 scanned_tickets = rec_res.tickets
+        except DagCycleError:
+            raise
         except Exception:
             pass
 
@@ -2516,6 +3338,25 @@ def render_task_dashboard(
                     if idx + 1 < len(parts):
                         detected_slug = parts[idx + 1]
                         break
+
+    if scanned_tickets:
+        topological_sort_tickets(scanned_tickets, validator=v, root_dir=base_root)
+        for st in scanned_tickets:
+            if isinstance(st, dict):
+                st_id = str(st.get("id", "")).strip().lstrip("#")
+                norm_id = f"{int(st_id):02d}" if st_id.isdigit() else st_id
+                curr_c = str(st.get("commit") or st.get("commit_sha") or "").strip()
+                if (not curr_c or curr_c == "-") and norm_id in existing_commits:
+                    st["commit"] = existing_commits[norm_id]
+                curr_s = str(st.get("status", "")).strip()
+                if norm_id in existing_commits and existing_commits[norm_id] != "-":
+                    st["status"] = "resolved"
+                elif norm_id in existing_statuses:
+                    ex_s = existing_statuses[norm_id]
+                    if v._is_status_resolved(ex_s):
+                        st["status"] = "resolved"
+                    elif v._is_status_in_progress(ex_s) and not v._is_status_resolved(curr_s):
+                        st["status"] = "in-progress"
 
     frontier_ids: list[str] = []
     if active_frontier is not None:
@@ -2547,17 +3388,27 @@ def render_task_dashboard(
 
     all_resolved = total_tickets > 0 and resolved_count >= total_tickets
 
+    merged_phase_overrides: dict[int | str, str] = dict(extracted_phase_overrides)
+    if phase_overrides:
+        merged_phase_overrides.update(phase_overrides)
+
+    merged_deliverables: dict[int | str, str] = dict(extracted_deliverables)
+    if deliverable_overrides:
+        merged_deliverables.update(deliverable_overrides)
+
     artifact = v.render_task_dashboard(
         tickets=scanned_tickets,
         active_frontier=frontier_ids,
         feature_slug=detected_slug,
-        phase_overrides=phase_overrides,
+        phase_overrides=merged_phase_overrides if merged_phase_overrides else None,
         session_anchor=session_anchor,
         remediation_subrow=remediation_subrow,
+        deliverable_overrides=merged_deliverables if merged_deliverables else None,
     )
 
-    if recovery_diagnostic and tg_disk_file:
+    if tg_disk_file and (write_back or recovery_diagnostic):
         try:
+            tg_disk_file.parent.mkdir(parents=True, exist_ok=True)
             tg_disk_file.write_text(artifact, encoding="utf-8")
         except Exception:
             pass
@@ -3313,6 +4164,291 @@ def evaluate_circuit_breaker(
     )
 
 
+def _migrate_clustered_subgraph_node(
+    text: str,
+    canonical_id: str,
+    num_val: int | None = None,
+    target_subgraph: str = "S_IN_PROGRESS",
+    new_suffix: str = "(In Progress)",
+    scanned_tickets: Sequence[dict[str, Any]] | None = None,
+) -> tuple[str, bool]:
+    """
+    [CLAIM-01] [RES-01] Migrates a ticket node declaration between clustered Mermaid subgraphs
+    (S_RESOLVED, S_IN_PROGRESS, S_FRONTIER, S_BLOCKED) and ensures empty subgraphs contain
+    clean '%% None' placeholder comments.
+    """
+    mermaid_pattern = re.compile(r"(```mermaid[ \t]*\r?\n)(.*?)(\r?\n[ \t]*```)", re.DOTALL)
+    m = mermaid_pattern.search(text)
+    if not m:
+        return text, False
+
+    body = m.group(2)
+    if not re.search(r"^[ \t]*subgraph\s+S_", body, re.MULTILINE):
+        return text, False
+
+    target_ids: list[str] = []
+    if num_val is not None:
+        target_ids.append(rf"T0*{num_val}")
+        target_ids.append(rf"ticket-0*{num_val}")
+        target_ids.append(rf"ticket_0*{num_val}")
+        target_ids.append(rf"0*{num_val}")
+    target_ids.append(rf"{re.escape(canonical_id)}")
+    combined_prefix = "|".join(target_ids)
+    node_decl_pattern = re.compile(
+        rf'^[ \t]*((?:{combined_prefix})[a-zA-Z0-9_-]*)\s*\[(["\']?)(.*?)\2\][ \t]*$',
+        re.IGNORECASE,
+    )
+
+    lines = body.splitlines()
+    top_lines: list[str] = []
+    subgraph_order: list[str] = []
+    subgraph_headers: dict[str, str] = {}
+    subgraph_nodes: dict[str, list[str]] = {}
+    trailing_lines: list[str] = []
+
+    current_sg: str | None = None
+    seen_any_sg = False
+    found_node_line: str | None = None
+    matched_node_var: str | None = None
+
+    for line in lines:
+        stripped = line.strip()
+        m_sg = re.match(r"^[ \t]*subgraph\s+([A-Za-z0-9_]+)(\[.*?\])?[ \t]*$", line)
+        if m_sg:
+            current_sg = m_sg.group(1)
+            seen_any_sg = True
+            if current_sg not in subgraph_order:
+                subgraph_order.append(current_sg)
+                subgraph_nodes[current_sg] = []
+            subgraph_headers[current_sg] = line
+            continue
+
+        if re.match(r"^[ \t]*end\b", line) and current_sg:
+            current_sg = None
+            continue
+
+        if current_sg is not None:
+            if stripped.startswith("%% None"):
+                continue
+            m_decl = node_decl_pattern.match(stripped)
+            if m_decl:
+                found_node_line = stripped
+                matched_node_var = m_decl.group(1)
+                continue
+            if stripped:
+                subgraph_nodes[current_sg].append(stripped)
+        else:
+            if not seen_any_sg:
+                if stripped:
+                    top_lines.append(line)
+            else:
+                m_decl = node_decl_pattern.match(stripped)
+                if m_decl:
+                    found_node_line = stripped
+                    matched_node_var = m_decl.group(1)
+                    continue
+                if stripped:
+                    trailing_lines.append(stripped)
+
+    if found_node_line:
+        m_decl = node_decl_pattern.match(found_node_line)
+        raw_node_var = matched_node_var or (m_decl.group(1) if m_decl else "")
+        if raw_node_var.isdigit():
+            node_var = f"T{int(raw_node_var):02d}"
+        else:
+            node_var = raw_node_var
+        raw_label = m_decl.group(3) if m_decl else ""
+        clean_label = re.sub(
+            r"\s*[\(\[](?:Frontier|Ready|In[- ]Progress|Resolved|Blocked)[\)\]]\s*$",
+            "",
+            raw_label,
+            flags=re.IGNORECASE,
+        ).strip()
+    else:
+        node_var = f"T{num_val:02d}" if num_val is not None else f"T{canonical_id}"
+        ticket_title = ""
+        if scanned_tickets:
+            for st in scanned_tickets:
+                st_id = str(st.get("id", "")).strip().lstrip("#")
+                if st_id.isdigit():
+                    st_id = f"{int(st_id):02d}"
+                if st_id == canonical_id or (num_val is not None and st_id == f"{num_val:02d}"):
+                    raw_title = str(st.get("title", ""))
+                    if ":" in raw_title:
+                        ticket_title = raw_title.split(":", 1)[1].strip()
+                    else:
+                        ticket_title = raw_title.strip()
+                    break
+        clean_label = f"{canonical_id}: {ticket_title}".strip() if ticket_title else canonical_id
+
+    new_label = f"{clean_label} {new_suffix}".strip()
+    new_node_decl = f'{node_var}["{new_label}"]'
+
+    canonical_headers = {
+        "S_RESOLVED": 'subgraph S_RESOLVED["✅ Completed & Verified"]',
+        "S_IN_PROGRESS": 'subgraph S_IN_PROGRESS["🟡 In Progress"]',
+        "S_FRONTIER": 'subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]',
+        "S_BLOCKED": 'subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]',
+    }
+
+    if target_subgraph not in subgraph_order:
+        subgraph_order.append(target_subgraph)
+        subgraph_nodes[target_subgraph] = []
+        subgraph_headers[target_subgraph] = f"  {canonical_headers.get(target_subgraph, f'subgraph {target_subgraph}')}"
+
+    subgraph_nodes[target_subgraph].append(new_node_decl)
+
+    def _sort_key(node_str: str) -> tuple[int, str]:
+        m_k = re.search(r'\b(?:T|ticket[-_]?)?([0-9]{1,4})\b', node_str, re.IGNORECASE)
+        return (int(m_k.group(1)), node_str) if m_k else (9999, node_str)
+
+    subgraph_nodes[target_subgraph].sort(key=_sort_key)
+
+    if target_subgraph == "S_RESOLVED":
+        resolved_ids: set[str] = {canonical_id}
+        if num_val is not None:
+            resolved_ids.add(f"{num_val:02d}")
+            resolved_ids.add(str(num_val))
+
+        for rn in subgraph_nodes.get("S_RESOLVED", []):
+            m_r = re.search(r'\b(?:T|ticket[-_]?)?([0-9]{1,4})\b', rn, re.IGNORECASE)
+            if m_r:
+                r_num = int(m_r.group(1))
+                resolved_ids.add(f"{r_num:02d}")
+                resolved_ids.add(str(r_num))
+
+        ticket_blockers: dict[str, list[str]] = {}
+        if scanned_tickets:
+            for st in scanned_tickets:
+                st_id = str(st.get("id", "")).strip().lstrip("#")
+                if st_id.isdigit():
+                    norm_tid = f"{int(st_id):02d}"
+                    raw_b = st.get("blockers") or st.get("blocked_by") or st.get("Blocked by")
+                    b_list: list[str] = []
+                    if raw_b is not None:
+                        if isinstance(raw_b, list):
+                            for b in raw_b:
+                                b_s = str(b).strip().lstrip("#")
+                                if b_s.isdigit():
+                                    b_list.append(f"{int(b_s):02d}")
+                        else:
+                            for b_match in re.finditer(r"\b([0-9]{1,3})\b", str(raw_b)):
+                                b_list.append(f"{int(b_match.group(1)):02d}")
+                    ticket_blockers[norm_tid] = b_list
+
+        table_row_pattern = re.compile(
+            r"^[ \t]*\|[ \t]*([^|]+?)[ \t]*\|[ \t]*([^|]+?)[ \t]*\|[ \t]*([^|]+?)[ \t]*\|[ \t]*([^|]+?)[ \t]*\|",
+            re.MULTILINE,
+        )
+        for match in table_row_pattern.finditer(text):
+            c1 = match.group(1).strip()
+            c3 = match.group(3).strip()
+            c4 = match.group(4).strip()
+            if re.match(r"^:?-+:?$", c1):
+                continue
+            c1_clean = re.sub(r"^\[(.*?)\](?:\(.*\))?$", r"\1", c1).strip("*`# \t")
+            m_row_id = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})\b", c1_clean, re.IGNORECASE)
+            if not m_row_id:
+                continue
+            row_num = int(m_row_id.group(1))
+            norm_row_id = f"{row_num:02d}"
+
+            if "resolved" in c4.lower():
+                resolved_ids.add(norm_row_id)
+                resolved_ids.add(str(row_num))
+
+            if norm_row_id not in ticket_blockers:
+                b_list_row: list[str] = []
+                if not re.search(r"\bnone\b", c3, re.IGNORECASE):
+                    for b_match in re.finditer(r"\b([0-9]{1,3})\b", c3):
+                        b_list_row.append(f"{int(b_match.group(1)):02d}")
+                ticket_blockers[norm_row_id] = b_list_row
+
+        edge_pattern = re.compile(
+            r"^[ \t]*(?:T|ticket[-_]?)?([0-9]{1,4})\s*(?:-->|-.->|==>)(?:\|[^|]*\|)?\s*(?:T|ticket[-_]?)?([0-9]{1,4})\b",
+            re.IGNORECASE,
+        )
+        for tr in lines:
+            m_edge = edge_pattern.search(tr.strip())
+            if m_edge:
+                src_tid = f"{int(m_edge.group(1)):02d}"
+                dst_tid = f"{int(m_edge.group(2)):02d}"
+                if dst_tid not in ticket_blockers:
+                    ticket_blockers[dst_tid] = []
+                if src_tid not in ticket_blockers[dst_tid]:
+                    ticket_blockers[dst_tid].append(src_tid)
+
+        if "S_FRONTIER" not in subgraph_order:
+            subgraph_order.append("S_FRONTIER")
+            subgraph_nodes["S_FRONTIER"] = []
+            subgraph_headers["S_FRONTIER"] = f"  {canonical_headers['S_FRONTIER']}"
+
+        remaining_blocked: list[str] = []
+        for blk_decl in subgraph_nodes.get("S_BLOCKED", []):
+            m_blk_tid = re.search(r'\b(?:T|ticket[-_]?)?([0-9]{1,4})\b', blk_decl, re.IGNORECASE)
+            blk_tid = f"{int(m_blk_tid.group(1)):02d}" if m_blk_tid else ""
+            blk_blockers = ticket_blockers.get(blk_tid, [])
+            if blk_tid and blk_blockers and all(b in resolved_ids for b in blk_blockers):
+                m_nd = re.match(r'^[ \t]*([A-Za-z0-9_-]+)\s*\[(["\']?)(.*?)\2\]', blk_decl)
+                if m_nd:
+                    blk_var = m_nd.group(1)
+                    raw_blk_lbl = m_nd.group(3)
+                    clean_blk_lbl = re.sub(
+                        r"\s*[\(\[](?:Frontier|Ready|In[- ]Progress|Resolved|Blocked)[\)\]]\s*$",
+                        "",
+                        raw_blk_lbl,
+                        flags=re.IGNORECASE,
+                    ).strip()
+                    new_blk_decl = f'{blk_var}["{clean_blk_lbl} (Frontier)"]'
+                    subgraph_nodes["S_FRONTIER"].append(new_blk_decl)
+                else:
+                    subgraph_nodes["S_FRONTIER"].append(blk_decl)
+            else:
+                remaining_blocked.append(blk_decl)
+
+        subgraph_nodes["S_BLOCKED"] = remaining_blocked
+        subgraph_nodes["S_FRONTIER"].sort(key=_sort_key)
+        subgraph_nodes["S_BLOCKED"].sort(key=_sort_key)
+
+    canonical_sg_order = ["S_RESOLVED", "S_IN_PROGRESS", "S_FRONTIER", "S_BLOCKED"]
+    for sg_key in canonical_sg_order:
+        if sg_key in (target_subgraph, "S_RESOLVED", "S_FRONTIER") and sg_key not in subgraph_order:
+            subgraph_order.append(sg_key)
+            subgraph_nodes[sg_key] = []
+            subgraph_headers[sg_key] = f"  {canonical_headers.get(sg_key, f'subgraph {sg_key}')}"
+
+    subgraph_order.sort(key=lambda s: canonical_sg_order.index(s) if s in canonical_sg_order else 99)
+
+    out_body_lines: list[str] = []
+    if top_lines:
+        out_body_lines.extend(top_lines)
+    else:
+        out_body_lines.append("graph TD")
+
+    for sg in subgraph_order:
+        hdr = subgraph_headers.get(sg, f"  subgraph {sg}").strip()
+        out_body_lines.append(f"  {hdr}")
+        nodes = subgraph_nodes.get(sg, [])
+        if not nodes:
+            out_body_lines.append("    %% None")
+        else:
+            for n in nodes:
+                out_body_lines.append(f"    {n.strip()}")
+        out_body_lines.append("  end")
+        out_body_lines.append("")
+
+    if trailing_lines:
+        for tr in trailing_lines:
+            out_body_lines.append(f"  {tr.strip()}")
+
+    new_body = "\n".join(out_body_lines).rstrip()
+    if new_body == body.strip():
+        return text, False
+
+    new_text = text[:m.start(2)] + new_body + text[m.end(2):]
+    return new_text, True
+
+
 def update_task_graph_progress(
     task_graph_path: Path | str,
     ticket_ref: str,
@@ -3375,6 +4511,10 @@ def update_task_graph_progress(
         content = path.read_text(encoding="utf-8")
     except OSError:
         return False
+
+    has_clustered_subgraphs = bool(
+        re.search(r"^[ \t]*subgraph\s+S_", content, re.MULTILINE)
+    )
 
     newline = "\r\n" if "\r\n" in content else "\n"
     lines = content.splitlines()
@@ -3506,8 +4646,8 @@ def update_task_graph_progress(
                 updated_lines.append(line)
                 continue
 
-        if not stripped.startswith("|"):
-            target_ids: list[str] = []
+        if not stripped.startswith("|") and not has_clustered_subgraphs:
+            target_ids = []
             if num_val is not None:
                 target_ids.append(rf"T0*{num_val}")
                 target_ids.append(rf"ticket-0*{num_val}")
@@ -3555,6 +4695,21 @@ def update_task_graph_progress(
             joined_text,
             flags=re.MULTILINE,
         )
+
+    if has_clustered_subgraphs:
+        target_subgraph = "S_IN_PROGRESS" if is_in_progress else "S_RESOLVED"
+        new_suffix = "(In Progress)" if is_in_progress else "(Resolved)"
+        migrated_text, did_migrate = _migrate_clustered_subgraph_node(
+            joined_text,
+            canonical_id=canonical_id,
+            num_val=num_val,
+            target_subgraph=target_subgraph,
+            new_suffix=new_suffix,
+            scanned_tickets=scanned_tickets,
+        )
+        if did_migrate:
+            joined_text = migrated_text
+            graph_updated = True
 
     if joined_text != content:
         return _atomic_write_file(path, joined_text, raise_on_error=raise_on_error)
@@ -3984,6 +5139,7 @@ def claim_ticket(
     root_dir: Path | str | None = None,
     tracker_dir: Path | str | None = None,
     branch: str = "",
+    lean_stream: bool = False,
 ) -> ResolutionResult:
     """
     [CLAIM-01] [ERR-CLAIM-01] Atomically claims a ticket on disk.
@@ -4026,6 +5182,21 @@ def claim_ticket(
     issues_dir = ticket_path.parent
     feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
 
+    try:
+        raw_ticket_text = ticket_path.read_text(encoding="utf-8")
+        meta = validator._parse_ticket_markdown(raw_ticket_text, ticket_path.stem)
+        existing_status = meta.get("Status", meta.get("status", "")).strip()
+    except Exception:
+        existing_status = ""
+
+    if validator._is_status_resolved(existing_status):
+        diagnostic = f"ℹ️ [EDGE-CLAIM-RACE] Ticket '{canonical_id}' is already resolved (status: '{existing_status}'). Claim skipped."
+        return ResolutionResult(0, diagnostic, dispatched=False, suppressed=False)
+
+    if validator._is_status_in_progress(existing_status):
+        diagnostic = f"ℹ️ [EDGE-CLAIM-RACE] Ticket '{canonical_id}' is already in-progress (status: '{existing_status}'). Claim is idempotent."
+        return ResolutionResult(0, diagnostic, dispatched=False, suppressed=False)
+
     # [ERR-DRAIN-01] Detect circular dependencies in task graph DAG before claiming
     cycle_check = detect_dag_cycles(feature_dir)
     if cycle_check.has_cycle:
@@ -4045,21 +5216,51 @@ def claim_ticket(
     ]
 
     seen_tg_paths: set[Path] = set()
-    for tg_candidate in task_graph_candidates:
-        try:
+    target_failing = next((c for c in task_graph_candidates if c.is_file()), feature_dir / "task-graph.md")
+    try:
+        for tg_candidate in task_graph_candidates:
             if tg_candidate.is_file():
                 resolved_tg = tg_candidate.resolve()
                 if resolved_tg not in seen_tg_paths:
                     seen_tg_paths.add(resolved_tg)
+                    target_failing = tg_candidate
+                    try:
+                        tg_raw = resolved_tg.read_text(encoding="utf-8")
+                        is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
+                        if not is_valid:
+                            if not lean_stream:
+                                sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+                                sys.stdout.flush()
+                            recover_malformed_dashboard(
+                                resolved_tg,
+                                root_dir=search_dir,
+                                validator=validator,
+                                write_back=True,
+                                force_heal=True,
+                            )
+                    except Exception:
+                        pass
                     update_task_graph_progress(
                         resolved_tg,
                         canonical_id,
                         "🟡 in-progress",
                         dag_complete=False,
                         validator=validator,
+                        raise_on_error=True,
                     )
+    except OSError as exc:
+        try:
+            validator.update_ticket_status(ticket_path, existing_status or "ready-for-agent")
         except Exception:
             pass
+        failing_target = _normalize_failing_path(target_failing, exc)
+        return handle_filesystem_io_error(
+            target_path=failing_target,
+            exc=exc,
+            ticket_id=canonical_id,
+            feature_dir=feature_dir,
+            action="claim ticket and synchronize task graph on disk",
+        )
 
     confirm_msg = f"✅ Ticket '{canonical_id}' claimed on disk (status: 'in-progress')."
     return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
@@ -4125,6 +5326,13 @@ def resolve_ticket_atomic(
 
     issues_dir = ticket_path.parent
     feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    try:
+        raw_ticket_text = ticket_path.read_text(encoding="utf-8")
+        meta = validator._parse_ticket_markdown(raw_ticket_text, ticket_path.stem)
+        existing_status = meta.get("Status", meta.get("status", "")).strip()
+    except Exception:
+        existing_status = "in-progress"
 
     # [RUN-02] Verify execution state machine presence and stage gating before resolving
     state_dir = feature_dir if (feature_dir / "execution-state.json").is_file() else (
@@ -4214,6 +5422,22 @@ def resolve_ticket_atomic(
                     if resolved_tg not in seen_tg_paths:
                         seen_tg_paths.add(resolved_tg)
                         target_failing = tg_candidate
+                        try:
+                            tg_raw = resolved_tg.read_text(encoding="utf-8")
+                            is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
+                            if not is_valid:
+                                if not lean_stream:
+                                    sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+                                    sys.stdout.flush()
+                                recover_malformed_dashboard(
+                                    resolved_tg,
+                                    root_dir=search_dir,
+                                    validator=validator,
+                                    write_back=True,
+                                    force_heal=True,
+                                )
+                        except Exception:
+                            pass
                         update_task_graph_progress(
                             tg_candidate,
                             canonical_id,
@@ -4232,6 +5456,10 @@ def resolve_ticket_atomic(
                 raise_on_error=True,
             )
         except OSError as exc:
+            try:
+                validator.update_ticket_status(ticket_path, existing_status or "in-progress")
+            except Exception:
+                pass
             failing_target = _normalize_failing_path(target_failing, exc)
             return handle_filesystem_io_error(
                 target_path=failing_target,
@@ -4292,6 +5520,22 @@ def resolve_ticket_atomic(
                 if resolved_tg not in seen_tg_paths:
                     seen_tg_paths.add(resolved_tg)
                     target_failing = tg_candidate
+                    try:
+                        tg_raw = resolved_tg.read_text(encoding="utf-8")
+                        is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
+                        if not is_valid:
+                            if not lean_stream:
+                                sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+                                sys.stdout.flush()
+                            recover_malformed_dashboard(
+                                resolved_tg,
+                                root_dir=search_dir,
+                                validator=validator,
+                                write_back=True,
+                                force_heal=True,
+                            )
+                    except Exception:
+                        pass
                     update_task_graph_progress(
                         tg_candidate,
                         canonical_id,
@@ -4311,6 +5555,10 @@ def resolve_ticket_atomic(
             raise_on_error=True,
         )
     except OSError as exc:
+        try:
+            validator.update_ticket_status(ticket_path, existing_status or "in-progress")
+        except Exception:
+            pass
         failing_target = _normalize_failing_path(target_failing, exc)
         return handle_filesystem_io_error(
             target_path=failing_target,
@@ -5201,6 +6449,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
     parser.add_argument("--claim", action="store_true", help="Claim a ticket atomically (mark in-progress on disk)")
+    parser.add_argument("--validate-template", dest="validate_template", action="store_true", help="Validate canonical task graph template contract schema integrity ([TMPL-01], [ERR-TMPL-CORRUPT])")
     parser.add_argument("--client-path", default="", help=argparse.SUPPRESS)
     parser.add_argument("--timeout", type=float, default=15.0, help=argparse.SUPPRESS)
     parser.add_argument("--current-conversation-id", default=None, help=argparse.SUPPRESS)
@@ -5221,17 +6470,42 @@ def main(argv: Sequence[str] | None = None) -> int:
     root_arg = Path(args.root) if args.root else None
     tracker_arg = Path(args.tracker_dir) if args.tracker_dir else None
 
+    if getattr(args, "validate_template", False):
+        target_root = tracker_arg or root_arg or REPO_ROOT
+        is_ok, tmpl_errors = validate_task_graph_template_contract(root_dir=target_root)
+        if is_ok:
+            sys.stdout.write("✅ [TMPL-01] Canonical task graph template adheres to Dual-Layer Cockpit contract.\n")
+            return 0
+        else:
+            for err in tmpl_errors:
+                sys.stderr.write(f"❌ {err}\n")
+            return 1
+
     if getattr(args, "recover_dashboard", False):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
-        rec_res = recover_malformed_dashboard(search_target, root_dir=root_arg, validator=validator)
-        sys.stdout.write(rec_res.diagnostic + "\n\n" + rec_res.artifact + "\n")
-        return 0
+        try:
+            rec_res = recover_malformed_dashboard(search_target, root_dir=root_arg, validator=validator)
+            sys.stdout.write(rec_res.diagnostic + "\n\n" + rec_res.artifact + "\n")
+            return 0
+        except DagCycleError as exc:
+            sys.stderr.write(str(exc) + "\n")
+            return 1
+        except ScaffoldEmptyError as exc:
+            sys.stderr.write(str(exc) + "\n")
+            return 1
 
     if getattr(args, "render_dashboard", False):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
-        dash_res = render_task_dashboard(search_target, root_dir=root_arg, validator=validator)
-        sys.stdout.write(dash_res.artifact + "\n\n" + dash_res.chat_stream + "\n")
-        return 0
+        try:
+            dash_res = render_task_dashboard(search_target, root_dir=root_arg, validator=validator)
+            sys.stdout.write(dash_res.artifact + "\n\n" + dash_res.chat_stream + "\n")
+            return 0
+        except DagCycleError as exc:
+            sys.stderr.write(str(exc) + "\n")
+            return 1
+        except ScaffoldEmptyError as exc:
+            sys.stderr.write(str(exc) + "\n")
+            return 1
 
     if args.check_dag_only:
         search_target = tracker_arg or root_arg or REPO_ROOT

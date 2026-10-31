@@ -3723,6 +3723,202 @@ graph TD
         finally:
             tg_path.chmod(0o644)
 
+    def _create_clustered_task_graph(self) -> Path:
+        content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |\n"
+            "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/test/spec.md` |\n"
+            "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/test/issues/*.md` |\n"
+            "| 4 | Implementation Swarm | 🟡 in-progress (0/2 resolved) | `/implement <NN>` | Verified Commits on HEAD |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/test/code-review.md` |\n"
+            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/test/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+            "| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  subgraph S_RESOLVED["✅ Completed & Verified"]\n'
+            "    %% None\n"
+            "  end\n\n"
+            '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+            "    %% None\n"
+            "  end\n\n"
+            '  subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]\n'
+            '    T01["01: Core Architecture (Frontier)"]\n'
+            "  end\n\n"
+            '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n'
+            '    T02["02: Worker Service"]\n'
+            "  end\n\n"
+            "  T01 --> T02\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |\n"
+            "| 02 | Worker Service | 01 | blocked | - |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(content, encoding="utf-8")
+        return tg_path
+
+    def test_claim_ticket_subgraph_migration_claim_01(self):
+        """
+        [CLAIM-01] GIVEN a task graph partitioned into clustered subgraphs,
+        WHEN claiming an active frontier ticket via claim_ticket,
+        THEN the ticket frontmatter is updated to '**Status:** in-progress',
+        AND the ticket node declaration is migrated out of S_FRONTIER into S_IN_PROGRESS with label annotation '(In Progress)',
+        AND the status progress table row is updated to '🟡 in-progress',
+        AND empty subgraphs are sanitized with '%% None'.
+        """
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="blocked", blocked_by="01")
+        tg_path = self._create_clustered_task_graph()
+
+        res = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0, f"claim_ticket failed: {res.message}")
+        self.assertIn("claimed on disk", res.message)
+
+        ticket_content = ticket1.read_text(encoding="utf-8")
+        self.assertIn("**Status:** in-progress", ticket_content)
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        mermaid_match = re.search(r"```mermaid\s*\n(.*?)```", tg_content, re.DOTALL)
+        self.assertIsNotNone(mermaid_match)
+        mermaid_block = mermaid_match.group(1)
+
+        # S_IN_PROGRESS contains T01 with (In Progress) and no %% None
+        inp_match = re.search(r'subgraph S_IN_PROGRESS\["🟡 In Progress"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
+        self.assertIsNotNone(inp_match)
+        self.assertIn('T01["01: Core Architecture (In Progress)"]', inp_match.group(1))
+        self.assertNotIn("%% None", inp_match.group(1))
+
+        # S_FRONTIER no longer contains T01 and emits %% None as it is now empty
+        fro_match = re.search(r'subgraph S_FRONTIER\["🎯 Active Frontier \(Ready to Start\)"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
+        self.assertIsNotNone(fro_match)
+        self.assertNotIn("T01", fro_match.group(1))
+        self.assertIn("%% None", fro_match.group(1))
+
+        # S_BLOCKED still contains T02
+        blk_match = re.search(r'subgraph S_BLOCKED\["⏳ Blocked \(Waiting Dependencies\)"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
+        self.assertIsNotNone(blk_match)
+        self.assertIn('T02["02: Worker Service"]', blk_match.group(1))
+
+        # Table row status updated to 🟡 in-progress
+        self.assertIn("| 01 | Core Architecture | None (Frontier) | 🟡 in-progress | - |", tg_content)
+
+    def test_claim_ticket_subgraph_migration_edge_claim_race_in_progress(self):
+        """
+        [EDGE-CLAIM-RACE] GIVEN a ticket already marked 'Status: in-progress',
+        WHEN claim_ticket is invoked on that ticket,
+        THEN the command detects the existing active state,
+        outputs an informative diagnostic,
+        and exits cleanly with exit code 0 idempotently without mutating states or duplicating nodes.
+        """
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_content_initial = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+            '    T01["01: Core Architecture (In Progress)"]\n'
+            "  end\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None | 🟡 in-progress | - |\n"
+        )
+        tg_path.write_text(tg_content_initial, encoding="utf-8")
+
+        res = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0)
+        self.assertIn("already in-progress", res.message.lower())
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertEqual(tg_content.count("T01"), 1)
+        self.assertEqual(tg_content.count("(In Progress)"), 1)
+
+    def test_claim_ticket_subgraph_migration_edge_claim_race_resolved(self):
+        """
+        [EDGE-CLAIM-RACE] GIVEN a ticket already marked 'Status: resolved' with a verified commit SHA,
+        WHEN claim_ticket is invoked on that ticket,
+        THEN the command detects the existing terminal state,
+        outputs an informative diagnostic,
+        and exits cleanly with exit code 0 idempotently without mutating verified commit SHAs or duplicating nodes.
+        """
+        from scripts.internal.resolve_ticket import claim_ticket
+
+        ticket_content_initial = (
+            "# 01: Core Architecture\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** none\n"
+            "**Verified Commit:** deadbeef123\n"
+            "**Context:** spec.md#L1\n"
+            "**Seam:** seam.py\n"
+            "**Verification:** verify.sh\n"
+            "**Guardrails:** strict\n"
+        )
+        ticket1 = self.issues_dir / "01-core.md"
+        ticket1.write_text(ticket_content_initial, encoding="utf-8")
+
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_content_initial = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  subgraph S_RESOLVED["✅ Completed & Verified"]\n'
+            '    T01["01: Core Architecture (Resolved)"]\n'
+            "  end\n\n"
+            '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+            "    %% None\n"
+            "  end\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None | ✅ resolved | deadbeef123 |\n"
+        )
+        tg_path.write_text(tg_content_initial, encoding="utf-8")
+
+        res = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0)
+        self.assertIn("already resolved", res.message.lower())
+
+        # Ticket file must remain intact
+        self.assertEqual(ticket1.read_text(encoding="utf-8"), ticket_content_initial)
+
+        # Task graph must remain intact with verified commit SHA preserved
+        self.assertEqual(tg_path.read_text(encoding="utf-8"), tg_content_initial)
+
+    def test_claim_ticket_subgraph_migration_via_cli(self):
+        """
+        [CLAIM-01] Validates scripts/claim-ticket.sh migrates clustered subgraph nodes via CLI execution.
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_ticket("02-worker.md", "02: Worker Service", status="blocked", blocked_by="01")
+        tg_path = self._create_clustered_task_graph()
+
+        proc = subprocess.run(
+            ["bash", str(self.claim_script), "01", "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+        self.assertIn("claimed on disk", proc.stdout)
+
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertIn('T01["01: Core Architecture (In Progress)"]', tg_content)
+        self.assertIn("🟡 in-progress", tg_content)
+
+
 
 class TestVerifyCommitAndReconcile(unittest.TestCase):
     """
@@ -6675,6 +6871,127 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         self.assertIn("```mermaid", disk_content)
         self.assertIn("| Ticket | Title | Blockers | Status |", disk_content)
 
+    def test_recover_malformed_dashboard_clustered_subgraphs(self):
+        """
+        [ERR-DASH-CORRUPT] GIVEN an on-disk task-graph.md file corrupted by malformed Markdown table syntax,
+        truncated lines, or damaged Mermaid subgraph fences,
+        WHEN scripts/resolve-ticket.sh or scripts/claim-ticket.sh executes,
+        THEN the engine detects the schema corruption via validate_task_graph_schema,
+        outputs diagnostic '[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery',
+        and invokes recover_malformed_dashboard to reconstruct the complete Dual-Layer Clustered Subgraph Cockpit
+        directly from authoritative ticket files under .scratch/<feature-slug>/issues/,
+        preserving verified commit SHAs, active frontier states, and macro phase progress counters.
+        """
+        from scripts.internal.resolve_ticket import recover_malformed_dashboard, validate_task_graph_schema
+
+        claim_script = REPO_ROOT / "scripts" / "claim-ticket.sh"
+        resolve_script = self.script_path
+
+        # 1. Authoritative ticket setup
+        t1 = self._create_ticket("01-core.md", "01: Core Architecture", status="✅ resolved", blockers="None")
+        t1_content = t1.read_text(encoding="utf-8")
+        t1.write_text(t1_content.replace("**Status:** ✅ resolved", "**Status:** ✅ resolved\n**Verified Commit:** c0ffee1"), encoding="utf-8")
+
+        self._create_ticket("02-api.md", "02: API Client", status="ready-for-agent", blockers="01")
+        self._create_ticket("03-service.md", "03: Service Layer", status="ready-for-agent", blockers="02")
+
+        # 2. Corrupt task-graph.md on disk with damaged Mermaid subgraph fences, truncated lines, and mangled table syntax
+        corrupted_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "### Layer 1: Main Flow Lifecycle\n"
+            "| Phase | Name | Description | Status | Reference |\n"
+            "| :---: | :--- | :--- | :--- | :--- |\n"
+            "| 4 | Implementation | Build | 🟡 in-progress (1/3 resolved) | skills/implement/SKILL.md |\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            "  subgraph S_RESOLVED[\"✅ Completed & Verified\"]\n"
+            "    T01[\"01: Core Architecture (Resolved)\"]\n"
+            "  subgraph S_FRONTIER[\"🎯 Active Frontier (Ready to Start)\"]\n"
+            "    T02[\"02: API Client (Frontier)\"]\n"
+            "  %% Corrupted Mermaid block: missing end fences for subgraphs!\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None | ✅ resolved | c0ffee1\n"
+            "corrupted line without table markup\n"
+            "| 02 | API Client | 01 | ready-for-agent | - |\n"
+            "| 03 | Service Layer | 02 | ready-for-agent | - |\n"
+        )
+        tg_file = self.feature_dir / "task-graph.md"
+        tg_file.write_text(corrupted_content, encoding="utf-8")
+
+        # Verify initial corruption is rejected by validate_task_graph_schema
+        is_init_valid, init_errors = validate_task_graph_schema(corrupted_content)
+        self.assertFalse(is_init_valid, "Corrupted content must fail validate_task_graph_schema")
+        self.assertTrue(len(init_errors) > 0)
+
+        # 3. Test self-healing triggered by scripts/claim-ticket.sh
+        proc_claim = subprocess.run(
+            [str(claim_script), "02", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_claim.returncode, 0, f"claim-ticket.sh STDERR: {proc_claim.stderr}\nSTDOUT: {proc_claim.stdout}")
+        self.assertIn("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery", proc_claim.stdout)
+
+        # Inspect on-disk healed dashboard after claim
+        healed_claim_content = tg_file.read_text(encoding="utf-8")
+        is_claim_valid, claim_errors = validate_task_graph_schema(healed_claim_content)
+        self.assertTrue(is_claim_valid, f"Healed task graph must be schema-valid after claim, got errors: {claim_errors}")
+
+        # Assert complete Dual-Layer Clustered Subgraph Cockpit structure preserved
+        self.assertIn("Main Flow Lifecycle", healed_claim_content)
+        self.assertIn("🟡 in-progress (1/3 resolved)", healed_claim_content)
+        self.assertIn('subgraph S_RESOLVED["✅ Completed & Verified"]', healed_claim_content)
+        self.assertIn('subgraph S_IN_PROGRESS["🟡 In Progress"]', healed_claim_content)
+        self.assertIn('subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', healed_claim_content)
+        self.assertIn('subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]', healed_claim_content)
+        self.assertIn('T01["01: Core Architecture (Resolved)"]', healed_claim_content)
+        self.assertIn('T02["02: API Client (In Progress)"]', healed_claim_content)
+        self.assertIn('T03["03: Service Layer', healed_claim_content)
+
+        # Assert verified commit SHA preserved in status table
+        self.assertIn("| 01 | Core Architecture | None | ✅ resolved | c0ffee1 |", healed_claim_content)
+        self.assertIn("| 02 | API Client | 01 | 🟡 in-progress | - |", healed_claim_content)
+
+        # 4. Corrupt task-graph.md again before ticket resolution
+        tg_file.write_text("corrupted truncated line before resolve", encoding="utf-8")
+        _init_test_execution_state(self.feature_dir, ticket_id="02")
+
+        # 5. Test self-healing triggered by scripts/resolve-ticket.sh
+        proc_resolve = subprocess.run(
+            [str(resolve_script), "02", "beef999", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_resolve.returncode, 0, f"resolve-ticket.sh STDERR: {proc_resolve.stderr}\nSTDOUT: {proc_resolve.stdout}")
+        self.assertIn("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery", proc_resolve.stdout)
+
+        # Inspect on-disk healed dashboard after resolution
+        healed_resolve_content = tg_file.read_text(encoding="utf-8")
+        is_resolve_valid, resolve_errors = validate_task_graph_schema(healed_resolve_content)
+        self.assertTrue(is_resolve_valid, f"Healed task graph must be schema-valid after resolve, got errors: {resolve_errors}")
+
+        # Assert macro phase progress counters and frontier recalculation
+        self.assertIn("🟡 in-progress (2/3 resolved)", healed_resolve_content)
+        self.assertIn('T02["02: API Client (Resolved)"]', healed_resolve_content)
+        self.assertIn('T03["03: Service Layer (Frontier)"]', healed_resolve_content)
+        self.assertIn("| 01 | Core Architecture | None | ✅ resolved | c0ffee1 |", healed_resolve_content)
+        self.assertIn("| 02 | API Client | 01 | ✅ resolved | beef999 |", healed_resolve_content)
+
+        # 6. Test direct recover_malformed_dashboard seam recovery
+        rec_direct = recover_malformed_dashboard(tg_file, root_dir=self.test_root, force_heal=True)
+        self.assertTrue(rec_direct.is_recovered)
+        self.assertIn("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery", rec_direct.diagnostic)
+        self.assertEqual(rec_direct.total_tickets, 3)
+        self.assertEqual(rec_direct.resolved_tickets, 2)
+        self.assertEqual(rec_direct.frontier, ["03"])
+
+
 
 class TestCodeReviewRemediationStandardsAndSmells(unittest.TestCase):
     """
@@ -7011,8 +7328,1148 @@ graph TD
         self.assertIn("01", tg_text)
 
 
+class TestTaskGraphSchemaAndTemplateHygiene(unittest.TestCase):
+    """
+    [TMPL-01] [EDGE-TMPL-PROMPT-FENCE] Test suite for Task Graph Schema Content Hygiene
+    and Canonical Template Contract.
+    """
+
+    def setUp(self):
+        from scripts.internal.verify_integrity import ManifestValidator
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.validator = ManifestValidator()
+        self.template_path = REPO_ROOT / "skills" / "to-tickets" / "resources" / "task-graph-template.md"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_validate_task_graph_schema_content_hygiene(self):
+        """
+        [TMPL-01] [EDGE-TMPL-PROMPT-FENCE] Validates validate_task_graph_schema content hygiene:
+        - Accepts valid Dual-Layer Task Graph Cockpit schemas.
+        - Rejects prohibited starter prompt code blocks containing '/implement'.
+        - Rejects prohibited 'Ready-to-Run Starter Prompt' sections.
+        - Rejects prohibited 'Layer 3' handoff sections.
+        """
+        from scripts.internal.resolve_ticket import validate_task_graph_schema
+
+        valid_cockpit = (
+            "# Task Graph: Feature Dashboard\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md` |\n"
+            "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/feat/spec.md` |\n"
+            "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/feat/issues/*.md` |\n"
+            "| 4 | Implementation Swarm | 🟡 in-progress (0/2 resolved) | `/implement <NN>` | Verified Commits |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/feat/code-review.md` |\n"
+            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/feat/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR |\n"
+            "| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks |\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  subgraph S_RESOLVED["✅ Completed & Verified"]\n'
+            "    %% None\n"
+            "  end\n"
+            '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+            "    %% None\n"
+            "  end\n"
+            '  subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]\n'
+            '    T01["01: Core Architecture Slice (Frontier)"]\n'
+            "  end\n"
+            '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n'
+            '    T02["02: Dependent Engine Slice"]\n'
+            "  end\n"
+            "  T01 --> T02\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture Slice | None (Frontier) | ready-for-agent | - |\n"
+            "| 02 | Dependent Engine Slice | 01 | blocked | - |\n"
+        )
+        is_valid, errors = validate_task_graph_schema(valid_cockpit)
+        self.assertTrue(is_valid, f"Expected valid cockpit, got errors: {errors}")
+
+        # Prohibited /implement block
+        bad_implement = valid_cockpit + "\n```bash\n/implement 01\n```\n"
+        is_valid, errors = validate_task_graph_schema(bad_implement)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("prohibited starter prompt code block" in e for e in errors))
+
+        # Prohibited Starter Prompt header
+        bad_starter = valid_cockpit + "\n## Ready-to-Run Starter Prompt\nRun /implement 01\n"
+        is_valid, errors = validate_task_graph_schema(bad_starter)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("prohibited 'Ready-to-Run Starter Prompt' section" in e for e in errors))
+
+        # Prohibited Layer 3 header
+        bad_layer3 = valid_cockpit + "\n## Layer 3: Active Frontier & Next Action Handoff\nRun /implement 01\n"
+        is_valid, errors = validate_task_graph_schema(bad_layer3)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("prohibited 'Layer 3' handoff section" in e for e in errors))
+
+    def test_validate_task_graph_schema_content_hygiene_tmpl_01(self):
+        """
+        [TMPL-01] GIVEN the /to-tickets skill assets and resources,
+        WHEN inspecting skills/to-tickets/resources/task-graph-template.md,
+        THEN the template file MUST define the canonical Dual-Layer Task Graph Cockpit structure
+        containing Layer 1 (Macro 8-phase Lifecycle Tracker table), Layer 2 (Clustered Subgraphs
+        in Mermaid graph TD with S_RESOLVED, S_IN_PROGRESS, S_FRONTIER, S_BLOCKED), and the 5-column
+        status table (| Ticket | Title | Blockers | Status | Verified Commit |),
+        AND the template MUST contain zero raw starter prompt code blocks or Layer 3 code fences.
+        """
+        self.assertTrue(self.template_path.is_file(), f"Missing template file: {self.template_path}")
+        content = self.template_path.read_text(encoding="utf-8")
+
+        # Layer 1: Macro 8-phase Lifecycle Tracker table
+        self.assertIn("## 🧭 Main Flow Lifecycle", content)
+        self.assertIn("| # | Phase | Status | Command | Deliverable |", content)
+        for phase_num in range(1, 9):
+            self.assertRegex(content, rf"\|\s*{phase_num}\s*\|")
+
+        # Layer 2: Clustered Subgraphs in Mermaid graph TD
+        self.assertIn("```mermaid", content)
+        self.assertIn("graph TD", content)
+        self.assertIn("subgraph S_RESOLVED", content)
+        self.assertIn("subgraph S_IN_PROGRESS", content)
+        self.assertIn("subgraph S_FRONTIER", content)
+        self.assertIn("subgraph S_BLOCKED", content)
+
+        # 5-column status table
+        self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", content)
+
+        # Zero raw starter prompt code blocks or Layer 3 code fences
+        code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
+        self.assertFalse(any("/implement" in b for b in code_blocks), "Template contains prohibited /implement block")
+        self.assertNotRegex(content, r"(?m)^#+\s*Layer\s+3")
+        self.assertNotRegex(content, r"(?m)^#+\s*(?:Ready-to-Run\s+)?Starter\s+Prompt")
+
+    def test_validate_task_graph_schema_content_hygiene_edge_tmpl_prompt_fence(self):
+        """
+        [EDGE-TMPL-PROMPT-FENCE] GIVEN an edit or inspection of skills/to-tickets/resources/task-graph-template.md
+        attempting to re-introduce raw starter prompt code fences or ## Layer 3 handoff blocks,
+        WHEN the template file is audited against [DASH-01] and [SUMM-02] dashboard rules,
+        THEN the validator detects the forbidden triple-backtick prompt code fences or Layer 3 header,
+        AND raises diagnostic '[ERR-TMPL-PROMPT-FENCE] task-graph-template.md must remain purely visual and contain zero raw starter prompt code blocks',
+        failing with exit code 1 until prompt fences are removed.
+        """
+        from scripts.internal.resolve_ticket import validate_task_graph_template_contract
+
+        # 1. Clean template passes
+        is_valid, errors = validate_task_graph_template_contract(self.template_path)
+        self.assertTrue(is_valid, f"Expected clean template to pass, got errors: {errors}")
+
+        # 2. Re-introducing /implement prompt fence triggers [ERR-TMPL-PROMPT-FENCE]
+        corrupted_fence = self.template_path.read_text(encoding="utf-8") + "\n```bash\n/implement 01\n```\n"
+        is_valid, errors = validate_task_graph_template_contract(corrupted_fence)
+        self.assertFalse(is_valid)
+        self.assertTrue(
+            any("[ERR-TMPL-PROMPT-FENCE]" in e for e in errors),
+            f"Expected [ERR-TMPL-PROMPT-FENCE] in errors: {errors}",
+        )
+        self.assertTrue(
+            any("task-graph-template.md must remain purely visual and contain zero raw starter prompt code blocks" in e for e in errors),
+            f"Expected visual-only prompt diagnostic in errors: {errors}",
+        )
+
+        # 3. Re-introducing ## Layer 3 handoff block triggers [ERR-TMPL-PROMPT-FENCE]
+        corrupted_layer3 = self.template_path.read_text(encoding="utf-8") + "\n## Layer 3: Active Frontier & Next Action Handoff\n"
+        is_valid, errors = validate_task_graph_template_contract(corrupted_layer3)
+        self.assertFalse(is_valid)
+        self.assertTrue(
+            any("[ERR-TMPL-PROMPT-FENCE]" in e for e in errors),
+            f"Expected [ERR-TMPL-PROMPT-FENCE] in errors: {errors}",
+        )
+
+    def test_task_graph_template_contract_validation_err_tmpl_corrupt(self):
+        """
+        [ERR-TMPL-CORRUPT] GIVEN an unauthorized alteration to skills/to-tickets/resources/task-graph-template.md
+        that drops mandatory table columns, mangles Markdown table pipes, or removes required clustered subgraphs
+        (S_RESOLVED, S_IN_PROGRESS, S_FRONTIER, S_BLOCKED),
+        WHEN template validation audits the template file,
+        THEN the validator rejects the altered template with exit code 1,
+        reporting '[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract'.
+        """
+        import subprocess
+        from scripts.internal.resolve_ticket import validate_task_graph_template_contract
+
+        clean_template = self.template_path.read_text(encoding="utf-8")
+
+        corrupted_cols = clean_template.replace(
+            "| Ticket | Title | Blockers | Status | Verified Commit |",
+            "| Ticket | Title | Blockers | Status |",
+        )
+        is_valid, errors = validate_task_graph_template_contract(corrupted_cols)
+        self.assertFalse(is_valid)
+        self.assertTrue(
+            any("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract" in e for e in errors),
+            f"Expected [ERR-TMPL-CORRUPT] diagnostic in errors: {errors}",
+        )
+
+        corrupted_lifecycle = clean_template.replace(
+            "| # | Phase | Status | Command | Deliverable |",
+            "| # | Phase | Status | Command |",
+        )
+        is_valid, errors = validate_task_graph_template_contract(corrupted_lifecycle)
+        self.assertFalse(is_valid)
+        self.assertTrue(
+            any("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract" in e for e in errors),
+            f"Expected [ERR-TMPL-CORRUPT] diagnostic in errors: {errors}",
+        )
+
+        corrupted_pipes = clean_template.replace(
+            "| 01 | Core Architecture Slice | None (Frontier) | ready-for-agent | - |",
+            "| 01 | Core Architecture Slice None (Frontier) ready-for-agent -",
+        )
+        is_valid, errors = validate_task_graph_template_contract(corrupted_pipes)
+        self.assertFalse(is_valid)
+        self.assertTrue(
+            any("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract" in e for e in errors),
+            f"Expected [ERR-TMPL-CORRUPT] diagnostic in errors: {errors}",
+        )
+
+        corrupted_subgraphs = re.sub(
+            r'subgraph S_BLOCKED\["⏳ Blocked \(Waiting Dependencies\)"\].*?end',
+            "",
+            clean_template,
+            flags=re.DOTALL,
+        )
+        is_valid, errors = validate_task_graph_template_contract(corrupted_subgraphs)
+        self.assertFalse(is_valid)
+        self.assertTrue(
+            any("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract" in e for e in errors),
+            f"Expected [ERR-TMPL-CORRUPT] diagnostic in errors: {errors}",
+        )
+
+        corrupt_file = self.test_root / "skills" / "to-tickets" / "resources" / "task-graph-template.md"
+        corrupt_file.parent.mkdir(parents=True, exist_ok=True)
+        corrupt_file.write_text(corrupted_cols, encoding="utf-8")
+
+        proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"), "--validate-template", "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        combined_output = proc.stdout + proc.stderr
+        self.assertIn("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract", combined_output)
+
+    def test_task_graph_template_contract_validation_corrupted_content_edge_cases(self):
+        """
+        [ERR-TMPL-CORRUPT] Verifies boundary edge cases for template corruption:
+        - Empty string and whitespace-only content must report [ERR-TMPL-CORRUPT] rather than [ERR-TMPL-NOT-FOUND].
+        - Single-line non-path strings must report [ERR-TMPL-CORRUPT] rather than being misinterpreted as file paths.
+        - Extra table columns (>6 pipes) in Status or Lifecycle tables must report [ERR-TMPL-CORRUPT].
+        - Subgraphs declared outside the Mermaid block must report [ERR-TMPL-CORRUPT].
+        - Unclosed Mermaid blocks or unclosed subgraphs must report [ERR-TMPL-CORRUPT].
+        """
+        from scripts.internal.resolve_ticket import (
+            DEFAULT_TASK_GRAPH_TEMPLATE,
+            validate_task_graph_template_contract,
+        )
+
+        is_valid_empty, empty_errors = validate_task_graph_template_contract("")
+        self.assertFalse(is_valid_empty)
+        self.assertTrue(any("[ERR-TMPL-CORRUPT]" in e for e in empty_errors))
+        self.assertFalse(any("[ERR-TMPL-NOT-FOUND]" in e for e in empty_errors))
+
+        is_valid_ws, ws_errors = validate_task_graph_template_contract("   \n\t\n  ")
+        self.assertFalse(is_valid_ws)
+        self.assertTrue(any("[ERR-TMPL-CORRUPT]" in e for e in ws_errors))
+
+        is_valid_inline, inline_errors = validate_task_graph_template_contract("corrupted template content")
+        self.assertFalse(is_valid_inline)
+        self.assertTrue(any("[ERR-TMPL-CORRUPT]" in e for e in inline_errors))
+        self.assertFalse(any("[ERR-TMPL-NOT-FOUND]" in e for e in inline_errors))
+
+        extra_col_status = DEFAULT_TASK_GRAPH_TEMPLATE.replace(
+            "| 01 | Core Architecture Slice | None (Frontier) | ready-for-agent | - |",
+            "| 01 | Core Architecture Slice | Extra Column | None (Frontier) | ready-for-agent | - |",
+        )
+        is_valid_status_col, status_col_errors = validate_task_graph_template_contract(extra_col_status)
+        self.assertFalse(is_valid_status_col)
+        self.assertTrue(any("mangled Markdown table pipes in status progress table" in e for e in status_col_errors))
+
+        extra_col_lifecycle = DEFAULT_TASK_GRAPH_TEMPLATE.replace(
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |",
+            "| 1 | Inception & Grilling | Extra | ✅ completed | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |",
+        )
+        is_valid_life_col, life_col_errors = validate_task_graph_template_contract(extra_col_lifecycle)
+        self.assertFalse(is_valid_life_col)
+        self.assertTrue(any("mangled Markdown table pipes in Lifecycle table" in e for e in life_col_errors))
+
+        subgraph_in_comment = DEFAULT_TASK_GRAPH_TEMPLATE.replace(
+            '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n    T02["02: Dependent Engine Slice"]\n  end',
+            "",
+        ) + "\n<!-- Note: subgraph S_BLOCKED declared outside mermaid -->\n"
+        is_valid_comment, comment_errors = validate_task_graph_template_contract(subgraph_in_comment)
+        self.assertFalse(is_valid_comment)
+        self.assertTrue(any("missing Layer 2 Clustered Subgraphs in Mermaid graph TD" in e for e in comment_errors))
+
+        unclosed_mermaid = DEFAULT_TASK_GRAPH_TEMPLATE.replace("```\n\n## Status Progress Table", "\n\n## Status Progress Table")
+        is_valid_unclosed, unclosed_errors = validate_task_graph_template_contract(unclosed_mermaid)
+        self.assertFalse(is_valid_unclosed)
+        self.assertTrue(any("missing or unclosed Layer 2 interactive Mermaid DAG block" in e for e in unclosed_errors))
+
+        unclosed_subgraph = DEFAULT_TASK_GRAPH_TEMPLATE.replace(
+            '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n    T02["02: Dependent Engine Slice"]\n  end',
+            '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n    T02["02: Dependent Engine Slice"]',
+        )
+        is_valid_sg, sg_errors = validate_task_graph_template_contract(unclosed_subgraph)
+        self.assertFalse(is_valid_sg)
+        self.assertTrue(any("unclosed subgraphs in Mermaid graph TD" in e for e in sg_errors))
+
+    def test_task_graph_template_contract_validation_err_tmpl_io(self):
+        """
+        [ERR-TMPL-IO] GIVEN a clean workspace where skills/to-tickets/resources/task-graph-template.md
+        is deleted, unreadable, or missing prior to Ticket 01 scaffolding,
+        WHEN an automated tool attempts to read the template file,
+        THEN the tool traps the missing file condition with diagnostic
+        '[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at skills/to-tickets/resources/task-graph-template.md',
+        falling back to built-in programmatic template strings in resolve_ticket.py without throwing unhandled exceptions.
+        """
+        from scripts.internal.resolve_ticket import (
+            DEFAULT_TASK_GRAPH_TEMPLATE,
+            load_task_graph_template,
+            validate_task_graph_template_contract,
+        )
+
+        empty_root = self.test_root / "clean_workspace"
+        empty_root.mkdir(parents=True, exist_ok=True)
+
+        is_valid, errors = validate_task_graph_template_contract(root_dir=empty_root)
+        self.assertFalse(is_valid)
+        self.assertTrue(
+            any("[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at skills/to-tickets/resources/task-graph-template.md" in e for e in errors),
+            f"Expected [ERR-TMPL-NOT-FOUND] diagnostic in errors: {errors}",
+        )
+
+        content, diagnostic = load_task_graph_template(root_dir=empty_root)
+        self.assertIsNotNone(diagnostic)
+        self.assertIn("[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at skills/to-tickets/resources/task-graph-template.md", str(diagnostic))
+        self.assertEqual(content, DEFAULT_TASK_GRAPH_TEMPLATE)
+
+        self.assertIn("## 🧭 Main Flow Lifecycle", DEFAULT_TASK_GRAPH_TEMPLATE)
+        self.assertIn("subgraph S_RESOLVED", DEFAULT_TASK_GRAPH_TEMPLATE)
+        self.assertIn("subgraph S_IN_PROGRESS", DEFAULT_TASK_GRAPH_TEMPLATE)
+        self.assertIn("subgraph S_FRONTIER", DEFAULT_TASK_GRAPH_TEMPLATE)
+        self.assertIn("subgraph S_BLOCKED", DEFAULT_TASK_GRAPH_TEMPLATE)
+        self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", DEFAULT_TASK_GRAPH_TEMPLATE)
+
+        is_valid_default, default_errors = validate_task_graph_template_contract(DEFAULT_TASK_GRAPH_TEMPLATE)
+        self.assertTrue(is_valid_default, f"DEFAULT_TASK_GRAPH_TEMPLATE failed validation: {default_errors}")
+
+    def test_task_graph_template_contract_validation_unreadable_file_eacces(self):
+        """
+        [ERR-TMPL-IO] GIVEN a template file that exists on disk but is unreadable (EACCES / permission denied),
+        WHEN load_task_graph_template or validate_task_graph_template_contract attempts to read it,
+        THEN the missing or unreadable condition is trapped with diagnostic [ERR-TMPL-NOT-FOUND],
+        returning DEFAULT_TASK_GRAPH_TEMPLATE without throwing unhandled exceptions.
+        """
+        from unittest.mock import patch
+        from scripts.internal.resolve_ticket import (
+            DEFAULT_TASK_GRAPH_TEMPLATE,
+            load_task_graph_template,
+            validate_task_graph_template_contract,
+        )
+
+        unreadable_root = self.test_root / "eacces_workspace"
+        tmpl_file = unreadable_root / "skills" / "to-tickets" / "resources" / "task-graph-template.md"
+        tmpl_file.parent.mkdir(parents=True, exist_ok=True)
+        tmpl_file.write_text("# Task Graph: Dummy\n", encoding="utf-8")
+
+        with patch.object(Path, "read_text", side_effect=PermissionError(13, "Permission denied")):
+            is_valid, errors = validate_task_graph_template_contract(root_dir=unreadable_root)
+            self.assertFalse(is_valid)
+            self.assertTrue(any("[ERR-TMPL-NOT-FOUND]" in e for e in errors))
+            self.assertTrue(any("Permission denied" in e or "task-graph-template.md" in e for e in errors))
+
+            content, diagnostic = load_task_graph_template(root_dir=unreadable_root)
+            self.assertEqual(content, DEFAULT_TASK_GRAPH_TEMPLATE)
+            self.assertIsNotNone(diagnostic)
+            self.assertIn("[ERR-TMPL-NOT-FOUND]", str(diagnostic))
+
+
+class TestTopologicalDagCycleDetection(unittest.TestCase):
+    """
+    [DAG-01] [ERR-DAG-CYCLE] Test suite for Topological DAG Sort & Cycle Detection Engine
+    using Kahn's algorithm at the seam scripts/internal/resolve_ticket.py#topological_sort_tickets.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "test-dag-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blocked_by: str = "None (Frontier - can start immediately)",
+        context: str = ".scratch/test-dag-feature/spec.md#L29-L45",
+        seam: str = "scripts/internal/resolve_ticket.py#topological_sort_tickets",
+        verification: str = 'python3 -m unittest tests/test_resolve_ticket.py -k "test_topological_dag_cycle_detection" -f',
+        scenario_tags: list[str] | None = None,
+    ) -> Path:
+        tags = scenario_tags or ["DAG-01"]
+        criteria_lines = "\n".join(
+            f"- [ ] **[{t}]**: GIVEN requirement for {t}, WHEN executed, THEN succeed."
+            for t in tags
+        )
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blocked_by}\n"
+            f"**Context:** {context}\n"
+            f"**Seam:** {seam}\n"
+            f"**Verification:** {verification}\n"
+            f"**Guardrails:** Follow TDD Red-Green-Refactor, zero any, verify tsc --noEmit.\n\n"
+            f"## What to build:\nTopological DAG sorting and cycle detection engine.\n\n"
+            f"## Acceptance Criteria\n{criteria_lines}\n\n"
+            f"## Completion Protocol\n1. Verify behavior.\n2. Commit to HEAD.\n"
+        )
+        p = self.issues_dir / filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_topological_dag_cycle_detection_dag_01_acyclic_kahn_sort_and_scaffold(self):
+        """
+        [DAG-01] GIVEN a set of decomposed tickets in .scratch/<feature-slug>/issues/ with valid acyclic blocking relationships,
+        WHEN the deterministic scaffolding engine or resolve_ticket.py processes the dependency graph,
+        THEN the engine executes Kahn's algorithm to compute the topological sort order,
+        AND the engine verifies the graph is a directed acyclic graph (DAG) with zero cycles,
+        AND writes or refreshes .scratch/<feature-slug>/task-graph.md with accurately partitioned subgraphs and frontier tickets.
+        """
+        from scripts.internal.resolve_ticket import topological_sort_tickets, render_task_dashboard
+
+        self._create_ticket("01-core.md", "01: Core Architecture", blocked_by="None (Frontier)")
+        self._create_ticket("02-service.md", "02: Service Layer", blocked_by="01")
+        self._create_ticket("03-api.md", "03: API Endpoints", blocked_by="01")
+        self._create_ticket("04-ui.md", "04: UI Component", blocked_by="02, 03")
+
+        sorted_ids = topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+
+        self.assertEqual(len(sorted_ids), 4)
+        self.assertEqual(sorted_ids[0], "01")
+        self.assertEqual(sorted_ids[3], "04")
+        self.assertIn(sorted_ids[1], ("02", "03"))
+        self.assertIn(sorted_ids[2], ("02", "03"))
+
+        dash_res = render_task_dashboard(self.feature_dir, root_dir=self.test_root)
+        task_graph_path = self.feature_dir / "task-graph.md"
+        self.assertTrue(task_graph_path.is_file(), "task-graph.md must be written to disk")
+        tg_content = task_graph_path.read_text(encoding="utf-8")
+        self.assertIn("01: Core Architecture", tg_content)
+        self.assertIn("02: Service Layer", tg_content)
+        self.assertIn("03: API Endpoints", tg_content)
+        self.assertIn("04: UI Component", tg_content)
+        self.assertIn("```mermaid", tg_content)
+
+    def test_topological_dag_cycle_detection_err_dag_cycle_two_node_circular_dependency(self):
+        """
+        [ERR-DAG-CYCLE] GIVEN a set of tickets containing a circular blocking cycle (e.g. Ticket 02 blocked by Ticket 03, and Ticket 03 blocked by Ticket 02),
+        WHEN resolve_ticket.py --render-dashboard or topological validation executes,
+        THEN the engine aborts immediately with exit code 1,
+        AND outputs an actionable diagnostic [ERR-DAG-CYCLE] Deadlock detected: Circular dependency detected involving ticket(s): <cycle-ticket-ids>. Please resolve blockers.,
+        strictly refusing to persist or activate deadlocked task graph artifacts.
+        """
+        from scripts.internal.resolve_ticket import topological_sort_tickets, DagCycleError
+
+        self._create_ticket("01-core.md", "01: Core Architecture", blocked_by="None (Frontier)")
+        self._create_ticket("02-service.md", "02: Service Layer", blocked_by="03")
+        self._create_ticket("03-api.md", "03: API Endpoints", blocked_by="02")
+
+        with self.assertRaises(DagCycleError) as ctx:
+            topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+
+        err_msg = str(ctx.exception)
+        self.assertIn("[ERR-DAG-CYCLE]", err_msg)
+        self.assertIn("Deadlock detected: Circular dependency detected involving ticket(s): 02, 03. Please resolve blockers.", err_msg)
+        self.assertEqual(sorted(ctx.exception.cycle_tickets), ["02", "03"])
+
+        proc = subprocess.run(
+            [sys.executable, str(self.script_path), "--render-dashboard", str(self.feature_dir), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1, f"Expected returncode 1, got {proc.returncode}. Output:\n{proc.stdout}\n{proc.stderr}")
+        combined_output = proc.stdout + proc.stderr
+        self.assertIn("[ERR-DAG-CYCLE]", combined_output)
+        self.assertIn("Deadlock detected: Circular dependency detected involving ticket(s): 02, 03. Please resolve blockers.", combined_output)
+
+        task_graph_path = self.feature_dir / "task-graph.md"
+        self.assertFalse(task_graph_path.exists(), "task-graph.md must NOT be created when circular dependency is detected")
+
+    def test_topological_dag_cycle_detection_err_dag_cycle_multi_node_and_downstream(self):
+        """
+        [ERR-DAG-CYCLE] Multi-node circular dependency cycle (02 -> 03 -> 04 -> 02) with downstream ticket (05).
+        Cycle ticket IDs must strictly isolate the cycle nodes (02, 03, 04) without falsely accusing downstream nodes.
+        """
+        from scripts.internal.resolve_ticket import topological_sort_tickets, DagCycleError
+
+        self._create_ticket("01-core.md", "01: Core Architecture", blocked_by="None")
+        self._create_ticket("02-service.md", "02: Service Layer", blocked_by="04")
+        self._create_ticket("03-api.md", "03: API Endpoints", blocked_by="02")
+        self._create_ticket("04-worker.md", "04: Worker Queue", blocked_by="03")
+        self._create_ticket("05-ui.md", "05: UI Component", blocked_by="04")
+
+        with self.assertRaises(DagCycleError) as ctx:
+            topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+
+        err_msg = str(ctx.exception)
+        self.assertIn("[ERR-DAG-CYCLE]", err_msg)
+        self.assertIn("Deadlock detected: Circular dependency detected involving ticket(s): 02, 03, 04. Please resolve blockers.", err_msg)
+        self.assertEqual(sorted(ctx.exception.cycle_tickets), ["02", "03", "04"])
+
+    def test_topological_dag_cycle_detection_err_dag_cycle_refuses_to_persist_or_mutate_disk(self):
+        """
+        [ERR-DAG-CYCLE] Verifies that render_task_dashboard and CLI strictly refuse to mutate
+        or overwrite an existing task-graph.md if a cycle is introduced.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard, DagCycleError
+
+        self._create_ticket("01-core.md", "01: Core Architecture", blocked_by="02")
+        self._create_ticket("02-service.md", "02: Service Layer", blocked_by="01")
+
+        task_graph_path = self.feature_dir / "task-graph.md"
+        prior_content = "# Pre-existing Task Graph Content\nDo not overwrite me!\n"
+        task_graph_path.write_text(prior_content, encoding="utf-8")
+
+        with self.assertRaises(DagCycleError):
+            render_task_dashboard(self.feature_dir, root_dir=self.test_root)
+
+        self.assertEqual(task_graph_path.read_text(encoding="utf-8"), prior_content)
+
+    def test_topological_dag_cycle_detection_manifest_validator_seams(self):
+        """
+        [DAG-01] [ERR-DAG-CYCLE] Verifies ManifestValidator integration with topological sorting:
+        - ManifestValidator.topological_sort_tickets computes valid order
+        - ManifestValidator.write_canonical_task_dashboard rejects cycle
+        - ManifestValidator.rescan_and_refresh_dashboard rejects cycle
+        """
+        from scripts.internal.verify_integrity import ManifestValidator
+        from scripts.internal.resolve_ticket import DagCycleError
+
+        validator = ManifestValidator()
+
+        self._create_ticket("01-a.md", "01: Alpha", blocked_by="None")
+        self._create_ticket("02-b.md", "02: Beta", blocked_by="01")
+
+        sorted_order = validator.topological_sort_tickets(self.feature_dir)
+        self.assertEqual(sorted_order, ["01", "02"])
+
+        self._create_ticket("03-c.md", "03: Charlie", blocked_by="04")
+        self._create_ticket("04-d.md", "04: Delta", blocked_by="03")
+
+        with self.assertRaises(DagCycleError) as ctx:
+            validator.topological_sort_tickets(self.feature_dir)
+        self.assertIn("03, 04", str(ctx.exception))
+
+        with self.assertRaises(DagCycleError):
+            validator.write_canonical_task_dashboard(self.feature_dir)
+
+        with self.assertRaises(DagCycleError):
+            validator.rescan_and_refresh_dashboard(self.feature_dir)
+
+    def test_topological_dag_cycle_detection_self_referential_cycle(self):
+        """
+        [ERR-DAG-CYCLE] GIVEN a ticket that blocks itself (self-referential blocker cycle like 02 blocked by 02),
+        WHEN topological_sort_tickets or resolve_ticket.py --render-dashboard executes,
+        THEN the engine aborts immediately with exit code 1 and outputs [ERR-DAG-CYCLE]
+        identifying the self-loop ticket without crashing.
+        """
+        from scripts.internal.resolve_ticket import topological_sort_tickets, DagCycleError
+
+        self._create_ticket("01-core.md", "01: Core Architecture", blocked_by="None")
+        self._create_ticket("02-self.md", "02: Self Looping Slice", blocked_by="02")
+
+        with self.assertRaises(DagCycleError) as ctx:
+            topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+
+        err_msg = str(ctx.exception)
+        self.assertIn("[ERR-DAG-CYCLE]", err_msg)
+        self.assertIn("Deadlock detected: Circular dependency detected involving ticket(s): 02. Please resolve blockers.", err_msg)
+        self.assertEqual(ctx.exception.cycle_tickets, ["02"])
+
+        proc = subprocess.run(
+            [sys.executable, str(self.script_path), "--render-dashboard", str(self.feature_dir), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("[ERR-DAG-CYCLE]", proc.stderr)
+        self.assertIn("Deadlock detected: Circular dependency detected involving ticket(s): 02. Please resolve blockers.", proc.stderr)
+
+    def test_topological_dag_cycle_detection_multiple_self_referential_cycles(self):
+        """
+        [ERR-DAG-CYCLE] Multiple disjoint self-loops (02 blocked by 02, 03 blocked by 03)
+        must both be reported together without premature single-ticket abort.
+        """
+        from scripts.internal.resolve_ticket import topological_sort_tickets, DagCycleError
+
+        self._create_ticket("01-core.md", "01: Core Architecture", blocked_by="None")
+        self._create_ticket("02-self-a.md", "02: Self Loop Alpha", blocked_by="02")
+        self._create_ticket("03-self-b.md", "03: Self Loop Beta", blocked_by="03")
+
+        with self.assertRaises(DagCycleError) as ctx:
+            topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+
+        self.assertEqual(sorted(ctx.exception.cycle_tickets), ["02", "03"])
+        self.assertIn("Deadlock detected: Circular dependency detected involving ticket(s): 02, 03. Please resolve blockers.", str(ctx.exception))
+
+    def test_topological_dag_cycle_detection_self_referential_with_downstream(self):
+        """
+        [ERR-DAG-CYCLE] Self-loop with downstream dependent (02 blocked by 02, 03 blocked by 02).
+        Cycle ticket IDs must isolate only 02, excluding downstream 03.
+        """
+        from scripts.internal.resolve_ticket import topological_sort_tickets, DagCycleError
+
+        self._create_ticket("01-core.md", "01: Core Architecture", blocked_by="None")
+        self._create_ticket("02-self.md", "02: Self Loop", blocked_by="02")
+        self._create_ticket("03-downstream.md", "03: Downstream", blocked_by="02")
+
+        with self.assertRaises(DagCycleError) as ctx:
+            topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+
+        self.assertEqual(ctx.exception.cycle_tickets, ["02"])
+        self.assertIn("Deadlock detected: Circular dependency detected involving ticket(s): 02. Please resolve blockers.", str(ctx.exception))
+
+    def test_topological_dag_cycle_detection_multiple_disjoint_cycles(self):
+        """
+        [ERR-DAG-CYCLE] Multiple disjoint circular dependency cycles (02 <-> 03, and 04 <-> 05)
+        alongside valid unblocked and downstream tickets.
+        Cycle ticket IDs must isolate all cycle nodes (02, 03, 04, 05) while excluding valid and downstream nodes.
+        """
+        from scripts.internal.resolve_ticket import topological_sort_tickets, DagCycleError
+
+        self._create_ticket("01-core.md", "01: Core Architecture", blocked_by="None")
+        self._create_ticket("02-cycle-a1.md", "02: Cycle A1", blocked_by="03")
+        self._create_ticket("03-cycle-a2.md", "03: Cycle A2", blocked_by="02")
+        self._create_ticket("04-cycle-b1.md", "04: Cycle B1", blocked_by="05")
+        self._create_ticket("05-cycle-b2.md", "05: Cycle B2", blocked_by="04")
+        self._create_ticket("06-downstream.md", "06: Downstream of B2", blocked_by="05")
+
+        with self.assertRaises(DagCycleError) as ctx:
+            topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+
+        self.assertEqual(sorted(ctx.exception.cycle_tickets), ["02", "03", "04", "05"])
+        self.assertIn("Deadlock detected: Circular dependency detected involving ticket(s): 02, 03, 04, 05. Please resolve blockers.", str(ctx.exception))
+
+    def test_topological_dag_cycle_detection_disconnected_acyclic_subgraphs(self):
+        """
+        [DAG-01] Disconnected acyclic subgraphs (Subgraph A: 01 -> 02, Subgraph B: 03 -> 04).
+        Kahn's algorithm must produce deterministic topological order satisfying all intra-subgraph dependencies.
+        """
+        from scripts.internal.resolve_ticket import topological_sort_tickets
+
+        self._create_ticket("01-sub-a1.md", "01: Subgraph A Root", blocked_by="None")
+        self._create_ticket("02-sub-a2.md", "02: Subgraph A Child", blocked_by="01")
+        self._create_ticket("03-sub-b1.md", "03: Subgraph B Root", blocked_by="None")
+        self._create_ticket("04-sub-b2.md", "04: Subgraph B Child", blocked_by="03")
+
+        order = topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+        self.assertEqual(len(order), 4)
+        self.assertLess(order.index("01"), order.index("02"))
+        self.assertLess(order.index("03"), order.index("04"))
+
+    def test_topological_dag_cycle_detection_disconnected_acyclic_and_cyclic_subgraphs(self):
+        """
+        [DAG-01] [ERR-DAG-CYCLE] Disconnected acyclic subgraph (01 -> 02) and cyclic subgraph (03 <-> 04).
+        Topological sorting must strictly isolate cycle nodes 03 and 04 without false positives on 01 and 02.
+        """
+        from scripts.internal.resolve_ticket import topological_sort_tickets, DagCycleError
+
+        self._create_ticket("01-valid-root.md", "01: Valid Root", blocked_by="None")
+        self._create_ticket("02-valid-child.md", "02: Valid Child", blocked_by="01")
+        self._create_ticket("03-cyclic-a.md", "03: Cyclic A", blocked_by="04")
+        self._create_ticket("04-cyclic-b.md", "04: Cyclic B", blocked_by="03")
+
+        with self.assertRaises(DagCycleError) as ctx:
+            topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+
+        self.assertEqual(sorted(ctx.exception.cycle_tickets), ["03", "04"])
+        self.assertIn("Deadlock detected: Circular dependency detected involving ticket(s): 03, 04. Please resolve blockers.", str(ctx.exception))
+
+    def test_topological_dag_cycle_detection_cli_recover_dashboard_aborts_on_cycle(self):
+        """
+        [ERR-DAG-CYCLE] Verifies resolve_ticket.py --recover-dashboard traps circular dependency,
+        aborting with exit code 1 and [ERR-DAG-CYCLE] without unhandled python tracebacks.
+        """
+        self._create_ticket("01-a.md", "01: Alpha", blocked_by="02")
+        self._create_ticket("02-b.md", "02: Beta", blocked_by="01")
+        (self.feature_dir / "task-graph.md").write_text("invalid content", encoding="utf-8")
+
+        proc = subprocess.run(
+            [sys.executable, str(self.script_path), "--recover-dashboard", str(self.feature_dir), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("[ERR-DAG-CYCLE]", proc.stderr)
+        self.assertIn("Deadlock detected: Circular dependency detected involving ticket(s): 01, 02. Please resolve blockers.", proc.stderr)
+        self.assertNotIn("Traceback (most recent call last):", proc.stderr)
+
+    def test_topological_dag_cycle_detection_in_memory_dicts_and_empty_input(self):
+        """
+        [DAG-01] [ERR-DAG-CYCLE] Verifies topological_sort_tickets handling in-memory dicts and empty inputs.
+        """
+        from scripts.internal.resolve_ticket import topological_sort_tickets, DagCycleError
+
+        self.assertEqual(topological_sort_tickets([]), [])
+
+        single_order = topological_sort_tickets([{"id": "01", "blockers": []}])
+        self.assertEqual(single_order, ["01"])
+
+        diamond = [
+            {"id": "01", "blockers": []},
+            {"id": "02", "blockers": ["01"]},
+            {"id": "03", "blockers": ["01"]},
+            {"id": "04", "blockers": ["02", "03"]},
+        ]
+        diamond_order = topological_sort_tickets(diamond)
+        self.assertEqual(diamond_order[0], "01")
+        self.assertEqual(diamond_order[3], "04")
+        self.assertLess(diamond_order.index("01"), diamond_order.index("02"))
+        self.assertLess(diamond_order.index("01"), diamond_order.index("03"))
+        self.assertLess(diamond_order.index("02"), diamond_order.index("04"))
+        self.assertLess(diamond_order.index("03"), diamond_order.index("04"))
+
+        cyclic_dicts = [
+            {"id": "01", "blockers": ["02"]},
+            {"id": "02", "blockers": ["01"]},
+        ]
+        with self.assertRaises(DagCycleError) as ctx:
+            topological_sort_tickets(cyclic_dicts)
+        self.assertEqual(sorted(ctx.exception.cycle_tickets), ["01", "02"])
+
+
+class TestOrphanAndSelfReferentialBlockers(unittest.TestCase):
+    """
+    [EDGE-DAG-SELF-REF] [ERR-DAG-ORPHAN] Test suite for Blocker Integrity Guards:
+    - Single-node self-referential blocker loops ([EDGE-DAG-SELF-REF])
+    - Orphan blocker references to non-existent tickets ([ERR-DAG-ORPHAN])
+    Tested strictly at the public seam scripts/internal/resolve_ticket.py#validate_ticket_blockers.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "test-blocker-guards-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blocked_by: str = "None (Frontier - can start immediately)",
+        context: str = ".scratch/test-blocker-guards-feature/spec.md#L46-L60",
+        seam: str = "scripts/internal/resolve_ticket.py#validate_ticket_blockers",
+        verification: str = 'python3 -m unittest tests/test_resolve_ticket.py -k "test_orphan_and_self_referential_blockers" -f',
+        scenario_tags: list[str] | None = None,
+    ) -> Path:
+        tags = scenario_tags or ["EDGE-DAG-SELF-REF"]
+        criteria_lines = "\n".join(
+            f"- [ ] **[{t}]**: GIVEN requirement for {t}, WHEN executed, THEN succeed."
+            for t in tags
+        )
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blocked_by}\n"
+            f"**Context:** {context}\n"
+            f"**Seam:** {seam}\n"
+            f"**Verification:** {verification}\n"
+            f"**Guardrails:** Follow TDD Red-Green-Refactor, zero any, verify tsc --noEmit.\n\n"
+            f"## What to build:\nOrphan and self-referential blocker integrity guards.\n\n"
+            f"## Acceptance Criteria\n{criteria_lines}\n\n"
+            f"## Completion Protocol\n1. Verify behavior.\n2. Commit to HEAD.\n"
+        )
+        p = self.issues_dir / filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_orphan_and_self_referential_blockers_edge_dag_self_ref(self):
+        """
+        [EDGE-DAG-SELF-REF] GIVEN a ticket markdown file declaring its own ticket identifier in its blockers frontmatter (e.g. Ticket 02 blocked by Ticket 02),
+        WHEN resolve_ticket.py --render-dashboard or topological sort validation executes,
+        THEN the engine detects the immediate self-loop cycle,
+        AND halts immediately with exit code 1, outputting [ERR-DAG-CYCLE] Deadlock detected: Self-referential blocker loop detected for ticket 02. A ticket cannot block itself.,
+        preventing corrupt task graph generation on disk.
+        """
+        from scripts.internal.resolve_ticket import (
+            validate_ticket_blockers,
+            topological_sort_tickets,
+            render_task_dashboard,
+            DagCycleError,
+        )
+
+        self._create_ticket("01-core.md", "01: Core Architecture", blocked_by="None")
+        self._create_ticket("02-service.md", "02: Service Layer", blocked_by="02")
+
+        # 1. Direct validation seam call with raise_on_cycle=True
+        with self.assertRaises(DagCycleError) as ctx:
+            validate_ticket_blockers(self.feature_dir, root_dir=self.test_root)
+        err_msg = str(ctx.exception)
+        self.assertIn("[ERR-DAG-CYCLE]", err_msg)
+        self.assertIn("Deadlock detected: Self-referential blocker loop detected for ticket 02. A ticket cannot block itself.", err_msg)
+        self.assertEqual(ctx.exception.cycle_tickets, ["02"])
+
+        # 2. Direct validation seam call with raise_on_cycle=False
+        res = validate_ticket_blockers(self.feature_dir, root_dir=self.test_root, raise_on_cycle=False)
+        self.assertFalse(res.is_valid)
+        self.assertTrue(res.has_self_ref)
+        self.assertEqual(res.self_referential_tickets, ["02"])
+        self.assertIn("Deadlock detected: Self-referential blocker loop detected for ticket 02. A ticket cannot block itself.", res.format_errors())
+
+        # 3. Topological sort integration
+        with self.assertRaises(DagCycleError) as ctx_topo:
+            topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+        self.assertIn("Deadlock detected: Self-referential blocker loop detected for ticket 02. A ticket cannot block itself.", str(ctx_topo.exception))
+
+        # 4. render_task_dashboard integration
+        with self.assertRaises(DagCycleError):
+            render_task_dashboard(self.feature_dir, root_dir=self.test_root)
+
+        # 5. CLI --render-dashboard halts with exit code 1 and outputs diagnostic to stderr
+        proc = subprocess.run(
+            [sys.executable, str(self.script_path), "--render-dashboard", str(self.feature_dir), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("[ERR-DAG-CYCLE]", proc.stderr)
+        self.assertIn("Deadlock detected: Self-referential blocker loop detected for ticket 02. A ticket cannot block itself.", proc.stderr)
+        self.assertNotIn("Traceback (most recent call last):", proc.stderr)
+
+        # 6. Strictly prevents corrupt task graph generation on disk
+        task_graph_path = self.feature_dir / "task-graph.md"
+        self.assertFalse(task_graph_path.exists(), "task-graph.md must NOT be created when self-referential blocker is detected")
+
+    def test_orphan_and_self_referential_blockers_err_dag_orphan(self):
+        """
+        [ERR-DAG-ORPHAN] GIVEN a ticket declaring a blocker reference that does not correspond to any existing ticket ID in the feature issues directory,
+        WHEN resolve_ticket.py evaluates graph dependencies,
+        THEN the engine detects the orphan blocker reference,
+        outputs an explicit diagnostic warning identifying the missing blocker ticket ID,
+        and prevents the orphan reference from corrupting Mermaid arrow syntax or stalling the active frontier calculation.
+        """
+        from scripts.internal.resolve_ticket import (
+            validate_ticket_blockers,
+            render_task_dashboard,
+            topological_sort_tickets,
+        )
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        # Ticket 01 is root, Ticket 02 references non-existent blocker 99
+        self._create_ticket("01-core.md", "01: Core Architecture", blocked_by="None")
+        self._create_ticket("02-service.md", "02: Service Layer", blocked_by="99")
+
+        # 1. Direct validation seam call: detects orphan reference with diagnostic warning identifying 99 and 02
+        res = validate_ticket_blockers(self.feature_dir, root_dir=self.test_root, emit_warnings=False)
+        self.assertTrue(res.is_valid)
+        self.assertTrue(res.has_orphans)
+        self.assertEqual(res.orphan_blockers, [("02", "99")])
+        self.assertTrue(
+            any("[ERR-DAG-ORPHAN]" in w and "99" in w and "02" in w for w in res.warnings),
+            f"Warnings must contain [ERR-DAG-ORPHAN] identifying missing blocker 99 and ticket 02, got: {res.warnings}",
+        )
+
+        # 2. Frontier calculation: Ticket 01 and 02 are unblocked; orphan blocker 99 must NOT stall calculation
+        validator = ManifestValidator()
+        tickets = validator.scan_tickets_from_tracker(self.feature_dir)
+        frontier = validator.calculate_unblocked_frontier(tickets)
+        self.assertIn("01", frontier)
+        self.assertIn("02", frontier, "Ticket 02 must be in frontier; orphan blocker 99 must not stall calculation")
+
+        # 3. Topological sort succeeds without cycle errors
+        order = topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+        self.assertEqual(sorted(order), ["01", "02"])
+
+        # 4. render_task_dashboard: Mermaid syntax is not corrupted with phantom T99 arrow
+        dash_res = render_task_dashboard(self.feature_dir, root_dir=self.test_root)
+        tg_content = dash_res.artifact
+        self.assertNotIn("T99 --> T02", tg_content)
+        self.assertNotIn("T99", tg_content, "Phantom node T99 must not be emitted in Mermaid graph")
+        self.assertIn("T02", tg_content)
+
+        # 5. CLI execution: outputs diagnostic warning to stderr and succeeds with exit code 0
+        proc = subprocess.run(
+            [sys.executable, str(self.script_path), "--render-dashboard", str(self.feature_dir), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("[ERR-DAG-ORPHAN]", proc.stderr)
+        self.assertIn("99", proc.stderr)
+        self.assertIn("02", proc.stderr)
+        self.assertNotIn("T99 -->", proc.stdout)
+
+    def test_orphan_and_self_referential_blockers_in_memory_and_edge_cases(self):
+        """
+        [EDGE-DAG-SELF-REF] [ERR-DAG-ORPHAN] Validates in-memory dicts, empty input,
+        multiple orphan blockers, and complex combinations.
+        """
+        from scripts.internal.resolve_ticket import (
+            validate_ticket_blockers,
+            DagCycleError,
+        )
+
+        empty_res = validate_ticket_blockers([], emit_warnings=False)
+        self.assertTrue(empty_res.is_valid)
+        self.assertFalse(empty_res.has_orphans)
+        self.assertFalse(empty_res.has_self_ref)
+
+        multi_orphan = [
+            {"id": "01", "blockers": []},
+            {"id": "02", "blockers": ["88", "99"]},
+        ]
+        res = validate_ticket_blockers(multi_orphan, emit_warnings=False)
+        self.assertTrue(res.is_valid)
+        self.assertEqual(res.orphan_blockers, [("02", "88"), ("02", "99")])
+        self.assertEqual(len(res.warnings), 2)
+
+        self_ref_dict = [
+            {"id": "03", "blockers": ["03"]},
+        ]
+        with self.assertRaises(DagCycleError) as ctx:
+            validate_ticket_blockers(self_ref_dict)
+        self.assertIn("Deadlock detected: Self-referential blocker loop detected for ticket 03. A ticket cannot block itself.", str(ctx.exception))
+
+        # 4. Dict using 'number' key instead of 'id' with self-reference
+        number_key_dict = [
+            {"number": 2, "blocked_by": "02"},
+        ]
+        res_num = validate_ticket_blockers(number_key_dict, raise_on_cycle=False)
+        self.assertFalse(res_num.is_valid)
+        self.assertEqual(res_num.self_referential_tickets, ["02"])
+
+        # 5. Case-insensitive slug self-reference
+        case_slug_dict = [
+            {"id": "CORE", "blocked_by": "core"},
+        ]
+        res_case = validate_ticket_blockers(case_slug_dict, raise_on_cycle=False)
+        self.assertFalse(res_case.is_valid)
+        self.assertEqual(res_case.self_referential_tickets, ["CORE"])
+        self.assertEqual(res_case.orphan_blockers, [])
+
+        # 6. Comma-delimited string with whitespace and mixed self-referential + orphan blockers
+        mixed_dict = [
+            {"id": "01", "blocked_by": "None"},
+            {"id": "02", "blocked_by": " 01 , 02 , 99 "},
+        ]
+        res_mixed = validate_ticket_blockers(mixed_dict, raise_on_cycle=False)
+        self.assertFalse(res_mixed.is_valid)
+        self.assertEqual(res_mixed.self_referential_tickets, ["02"])
+        self.assertEqual(res_mixed.orphan_blockers, [("02", "99")])
+
+        # 7. Multiple self-referential tickets in same batch
+        multi_self_ref = [
+            {"id": "02", "blocked_by": "02"},
+            {"id": "03", "blocked_by": "03"},
+        ]
+        res_multi = validate_ticket_blockers(multi_self_ref, raise_on_cycle=False)
+        self.assertFalse(res_multi.is_valid)
+        self.assertEqual(sorted(res_multi.self_referential_tickets), ["02", "03"])
+        self.assertEqual(len(res_multi.errors), 2)
+
+
+class TestDeterministicCliScaffolding(unittest.TestCase):
+    """
+    [DISK-01] [ERR-SCAFFOLD-EMPTY] Test suite for mandatory deterministic CLI task graph scaffolding.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "scaffold-test-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_sample_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blocked_by: str = "None",
+        context: str = ".scratch/scaffold-test-feature/spec.md#L10-L20",
+        seam: str = "scripts/internal/resolve_ticket.py#main",
+        verification: str = 'python3 -m unittest tests/test_resolve_ticket.py -k "test_deterministic_cli_scaffolding" -f',
+    ) -> Path:
+        issues_dir = self.feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blocked_by}\n"
+            f"**Context:** {context}\n"
+            f"**Seam:** {seam}\n"
+            f"**Verification:** {verification}\n"
+            f"**Guardrails:** Follow TDD Red-Green-Refactor, zero any.\n\n"
+            f"## What to build:\nTest ticket.\n\n"
+            f"## Acceptance Criteria\n- [ ] **[DISK-01]**: Verify scaffolding.\n\n"
+            f"## Completion Protocol\n1. Verify exit code 0.\n2. Commit to HEAD.\n"
+        )
+        p = issues_dir / filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_deterministic_cli_scaffolding_disk_01(self):
+        """
+        [DISK-01] Mandatory deterministic CLI task graph scaffolding on ticket deconstruction.
+        Verifies python3 scripts/internal/resolve_ticket.py --render-dashboard .scratch/<feature-slug>
+        scans ticket frontmatter, validates topological acyclicity, writes canonical Dual-Layer
+        Clustered Subgraph Cockpit with Phase 1-3 completed, Phase 4 in-progress (0/N resolved),
+        and review phases pending.
+        """
+        self._create_sample_ticket(
+            "01-prune.md",
+            "01: [PRUNE] Eliminate Legacy Wrappers",
+            status="ready-for-agent",
+            blocked_by="None",
+        )
+        self._create_sample_ticket(
+            "02-core.md",
+            "02: Core Feature Implementation",
+            status="ready-for-agent",
+            blocked_by="01",
+        )
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(self.script_path),
+                "--render-dashboard",
+                f".scratch/{self.feature_slug}",
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+
+        task_graph_file = self.feature_dir / "task-graph.md"
+        self.assertTrue(task_graph_file.exists(), f"task-graph.md must exist at {task_graph_file}")
+
+        tg_content = task_graph_file.read_text(encoding="utf-8")
+
+        # Layer 1: Macro Main Flow Lifecycle Tracker checks
+        self.assertIn("| 1 | Inception & Grilling | ✅ completed |", tg_content)
+        self.assertIn("| 2 | Living / Delta Spec | ✅ completed |", tg_content)
+        self.assertIn("| 3 | Ticket Decomposition | ✅ completed |", tg_content)
+        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/2 resolved) |", tg_content)
+        self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", tg_content)
+        self.assertIn("| 6 | Semantic Security Audit | ⬜ pending |", tg_content)
+        self.assertIn("| 7 | Pull Request & Sync | ⬜ pending |", tg_content)
+        self.assertIn("| 8 | Retrospective | ⬜ pending |", tg_content)
+
+        # Layer 2: Clustered Subgraphs
+        self.assertIn('subgraph S_RESOLVED["✅ Completed & Verified"]', tg_content)
+        self.assertIn('subgraph S_IN_PROGRESS["🟡 In Progress"]', tg_content)
+        self.assertIn('subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', tg_content)
+        self.assertIn('subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]', tg_content)
+        self.assertIn("T01 --> T02", tg_content)
+
+    def test_deterministic_cli_scaffolding_err_scaffold_empty_missing_dir(self):
+        """
+        [ERR-SCAFFOLD-EMPTY] Deterministic scaffolding rejection when issues directory is missing.
+        Aborts with exit code 1, emits [ERR-SCAFFOLD-EMPTY] diagnostic, and refuses to synthesize
+        an empty or hallucinated task-graph.md.
+        """
+        non_existent_slug = "empty-feature-missing-dir"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(self.script_path),
+                "--render-dashboard",
+                f".scratch/{non_existent_slug}",
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        expected_diag = f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{non_existent_slug}/issues/. Deconstruct spec before rendering dashboard."
+        self.assertIn(expected_diag, proc.stderr + proc.stdout)
+
+        task_graph_file = self.test_root / ".scratch" / non_existent_slug / "task-graph.md"
+        self.assertFalse(task_graph_file.exists(), f"task-graph.md must NOT be created when issues dir is missing")
+
+    def test_deterministic_cli_scaffolding_err_scaffold_empty_zero_tickets(self):
+        """
+        [ERR-SCAFFOLD-EMPTY] Deterministic scaffolding rejection when issues directory contains zero .md ticket files.
+        Aborts with exit code 1, emits [ERR-SCAFFOLD-EMPTY] diagnostic, and refuses to synthesize
+        an empty or hallucinated task-graph.md.
+        """
+        empty_issues_slug = "empty-feature-zero-tickets"
+        empty_issues_dir = self.test_root / ".scratch" / empty_issues_slug / "issues"
+        empty_issues_dir.mkdir(parents=True, exist_ok=True)
+        (empty_issues_dir / "notes.txt").write_text("not a ticket", encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(self.script_path),
+                "--render-dashboard",
+                f".scratch/{empty_issues_slug}",
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        expected_diag = f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{empty_issues_slug}/issues/. Deconstruct spec before rendering dashboard."
+        self.assertIn(expected_diag, proc.stderr + proc.stdout)
+
+        task_graph_file = self.test_root / ".scratch" / empty_issues_slug / "task-graph.md"
+        self.assertFalse(task_graph_file.exists(), f"task-graph.md must NOT be created when zero tickets exist")
+
+    def test_deterministic_cli_scaffolding_python_api_raises_scaffold_empty_error(self):
+        """
+        [ERR-SCAFFOLD-EMPTY] Verifies render_task_dashboard raises ScaffoldEmptyError
+        when called with a feature directory lacking ticket files.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard, ScaffoldEmptyError
+
+        missing_slug_dir = self.test_root / ".scratch" / "missing-feature"
+        with self.assertRaises(ScaffoldEmptyError) as ctx:
+            render_task_dashboard(missing_slug_dir, root_dir=self.test_root)
+        self.assertIn("[ERR-SCAFFOLD-EMPTY]", str(ctx.exception))
+        self.assertIn("No ticket files found in .scratch/missing-feature/issues/.", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
 
 
 

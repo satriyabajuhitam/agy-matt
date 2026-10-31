@@ -324,13 +324,13 @@ The primary agent must evaluate user requests against these triggers and autonom
 - **Detection**: Designing a new architectural module boundary, or executing the "Design It Twice" pattern under `/codebase-design`.
 - **Mandatory Actions**:
   1. Do NOT settle on the first obvious interface design.
-  2. **Three-Stage Ephemeral Architecture Swarm Pipeline**:
-     - **Stage 1 (Pass 1: Concurrent Generation [SWARM-01])**: Dispatch 2 to 3 parallel `design-explorer` subagents (`Workspace: "inherit"`, `Model: "pro"`) with contrasting archetypal briefs:
+  2. **Three-Stage Ephemeral Architecture Swarm Pipeline (Two-Pass Adversarial Interrogation Protocol)**:
+     - **Stage 1 (Pass 1 (Concurrent Generation) [SWARM-01])**: Dispatch 2 to 3 parallel `design-explorer` subagents (`Workspace: "inherit"`, `Model: "pro"`) with contrasting archetypal briefs:
        - **Variant A**: Minimalist Deep Module (1-2 entry points, maximum leverage, hides all internal machinery).
        - **Variant B**: Extensible Builder / Pipeline (composable pipelines, fluent builders, middleware hooks).
        - **Variant C**: Common-Path Zero-Config (single-function convenience for 90% of callers with sensible defaults).
        - Workers persist complete proposals to `.scratch/architecture/<module-slug>/proposals/variant-[a|b|c].md`.
-     - **Stage 2 (Pass 2: Adversarial Cross-Examination [SWARM-03])**: Cross-dispatch rival proposals to fresh subagents using the standardized **Subagent Critique Brief**:
+     - **Stage 2 (Pass 2 (Adversarial Cross-Critique) / Cross-Examination [SWARM-03])**: Cross-dispatch rival proposals to fresh subagents using the standardized **Subagent Critique Brief**:
        ```markdown
        <role_and_objective>
        Adversarially cross-examine rival interface proposal from Designer {Rival_ID}. Articulate concrete technical criticisms across three vulnerability axes:

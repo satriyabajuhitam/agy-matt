@@ -256,18 +256,17 @@ The Command Center session SHALL persist its active phase, commit tracking list,
 - AND the updated state is persisted on disk immediately
 
 ### Requirement: Atomic Ticket Resolution CLI Helper
-The system SHALL provide a dedicated zero-dependency executable CLI helper (`scripts/resolve-ticket.sh`) that updates ticket status on disk, records commit SHAs, refreshes both the Macro Main Flow Lifecycle counter and the Micro ticket progress table in `.scratch/<feature-slug>/task-graph.md`, updates Mermaid DAG nodes, and prints concise completion guidance directly to terminal stdout in a single atomic invocation, operating without any reliance on `commandCenterConversationId` or network IPC.
+The Task Dashboard artifact and canonical on-disk file `.scratch/<feature-slug>/task-graph.md` SHALL be structured as a Dual-Layer Cockpit comprising Layer 1 (Macro Main Flow Lifecycle Tracker table covering the 8 official SDLC phases) and Layer 2 (Micro Ticket Dependency DAG organized into Mermaid clustered subgraphs: `S_RESOLVED`, `S_IN_PROGRESS`, `S_FRONTIER`, `S_BLOCKED` paired with a 5-column Markdown status table `| Ticket | Title | Blockers | Status | Verified Commit |`), dynamically migrating ticket nodes between semantic subgraphs upon ticket claiming and resolution while banning raw starter prompt code blocks.
 
-#### Scenario: [RES-01] Dual-layer on-disk task graph resolution and macro phase counter advancement
+#### Scenario: [RES-01] Atomic ticket resolution and subgraph node migration to S_RESOLVED
 - GIVEN a valid ticket ID and commit SHA passed to `scripts/resolve-ticket.sh`
 - WHEN the script executes
-- THEN it marks the ticket `Status: resolved` in `.scratch/<feature-slug>/issues/` preserving metadata formatting
-- AND it updates the corresponding ticket entry in `.scratch/<feature-slug>/task-graph.md` to `✅ resolved` with the commit SHA
-- AND it updates the corresponding Mermaid DAG node from `[Frontier]` to `[Resolved]`
-- AND it updates Layer 1 Phase 4 progress counter (e.g. `🟡 in-progress (K/N resolved)`)
-- AND if all tickets in the DAG are resolved, it marks Layer 1 Phase 4 as `✅ completed` and Phase 5 (`Two-Axis Code Review`) as `🟡 in-progress`
-- AND it outputs human-readable confirmation and next-step execution commands to stdout with exit code 0
-- AND it does NOT invoke `agentapi_client.py` or any network IPC protocol
+- THEN it updates the ticket frontmatter to `Status: resolved` in `.scratch/<feature-slug>/issues/`
+- AND it updates `.scratch/<feature-slug>/task-graph.md` on disk by migrating the ticket node declaration out of `subgraph S_IN_PROGRESS` or `subgraph S_FRONTIER` into `subgraph S_RESOLVED` with node label `(Resolved)`
+- AND it updates the status progress table row to `✅ resolved` with the verified commit SHA
+- AND it advances the Layer 1 Phase 4 progress counter (e.g. `🟡 in-progress (K/N resolved)`)
+- AND if all tickets are resolved, it marks Layer 1 Phase 4 as `✅ completed` and Phase 5 (`Two-Axis Code Review`) as `🟡 in-progress`
+- AND it exits with code 0 without invoking network IPC
 
 #### Scenario: [RES-02] Resilient ticket resolution without network or IPC dependencies
 - GIVEN an execution of `scripts/resolve-ticket.sh` on an isolated host or sandbox environment without network access or active language server daemons
@@ -275,6 +274,51 @@ The system SHALL provide a dedicated zero-dependency executable CLI helper (`scr
 - THEN it successfully persists `Status: resolved` on disk
 - AND it preserves the verified git commit on HEAD without error or timeout
 - AND it exits cleanly with status code 0
+
+#### Scenario: [DASH-01] Dual-Layer Cockpit with clustered Mermaid subgraphs and 5-column status table
+- GIVEN a task graph generated or refreshed in `.scratch/<feature-slug>/task-graph.md`
+- WHEN the visual dashboard markdown is rendered
+- THEN Layer 1 MUST render the 8-phase Main Flow Lifecycle table tracking phase numbers, names, statuses, executing commands, and deliverables with live resolved ticket counters for Phase 4
+- AND Layer 2 MUST render an interactive Mermaid DAG (`graph TD`) partitioned into clustered subgraphs (`subgraph S_RESOLVED["✅ Completed & Verified"]`, `subgraph S_IN_PROGRESS["🟡 In Progress"]`, `subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]`, and `subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]`)
+- AND Layer 2 MUST render a 5-column Markdown status table mapping `| Ticket | Title | Blockers | Status | Verified Commit |`
+- AND empty subgraphs contain clean comment markers (`%% None`)
+- AND the task graph artifact MUST NOT contain raw starter prompt code blocks or `/implement` prompt sections
+
+#### Scenario: [CLAIM-01] Atomic ticket claiming and subgraph node migration to S_IN_PROGRESS
+- GIVEN an agent claiming a ticket via `scripts/claim-ticket.sh <ticket-id>` or `/implement <ticket-ref>`
+- WHEN the claim command executes on Turn 1 before dispatching workers
+- THEN the engine updates the ticket file frontmatter to `**Status:** in-progress`
+- AND the engine updates `.scratch/<feature-slug>/task-graph.md` on disk by migrating the ticket node declaration out of `subgraph S_FRONTIER` into `subgraph S_IN_PROGRESS` with label annotation `(In Progress)`
+- AND the engine updates the 5-column status table row to `🟡 in-progress`
+- AND concurrent sessions reading `task-graph.md` immediately observe that the ticket is actively in-progress
+
+#### Scenario: [ERR-DASH-CORRUPT] Self-healing and subgraph reconstruction on corrupted task-graph.md schema
+- GIVEN an on-disk `task-graph.md` file corrupted by malformed Markdown table syntax, truncated lines, or damaged Mermaid subgraph fences
+- WHEN `scripts/resolve-ticket.sh` or `scripts/claim-ticket.sh` executes
+- THEN the engine detects the schema corruption via `validate_task_graph_schema`
+- AND the engine outputs diagnostic `[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery`
+- AND the engine invokes `recover_malformed_dashboard` to reconstruct the complete Dual-Layer Clustered Subgraph Cockpit directly from authoritative ticket files in `.scratch/<feature-slug>/issues/`
+- AND all verified commit SHAs, active frontier states, and macro phase progress counters are preserved without data loss
+
+#### Scenario: [ERR-CLAIM-IO] Atomic write failure resilience and rollback during ticket claiming or resolution
+- GIVEN a filesystem I/O error or permission denial encountered during atomic replacement of `.scratch/<feature-slug>/task-graph.md`
+- WHEN `scripts/claim-ticket.sh` or `scripts/resolve-ticket.sh` attempts to write the updated task graph
+- THEN the execution traps the filesystem error and exits with non-zero exit code
+- AND the engine guarantees that no partial, zero-byte, or corrupted temporary files overwrite the target `task-graph.md`
+- AND the ticket frontmatter state on disk remains consistent and uncorrupted
+
+#### Scenario: [EDGE-CLAIM-RACE] Idempotent ticket claiming on already claimed or resolved ticket states
+- GIVEN a ticket file in `.scratch/<feature-slug>/issues/` already marked as `Status: in-progress` or `Status: resolved`
+- WHEN an agent or script invokes `scripts/claim-ticket.sh <ticket-id>` on that ticket
+- THEN the command detects the existing terminal or active state
+- AND the command outputs an informative diagnostic stating the ticket is already in-progress or resolved
+- AND the command exits cleanly with exit code 0 idempotently without mutating verified commit SHAs or duplicating Mermaid subgraph nodes
+
+#### Scenario: [EDGE-DASH-EMPTY-SUBGRAPH] Theme-safe rendering of empty clustered subgraphs with clean comment placeholders
+- GIVEN a feature track state where one or more semantic clusters contain zero tickets (e.g. `S_IN_PROGRESS` before any ticket is claimed, or `S_BLOCKED` when all dependencies are satisfied)
+- WHEN `resolve_ticket.py --render-dashboard` renders the Mermaid `graph TD` block
+- THEN the engine outputs clean comment markers (`%% None`) inside the empty subgraph block
+- AND the Mermaid diagram parses and renders without syntax errors or visual layout breakage across both Light and Dark IDE themes
 
 ### Requirement: Runbook Resolution Command Mandate in Implementation Flow
 The `/implement` execution runbook at Step 5 SHALL mandate executing ticket resolution via a resilient path fallback mechanism supporting both direct repository scripts and workspace-scoped plugin scripts (`[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`), displaying a concise Dual-Layer status confirmation snippet in chat, and terminating execution cleanly with Recommend-and-Stop without invoking ConnectRPC, background signaling daemons, or manual ticket file mutations.
@@ -602,14 +646,17 @@ The Task Dashboard renderer and Command Center lifecycle coordinator SHALL dynam
 - AND if `fixLoopCount` exceeds 2 for any evaluation phase, the phase status is updated to `⚠️ escalated-to-human` and automated retries halt awaiting operator intervention
 
 ### Requirement: Canonical On-Disk Task Graph Persistence
-The `/to-tickets` task deconstruction engine SHALL persist the Task Dashboard directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem during ticket deconstruction, establishing the on-disk file as the single physical source of truth across all independent session tabs and permanently barring mirroring to local Antigravity Brain UI Artifact directories.
+The `/to-tickets` task deconstruction engine SHALL strictly bar LLM agents from free-text markdown drafting of `task-graph.md`, mandating the programmatic invocation of `python3 scripts/internal/resolve_ticket.py --render-dashboard .scratch/<feature-slug>` upon writing ticket files to disk, verifying or establishing the dedicated feature branch `feat/<feature-slug>`, and automatically upgrading legacy flat Mermaid task graphs into Clustered Subgraphs on rescan.
 
-#### Scenario: [DISK-01] Mandatory creation of on-disk canonical task-graph.md on ticket deconstruction
+#### Scenario: [DISK-01] Mandatory deterministic CLI task graph scaffolding on ticket deconstruction
 - GIVEN an active Command Center session deconstructing a specification via `/to-tickets`
-- WHEN writing tickets to `.scratch/<feature-slug>/issues/`
-- THEN the engine MUST write the initial Dual-Layer Task Graph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem
-- AND the file MUST contain Phase 1, Phase 2, and Phase 3 marked as `✅ completed`, Phase 4 marked as `🟡 in-progress (0/N resolved)`, and downstream review phases marked as `⬜ pending`
-- AND the engine does NOT create or mirror any task graph files in `<appDataDir>/brain/<conversation-id>/`
+- WHEN implementation ticket files are written to `.scratch/<feature-slug>/issues/`
+- THEN the LLM agent is strictly barred from free-text markdown drafting or editing of `task-graph.md`
+- AND the agent MUST invoke `python3 scripts/internal/resolve_ticket.py --render-dashboard .scratch/<feature-slug>`
+- AND the scaffolding engine scans ticket frontmatter from disk, validates topological acyclicity, and writes the canonical Dual-Layer Clustered Subgraph Cockpit to `.scratch/<feature-slug>/task-graph.md`
+- AND the resulting task graph contains Phase 1, Phase 2, and Phase 3 marked as `✅ completed`, Phase 4 as `🟡 in-progress (0/N resolved)`, and review phases as `⬜ pending`
+- AND the Command Center handoff verifies or establishes the dedicated feature branch `feat/<feature-slug>` before launching worker sessions
+- AND any `/implement` execution command emitted in chat handoffs MUST be labeled with its ticket title and enclosed within a dedicated single-line markdown code block for one-click copy ergonomics
 
 #### Scenario: [DISK-02] Brain UI Artifact mirrored projection from canonical on-disk state
 - GIVEN an on-disk canonical file created at `.scratch/<feature-slug>/task-graph.md`
@@ -634,6 +681,27 @@ The `/to-tickets` task deconstruction engine SHALL persist the Task Dashboard di
 - WHEN `write_canonical_task_dashboard` is invoked with the target path
 - THEN the persistence engine automatically creates all necessary parent directories using `parents=True, exist_ok=True`
 - AND the canonical on-disk `task-graph.md` is successfully written without directory traversal or existence errors
+
+#### Scenario: [EDGE-UPGRADE-01] In-place upgrade of legacy flat Mermaid graphs to clustered subgraphs
+- GIVEN an existing pre-ADR-0040 feature directory containing a legacy `task-graph.md` with flat unclustered Mermaid nodes or CSS classes
+- WHEN `resolve_ticket.py --render-dashboard` or `recover_malformed_dashboard` executes on the directory
+- THEN the engine parses the existing ticket states and commit SHAs without data loss
+- AND the engine rewrites the Mermaid block using native Clustered Subgraphs (`S_RESOLVED`, `S_IN_PROGRESS`, `S_FRONTIER`, `S_BLOCKED`)
+- AND all existing verified commit SHAs, lifecycle overrides, and ticket statuses are preserved
+
+#### Scenario: [ERR-SCAFFOLD-EMPTY] Deterministic scaffolding rejection when issues directory is missing or empty
+- GIVEN a command invocation `python3 scripts/internal/resolve_ticket.py --render-dashboard .scratch/<feature-slug>` for a feature slug lacking ticket files
+- WHEN the `.scratch/<feature-slug>/issues/` directory does not exist or contains zero `.md` ticket files
+- THEN the scaffolding engine aborts with exit code 1
+- AND the engine outputs diagnostic `[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/<feature-slug>/issues/. Deconstruct spec before rendering dashboard.`
+- AND the engine strictly refuses to synthesize an empty or hallucinated `task-graph.md` file
+
+#### Scenario: [EDGE-UPGRADE-CONFLICT] Seamless preservation of historical phase overrides and commit evidence during legacy upgrade
+- GIVEN an existing legacy flat `task-graph.md` containing manual Phase status overrides (e.g. `Phase 1: bypassed`) and historical verified commit SHAs
+- WHEN `python3 scripts/internal/resolve_ticket.py --render-dashboard .scratch/<feature-slug>` executes the upgrade to Clustered Subgraphs
+- THEN the upgrade engine extracts and preserves all historical commit SHAs in the 5-column status table
+- AND the engine preserves all existing phase status annotations and deliverable paths in Layer 1
+- AND the resulting clustered dashboard accurately reflects all completed historical work without resetting progress
 
 ### Requirement: In-Place Command Center Dashboard Refresh
 The Command Center agent SHALL automatically re-scan `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard`, update `.scratch/<feature-slug>/task-graph.md` directly on the workspace filesystem without writing to `<appDataDir>/brain/`, and emit the standardized Lean 3-Line Summary handoff whenever the operator provides input or reports ticket resolution.
@@ -821,3 +889,65 @@ The `/implement` execution engine and ticket resolution helper (`scripts/resolve
 - WHEN executing the ticket claim procedure
 - THEN the engine successfully updates the ticket markdown file to `**Status:** in-progress`
 - AND the engine safely skips `task-graph.md` update without throwing unhandled exceptions or crashing the session
+
+### Requirement: Topological DAG Integrity Gate & Kahn's Algorithm Validation
+The `/to-tickets` deconstruction engine and task graph renderer SHALL execute topological sorting and cycle detection via Kahn's algorithm across all issue blocker definitions prior to writing or refreshing `.scratch/<feature-slug>/task-graph.md`, immediately rejecting circular dependencies or orphan blockers with an actionable error.
+
+#### Scenario: [DAG-01] Topological sorting and acyclicity verification on ticket deconstruction
+- GIVEN a set of decomposed tickets in `.scratch/<feature-slug>/issues/` with valid acyclic blocking relationships
+- WHEN the deterministic scaffolding engine or `resolve_ticket.py` processes the dependency graph
+- THEN the engine executes Kahn's algorithm to compute the topological sort order
+- AND the engine verifies the graph is a directed acyclic graph (DAG) with zero cycles
+- AND the engine writes or refreshes `.scratch/<feature-slug>/task-graph.md` with accurately partitioned subgraphs and frontier tickets
+
+#### Scenario: [ERR-DAG-CYCLE] Immediate rejection with exit code 1 when circular blocking dependency is detected
+- GIVEN a set of tickets containing a circular blocking cycle (e.g. Ticket 02 blocked by Ticket 03, and Ticket 03 blocked by Ticket 02, or self-referential blockers)
+- WHEN `resolve_ticket.py --render-dashboard` or topological validation executes
+- THEN the engine aborts immediately with exit code 1
+- AND the engine outputs an actionable error diagnostic `[ERR-DAG-CYCLE] Deadlock detected: Circular dependency detected involving ticket(s): <cycle-ticket-ids>. Please resolve blockers.`
+- AND the engine strictly refuses to commit, persist, or activate deadlocked task graph artifacts
+
+#### Scenario: [ERR-DAG-ORPHAN] Handling invalid or non-existent blocker references
+- GIVEN a ticket declaring a blocker reference that does not correspond to any existing ticket ID in the feature issues directory
+- WHEN `resolve_ticket.py` or the task graph scaffolding engine evaluates graph dependencies
+- THEN the engine detects the orphan blocker reference
+- AND the engine outputs an explicit diagnostic warning identifying the missing blocker ticket ID and dependent ticket
+- AND the engine prevents the orphan reference from corrupting Mermaid arrow syntax or stalling the active frontier calculation
+
+#### Scenario: [EDGE-DAG-SELF-REF] Immediate detection and rejection of self-referential blocker dependencies
+- GIVEN a ticket markdown file declaring its own ticket identifier in its blockers frontmatter (e.g. Ticket 02 blocked by Ticket 02)
+- WHEN `resolve_ticket.py --render-dashboard` or topological sort validation executes
+- THEN the engine detects the immediate self-loop cycle
+- AND the engine immediately halts with exit code 1
+- AND the engine outputs actionable diagnostic `[ERR-DAG-CYCLE] Deadlock detected: Self-referential blocker loop detected for ticket 02. A ticket cannot block itself.`
+- AND the engine strictly prevents corrupt task graph generation on disk
+
+### Requirement: On-Disk Task Graph Template Contract
+The `/to-tickets` skill SHALL maintain an authoritative on-disk visual template at `skills/to-tickets/resources/task-graph-template.md` defining the exact markdown structure for Layer 1 Lifecycle table, Layer 2 Clustered Subgraph Mermaid diagram, and the 5-column ticket status table, serving as the canonical structural contract for deterministic generation and manual review.
+
+#### Scenario: [TMPL-01] Authoring and maintaining task-graph-template.md as canonical visual contract
+- GIVEN the `/to-tickets` skill assets and resources
+- WHEN inspecting `skills/to-tickets/resources/task-graph-template.md`
+- THEN the template file MUST define the canonical Dual-Layer Task Graph Cockpit structure containing Layer 1 (Macro 8-phase Lifecycle Tracker table), Layer 2 (Clustered Subgraphs in Mermaid `graph TD` with `S_RESOLVED`, `S_IN_PROGRESS`, `S_FRONTIER`, `S_BLOCKED`), and the 5-column status table (`| Ticket | Title | Blockers | Status | Verified Commit |`)
+- AND the template MUST contain zero raw starter prompt code blocks or Layer 3 code fences
+- AND downstream generators and schema validators align with this physical template contract
+
+#### Scenario: [ERR-TMPL-CORRUPT] Automated rejection of schema drift and corrupted structure in task-graph-template.md
+- GIVEN an unauthorized alteration to `skills/to-tickets/resources/task-graph-template.md` that drops mandatory table columns, mangles Markdown table pipes, or removes required clustered subgraphs (`S_RESOLVED`, `S_IN_PROGRESS`, `S_FRONTIER`, `S_BLOCKED`)
+- WHEN template validation or repository integrity verification (`scripts/verify-plugin-integrity.sh`) audits the template file
+- THEN the validator rejects the altered template with exit code 1
+- AND the validator reports an explicit error `[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract`
+- AND downstream ticket deconstruction is prevented from scaffolding invalid dashboards
+
+#### Scenario: [EDGE-TMPL-PROMPT-FENCE] Static verification rejecting forbidden prompt code fences in template contract
+- GIVEN an edit to `skills/to-tickets/resources/task-graph-template.md` attempting to re-introduce raw starter prompt code fences or `## Layer 3` handoff blocks
+- WHEN the template file is audited against `[DASH-01]` and `[SUMM-02]` dashboard rules
+- THEN the validator detects the forbidden triple-backtick prompt code fences or Layer 3 header
+- AND the validator raises diagnostic `[ERR-TMPL-PROMPT-FENCE] task-graph-template.md must remain purely visual and contain zero raw starter prompt code blocks`
+- AND the check fails with exit code 1 until prompt fences are removed
+
+#### Scenario: [ERR-TMPL-IO] Graceful handling of missing or inaccessible template file
+- GIVEN a clean workspace where `skills/to-tickets/resources/task-graph-template.md` is deleted, unreadable, or missing prior to Ticket 01 scaffolding
+- WHEN an automated tool or operator attempts to read the template file
+- THEN the tool traps the missing file condition with diagnostic `[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at skills/to-tickets/resources/task-graph-template.md`
+- AND the scaffolding runner falls back to built-in programmatic template strings in `resolve_ticket.py` without throwing unhandled exceptions

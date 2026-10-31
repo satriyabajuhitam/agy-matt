@@ -74,13 +74,20 @@ Every ticket produced by `/to-tickets` must declare unambiguous, binding executi
 4. Identify **The Frontier**: Tickets with no blockers (or whose blockers are already resolved). These are immediately executable.
 
 ### Step 3: Interactive Validation via Antigravity Artifacts
-1. **Canonical On-Disk Persistence & Prohibition of Brain Mirroring ([DISK-01], [DISK-02], [BAN-01])**:
-   - **Mandatory Creation of On-Disk Canonical `task-graph.md` ([DISK-01])**:
-     When task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`, the engine MUST write the initial Dual-Layer Task Graph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem.
-     The on-disk canonical file MUST contain:
+1. **Mandatory Deterministic CLI Scaffolding & Prohibition of Brain Mirroring ([DISK-01], [DISK-02], [BAN-01], [ERR-SCAFFOLD-EMPTY])**:
+   - **Absolute Ban on Free-Text Markdown Drafting of `task-graph.md` ([DISK-01])**:
+     The LLM agent is strictly barred from free-text markdown drafting or manual synthesized editing of `task-graph.md`.
+   - **Mandatory CLI Scaffolding Invocation ([DISK-01])**:
+     Immediately upon writing deconstructed ticket files to `.scratch/<feature-slug>/issues/`, the agent MUST invoke:
+     ```bash
+     python3 scripts/internal/resolve_ticket.py --render-dashboard .scratch/<feature-slug>
+     ```
+     The scaffolding engine scans ticket frontmatter from disk, validates topological acyclicity, and writes the canonical Dual-Layer Clustered Subgraph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem:
      - **Layer 1: Macro Main Flow Lifecycle Tracker**: Phase 1, Phase 2, and Phase 3 marked as `✅ completed`, Phase 4 marked as `🟡 in-progress (0/N resolved)`, and downstream review phases (Phases 5-8) marked as `⬜ pending`.
-     - **Layer 2: Micro Ticket Dependency DAG (`graph TD`) & Status Progress Table**: Mapping all tickets, blocking edges, resolved states, and highlighting all active frontier tickets.
-     - **Layer 3: Active Frontier & Next Action Handoff**: 1-line execution commands for all unblocked frontier tickets.
+     - **Layer 2: Micro Ticket Dependency DAG (`graph TD`) & Status Progress Table**: Mapping all tickets, blocking edges, resolved states, and clustering tickets into native subgraphs (`subgraph S_RESOLVED`, `subgraph S_IN_PROGRESS`, `subgraph S_FRONTIER`, `subgraph S_BLOCKED`).
+     - **Zero Prompt Code Blocks**: Must remain purely visual and contain zero raw starter prompt code blocks or Layer 3 code fences ([TMPL-01]). Handoff execution commands are delivered exclusively via the Command Center chat stream ([DASH-02]).
+   - **Deterministic Scaffolding Rejection Gate ([ERR-SCAFFOLD-EMPTY])**:
+     If `.scratch/<feature-slug>/issues/` does not exist or contains zero `.md` ticket files, the scaffolding engine strictly aborts with exit code 1, emitting diagnostic `[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/<feature-slug>/issues/. Deconstruct spec before rendering dashboard.`, strictly refusing to synthesize an empty or hallucinated `task-graph.md` file.
    - **Absolute Ban on Brain UI Artifact Mirroring ([DISK-02], [BAN-01])**:
      Per ADR 0035, mirroring task graphs into conversation brain artifact directories (`<appDataDir>/brain/<conversation-id>/task-graph.md`) is permanently deprecated and prohibited. Task graph state is maintained exclusively on the workspace filesystem at `.scratch/<feature-slug>/task-graph.md`. Sessions and scripts are strictly barred from invoking `write_file` or `edit_file` to create or update task graph files in `<appDataDir>/brain/`.
      Worker sessions running in separate conversation tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target on the workspace filesystem.
@@ -154,6 +161,15 @@ Publish each ticket as an issue using the `gh` CLI:
 
 ### Step 5: Handoff to Implementation & The Report-Back Loop
 Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by outputting minimal, copy-pasteable execution commands directly in chat at the end of your response:
+
+- **Dedicated Feature Branch Verification & Scaffolding ([DISK-01])**:
+  Before emitting `/implement` execution commands or launching worker sessions, the Command Center MUST verify that the active git branch matches `feat/<feature-slug>`. If currently on `main` or an unrelated legacy feature branch, the engine automatically prompts or executes `git checkout -b feat/<feature-slug>` to eliminate branch pollution.
+- **Code Block Prompt Ergonomics ([DISK-01])**:
+  When emitting `/implement` execution commands in chat handoffs, each command prompt MUST be labeled with its ticket title (e.g. `**Tiket 02: Topological DAG Sort & Cycle Detection Engine**`) and enclosed in a dedicated single-line markdown code block:
+  ```bash
+  /implement .scratch/<feature-slug>/issues/02-<title>.md
+  ```
+  rather than inline backticks or plain bullets, enabling 1-click copy ergonomics in modern chat interfaces.
 
 - **Single-agent execution (Worker Sessions) [DASH-02] [DASH-03]**:
   - **Dynamic On-Disk Frontier Filtering [DASH-03]**:

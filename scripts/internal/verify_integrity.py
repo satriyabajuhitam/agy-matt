@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Sequence
 from urllib.parse import unquote
 
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 logger = logging.getLogger(__name__)
 
 
@@ -5060,6 +5061,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         phase_overrides: dict[int | str, str] | None = None,
         session_anchor: dict[str, Any] | Path | str | None = None,
         remediation_subrow: dict[str, Any] | None = None,
+        deliverable_overrides: dict[int | str, str] | None = None,
     ) -> str:
         """
         [DASH-01] [DASH-03] [COCKPIT-01] [COCKPIT-02] [LOOP-01] [LOOP-02] Renders the Dual-Layer Task Graph Cockpit:
@@ -5071,13 +5073,21 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         - Strictly omits raw starter prompt code blocks.
         """
         frontier_set: set[str] = set()
-        for f in active_frontier:
-            f_s = str(f).strip().lstrip("#").lower()
-            if f_s.startswith("ticket-"):
-                f_s = f_s[7:].strip()
-            if f_s.isdigit():
-                frontier_set.add(f"{int(f_s):02d}")
-            frontier_set.add(f_s)
+        if active_frontier is not None:
+            for f in active_frontier:
+                f_s = str(f).strip().lstrip("#").lower()
+                if f_s.startswith("ticket-"):
+                    f_s = f_s[7:].strip()
+                if f_s.isdigit():
+                    frontier_set.add(f"{int(f_s):02d}")
+                frontier_set.add(f_s)
+        else:
+            calc_f = self.calculate_unblocked_frontier(tickets)
+            for f in calc_f:
+                f_s = str(f).strip().lstrip("#").lower()
+                if f_s.isdigit():
+                    frontier_set.add(f"{int(f_s):02d}")
+                frontier_set.add(f_s)
 
         mermaid_lines = ["```mermaid", "graph TD"]
         table_rows = [
@@ -5366,30 +5376,74 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         escaped_subrow_command = subrow_command.replace("|", "\\|")
         remediation_row = f"| | ↳ Remediation Fix | {escaped_subrow_status} | {escaped_subrow_command} | {deliverable_text} |"
 
+        deliverable_map: dict[int, str] = {
+            1: "`GLOSSARY.md`, `docs/adr/`",
+            2: f"`.scratch/{slug_str}/spec.md`",
+            3: f"`.scratch/{slug_str}/issues/*.md`",
+            4: "Verified Commits on HEAD",
+            5: f"`.scratch/{slug_str}/code-review.md`",
+            6: f"`.scratch/{slug_str}/security-audit.md`",
+            7: "Draft PR & Spec Reconciliation",
+            8: "Automated Checks & Hooks",
+        }
+        if deliverable_overrides:
+            for d_k, d_v in deliverable_overrides.items():
+                d_num = None
+                if isinstance(d_k, int):
+                    d_num = d_k
+                elif isinstance(d_k, str):
+                    m_d = re.search(r"\d+", d_k)
+                    if m_d:
+                        d_num = int(m_d.group(0))
+                if d_num is not None and d_num in deliverable_map:
+                    deliverable_map[d_num] = str(d_v).strip()
+
         lifecycle_rows = [
             "## 🧭 Main Flow Lifecycle",
             "| # | Phase | Status | Command | Deliverable |",
             "| :-: | :--- | :---: | :--- | :--- |",
-            f"| 1 | Inception & Grilling | {phase_status_map[1]} | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |",
-            f"| 2 | Living / Delta Spec | {phase_status_map[2]} | `/to-spec` | `.scratch/{slug_str}/spec.md` |",
-            f"| 3 | Ticket Decomposition | {phase_status_map[3]} | `/to-tickets` | `.scratch/{slug_str}/issues/*.md` |",
-            f"| 4 | Implementation Swarm | {phase_status_map[4]} | `/implement <NN>` | Verified Commits on HEAD |",
-            f"| 5 | Two-Axis Code Review | {phase_status_map[5]} | `/code-review` | `.scratch/{slug_str}/code-review.md` |",
+            f"| 1 | Inception & Grilling | {phase_status_map[1]} | `/grill-with-docs` | {deliverable_map[1]} |",
+            f"| 2 | Living / Delta Spec | {phase_status_map[2]} | `/to-spec` | {deliverable_map[2]} |",
+            f"| 3 | Ticket Decomposition | {phase_status_map[3]} | `/to-tickets` | {deliverable_map[3]} |",
+            f"| 4 | Implementation Swarm | {phase_status_map[4]} | `/implement <NN>` | {deliverable_map[4]} |",
+            f"| 5 | Two-Axis Code Review | {phase_status_map[5]} | `/code-review` | {deliverable_map[5]} |",
         ]
         if render_subrow and subrow_phase == 5:
             lifecycle_rows.append(remediation_row)
 
         lifecycle_rows.append(
-            f"| 6 | Semantic Security Audit | {phase_status_map[6]} | `/security-audit` | `.scratch/{slug_str}/security-audit.md` |"
+            f"| 6 | Semantic Security Audit | {phase_status_map[6]} | `/security-audit` | {deliverable_map[6]} |"
         )
         if render_subrow and subrow_phase == 6:
             lifecycle_rows.append(remediation_row)
 
         lifecycle_rows.extend([
-            f"| 7 | Pull Request & Sync | {phase_status_map[7]} | `/pr` | Draft PR & Spec Reconciliation |",
-            f"| 8 | Retrospective | {phase_status_map[8]} | `/retro` | Automated Checks & Hooks |",
+            f"| 7 | Pull Request & Sync | {phase_status_map[7]} | `/pr` | {deliverable_map[7]} |",
+            f"| 8 | Retrospective | {phase_status_map[8]} | `/retro` | {deliverable_map[8]} |",
         ])
         lifecycle_block = "\n".join(lifecycle_rows)
+
+        resolved_nodes: list[str] = []
+        in_progress_nodes: list[str] = []
+        frontier_nodes: list[str] = []
+        blocked_nodes: list[str] = []
+        link_lines: list[str] = []
+
+        all_ticket_ids: set[str] = set()
+        for t in normalized_tickets:
+            raw_id = (
+                t.get("id")
+                if t.get("id") is not None
+                else (t.get("number") if t.get("number") is not None else t.get("ticket"))
+            )
+            if raw_id is not None:
+                c_id = str(raw_id).strip().lstrip("#")
+                if c_id.lower().startswith("ticket-"):
+                    c_id = c_id[7:].strip()
+                if c_id.isdigit():
+                    c_id = f"{int(c_id):02d}"
+                if c_id:
+                    all_ticket_ids.add(c_id)
 
         for t in normalized_tickets:
             raw_id = (
@@ -5419,8 +5473,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             safe_node_id = re.sub(r"[^a-zA-Z0-9_]", "_", clean_id) if clean_id else "unknown"
             node_var = f"T{safe_node_id}"
 
-            escaped_title = title.replace('"', "#quot;")
-            label = f"{clean_id}: {escaped_title}"
+            clean_title = title.strip()
+            if clean_title.startswith(f"{clean_id}:"):
+                clean_title = clean_title.split(":", 1)[1].strip()
+            clean_title = re.sub(r"\s*\((?:Resolved|In Progress|Frontier)\)$", "", clean_title, flags=re.IGNORECASE).strip()
+            escaped_title = clean_title.replace('"', "#quot;")
 
             clean_status = status.lower().strip("`* \t")
             if clean_status.startswith("🟡"):
@@ -5429,24 +5486,30 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 clean_status = clean_status[1:].strip("`* \t")
 
             is_resolved = self._is_status_resolved(clean_status)
+            is_in_progress = self._is_status_in_progress(clean_status)
 
             if is_resolved:
-                if not label.endswith("(Resolved)"):
-                    label += " (Resolved)"
+                label = f"{clean_id}: {escaped_title} (Resolved)"
+                resolved_nodes.append(f'    {node_var}["{label}"]')
+            elif is_in_progress:
+                label = f"{clean_id}: {escaped_title} (In Progress)"
+                in_progress_nodes.append(f'    {node_var}["{label}"]')
             elif is_frontier:
-                if not label.endswith("(Frontier)"):
-                    label += " (Frontier)"
-
-            mermaid_lines.append(f'  {node_var}["{label}"]')
+                label = f"{clean_id}: {escaped_title} (Frontier)"
+                frontier_nodes.append(f'    {node_var}["{label}"]')
+            else:
+                label = f"{clean_id}: {escaped_title}"
+                blocked_nodes.append(f'    {node_var}["{label}"]')
 
             formatted_blockers: list[str] = []
             for b in blockers:
-                safe_b_id = re.sub(r"[^a-zA-Z0-9_]", "_", b) if b else "unknown"
-                node_b = f"T{safe_b_id}"
-                mermaid_lines.append(f"  {node_b} --> {node_var}")
-                formatted_blockers.append(b)
+                if b in all_ticket_ids and b != clean_id:
+                    safe_b_id = re.sub(r"[^a-zA-Z0-9_]", "_", b) if b else "unknown"
+                    node_b = f"T{safe_b_id}"
+                    link_lines.append(f"  {node_b} --> {node_var}")
+                    formatted_blockers.append(b)
 
-            if not blockers:
+            if not formatted_blockers:
                 blockers_display = "None (Frontier)" if is_frontier else "None"
             else:
                 blockers_display = ", ".join(formatted_blockers)
@@ -5456,7 +5519,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if is_resolved:
                 if not display_status.startswith("✅"):
                     display_status = f"✅ {clean_status}"
-            elif ("in-progress" in clean_status or "in_progress" in clean_status) and not display_status.startswith("🟡"):
+            elif is_in_progress and not display_status.startswith("🟡"):
                 display_status = f"🟡 {status}"
 
             commit_val = str(t.get("commit") or t.get("commit_sha") or t.get("verified_commit") or t.get("Verified Commit") or t.get("sha") or "").strip()
@@ -5468,6 +5531,28 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             escaped_blockers_display = blockers_display.replace("|", "\\|")
 
             table_rows.append(f"| {escaped_clean_id} | {escaped_table_title} | {escaped_blockers_display} | {escaped_display_status} | {escaped_commit_display} |")
+
+        subgraphs = [
+            ('subgraph S_RESOLVED["✅ Completed & Verified"]', resolved_nodes),
+            ('subgraph S_IN_PROGRESS["🟡 In Progress"]', in_progress_nodes),
+            ('subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', frontier_nodes),
+            ('subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]', blocked_nodes),
+        ]
+
+        for header, nodes in subgraphs:
+            mermaid_lines.append(f"  {header}")
+            if nodes:
+                mermaid_lines.extend(nodes)
+            else:
+                mermaid_lines.append("    %% None")
+            mermaid_lines.append("  end")
+            mermaid_lines.append("")
+
+        if link_lines:
+            mermaid_lines.extend(link_lines)
+
+        while mermaid_lines and mermaid_lines[-1] == "":
+            mermaid_lines.pop()
 
         mermaid_lines.append("```")
 
@@ -5485,6 +5570,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             f"{table_block}\n"
         )
         return artifact
+
 
     @staticmethod
     def _is_status_in_progress(status: str) -> bool:
@@ -6351,19 +6437,32 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     pass
 
         resolved_ids: set[str] = set()
+        all_known_ids: set[str] = set()
         for t in norm_tickets:
-            tid = str(t.get("id", "")).strip().lstrip("#")
+            raw_id = (
+                t.get("id")
+                if t.get("id") is not None
+                else (t.get("number") if t.get("number") is not None else t.get("ticket"))
+            )
+            tid = str(raw_id or "").strip().lstrip("#")
             if tid.lower().startswith("ticket-"):
                 tid = tid[7:].strip()
             if tid.isdigit():
                 tid = f"{int(tid):02d}"
+            if tid:
+                all_known_ids.add(tid)
             status = str(t.get("status", "")).strip()
             if self._is_status_resolved(status):
                 resolved_ids.add(tid)
 
         frontier: list[str] = []
         for t in norm_tickets:
-            tid = str(t.get("id", "")).strip().lstrip("#")
+            raw_id = (
+                t.get("id")
+                if t.get("id") is not None
+                else (t.get("number") if t.get("number") is not None else t.get("ticket"))
+            )
+            tid = str(raw_id or "").strip().lstrip("#")
             if tid.lower().startswith("ticket-"):
                 tid = tid[7:].strip()
             if tid.isdigit():
@@ -6372,11 +6471,40 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if self._is_status_resolved(status):
                 continue
 
-            clean_blockers = self._parse_blocker_ids(t.get("blockers"))
-            if all(b in resolved_ids for b in clean_blockers):
+            raw_b = t.get("blockers") or t.get("blocked_by") or t.get("Blocked by")
+            clean_blockers = self._parse_blocker_ids(raw_b)
+            existing_blockers = [b for b in clean_blockers if b in all_known_ids and b != tid]
+            if all(b in resolved_ids for b in existing_blockers):
                 frontier.append(tid)
 
         return frontier
+
+    def validate_ticket_blockers(
+        self,
+        tickets: list[dict | Path | str] | Path | str,
+        root_dir: Path | str | None = None,
+        raise_on_cycle: bool = True,
+        emit_warnings: bool = True,
+    ) -> Any:
+        """
+        [EDGE-DAG-SELF-REF] [ERR-DAG-ORPHAN] Validates ticket blocker dependencies for self-loops and orphans.
+        """
+        from scripts.internal.resolve_ticket import validate_ticket_blockers
+        return validate_ticket_blockers(
+            tickets,
+            validator=self,
+            root_dir=root_dir,
+            raise_on_cycle=raise_on_cycle,
+            emit_warnings=emit_warnings,
+        )
+
+    def topological_sort_tickets(self, tickets: list[dict | Path | str] | Path | str) -> list[str]:
+        """
+        [DAG-01] [ERR-DAG-CYCLE] Computes deterministic topological sort order of tickets using Kahn's algorithm
+        and validates that the task graph is a directed acyclic graph (DAG) with zero cycles.
+        """
+        from scripts.internal.resolve_ticket import topological_sort_tickets
+        return topological_sort_tickets(tickets, validator=self)
 
     def write_canonical_task_dashboard(
         self,
@@ -6403,6 +6531,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         except Exception:
             pass
         tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+        if tickets:
+            self.topological_sort_tickets(tickets)
         frontier = self.calculate_unblocked_frontier(tickets)
         dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
 
@@ -6485,6 +6615,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 return "", [], False
         feature_slug = feature_dir.name
         tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
+        if tickets:
+            self.topological_sort_tickets(tickets)
         frontier = self.calculate_unblocked_frontier(tickets)
         total_tickets = len(tickets)
         resolved_count = sum(
@@ -6871,9 +7003,192 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if re.search(r"^#+\s*(?:Ready-to-Run\s+)?Starter\s+Prompt", content, re.MULTILINE | re.IGNORECASE):
             errors.append("Task graph artifact contains prohibited 'Ready-to-Run Starter Prompt' section")
 
+        if re.search(r"^#+\s*Layer\s+3", content, re.MULTILINE | re.IGNORECASE):
+            errors.append("Task graph artifact contains prohibited 'Layer 3' handoff section")
+
         code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
         if any("/implement" in block for block in code_blocks):
             errors.append("Task graph artifact contains prohibited starter prompt code block with '/implement'")
+
+        return len(errors) == 0, errors
+
+    def load_task_graph_template(
+        self,
+        template_path: Path | str | None = None,
+        *,
+        root_dir: Path | str | None = None,
+    ) -> tuple[str, str | None]:
+        """
+        [ERR-TMPL-IO] Reads canonical task graph template from disk, trapping missing or unreadable file conditions.
+        When skills/to-tickets/resources/task-graph-template.md is missing or unreadable, returns diagnostic:
+          [ERR-TMPL-NOT-FOUND] Canonical task graph template missing at skills/to-tickets/resources/task-graph-template.md
+        and gracefully falls back to built-in programmatic template strings without throwing unhandled exceptions.
+
+        Returns:
+            tuple[content: str, diagnostic: str | None]
+        """
+        base_root = Path(root_dir) if root_dir else REPO_ROOT
+        if template_path is None:
+            target = base_root / "skills" / "to-tickets" / "resources" / "task-graph-template.md"
+            display_str = "skills/to-tickets/resources/task-graph-template.md"
+        else:
+            target = Path(template_path)
+            if not target.is_absolute():
+                target = base_root / target
+            try:
+                display_str = target.relative_to(base_root).as_posix()
+            except ValueError:
+                display_str = target.as_posix() if hasattr(target, "as_posix") else str(target)
+
+        if not target.is_file():
+            diagnostic = f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {display_str}"
+            return DEFAULT_TASK_GRAPH_TEMPLATE, diagnostic
+
+        try:
+            content = target.read_text(encoding="utf-8")
+            return content, None
+        except Exception as exc:
+            diagnostic = f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {display_str}: {exc}"
+            return DEFAULT_TASK_GRAPH_TEMPLATE, diagnostic
+
+    def validate_task_graph_template_contract(
+        self,
+        template_or_content: Path | str | None = None,
+        *,
+        root_dir: Path | str | None = None,
+    ) -> tuple[bool, list[str]]:
+        """
+        [TMPL-01] [EDGE-TMPL-PROMPT-FENCE] Validates canonical task graph template contract:
+        - Must exist on disk at skills/to-tickets/resources/task-graph-template.md when checked by path.
+        - Must define the Dual-Layer Task Graph Cockpit structure:
+          * Layer 1: Macro 8-phase Lifecycle Tracker table
+          * Layer 2: Clustered Subgraphs in Mermaid graph TD (S_RESOLVED, S_IN_PROGRESS, S_FRONTIER, S_BLOCKED)
+          * 5-column status table (| Ticket | Title | Blockers | Status | Verified Commit |)
+        - Must contain zero raw starter prompt code blocks or Layer 3 code fences.
+        """
+        errors: list[str] = []
+        base_root = Path(root_dir) if root_dir else REPO_ROOT
+
+        content = ""
+        display_path = "skills/to-tickets/resources/task-graph-template.md"
+        if template_or_content is None:
+            tmpl_file = base_root / "skills" / "to-tickets" / "resources" / "task-graph-template.md"
+            if not tmpl_file.is_file():
+                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {display_path}"]
+            try:
+                content = tmpl_file.read_text(encoding="utf-8")
+            except Exception as exc:
+                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {display_path}: {exc}"]
+        elif isinstance(template_or_content, Path):
+            try:
+                target_disp = template_or_content.relative_to(base_root).as_posix()
+            except ValueError:
+                target_disp = template_or_content.as_posix()
+            if not template_or_content.is_file():
+                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {target_disp}"]
+            try:
+                content = template_or_content.read_text(encoding="utf-8")
+            except Exception as exc:
+                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {target_disp}: {exc}"]
+        else:
+            s = str(template_or_content)
+            is_path = False
+            if "\n" not in s and len(s) < 1024:
+                cand = Path(s) if Path(s).is_absolute() else base_root / s
+                if cand.is_file() or s.endswith((".md", ".markdown")):
+                    is_path = True
+
+            if is_path:
+                p = Path(s) if Path(s).is_absolute() else base_root / s
+                try:
+                    target_disp = p.relative_to(base_root).as_posix()
+                except ValueError:
+                    target_disp = p.as_posix()
+                if not p.is_file():
+                    return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {target_disp}"]
+                try:
+                    content = p.read_text(encoding="utf-8")
+                except Exception as exc:
+                    return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {target_disp}: {exc}"]
+            else:
+                content = s
+
+        if not content or not content.strip():
+            return False, [
+                "[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (template content is empty)"
+            ]
+
+        code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
+        has_prompt_fence = False
+        if any("/implement" in b for b in code_blocks):
+            has_prompt_fence = True
+        if re.search(r"^#+\s*Layer\s+3", content, re.MULTILINE | re.IGNORECASE):
+            has_prompt_fence = True
+        if re.search(r"^#+\s*(?:Ready-to-Run\s+)?Starter\s+Prompt", content, re.MULTILINE | re.IGNORECASE):
+            has_prompt_fence = True
+
+        if has_prompt_fence:
+            errors.append(
+                "[ERR-TMPL-PROMPT-FENCE] task-graph-template.md must remain purely visual and contain zero raw starter prompt code blocks"
+            )
+
+        has_l1_table = bool(re.search(r"\|\s*#\s*\|\s*Phase\s*\|\s*Status\s*\|\s*Command\s*\|\s*Deliverable\s*\|", content, re.IGNORECASE))
+        if not has_l1_table:
+            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing Layer 1 Lifecycle table)")
+
+        mermaid_match = re.search(r"(?:`{3,}|~{3,})mermaid\s*\n(.*?)(?:`{3,}|~~~)", content, re.DOTALL | re.IGNORECASE)
+        if not mermaid_match:
+            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing or unclosed Layer 2 interactive Mermaid DAG block)")
+        else:
+            mermaid_body = mermaid_match.group(1)
+            has_graph_td = bool(re.search(r"^\s*graph\s+TD\b", mermaid_body, re.MULTILINE | re.IGNORECASE))
+            required_subgraphs = ("subgraph S_RESOLVED", "subgraph S_IN_PROGRESS", "subgraph S_FRONTIER", "subgraph S_BLOCKED")
+            missing_subgraphs = [sg for sg in required_subgraphs if sg not in mermaid_body]
+            if not has_graph_td or missing_subgraphs:
+                errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing Layer 2 Clustered Subgraphs in Mermaid graph TD)")
+            else:
+                sg_count = len(re.findall(r"\bsubgraph\b", mermaid_body))
+                end_count = len(re.findall(r"\bend\b", mermaid_body))
+                if sg_count > end_count:
+                    errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (unclosed subgraphs in Mermaid graph TD)")
+
+        has_status_table = bool(re.search(r"\|\s*Ticket\s*\|\s*Title\s*\|\s*Blockers\s*\|\s*Status\s*\|\s*Verified Commit\s*\|", content, re.IGNORECASE))
+        if not has_status_table:
+            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing 5-column status progress table)")
+
+        lines = content.splitlines()
+        in_status_section = False
+        in_lifecycle_section = False
+        for line in lines:
+            line_str = line.strip()
+            if "Main Flow Lifecycle" in line_str:
+                in_lifecycle_section = True
+                in_status_section = False
+                continue
+            elif "Status Progress Table" in line_str:
+                in_status_section = True
+                in_lifecycle_section = False
+                continue
+            elif line_str.startswith("#") or "Dependency DAG" in line_str:
+                in_lifecycle_section = False
+                in_status_section = False
+                continue
+
+            if in_lifecycle_section:
+                if "|" in line_str:
+                    clean_pipes = line_str.replace(r"\|", "")
+                    pipe_count = clean_pipes.count("|")
+                    if not line_str.startswith("|") or not line_str.endswith("|") or pipe_count != 6:
+                        errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (mangled Markdown table pipes in Lifecycle table)")
+                        break
+
+            if in_status_section:
+                if "|" in line_str:
+                    clean_pipes = line_str.replace(r"\|", "")
+                    pipe_count = clean_pipes.count("|")
+                    if not line_str.startswith("|") or not line_str.endswith("|") or pipe_count != 6:
+                        errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (mangled Markdown table pipes in status progress table)")
+                        break
 
         return len(errors) == 0, errors
 
@@ -10415,6 +10730,77 @@ def slugify_heading(text: str) -> str:
     return slug
 
 
+def validate_task_graph_template_contract(
+    template_or_content: Path | str | None = None,
+    *,
+    root_dir: Path | str | None = None,
+    validator: ManifestValidator | None = None,
+) -> tuple[bool, list[str]]:
+    """
+    [TMPL-01] [EDGE-TMPL-PROMPT-FENCE] Functional entrypoint validating canonical task graph template contract.
+    """
+    v = validator or ManifestValidator()
+    return v.validate_task_graph_template_contract(template_or_content, root_dir=root_dir)
+
+
+DEFAULT_TASK_GRAPH_TEMPLATE: str = (
+    "# Task Graph: Feature Dashboard\n\n"
+    "## 🧭 Main Flow Lifecycle\n"
+    "| # | Phase | Status | Command | Deliverable |\n"
+    "| :-: | :--- | :---: | :--- | :--- |\n"
+    "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |\n"
+    "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/<slug>/spec.md` |\n"
+    "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/<slug>/issues/*.md` |\n"
+    "| 4 | Implementation Swarm | 🟡 in-progress (0/N resolved) | `/implement <NN>` | Verified Commits on HEAD |\n"
+    "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/<slug>/code-review.md` |\n"
+    "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/<slug>/security-audit.md` |\n"
+    "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+    "| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |\n\n"
+    "## Dependency DAG\n"
+    "```mermaid\n"
+    "graph TD\n"
+    '  subgraph S_RESOLVED["✅ Completed & Verified"]\n'
+    "    %% None\n"
+    "  end\n\n"
+    '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+    "    %% None\n"
+    "  end\n\n"
+    '  subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]\n'
+    '    T01["01: Core Architecture Slice (Frontier)"]\n'
+    "  end\n\n"
+    '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n'
+    '    T02["02: Dependent Engine Slice"]\n'
+    "  end\n\n"
+    "  T01 --> T02\n"
+    "```\n\n"
+    "## Status Progress Table\n"
+    "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+    "| :--- | :--- | :--- | :--- | :--- |\n"
+    "| 01 | Core Architecture Slice | None (Frontier) | ready-for-agent | - |\n"
+    "| 02 | Dependent Engine Slice | 01 | blocked | - |\n"
+)
+
+
+def load_task_graph_template(
+    template_path: Path | str | None = None,
+    *,
+    root_dir: Path | str | None = None,
+    validator: ManifestValidator | None = None,
+) -> tuple[str, str | None]:
+    """
+    [ERR-TMPL-IO] Reads canonical task graph template from disk, trapping missing or unreadable file conditions.
+    When skills/to-tickets/resources/task-graph-template.md is missing or unreadable, returns diagnostic:
+      [ERR-TMPL-NOT-FOUND] Canonical task graph template missing at skills/to-tickets/resources/task-graph-template.md
+    and gracefully falls back to built-in programmatic template strings without throwing unhandled exceptions.
+
+    Returns:
+        tuple[content: str, diagnostic: str | None]
+    """
+    v = validator or ManifestValidator()
+    return v.load_task_graph_template(template_path=template_path, root_dir=root_dir)
+
+
+
 class LinkIntegrityValidator:
     """
     Validates offline internal Markdown links and anchors across the plugin.
@@ -10762,6 +11148,15 @@ def run_integrity_check(
     if verbose or not tt_errors:
         reporter.report_success("ticket templates execution contract metadata", tt_scanned)
 
+    # 3b2. Canonical task graph template contract schema integrity ([TMPL-01], [ERR-TMPL-CORRUPT], [EDGE-TMPL-PROMPT-FENCE])
+    tmpl_ok, tmpl_errors = manifest_validator.validate_task_graph_template_contract(root_dir=root_dir)
+    if not tmpl_ok:
+        tmpl_file = root_dir / "skills" / "to-tickets" / "resources" / "task-graph-template.md"
+        for err in tmpl_errors:
+            all_errors.append(ValidationError(tmpl_file, "TASK_GRAPH_TEMPLATE_CONTRACT_VIOLATION", err))
+    if verbose or tmpl_ok:
+        reporter.report_success("task graph cockpit template contract & subgraph schema", 1)
+
     project_gate_path = root_dir / ".agents" / "matt-gate.json"
     if project_gate_path.exists():
         p_gate_errors = manifest_validator.validate_gate_config(project_gate_path)
@@ -11050,9 +11445,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verbose", "-v", action="store_true", help="Display verbose validation logging")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI color output")
     parser.add_argument("--check-collisions", action="store_true", help="Execute pairwise skill collision gate check")
+    parser.add_argument("--validate-template", action="store_true", help="Validate canonical task graph template contract schema integrity")
 
     args = parser.parse_args(argv)
     root_dir = args.root.resolve()
+
+    if getattr(args, "validate_template", False):
+        v = ManifestValidator()
+        is_ok, tmpl_errors = v.validate_task_graph_template_contract(root_dir=root_dir)
+        if is_ok:
+            print("✅ [TMPL-01] Canonical task graph template adheres to Dual-Layer Cockpit contract.")
+            return 0
+        else:
+            for err in tmpl_errors:
+                print(f"❌ {err}", file=sys.stderr)
+            return 1
+
     return run_integrity_check(
         root_dir,
         verbose=args.verbose,
