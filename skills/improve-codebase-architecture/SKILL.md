@@ -278,6 +278,41 @@ Prior to presenting findings or recommendations to the operator, the Pipeline Co
    - Upon all 4 tiers passing cleanly with exit code 0, the coordinator declares verification clearance.
    - Emits a strictly bounded **Lean Chat Summary $\le 15$ lines** in the primary conversation with clickable `file://` links to workspace artifacts and the confirmed preview URL, concluding with **Recommend-and-Stop**.
 
+### Step 6: Downstream Phase Boundary Routing & Recommend-and-Stop ([ROUT-01], [ROUT-02], [ERR-ROUT-01], [EDGE-ROUT-01], [ERR-ROUT-02], [AIRGAP-03])
+
+Following gate clearance, the Pipeline Coordinator formulates the authoritative downstream handoff recommendation based on target module classification and halts execution:
+
+1. **Downstream Phase Routing Classification ([ROUT-01])**:
+   - **Brownfield living specification modification**: If the deepened module modifies an existing living specification domain (`docs/specs/<domain>/`), the coordinator recommends:
+     ```bash
+     /to-spec --delta <domain>
+     ```
+     Providing a ready-to-run starter prompt referencing the architecture workspace context: `/to-spec --delta <domain> --context .scratch/architecture/<module-slug>/`.
+   - **Greenfield new capability / domain**: If the capability is greenfield or lacks an existing living specification in `docs/specs/`, the coordinator recommends:
+     ```bash
+     /to-spec
+     ```
+     Followed by `/to-tickets`, providing a ready-to-run starter prompt: `/to-spec --context .scratch/architecture/<module-slug>/ && /to-tickets`.
+   - **Standalone, self-contained ticket or bug refactor**: If the outcome represents an isolated, single-ticket refactoring or bug fix, the coordinator recommends:
+     ```bash
+     /implement <ticket-path>
+     ```
+     Providing a ready-to-run starter prompt: `/implement <ticket-path>`.
+
+2. **Unclassified Module & Domain Glossary Fallback ([EDGE-ROUT-01])**:
+   - If a deepened module spans multiple domain boundaries or lacks a designated directory in `docs/specs/<domain>/`, the coordinator recommends greenfield `/to-spec` with an explicit prompt to define the new domain slug.
+   - The coordinator queries `GLOSSARY.md` to suggest the closest matching domain vocabulary terms.
+   - The coordinator presents the recommendation and halts immediately under Recommend-and-Stop.
+
+3. **Gate Clearance Pre-Condition Enforcement ([ERR-ROUT-02])**:
+   - The phase transition guard intercepts any attempt by the operator or agent to transition into `/to-spec` or `/implement` before the 4-Tier Double-Verification Gate has passed with exit code 0.
+   - Halts execution with exit code 1, enumerates the failed verification tiers in chat, and strictly refuses downstream transition until all 4 verification tiers pass cleanly.
+
+4. **Recommend-and-Stop & PR / Phase Airgap Enforcement ([ROUT-02], [ERR-ROUT-01], [AIRGAP-03])**:
+   - Upon gate clearance and emission of the lean summary, the coordinator halts execution immediately under **Recommend-and-Stop**.
+   - The coordinator is strictly prohibited from autonomously crossing into `/to-spec`, `/to-tickets`, or `/implement` without an explicit operator command ([AIRGAP-03]).
+   - The coordinator halts execution immediately without making code edits, modifying production source files, or executing tickets, and awaits explicit operator instruction before any downstream phase begins.
+
 ---
 
 ## Supporting References & Resources

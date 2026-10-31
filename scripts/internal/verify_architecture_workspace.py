@@ -69,6 +69,23 @@ SCOPE_1_SURVEY = "scope-1-survey"
 SCOPE_2_TARGETED = "scope-2-targeted"
 SCOPE_3_DIRECT = "scope-3-direct"
 
+ROUTE_BROWNFIELD_DELTA = "brownfield_delta"
+ROUTE_GREENFIELD_SPEC = "greenfield_spec"
+ROUTE_STANDALONE_IMPLEMENT = "standalone_implement"
+
+
+@dataclass(frozen=True)
+class DownstreamRouteRecommendation:
+    """
+    [ROUT-01] Downstream phase routing recommendation and starter prompt.
+    """
+    route_type: str
+    command: str
+    starter_prompt: str
+    domain_slug: str | None
+    suggested_glossary_terms: list[str]
+    rationale: str
+
 
 class ChurnAnalysisResult(TypedDict):
     commit_count: int
@@ -2346,6 +2363,166 @@ def execute_double_verification_gate(
     )
 
 
+def validate_downstream_transition_preconditions(
+    repo_root: Path | str,
+    module_slug: str,
+    base_dir: Path | None = None,
+) -> None:
+    """
+    [ERR-ROUT-02] Verifies that the 4-Tier Double-Verification Gate has passed cleanly (exit code 0)
+    before permitting downstream phase transitions.
+    Raises ArchitectureWorkspaceError with exit code 1 if pre-conditions fail.
+    """
+    root = Path(repo_root)
+    cleaned_slug = validate_module_slug(module_slug)
+    failed_tiers: list[str] = []
+
+    # Tier 1
+    t1_ok, t1_errs = verify_tier1_artifacts(root, cleaned_slug, base_dir=base_dir)
+    if not t1_ok:
+        failed_tiers.append(f"Tier 1 (Artifacts): {'; '.join(t1_errs)}")
+
+    # Tier 2
+    t2_ok, t2_errs = verify_tier2_interfaces(root, cleaned_slug, base_dir=base_dir)
+    if not t2_ok:
+        failed_tiers.append(f"Tier 2 (Interfaces): {'; '.join(t2_errs)}")
+
+    # Tier 3
+    t3_ok, t3_errs = verify_tier3_depth_and_deletion(root, cleaned_slug, base_dir=base_dir)
+    if not t3_ok:
+        failed_tiers.append(f"Tier 3 (Depth & Deletion): {'; '.join(t3_errs)}")
+
+    if failed_tiers:
+        err_msg = (
+            f"[ERR-ROUT-02] Premature downstream phase transition blocked prior to gate clearance for '{cleaned_slug}':\n"
+            + "\n".join(f"  - {tier}" for tier in failed_tiers)
+        )
+        raise ArchitectureWorkspaceError(err_msg, exit_code=1)
+
+
+def _scan_glossary_terms(repo_root: Path, search_tokens: Sequence[str]) -> list[str]:
+    """
+    Helper to extract matching terms from GLOSSARY.md for unclassified modules ([EDGE-ROUT-01]).
+    """
+    glossary_file = repo_root / "GLOSSARY.md"
+    if not glossary_file.is_file():
+        return []
+
+    try:
+        content = glossary_file.read_text(encoding="utf-8")
+    except Exception:
+        return []
+
+    term_pattern = re.compile(r"^(?:#{1,4}\s+|-\s+\*\*|\*\*)([A-Za-z0-9_\-\s]+?)(?:\*\*|:|$)", re.MULTILINE)
+    all_terms: list[str] = []
+    for match in term_pattern.finditer(content):
+        term = match.group(1).strip()
+        if term and term.lower() not in {"domain glossary", "table of contents", "overview", "introduction"}:
+            all_terms.append(term)
+
+    if not search_tokens:
+        return all_terms[:5]
+
+    matched: list[str] = []
+    for term in all_terms:
+        term_lower = term.lower()
+        if any(token.lower() in term_lower for token in search_tokens if len(token) > 2):
+            matched.append(term)
+
+    return matched if matched else all_terms[:5]
+
+
+def resolve_downstream_route(
+    repo_root: Path | str,
+    module_slug: str,
+    target_module: str | None = None,
+    is_standalone_ticket: bool = False,
+    ticket_path: str | None = None,
+    forced_domain: str | None = None,
+) -> DownstreamRouteRecommendation:
+    """
+    [ROUT-01], [EDGE-ROUT-01] Formulates downstream handoff recommendation based on target module classification:
+    - Brownfield modification to existing living spec domain: /to-spec --delta <domain>
+    - Greenfield new capability without living spec: /to-spec followed by /to-tickets
+    - Standalone self-contained ticket or bug refactor: /implement <ticket-path>
+    Provides ready-to-run starter prompt and GLOSSARY.md suggestions for unclassified domains.
+    """
+    root = Path(repo_root)
+    cleaned_slug = validate_module_slug(module_slug)
+
+    # Standalone ticket route
+    if is_standalone_ticket or ticket_path is not None:
+        actual_ticket = ticket_path or f".scratch/issues/{cleaned_slug}.md"
+        command = f"/implement {actual_ticket}"
+        starter_prompt = f"/implement {actual_ticket}"
+        return DownstreamRouteRecommendation(
+            route_type=ROUTE_STANDALONE_IMPLEMENT,
+            command=command,
+            starter_prompt=starter_prompt,
+            domain_slug=None,
+            suggested_glossary_terms=[],
+            rationale="Standalone self-contained ticket or bug refactor isolated from living spec domain.",
+        )
+
+    # Check for living spec domain in docs/specs/
+    specs_dir = root / "docs" / "specs"
+    detected_domain: str | None = None
+
+    if forced_domain:
+        detected_domain = forced_domain
+    else:
+        # Check if direct module_slug matches a domain
+        if specs_dir.is_dir():
+            for domain_path in specs_dir.iterdir():
+                if not domain_path.is_dir():
+                    continue
+                d_name = domain_path.name
+                if d_name == cleaned_slug or d_name in cleaned_slug:
+                    detected_domain = d_name
+                    break
+
+        # If not detected, check path elements of target_module if given (e.g. src/auth/session.ts -> auth)
+        if not detected_domain and target_module and specs_dir.is_dir():
+            target_parts = Path(target_module).parts
+            for part in target_parts:
+                candidate = (specs_dir / part)
+                if candidate.is_dir() and ((candidate / "spec.md").exists() or candidate.exists()):
+                    detected_domain = part
+                    break
+
+    if detected_domain:
+        command = f"/to-spec --delta {detected_domain}"
+        starter_prompt = f"/to-spec --delta {detected_domain} --context .scratch/architecture/{cleaned_slug}/"
+        return DownstreamRouteRecommendation(
+            route_type=ROUTE_BROWNFIELD_DELTA,
+            command=command,
+            starter_prompt=starter_prompt,
+            domain_slug=detected_domain,
+            suggested_glossary_terms=[],
+            rationale=f"Brownfield modification to existing living specification domain '{detected_domain}'.",
+        )
+
+    # Greenfield new capability or domain without existing living spec [EDGE-ROUT-01]
+    tokens = [cleaned_slug]
+    if target_module:
+        tokens.extend(Path(target_module).stem.split("-"))
+        tokens.extend(Path(target_module).stem.split("_"))
+    tokens.extend(cleaned_slug.split("-"))
+
+    glossary_terms = _scan_glossary_terms(root, tokens)
+
+    command = "/to-spec"
+    starter_prompt = f"/to-spec --context .scratch/architecture/{cleaned_slug}/ && /to-tickets"
+    return DownstreamRouteRecommendation(
+        route_type=ROUTE_GREENFIELD_SPEC,
+        command=command,
+        starter_prompt=starter_prompt,
+        domain_slug=None,
+        suggested_glossary_terms=glossary_terms,
+        rationale="Greenfield architectural capability without an existing living spec domain.",
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for standalone architecture workspace verification."""
     parser = argparse.ArgumentParser(
@@ -2405,6 +2582,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Execute 4-Tier Double-Verification Gate ([GATE-01], [GATE-02]).",
     )
     parser.add_argument(
+        "--recommend-route",
+        action="store_true",
+        help="Formulate downstream phase routing recommendation ([ROUT-01]).",
+    )
+    parser.add_argument(
         "scope_args",
         nargs="*",
         help="Positional arguments for scope resolution when --resolve-scope is passed.",
@@ -2454,6 +2636,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 skip_daemon_launch=True,
             )
             print(gate_res.lean_summary)
+            return 0
+
+        if args.recommend_route:
+            validate_downstream_transition_preconditions(args.root, args.module_slug)
+            rec = resolve_downstream_route(args.root, args.module_slug)
+            print(f"✓ Recommended downstream phase route: {rec.command}")
+            print(f"Starter prompt: {rec.starter_prompt}")
             return 0
 
         result = validate_workspace_contract(

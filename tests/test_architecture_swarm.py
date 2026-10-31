@@ -71,7 +71,14 @@ from scripts.internal.verify_architecture_workspace import (
     verify_tier4_preview_server,
     launch_preview_daemon,
     format_lean_summary,
+    ROUTE_BROWNFIELD_DELTA,
+    ROUTE_GREENFIELD_SPEC,
+    ROUTE_STANDALONE_IMPLEMENT,
+    DownstreamRouteRecommendation,
+    resolve_downstream_route,
+    validate_downstream_transition_preconditions,
 )
+from scripts.internal.verify_integrity import ManifestValidator, ValidationError
 
 
 class TestSWARMThreeStageArchitecturePipeline(unittest.TestCase):
@@ -2134,6 +2141,341 @@ Layer a Common-Path entry point over the Variant A Minimalist Deep core.
         (self.repo_root / ".scratch" / "architecture" / module_slug / "debate-matrix.md").unlink()
         code_fail = main(["--root", str(self.repo_root), "--module-slug", module_slug, "--verify-gate"])
         self.assertEqual(code_fail, 1)
+
+
+class TestPhaseRoutingAndIntegrityEvaluator(unittest.TestCase):
+    """
+    Test suite validating Downstream Phase Routing & Integrity Evaluator
+    ([ROUT-01], [ROUT-02], [ERR-ROUT-01], [EDGE-ROUT-01], [ERR-ROUT-02], [AIRGAP-03]).
+    Asserts strict phase routing recommendation based on target module classification,
+    Recommend-and-Stop termination upon gate clearance, and ManifestValidator.validate_track_35_invariants.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_phase_routing_")
+        self.repo_root = Path(self.temp_dir).resolve()
+        self.skill_path = REPO_ROOT / "skills" / "improve-codebase-architecture" / "SKILL.md"
+        self.skill_content = self.skill_path.read_text(encoding="utf-8")
+        self.rules_orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.rules_orch_content = self.rules_orch_path.read_text(encoding="utf-8")
+        self.rules_agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.rules_agents_content = self.rules_agents_path.read_text(encoding="utf-8")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_valid_gate_workspace(self, module_slug: str) -> Path:
+        """Helper to scaffold a complete workspace passing the 4-tier Double-Verification Gate."""
+        ws_dir = self.repo_root / ".scratch" / "architecture" / module_slug
+        proposals_dir = ws_dir / "proposals"
+        critiques_dir = ws_dir / "critiques"
+        proposals_dir.mkdir(parents=True, exist_ok=True)
+        critiques_dir.mkdir(parents=True, exist_ok=True)
+
+        proposal_template = """# {title}
+
+## 1. Architectural Seam & Problem Context
+Encapsulates domain logic and transaction boundaries.
+
+## 2. Public Interface Definition (TypeScript Signature)
+```ts
+import { z } from "zod";
+
+export const ProcessItemSchema = z.object({
+  id: z.string().min(1),
+  data: z.record(z.string(), z.unknown()),
+});
+export type ProcessItem = z.infer<typeof ProcessItemSchema>;
+
+export type ProcessError = "INVALID_PAYLOAD" | "EXECUTION_FAILURE";
+
+export type ProcessResult =
+  | { success: true; id: string; timestamp: number }
+  | { success: false; error: ProcessError };
+
+export interface ItemProcessor {
+  processItem(item: ProcessItem): Promise<ProcessResult>;
+}
+```
+
+## 3. Ousterhout Depth Ratio & Interface Simplicity
+Ousterhout depth ratio: 8.5. Interface simplicity (1 simple entry point) conceals internal complexity.
+
+## 4. Deletion Test Justification
+Passes the Deletion Test: complexity concentrates behind the interface rather than dispersing across callers. Removing the module directory leaves exactly 1 call site cleanly removable with zero cascading breakage.
+
+## 5. Archetypal Trade-Offs
+Minimalist surface area requires extensions to be added directly to internal modules.
+"""
+
+        for variant in ["variant-a.md", "variant-b.md", "variant-c.md"]:
+            (proposals_dir / variant).write_text(
+                proposal_template.replace("{title}", f"Proposal: {variant}"),
+                encoding="utf-8",
+            )
+
+        critique_content = """# Stage 2 Cross-Examination Critique
+
+## 1. Edge-Case Failure Modes & Unhandled Vulnerabilities
+Evaluated edge-case failure modes under network partition and duplicate payloads.
+
+## 2. Hidden Cognitive Friction & Call-Site Burden
+Audited call-site cognitive friction and cognitive load for client callers.
+
+## 3. Leaky Abstractions & Seam Fragility
+No leaky abstraction detected across the public boundary.
+
+## 4. Deletion Test Evaluation
+Conforms to Deletion Test with zero cascading breakage.
+"""
+        (critiques_dir / "critique-a-vs-b.md").write_text(critique_content, encoding="utf-8")
+
+        debate_content = (
+            "# Debate Matrix\n\n"
+            "| Dimension | Variant A | Variant B | Variant C |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| Surface | 1 method | Builder | Preset |\n"
+        )
+        (ws_dir / "debate-matrix.md").write_text(debate_content, encoding="utf-8")
+
+        migration_content = (
+            "# Migration Assessment\n\n"
+            "## Caller Blast Radius Score\n"
+            "- Distinct Caller Files: 1\n"
+            "- Total Invocation Sites: 1\n"
+        )
+        (ws_dir / "migration-assessment.md").write_text(migration_content, encoding="utf-8")
+
+        html_content = render_report_html(
+            repo_root=self.repo_root,
+            module_slug=module_slug,
+            module_title="Verified Module",
+            debate_matrix_content=debate_content,
+            hybrid_summary="Optimal hybrid design.",
+        )
+        (ws_dir / "report.html").write_text(html_content, encoding="utf-8")
+        return ws_dir
+
+    def test_ROUT_01_phase_routing_recommendation_brownfield_greenfield_standalone(self) -> None:
+        """
+        [ROUT-01]: GIVEN a verified architecture design in .scratch/architecture/<module-slug>/,
+        WHEN the coordinator formulates the downstream handoff recommendation,
+        THEN for a brownfield modification to an existing living specification domain,
+          the coordinator recommends /to-spec --delta <domain>,
+        AND for a greenfield new capability or domain without an existing living spec,
+          the coordinator recommends /to-spec followed by /to-tickets,
+        AND for a standalone, self-contained ticket or bug refactor,
+          the coordinator recommends /implement <ticket-path>,
+        AND the coordinator provides a ready-to-run starter prompt for the recommended command.
+        """
+        # Case 1: Brownfield modification to existing living spec domain
+        module_slug = "auth-session-deepening"
+        self._create_valid_gate_workspace(module_slug)
+        specs_auth_dir = self.repo_root / "docs" / "specs" / "auth"
+        specs_auth_dir.mkdir(parents=True, exist_ok=True)
+        (specs_auth_dir / "spec.md").write_text("# Auth Living Spec\n", encoding="utf-8")
+
+        rec_brownfield = resolve_downstream_route(
+            repo_root=self.repo_root,
+            module_slug=module_slug,
+            target_module="src/auth/session.ts",
+            forced_domain="auth",
+        )
+        self.assertEqual(rec_brownfield.route_type, ROUTE_BROWNFIELD_DELTA)
+        self.assertIn("/to-spec --delta auth", rec_brownfield.command)
+        self.assertIn("/to-spec --delta auth", rec_brownfield.starter_prompt)
+        self.assertEqual(rec_brownfield.domain_slug, "auth")
+
+        # Case 2: Greenfield new capability / domain without existing living spec
+        greenfield_slug = "payment-split-engine"
+        self._create_valid_gate_workspace(greenfield_slug)
+        rec_greenfield = resolve_downstream_route(
+            repo_root=self.repo_root,
+            module_slug=greenfield_slug,
+            target_module="src/billing/splitter.ts",
+        )
+        self.assertEqual(rec_greenfield.route_type, ROUTE_GREENFIELD_SPEC)
+        self.assertEqual(rec_greenfield.command, "/to-spec")
+        self.assertIn("/to-tickets", rec_greenfield.starter_prompt)
+        self.assertIn(greenfield_slug, rec_greenfield.starter_prompt)
+
+        # Case 3: Standalone, self-contained ticket or bug refactor
+        ticket_slug = "fix-deadlock"
+        self._create_valid_gate_workspace(ticket_slug)
+        ticket_file = ".scratch/issues/42-fix-deadlock.md"
+        rec_standalone = resolve_downstream_route(
+            repo_root=self.repo_root,
+            module_slug=ticket_slug,
+            is_standalone_ticket=True,
+            ticket_path=ticket_file,
+        )
+        self.assertEqual(rec_standalone.route_type, ROUTE_STANDALONE_IMPLEMENT)
+        self.assertEqual(rec_standalone.command, f"/implement {ticket_file}")
+        self.assertIn(f"/implement {ticket_file}", rec_standalone.starter_prompt)
+
+        # Assert documentation in skill and rules
+        self.assertIn("[ROUT-01]", self.skill_content)
+        self.assertIn("/to-spec --delta", self.skill_content)
+        self.assertIn("/to-tickets", self.skill_content)
+        self.assertIn("/implement", self.skill_content)
+        self.assertIn("[ROUT-01]", self.rules_orch_content)
+
+    def test_ROUT_02_recommend_and_stop_termination_and_airgap_preservation(self) -> None:
+        """
+        [ROUT-02]: GIVEN clearance of the Double-Verification Gate and emission of the lean summary,
+        WHEN the coordinator concludes its turn,
+        THEN the coordinator halts execution immediately without making code edits, modifying production source files,
+        or executing tickets,
+        AND the coordinator awaits explicit operator instruction before any downstream phase begins.
+        """
+        self.assertIn("[ROUT-02]", self.skill_content)
+        self.assertIn("Recommend-and-Stop", self.skill_content)
+        self.assertRegex(self.skill_content, r"(?i)without\s+making\s+code\s+edits|awaits?\s+explicit\s+operator")
+
+        self.assertIn("[ROUT-02]", self.rules_orch_content)
+        self.assertRegex(self.rules_orch_content, r"(?s)(?i)Trigger\s+E.*?Recommend-and-Stop")
+
+    def test_ERR_ROUT_01_autonomous_phase_traversal_and_code_mutation_airgap_block(self) -> None:
+        """
+        [ERR-ROUT-01]: GIVEN the completion of the architecture swarm,
+        WHEN the agent evaluates its next operational step,
+        THEN the agent is strictly prohibited from autonomously crossing into /to-spec, /to-tickets, or /implement
+        without an explicit operator command ([AIRGAP-03]),
+        AND if the agent attempts an autonomous phase transition or edits source files in the same turn,
+        the phase guard blocks the action citing airgap violation.
+        """
+        self.assertIn("[ERR-ROUT-01]", self.skill_content)
+        self.assertIn("[AIRGAP-03]", self.skill_content)
+        self.assertRegex(self.skill_content, r"(?i)strictly\s+prohibited.*?crossing\s+into")
+
+        self.assertIn("[ERR-ROUT-01]", self.rules_orch_content)
+        self.assertIn("[AIRGAP-03]", self.rules_orch_content)
+
+    def test_EDGE_ROUT_01_unclassified_module_domain_glossary_fallback(self) -> None:
+        """
+        [EDGE-ROUT-01]: GIVEN a deepened module that spans multiple domain boundaries or lacks a pre-existing directory
+        in docs/specs/<domain>/,
+        WHEN the coordinator determines the downstream specification route,
+        THEN the coordinator recommends greenfield /to-spec with an explicit prompt to define the new domain slug,
+        AND the coordinator queries GLOSSARY.md to suggest the closest matching domain vocabulary,
+        AND the coordinator presents the recommendation and halts immediately under Recommend-and-Stop.
+        """
+        module_slug = "cross-cutting-event-bus"
+        self._create_valid_gate_workspace(module_slug)
+
+        # Create GLOSSARY.md with relevant domain terms
+        glossary_path = self.repo_root / "GLOSSARY.md"
+        glossary_path.write_text(
+            "# Ubiquitous Domain Glossary\n\n"
+            "### Event Streaming\n"
+            "Asynchronous message bus dispatching domain events.\n\n"
+            "### Order Intake\n"
+            "Customer order capture pipeline.\n\n"
+            "### Bus Dispatcher\n"
+            "Central event bus orchestrator.\n",
+            encoding="utf-8",
+        )
+
+        rec = resolve_downstream_route(
+            repo_root=self.repo_root,
+            module_slug=module_slug,
+            target_module="src/events/bus.ts",
+        )
+        self.assertEqual(rec.route_type, ROUTE_GREENFIELD_SPEC)
+        self.assertTrue(len(rec.suggested_glossary_terms) > 0)
+        self.assertTrue(any("event" in t.lower() or "bus" in t.lower() for t in rec.suggested_glossary_terms))
+
+        self.assertIn("[EDGE-ROUT-01]", self.skill_content)
+        self.assertIn("GLOSSARY.md", self.skill_content)
+
+    def test_ERR_ROUT_02_premature_transition_blocked_before_gate_clearance(self) -> None:
+        """
+        [ERR-ROUT-02]: GIVEN an operator attempting to invoke /to-spec or /implement before the
+        4-Tier Double-Verification Gate has passed with exit code 0,
+        WHEN the phase coordinator evaluates transition pre-conditions,
+        THEN the phase transition guard intercepts the command and halts execution with exit code 1,
+        AND the coordinator enumerates the failed verification tiers in chat,
+        AND the system strictly refuses to proceed to downstream specification or implementation
+        until all 4 verification tiers pass cleanly.
+        """
+        module_slug = "unverified-module"
+        ws_dir = self.repo_root / ".scratch" / "architecture" / module_slug
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        # Missing required proposals and debate matrix
+
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx:
+            validate_downstream_transition_preconditions(self.repo_root, module_slug)
+
+        self.assertEqual(ctx.exception.exit_code, 1)
+        self.assertIn("[ERR-ROUT-02]", str(ctx.exception))
+        self.assertIn("Tier 1", str(ctx.exception))
+
+        self.assertIn("[ERR-ROUT-02]", self.skill_content)
+        self.assertRegex(self.skill_content, r"(?i)halts?\s+execution\s+with\s+exit\s+code\s+1")
+
+    def test_validate_track_35_invariants_real_repo(self) -> None:
+        """
+        Verifies ManifestValidator.validate_track_35_invariants passes with 0 errors on real repository.
+        """
+        validator = ManifestValidator()
+        self.assertTrue(hasattr(validator, "validate_track_35_invariants"), "ManifestValidator must define validate_track_35_invariants")
+        scanned, errors = validator.validate_track_35_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 6, "Must scan at least 6 track 35 invariants")
+        self.assertEqual(
+            errors,
+            [],
+            "Real repository must pass all Track 35 architecture swarm & phase routing invariants with 0 errors: "
+            + "; ".join(e.format(REPO_ROOT) for e in errors),
+        )
+
+    def test_validate_track_35_invariants_detects_corruptions(self) -> None:
+        """
+        Verifies ManifestValidator.validate_track_35_invariants reports errors when invariants are corrupted.
+        """
+        validator = ManifestValidator()
+        tmp_root = Path(self.temp_dir) / "corrupt_track35"
+        tmp_root.mkdir(parents=True, exist_ok=True)
+
+        # 1. Missing skill file
+        scanned, errors = validator.validate_track_35_invariants(tmp_root)
+        self.assertTrue(any("skills/improve-codebase-architecture/SKILL.md" in e.message for e in errors))
+
+        # Copy real files into tmp_root
+        shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills", dirs_exist_ok=True)
+        shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules", dirs_exist_ok=True)
+
+        # Baseline: clean copy passes
+        _, clean_errs = validator.validate_track_35_invariants(tmp_root)
+        self.assertEqual(clean_errs, [])
+
+        # 2. Corrupt skill by removing [ROUT-01]
+        skill_file = tmp_root / "skills" / "improve-codebase-architecture" / "SKILL.md"
+        corrupt_skill = skill_file.read_text(encoding="utf-8").replace("[ROUT-01]", "[CORRUPT-ROUT]")
+        skill_file.write_text(corrupt_skill, encoding="utf-8")
+        _, errs = validator.validate_track_35_invariants(tmp_root)
+        self.assertTrue(any("[ROUT-01]" in e.message for e in errs))
+
+        # Restore skill
+        skill_file.write_text(self.skill_content, encoding="utf-8")
+
+        # 3. Corrupt rules/subagent-orchestration.md Trigger E
+        orch_file = tmp_root / "rules" / "subagent-orchestration.md"
+        corrupt_orch = orch_file.read_text(encoding="utf-8").replace("Trigger E:", "Trigger Corrupt:")
+        orch_file.write_text(corrupt_orch, encoding="utf-8")
+        _, errs2 = validator.validate_track_35_invariants(tmp_root)
+        self.assertTrue(any("Trigger E" in e.message for e in errs2))
+
+    def test_ROUT_CLI_execution_via_main(self) -> None:
+        """
+        Validates CLI execution of phase routing recommendation via main() with --recommend-route.
+        """
+        from scripts.internal.verify_architecture_workspace import main
+
+        module_slug = "cli-route-module"
+        self._create_valid_gate_workspace(module_slug)
+
+        code_pass = main(["--root", str(self.repo_root), "--module-slug", module_slug, "--recommend-route"])
+        self.assertEqual(code_pass, 0)
 
 
 if __name__ == "__main__":

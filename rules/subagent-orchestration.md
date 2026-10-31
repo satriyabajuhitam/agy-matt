@@ -375,8 +375,16 @@ The primary agent must evaluate user requests against these triggers and autonom
        - Audit caller blast radius ([MOD-01]) and produce automated prescriptive `/codemod` recipe in `.scratch/architecture/<module-slug>/migration-assessment.md` with 3-step auto-rollback safety gate if $\ge 3$ callers affected ([MOD-02]).
        - Render the visual Before/After HTML report (`report.html`) utilizing `templates/report-template.html` and `templates/report-tokens.css` into `.scratch/architecture/<module-slug>/report.html`.
      - **Stage 4 (Double-Verification Gate & Presentation)**:
-       - Independently verify all workspace artifacts on disk via `scripts/internal/verify_architecture_workspace.py`.
+       - Independently verify all workspace artifacts on disk via `scripts/internal/verify_architecture_workspace.py --verify-gate`.
        - Present synthesized decision to operator via `ask_question` with a lean chat summary $\le 15$ lines and Recommend-and-Stop.
+     - **Stage 5 (Downstream Phase Routing & Recommend-and-Stop [ROUT-01], [ROUT-02], [ERR-ROUT-01], [EDGE-ROUT-01], [ERR-ROUT-02], [AIRGAP-03])**:
+       - **Phase Boundary Routing ([ROUT-01])**: Formulate downstream handoff recommendation:
+         - Brownfield living spec domain modification: Recommend `/to-spec --delta <domain>` with starter prompt.
+         - Greenfield new capability / domain: Recommend `/to-spec` followed by `/to-tickets` with starter prompt.
+         - Standalone ticket / bug refactor: Recommend `/implement <ticket-path>` with starter prompt.
+       - **Unclassified Domain & Glossary Fallback ([EDGE-ROUT-01])**: Recommend greenfield `/to-spec` with prompt to define domain slug, querying `GLOSSARY.md` for matching domain vocabulary.
+       - **Gate Pre-Condition Enforcement ([ERR-ROUT-02])**: Intercept premature downstream phase transition attempts prior to 4-tier gate clearance with exit code 1, enumerating failed tiers.
+       - **Recommend-and-Stop & Airgap Preservation ([ROUT-02], [ERR-ROUT-01], [AIRGAP-03])**: Upon gate clearance and lean summary emission, the coordinator terminates execution immediately without making code edits, modifying production source files, or executing tickets. Strictly prohibited from autonomously crossing into `/to-spec`, `/to-tickets`, or `/implement` in the same turn without an explicit operator command ([AIRGAP-03]).
 
 ### Trigger F: Throwaway Spikes & Runnable Proof $\to$ Auto-Dispatch `prototype-builder`
 - **Detection**: A question about complex state transitions, algorithm feasibility, or UI layouts requires runnable proof before specification.
