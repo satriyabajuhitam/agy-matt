@@ -1095,11 +1095,14 @@ def parse_task_graph_tickets(task_graph_path: Path | str) -> list[dict[str, Any]
         return []
 
     tickets: list[dict[str, Any]] = []
+    status_table_match = re.search(r"##\s*Status\s*Progress\s*Table.*", content, re.DOTALL | re.IGNORECASE)
+    search_content = status_table_match.group(0) if status_table_match else content
+
     table_row_regex = re.compile(
-        r"^\s*\|\s*\*{0,2}(?:ticket-|issue-|#)?([0-9]{1,3})\*{0,2}\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|(?:\s*([^|\r\n]+?)\s*\|)?",
+        r"^\s*\|\s*\*{0,2}(?:\[\s*)?(?:ticket-|issue-|#)?([0-9]{1,3})(?:\s*\]\([^)]+\))?\*{0,2}\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|(?:\s*([^|\r\n]+?)\s*\|)?",
         re.MULTILINE,
     )
-    for match in table_row_regex.finditer(content):
+    for match in table_row_regex.finditer(search_content):
         tid_num = match.group(1).strip()
         tid = f"{int(tid_num):02d}"
         title = match.group(2).strip()
@@ -2309,13 +2312,11 @@ def is_legacy_task_graph(content: str) -> bool:
 
     body = mermaid_m.group(1)
 
-    # 1. Presence of legacy CSS class declarations or class assignments
     if re.search(r"\bclassDef\b", body) or re.search(r"\bclass\s+[a-zA-Z0-9_-]+\s+[a-zA-Z0-9_-]+", body):
         return True
     if re.search(r":::[a-zA-Z0-9_-]+", body):
         return True
 
-    # 2. Check for missing canonical clustered subgraphs
     canonical_subgraphs = (
         "subgraph S_RESOLVED",
         "subgraph S_IN_PROGRESS",
@@ -2687,21 +2688,23 @@ def recover_malformed_dashboard(
     error_summary = "; ".join(errors) if errors else "file missing on disk"
     tg_display = _normalize_ticket_display_path(tg_file, root_dir=base_root) if tg_file else "task-graph.md"
     issues_display = _normalize_ticket_display_path(issues_dir, root_dir=base_root) if issues_dir else "issues"
-    if is_legacy:
+    if not is_valid:
+        diagnostic = (
+            f"[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery. "
+            f"Malformed task graph schema rejected in {tg_display}: {error_summary}. "
+            f"Actionable Recovery: Regenerated Dual-Layer Clustered Subgraph Cockpit from authoritative ticket files in {issues_display}."
+        )
+    elif is_legacy:
         diagnostic = (
             f"[UPGRADE-01] Legacy flat task graph detected in {tg_display}, "
             f"automatically upgraded to native Clustered Subgraphs preserving historical commits and lifecycle state."
         )
-        sys.stdout.write("[UPGRADE-01] Legacy flat task graph detected, initiating automatic upgrade to native Clustered Subgraphs\n")
-        sys.stdout.flush()
     else:
         diagnostic = (
             f"[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery. "
             f"Malformed task graph schema rejected in {tg_display}: {error_summary}. "
-            f"Actionable Recovery: Self-healing task-graph.md by regenerating directly from authoritative ticket files under {issues_display}."
+            f"Actionable Recovery: Regenerated Dual-Layer Clustered Subgraph Cockpit from authoritative ticket files in {issues_display}."
         )
-        sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
-        sys.stdout.flush()
 
     existing_commits, existing_statuses, phase_overrides, deliverable_overrides = extract_task_graph_evidence(existing_content)
 
@@ -2771,7 +2774,7 @@ def recover_malformed_dashboard(
             feature_slug=detected_slug,
         )
 
-    res_cls = LegacyUpgradeResult if is_legacy else DashboardRecoveryResult
+    res_cls = LegacyUpgradeResult if (is_legacy and is_valid) else DashboardRecoveryResult
     return res_cls(
         artifact=healed_dashboard,
         chat_stream=chat_stream,
@@ -5136,6 +5139,7 @@ def claim_ticket(
     root_dir: Path | str | None = None,
     tracker_dir: Path | str | None = None,
     branch: str = "",
+    lean_stream: bool = False,
 ) -> ResolutionResult:
     """
     [CLAIM-01] [ERR-CLAIM-01] Atomically claims a ticket on disk.
@@ -5224,8 +5228,9 @@ def claim_ticket(
                         tg_raw = resolved_tg.read_text(encoding="utf-8")
                         is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
                         if not is_valid:
-                            sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
-                            sys.stdout.flush()
+                            if not lean_stream:
+                                sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+                                sys.stdout.flush()
                             recover_malformed_dashboard(
                                 resolved_tg,
                                 root_dir=search_dir,
@@ -5421,8 +5426,9 @@ def resolve_ticket_atomic(
                             tg_raw = resolved_tg.read_text(encoding="utf-8")
                             is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
                             if not is_valid:
-                                sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
-                                sys.stdout.flush()
+                                if not lean_stream:
+                                    sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+                                    sys.stdout.flush()
                                 recover_malformed_dashboard(
                                     resolved_tg,
                                     root_dir=search_dir,
@@ -5518,8 +5524,9 @@ def resolve_ticket_atomic(
                         tg_raw = resolved_tg.read_text(encoding="utf-8")
                         is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
                         if not is_valid:
-                            sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
-                            sys.stdout.flush()
+                            if not lean_stream:
+                                sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+                                sys.stdout.flush()
                             recover_malformed_dashboard(
                                 resolved_tg,
                                 root_dir=search_dir,

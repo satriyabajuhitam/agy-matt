@@ -8431,7 +8431,6 @@ class TestDeterministicCliScaffolding(unittest.TestCase):
         empty_issues_slug = "empty-feature-zero-tickets"
         empty_issues_dir = self.test_root / ".scratch" / empty_issues_slug / "issues"
         empty_issues_dir.mkdir(parents=True, exist_ok=True)
-        # Write a non-md file to ensure non-markdown files are not treated as tickets
         (empty_issues_dir / "notes.txt").write_text("not a ticket", encoding="utf-8")
 
         proc = subprocess.run(
