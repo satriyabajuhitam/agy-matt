@@ -46,6 +46,9 @@ flowchart TD
     P1["Phase 1: Explore & Scoping<br/>(Git churn hotspots, GLOSSARY.md, ADRs, Deletion Test)"] --> P2["Phase 2: Visual HTML Report<br/>(Generate Before/After cards, badges, Mermaid diagrams)"]
     P2 --> P3["Candidate Selection<br/>(Interactive selection via ask_question)"]
     P3 --> P4["Phase 3: Grilling Loop<br/>(Call /grilling, update GLOSSARY.md, offer ADRs)"]
+    P4 --> S1["Stage 1: Parallel Exploration<br/>(Dispatch 2-3 ephemeral design-explorer subagents [SWARM-01])"]
+    S1 --> S2["Stage 2: Adversarial Cross-Examination<br/>(Cross-examine rival variants in fresh context [SWARM-02])"]
+    S2 --> S3["Stage 3: Synthesis & Codemod Assessment<br/>(Debate matrix, optimal hybrid, /codemod recipe)"]
 ```
 
 ---
@@ -119,10 +122,75 @@ Once the developer selects a candidate:
 3. **Offer ADR on Rejection**:
    - If the user rejects the candidate with a load-bearing reason (e.g. *"Our compliance model requires separate deployment units"*), offer to record it:
      > *"Want me to record this as an ADR so future architecture reviews don't re-suggest it?"*
-4. **Design the Interface Twice**:
-   - If exploring alternate public signatures for the deepened module, invoke `/codebase-design` using parallel subagents to compare options.
+4. **Design the Interface Twice via Ephemeral Swarm ([SWARM-01])**:
+   - Instead of monolithic interface drafting in the primary session, launch the [Three-Stage Ephemeral Architecture Swarm Pipeline](#three-stage-ephemeral-architecture-swarm-pipeline) using parallel `design-explorer` subagents to explore contrasting archetypes and adversarial cross-critiques.
 5. **Batch Migration via `/codemod`**:
    - When deepening a module interface alters method signatures or call sites across multiple caller files, recommend authoring a targeted AST transformer script using [`/codemod`](../codemod/SKILL.md) (`ts-morph` or TypeScript compiler API) under automated rollback safety rather than manual multi-file edits.
+
+---
+
+## Three-Stage Ephemeral Architecture Swarm Pipeline
+
+When deepening a module boundary—either selected from Phase 3 candidate selection or directly targeted via `/improve-codebase-architecture <module-path>`—the coordinator executes the **Three-Stage Ephemeral Architecture Swarm Pipeline** to ensure rigorous exploration under John Ousterhout's *Design It Twice* principle without context window bloating.
+
+### Step 1: Transition to Pipeline Coordinator Persona ([SWARM-01])
+1. The primary conversation session transitions strictly to the **Pipeline Coordinator** persona.
+2. **Zero Monolithic Architecture Invariant**: Monolithic interface drafting, speculative code sketches, ad-hoc caller patching, and inline execution of AST transformations directly in the primary conversation are strictly prohibited. The coordinator is strictly barred from drafting concrete TypeScript interface signatures or module implementations directly in the primary session.
+3. The primary chat session context window remains lean (< 15,000 tokens), preventing Antigravity auto-compaction amnesia during complex architectural deliberations.
+
+### Step 2: Stage 1 — Ephemeral Multi-Archetype Generation ([SWARM-01])
+1. The coordinator dispatches 2 to 3 ephemeral `design-explorer` subagents concurrently via `invoke_subagent`:
+   - **TypeName**: `"design-explorer"`
+   - **Role**: `"Architectural Design Explorer"`
+   - **Workspace**: `"inherit"`
+   - **Model**: `"pro"`
+2. **Contrasting Archetypal Design Briefs**: Each worker receives an explicit, contrasting Archetypal Design Brief:
+   - **Variant A (Minimalist Deep Module)**: 1–2 entry points, maximum encapsulation, hides internal state machines, coordination, and private complexity behind a simple seam.
+   - **Variant B (Extensible Builder / Composable Pipeline)**: Fluent builders, composable stages, pluggable middleware, and ports & adapters open for caller extension while maintaining cohesive depth.
+   - **Variant C (Common-Path Zero-Config)**: Single-function convenience entry point with sensible opinionated defaults for 90% of callers, layered cleanly over an underlying deep engine.
+3. **Independent Exploration**: Each worker operates in a pristine context window (0 prior tokens) and independently explores the problem space without seeing rival briefs.
+4. **Disk-Only Proposal Persistence**: Each worker writes its complete self-contained 5-section proposal directly to disk at `.scratch/architecture/<module-slug>/proposals/variant-[a|b|c].md`.
+
+### Step 3: Stage 2 — Adversarial Cross-Examination & Ephemeral Context Isolation ([SWARM-01], [SWARM-02], [EPHM-02])
+1. Upon Stage 1 completion, the coordinator advances to Stage 2 by dispatching fresh `design-explorer` subagents:
+   - **TypeName**: `"design-explorer"`
+   - **Role**: `"Architectural Design Explorer"`
+   - **Workspace**: `"inherit"`
+   - **Model**: `"pro"`
+   - Operates with clean context windows (0 prior tokens).
+2. **Prohibition of Cross-Stage Subagent Conversation Reuse ([ERR-SWARM-03], [EPHM-02])**:
+   - Subagent conversation IDs from Stage 1 are strictly prohibited from being reused via `send_message` in subsequent stages.
+   - The coordinator MUST spawn fresh subagent instances via `invoke_subagent` with clean conversation IDs.
+   - Attempting to reuse conversation IDs across stages violates `[EPHM-02]` and is intercepted by the workspace validator.
+3. **Adversarial Cross-Critique Dispatch**:
+   - The coordinator cross-dispatches rival proposals to fresh subagents using the standardized Subagent Critique Brief.
+   - Each worker audits rival designs against three vulnerability axes:
+     1. *Edge-Case Vulnerabilities & Unhandled Failure Modes*: Boundary conditions where the rival interface breaks or requires clumsy caller workarounds.
+     2. *Hidden Cognitive Load & Friction at Call Sites*: Excessive boilerplate, awkward parameter shapes, or missing autocomplete guidance.
+     3. *Leaky Abstractions & Seam Fragility*: Internal implementation details leaking across the boundary.
+   - Each worker evaluates rival designs against the Deletion Test and Two-Adapter Law.
+   - Workers persist structured critique markdown files directly to `.scratch/architecture/<module-slug>/critiques/`.
+
+### Step 4: Stage 3 — Synthesis & Codemod Migration Assessment ([SWARM-02])
+1. The coordinator dispatches a fresh Stage 3 subagent instance with clean context window (0 prior tokens):
+   - **TypeName**: `"design-explorer"`
+   - **Role**: `"Architecture Synthesis & Migration Assessor"`
+   - **Workspace**: `"inherit"`
+   - **Model**: `"pro"`
+2. **Debate Matrix Compilation**:
+   - Compiles the Cross-Examination Debate Matrix contrasting all variants across interface surface width, hidden complexity, adversarial vulnerabilities, and counter-defenses into `.scratch/architecture/<module-slug>/debate-matrix.md`.
+3. **Optimal Hybrid Design Synthesis**:
+   - Synthesizes an opinionated optimal hybrid design capturing the strengths of multiple archetypes (e.g. Variant C convenience entry point layered over Variant A deep engine).
+4. **Caller Blast Radius & Batch Migration Assessment**:
+   - Audits repository-wide call sites to calculate the Caller Blast Radius.
+   - If $\ge 3$ caller files are impacted, authors an automated batch migration recipe utilizing [`/codemod`](../codemod/SKILL.md) (`ts-morph` or TypeScript compiler API) in `.scratch/architecture/<module-slug>/migration-assessment.md`.
+5. **Visual HTML Report Generation**:
+   - Renders the visual Before/After HTML report (`report.html`) into `.scratch/architecture/<module-slug>/report.html` utilizing `templates/report-template.html` and `templates/report-tokens.css` for preview via `scripts/serve-report.sh`.
+
+### Step 5: Double-Verification Gate & Cockpit Presentation
+1. The coordinator independently verifies all workspace artifacts on disk via `scripts/internal/verify_architecture_workspace.py`.
+2. Validates Total TypeScript standards (zero `any`, boundary schemas).
+3. Chat output in the primary session is strictly bounded to a **Lean Summary $\le 15$ lines** with clickable `file://` links and the local preview URL, concluding with **Recommend-and-Stop**.
 
 ---
 
