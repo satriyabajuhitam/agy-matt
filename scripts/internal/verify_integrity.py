@@ -9890,6 +9890,111 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         invariants_scanned = 8
         return invariants_scanned, errors
 
+    def validate_track_34_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Track 34/38 Bug Diagnoser Ephemeral Swarm & Orchestration Invariants (ADR 0038, [EVAL-01], [EVAL-02]):
+        1. skills/diagnosing-bugs/SKILL.md:
+           - Documents Three-Stage Ephemeral Swarm (Pipeline Coordinator, Stage 1 Isolator, Stage 2 Falsifier, Stage 3 Fixer).
+           - Documents Diagnostic Workspace (.scratch/diagnostics/<bug-id>/).
+           - Documents Attack the Premise circuit breaker (2 consecutive failures).
+           - Documents probe cleanup gates (probes.json, git grep '[DEBUG-').
+        2. agents/bug-diagnoser.md:
+           - Defines subagent manifest (name: bug-diagnoser, tools, model, skills).
+           - Defines Attack the Premise circuit breaker schemas (<shared_premise>, <falsification_test>).
+        3. rules/subagent-orchestration.md:
+           - Trigger C / Sub-Trigger C specifies Three-Stage Ephemeral Swarm.
+           - Specifies ephemeral subagent dispatch (invoke_subagent, 0 prior tokens / pristine context window).
+           - Specifies Stage 1 Isolator / Stage 1: Ephemeral Isolator Worker.
+           - Specifies Three-Tag handoffs (<original_symptom>, <repro_command>, <instructions>).
+           - Specifies Attack the Premise circuit breaker (2 consecutive failures).
+        4. rules/AGENTS.md & rules/operational-invariants.md:
+           - References Sub-Trigger C or Three-Stage Ephemeral Bug Isolator Swarm.
+        """
+        root_dir = Path(root_dir)
+        errors: list[ValidationError] = []
+
+        bugs_skill = root_dir / "skills" / "diagnosing-bugs" / "SKILL.md"
+        if not bugs_skill.is_file():
+            errors.append(ValidationError(bugs_skill, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "Missing required skill 'skills/diagnosing-bugs/SKILL.md'"))
+        else:
+            try:
+                skill_content = bugs_skill.read_text(encoding="utf-8")
+                if "Three-Stage Ephemeral Swarm" not in skill_content and "Three-Stage" not in skill_content:
+                    errors.append(ValidationError(bugs_skill, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "skills/diagnosing-bugs/SKILL.md must document Three-Stage Ephemeral Swarm"))
+                if "Diagnostic Workspace" not in skill_content and ".scratch/diagnostics/" not in skill_content:
+                    errors.append(ValidationError(bugs_skill, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "skills/diagnosing-bugs/SKILL.md must document Diagnostic Workspace"))
+                if "Attack the Premise" not in skill_content:
+                    errors.append(ValidationError(bugs_skill, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "skills/diagnosing-bugs/SKILL.md must document Attack the Premise circuit breaker"))
+                if "probes.json" not in skill_content or "[DEBUG-" not in skill_content:
+                    errors.append(ValidationError(bugs_skill, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "skills/diagnosing-bugs/SKILL.md must document probe cleanup gates"))
+            except Exception as exc:
+                errors.append(ValidationError(bugs_skill, "FILE_READ_ERROR", f"Could not read {bugs_skill.name}: {exc}"))
+
+        bug_agent = root_dir / "agents" / "bug-diagnoser.md"
+        if not bug_agent.is_file():
+            errors.append(ValidationError(bug_agent, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "Missing required agent 'agents/bug-diagnoser.md'"))
+        else:
+            try:
+                agent_content = bug_agent.read_text(encoding="utf-8")
+                if "name: bug-diagnoser" not in agent_content:
+                    errors.append(ValidationError(bug_agent, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "agents/bug-diagnoser.md must define name: bug-diagnoser"))
+                if "Attack the Premise" not in agent_content:
+                    errors.append(ValidationError(bug_agent, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "agents/bug-diagnoser.md must document Attack the Premise circuit breaker"))
+                if "<shared_premise>" not in agent_content or "<falsification_test>" not in agent_content:
+                    errors.append(ValidationError(bug_agent, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "agents/bug-diagnoser.md must define circuit breaker schemas <shared_premise> and <falsification_test>"))
+            except Exception as exc:
+                errors.append(ValidationError(bug_agent, "FILE_READ_ERROR", f"Could not read {bug_agent.name}: {exc}"))
+
+        orch_rule = root_dir / "rules" / "subagent-orchestration.md"
+        if not orch_rule.is_file():
+            errors.append(ValidationError(orch_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
+        else:
+            try:
+                orch_content = orch_rule.read_text(encoding="utf-8")
+                match = re.search(r"###\s+Trigger\s+C:.*?(?=###\s+Trigger|\Z)", orch_content, re.DOTALL)
+                if not match:
+                    errors.append(ValidationError(orch_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "rules/subagent-orchestration.md must declare Trigger C"))
+                else:
+                    trigger_c = match.group(0)
+                    if "Three-Stage Ephemeral Swarm" not in trigger_c:
+                        errors.append(ValidationError(orch_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "rules/subagent-orchestration.md Trigger C must specify Three-Stage Ephemeral Swarm"))
+                    if not re.search(r"Stage 1:?\s*(?:Ephemeral\s+)?Isolator", trigger_c, re.IGNORECASE):
+                        errors.append(ValidationError(orch_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "rules/subagent-orchestration.md Trigger C must specify Stage 1 Isolator"))
+                    if "Three-Tag" not in trigger_c:
+                        errors.append(ValidationError(orch_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "rules/subagent-orchestration.md Trigger C must specify Three-Tag handoffs"))
+                    for tag in ("<original_symptom>", "<repro_command>", "<instructions>"):
+                        if tag not in trigger_c:
+                            errors.append(ValidationError(orch_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", f"rules/subagent-orchestration.md Trigger C must define tag '{tag}'"))
+                    if "Attack the Premise" not in trigger_c:
+                        errors.append(ValidationError(orch_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "rules/subagent-orchestration.md Trigger C must reference Attack the Premise circuit breaker"))
+            except Exception as exc:
+                errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
+
+        agents_rule = root_dir / "rules" / "AGENTS.md"
+        if not agents_rule.is_file():
+            errors.append(ValidationError(agents_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "Missing required rule 'rules/AGENTS.md'"))
+        else:
+            try:
+                agents_content = agents_rule.read_text(encoding="utf-8")
+                if "Sub-Trigger C" not in agents_content and "Three-Stage Ephemeral Bug Isolator Swarm" not in agents_content:
+                    errors.append(ValidationError(agents_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "rules/AGENTS.md must reference Sub-Trigger C or Three-Stage Ephemeral Bug Isolator Swarm"))
+            except Exception as exc:
+                errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
+
+        op_rule = root_dir / "rules" / "operational-invariants.md"
+        if not op_rule.is_file():
+            errors.append(ValidationError(op_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "Missing required rule 'rules/operational-invariants.md'"))
+        else:
+            try:
+                op_content = op_rule.read_text(encoding="utf-8")
+                if "Sub-Trigger C" not in op_content and "Three-Stage Ephemeral Bug Isolator Swarm" not in op_content:
+                    errors.append(ValidationError(op_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "rules/operational-invariants.md must reference Sub-Trigger C or Three-Stage Ephemeral Bug Isolator Swarm"))
+            except Exception as exc:
+                errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
+
+        invariants_scanned = 6
+        return invariants_scanned, errors
+
     def check_skill_collisions(
         self,
         skills_dir: Path,
@@ -10785,6 +10890,12 @@ def run_integrity_check(
     all_errors.extend(spec_swarm_errors)
     if verbose or not spec_swarm_errors:
         reporter.report_success("Track 36 spec swarm invariants & subagent orchestration rules", spec_swarm_scanned)
+
+    # 3zm. Track 34 bug diagnoser ephemeral swarm & orchestration invariants (ADR 0038, [EVAL-01], [EVAL-02])
+    track34_scanned, track34_errors = manifest_validator.validate_track_34_invariants(root_dir)
+    all_errors.extend(track34_errors)
+    if verbose or not track34_errors:
+        reporter.report_success("Track 34 bug diagnoser ephemeral swarm & orchestration invariants", track34_scanned)
 
 
 

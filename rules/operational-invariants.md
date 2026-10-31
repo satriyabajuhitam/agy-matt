@@ -5,7 +5,7 @@
 - **Anti-Monolithic Invariant**: Inline edits barred; delegate (`Workspace: "share"`).
 - **The `--direct` Escape Hatch**: Permits single-turn hotfixes.
 
-## 2. Two-Stage Micro-Swarm (Sub-Trigger A2), Sub-Trigger A3 & Sub-Trigger A4 Spec Swarm
+## 2. Two-Stage Micro-Swarm (Sub-Trigger A2), Sub-Trigger A3, Sub-Trigger A4 Spec Swarm & Sub-Trigger C Bug Isolator Swarm
 - **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**: Orchestrator is strictly barred from calling test runners or compilers before dispatch; reads at most two files; dispatches on Turn 1 or Turn 2.
 1. **Stage 1 Builder**: Dispatches `spec-implementer`.
 2. **Stage 2 Active Improvement Worker ([IMPR-01], [IMPR-02])**: `code-reviewer` patches in-place ([IMPR-01]); reports "What the prior attempt got wrong", Skepticism Disclaimer, and 3-tier Verification Record ([IMPR-02]).
@@ -14,6 +14,7 @@
 - **Fail-Safe Escalation Degradation ([ESC-01])**: Logs `ESCALATION_BYPASSED_TIMEOUT`, skips to Double-Verification Gate.
 - **Pipeline Coordinator Exclusivity & Stage-Gated Single-Dispatch Invariant ([GATE-01])**: Subagents report stage completion; `Status: resolved` barred; Coordinator runs Double-Verification and `resolve-ticket.sh`.
 - **Sub-Trigger A4 Two-Stage Ephemeral Spec Swarm (`/to-spec`)**: Drafter & Auditor swarm; seam checks, Double-Verification Gate, bounded output.
+- **Sub-Trigger C Three-Stage Ephemeral Bug Isolator Swarm (`/diagnosing-bugs`)**: Isolator, Falsifier, and Fixer swarm; Diagnostic Workspace, Three-Tag handoff contract, Attack the Premise 2-failure circuit breaker, probe cleanup gate, and Double-Verification Gate.
 - **Milestone Notification Stream**: Emits 1-line updates.
 
 ## 3. Skeptical Reporting Protocol & Double-Verification Gate

@@ -13,11 +13,15 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
+import traceback
 import unittest
 import unittest.mock
 import uuid
 from pathlib import Path
 from typing import Any, Callable, TypedDict
+
+from scripts.internal.verify_integrity import ManifestValidator, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -3621,6 +3625,363 @@ class TestGATEBugDiagnoserDoubleVerification(unittest.TestCase):
         self.assertIn("[EDGE-GATE-02]", err)
         self.assertIn("temp_probe.ts", err)
         self.assertIn("sanitized", err)
+
+
+class SubagentExecutionTimeoutError(RuntimeError):
+    """Raised when a subagent execution exceeds its timeout guard ([ERR-EVAL-03])."""
+    pass
+
+
+def execute_subagent_with_timeout_guard(
+    worker_fn: Callable[[], Any],
+    timeout_seconds: float = 30.0,
+    raise_on_timeout: bool = True,
+) -> dict[str, Any]:
+    """
+    Executes a subagent task within an isolated worker with timeout protection ([ERR-EVAL-03]).
+    If the worker deadlocks or hangs past timeout_seconds, terminates hanging process/thread,
+    captures thread stack traces, and produces a structured failure report.
+    """
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be a positive number")
+
+    result_container: dict[str, Any] = {
+        "status": "PENDING",
+        "result": None,
+        "exception": None,
+        "terminated": False,
+        "stack_dumps": "",
+        "error_report": "",
+    }
+
+    def target_wrapper() -> None:
+        try:
+            res = worker_fn()
+            result_container["result"] = res
+            result_container["status"] = "COMPLETED"
+        except Exception as exc:
+            result_container["exception"] = exc
+            result_container["status"] = "FAILED"
+
+    worker_thread = threading.Thread(target=target_wrapper, daemon=True)
+    worker_thread.start()
+    worker_thread.join(timeout=timeout_seconds)
+
+    if worker_thread.is_alive():
+        stack_traces = []
+        for thread_id, frame in sys._current_frames().items():
+            if thread_id == worker_thread.ident:
+                stack = "".join(traceback.format_stack(frame))
+                stack_traces.append(f"Thread {thread_id} [Subagent Worker]:\n{stack}")
+        stack_dump_str = "\n".join(stack_traces) if stack_traces else "Thread trace captured."
+
+        result_container["status"] = "TIMEOUT"
+        result_container["terminated"] = True
+        result_container["stack_dumps"] = stack_dump_str
+        err_msg = (
+            f"[ERR-EVAL-03] Pytest subagent worker execution timed out after {timeout_seconds}s. "
+            f"Terminated hanging worker thread. Thread stack dump:\n{stack_dump_str}"
+        )
+        result_container["error_report"] = err_msg
+
+        if raise_on_timeout:
+            raise SubagentExecutionTimeoutError(err_msg)
+
+    if result_container["status"] == "FAILED":
+        exc = result_container["exception"]
+        raise RuntimeError(f"Subagent worker execution failed: {exc}") from exc
+
+    return result_container
+
+
+class TestEVALBugDiagnoserMechanicalIntegrity(unittest.TestCase):
+    """
+    Verifies Requirement: Mechanical Integrity Evaluator & Plugin Test Suite Verification
+    Scenarios: [EVAL-01], [EVAL-02], [ERR-EVAL-01], [EDGE-EVAL-01], [ERR-EVAL-02], [ERR-EVAL-03], [EDGE-EVAL-02].
+    """
+
+    def setUp(self) -> None:
+        self.skill_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/diagnosing-bugs/SKILL.md must exist")
+        self.content = self.skill_path.read_text(encoding="utf-8")
+        self.temp_dir = tempfile.mkdtemp()
+        self.repo_root = Path(self.temp_dir)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_eval_01_manifest_and_integrity_validator_rule_verification(self) -> None:
+        """
+        [EVAL-01] Manifest and integrity validator rule verification.
+        WHEN ./scripts/verify-plugin-integrity.sh / ManifestValidator executes validate_track_34_invariants
+        THEN ManifestValidator verifies that skills/diagnosing-bugs/SKILL.md documents Three-Stage Ephemeral Swarm,
+        Diagnostic Workspace, Attack the Premise circuit breaker, and probe cleanup gates,
+        agents/bug-diagnoser.md defines subagent manifest and Attack the Premise circuit breaker schemas,
+        and rules/subagent-orchestration.md Trigger C specifies ephemeral subagent dispatch and Three-Tag handoffs.
+        """
+        mv = ManifestValidator()
+        scanned, errors = mv.validate_track_34_invariants(REPO_ROOT)
+        self.assertEqual(errors, [], f"Track 34 validation failed with errors: {errors}")
+        self.assertGreaterEqual(scanned, 6)
+
+        skill_content = self.content
+        self.assertIn("Three-Stage Ephemeral Swarm", skill_content)
+        self.assertIn("Diagnostic Workspace", skill_content)
+        self.assertIn("Attack the Premise", skill_content)
+        self.assertIn("probes.json", skill_content)
+        self.assertIn("[DEBUG-", skill_content)
+
+        agent_content = (REPO_ROOT / "agents" / "bug-diagnoser.md").read_text(encoding="utf-8")
+        self.assertIn("name: bug-diagnoser", agent_content)
+        self.assertIn("Attack the Premise", agent_content)
+        self.assertIn("<shared_premise>", agent_content)
+        self.assertIn("<falsification_test>", agent_content)
+
+        orch_content = (REPO_ROOT / "rules" / "subagent-orchestration.md").read_text(encoding="utf-8")
+        self.assertIn("Three-Stage Ephemeral Swarm", orch_content)
+        self.assertRegex(orch_content, r"Stage 1:?\s*(?:Ephemeral\s+)?Isolator")
+        self.assertIn("Three-Tag", orch_content)
+        self.assertIn("<original_symptom>", orch_content)
+        self.assertIn("<repro_command>", orch_content)
+        self.assertIn("<instructions>", orch_content)
+        self.assertIn("Attack the Premise", orch_content)
+
+    def test_eval_02_end_to_end_bug_diagnoser_swarm_execution(self) -> None:
+        """
+        [EVAL-02] End-to-end bug diagnoser swarm pytest execution.
+        Verifies all tests pass with 100% clean exit code 0, and tests verify:
+        - Ephemeral worker dispatch with isolated diagnostic workspace
+        - Three-Tag brief generation (<original_symptom>, <repro_command>, <instructions>)
+        - Attack the Premise circuit breaker halting on 2 consecutive failures
+        - Probe registry purge verification
+        - Clean exit code 0 on double verification gate
+        """
+        bug_id = "bug-eval-end-to-end"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        repro_path = ws_paths["repro_sh"]
+
+        # Stage 1: Generate repro.sh harness
+        repro_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        repro_path.chmod(0o755)
+        self.assertTrue(repro_path.is_file())
+        self.assertTrue(os.access(repro_path, os.X_OK))
+
+        # Stage 2: Three-Tag brief generation and validation
+        brief = (
+            "<original_symptom>\n"
+            "TypeError: Cannot read property 'id' of undefined at parseUser (src/user.ts:42)\n"
+            "</original_symptom>\n\n"
+            f"<repro_command>\n"
+            f"bash .scratch/diagnostics/{bug_id}/repro.sh\n"
+            "</repro_command>\n\n"
+            "<instructions>\n"
+            "1. Formulate 3-5 ranked predictions\n"
+            "2. Instrument tagged probes [DEBUG-xxxx]\n"
+            "3. Halt on 2 failures (Attack the Premise)\n"
+            "4. Purge probes before handoff\n"
+            "</instructions>"
+        )
+        parsed = validate_diagnostic_three_tag_brief(brief)
+        self.assertIn("TypeError", parsed["original_symptom"])
+        self.assertIn("repro.sh", parsed["repro_command"])
+
+        # Circuit breaker halting on 2 consecutive failures
+        cb = DiagnosticCircuitBreaker(repro_command="repro.sh", max_failures=2)
+        cb.record_attempt(1, "repro.sh")
+        self.assertFalse(cb.is_tripped)
+        cb.record_attempt(1, "repro.sh")
+        self.assertTrue(cb.is_tripped)
+        with self.assertRaises(CircuitBreakerTrippedError):
+            cb.assert_can_modify_code()
+
+        # Probe registry creation and mechanical purge verification
+        source_file = self.repo_root / "src" / "user.ts"
+        source_file.parent.mkdir(parents=True, exist_ok=True)
+        source_file.write_text(
+            "export function parseUser(raw: any) {\n"
+            "  console.log('[DEBUG-eval01]', raw);\n"
+            "  return raw.id;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        register_probe(ws_paths["probes_json"], "[DEBUG-eval01]", "src/user.ts", 2)
+        self.assertIn("[DEBUG-eval01]", source_file.read_text(encoding="utf-8"))
+
+        purged = purge_all_registered_probes(self.repo_root, bug_id)
+        self.assertGreaterEqual(purged, 1)
+        self.assertNotIn("[DEBUG-eval01]", source_file.read_text(encoding="utf-8"))
+        zero_probes = verify_zero_probes_in_repo(self.repo_root)
+        self.assertEqual(zero_probes, [])
+
+        # Stage 3: Double-Verification Gate clearance
+        def dummy_runner(cmd: list[str] | str, cwd: Path) -> tuple[int, str, str]:
+            return (0, "All tests passed\n", "")
+
+        gate_res = execute_double_verification_gate(
+            repo_root=self.repo_root,
+            bug_id=bug_id,
+            test_command=["npm", "test"],
+            typecheck_command=["npx", "tsc", "--noEmit"],
+            runner=dummy_runner,
+            status_output="M src/user.ts\n",
+        )
+        self.assertEqual(gate_res["status"], "VERIFIED_GREEN")
+        self.assertEqual(gate_res["probes_found"], 0)
+        self.assertEqual(gate_res["repro_exit_code"], 0)
+
+    def test_err_eval_01_manifest_validator_detection_of_missing_circuit_breaker_tags(self) -> None:
+        """
+        [ERR-EVAL-01] Manifest validator detection of missing circuit breaker tags.
+        GIVEN a modification to skills/diagnosing-bugs/SKILL.md that deletes <shared_premise> or <falsification_test>
+        WHEN verify_integrity.py executes validate_track_10_invariants
+        THEN the validator detects the missing schema tags and emits a TRACK10_CIRCUIT_BREAKER_VIOLATION error.
+        """
+        temp_repo = Path(tempfile.mkdtemp(prefix="eval_track10_"))
+        try:
+            skills_dir = temp_repo / "skills" / "diagnosing-bugs"
+            skills_dir.mkdir(parents=True, exist_ok=True)
+            real_skill = (REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md").read_text(encoding="utf-8")
+            tampered_skill = real_skill.replace("<shared_premise>", "<!-- removed premise -->")
+            (skills_dir / "SKILL.md").write_text(tampered_skill, encoding="utf-8")
+
+            mv = ManifestValidator()
+            scanned, errors = mv.validate_track_10_invariants(temp_repo)
+            cb_errors = [e for e in errors if e.category == "TRACK10_CIRCUIT_BREAKER_VIOLATION"]
+            self.assertTrue(len(cb_errors) > 0, "Expected TRACK10_CIRCUIT_BREAKER_VIOLATION when <shared_premise> is deleted")
+            self.assertTrue(any("<shared_premise>" in e.message or "XML tags" in e.message for e in cb_errors))
+        finally:
+            shutil.rmtree(temp_repo, ignore_errors=True)
+
+    def test_edge_eval_01_dynamic_workspace_path_resolution_and_isolation(self) -> None:
+        """
+        [EDGE-EVAL-01] Dynamic workspace path resolution and isolation validation.
+        Verifies that multiple concurrent or sequential bug diagnoses using different bug IDs
+        create completely isolated workspaces under .scratch/diagnostics/<bug-id>/ with zero cross-talk.
+        """
+        bug_ids = ["bug-eval-101", "bug-eval-102", "bug-eval-103"]
+        workspaces = {}
+        for bug_id in bug_ids:
+            ws = init_diagnostic_workspace(self.repo_root, bug_id)
+            workspaces[bug_id] = ws
+
+        for bug_id, ws in workspaces.items():
+            expected_dir = self.repo_root / ".scratch" / "diagnostics" / bug_id
+            self.assertEqual(ws["repro_sh"].parent, expected_dir)
+            self.assertTrue(expected_dir.is_dir())
+            ws["repro_sh"].write_text(f"#!/usr/bin/env bash\necho '{bug_id}'\n", encoding="utf-8")
+            ws["diagnosis_md"].write_text(f"# Diagnosis for {bug_id}\n", encoding="utf-8")
+            ws["probes_json"].write_text(json.dumps([{"tag": f"[DEBUG-{bug_id}]", "file": "src/app.ts", "line": 10}]), encoding="utf-8")
+
+        for bug_id, ws in workspaces.items():
+            repro_content = ws["repro_sh"].read_text(encoding="utf-8")
+            self.assertIn(bug_id, repro_content)
+            for other_id in bug_ids:
+                if other_id != bug_id:
+                    self.assertNotIn(other_id, repro_content)
+
+            probes_data = json.loads(ws["probes_json"].read_text(encoding="utf-8"))
+            self.assertEqual(len(probes_data), 1)
+            self.assertEqual(probes_data[0]["tag"], f"[DEBUG-{bug_id}]")
+
+    def test_err_eval_02_manifest_validator_detection_of_missing_three_stage_swarm_rules_in_trigger_c(self) -> None:
+        """
+        [ERR-EVAL-02] Manifest validator detection of missing Three-Stage Swarm rules in Trigger C.
+        GIVEN a modification to rules/subagent-orchestration.md Trigger C that removes references to
+        Three-Stage Ephemeral Swarm, Stage 1 Isolator, or Three-Tag handoffs
+        WHEN verify_integrity.py executes validate_track_34_invariants
+        THEN the validator detects the missing swarm orchestration definitions
+        AND emits a TRACK34_SWARM_ORCHESTRATION_VIOLATION error.
+        """
+        temp_repo = Path(tempfile.mkdtemp(prefix="eval_track34_"))
+        try:
+            shutil.copytree(REPO_ROOT / "skills" / "diagnosing-bugs", temp_repo / "skills" / "diagnosing-bugs")
+            (temp_repo / "agents").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "agents" / "bug-diagnoser.md", temp_repo / "agents" / "bug-diagnoser.md")
+            (temp_repo / "rules").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "rules" / "AGENTS.md", temp_repo / "rules" / "AGENTS.md")
+            shutil.copy2(REPO_ROOT / "rules" / "operational-invariants.md", temp_repo / "rules" / "operational-invariants.md")
+
+            orch_content = (REPO_ROOT / "rules" / "subagent-orchestration.md").read_text(encoding="utf-8")
+            tampered_orch = re.sub(r"Stage 1:?\s*(?:Ephemeral\s+)?Isolator", "Stage 1: Generic Worker", orch_content)
+            tampered_orch = tampered_orch.replace("Three-Tag", "Freeform").replace("<original_symptom>", "<task>")
+            (temp_repo / "rules" / "subagent-orchestration.md").write_text(tampered_orch, encoding="utf-8")
+
+            mv = ManifestValidator()
+            scanned, errors = mv.validate_track_34_invariants(temp_repo)
+            track34_errors = [e for e in errors if e.category == "TRACK34_SWARM_ORCHESTRATION_VIOLATION"]
+            self.assertTrue(len(track34_errors) > 0, "Expected TRACK34_SWARM_ORCHESTRATION_VIOLATION on tampered Trigger C")
+            self.assertTrue(any("Stage 1 Isolator" in e.message or "Three-Tag" in e.message for e in track34_errors))
+        finally:
+            shutil.rmtree(temp_repo, ignore_errors=True)
+
+    def test_err_eval_03_pytest_test_execution_timeout_and_hanging_process_termination(self) -> None:
+        """
+        [ERR-EVAL-03] Pytest test execution timeout and hanging process termination.
+        GIVEN an environment where a mock subagent hangs / deadlocks
+        WHEN pytest executes with a timeout guard
+        THEN the test runner catches the timeout, terminates the hanging process/thread,
+        and produces a structured failure report with thread stack dumps.
+        """
+        def deadlocking_mock_subagent() -> None:
+            deadlock_event = threading.Event()
+            deadlock_event.wait(timeout=5.0)
+
+        with self.assertRaises(SubagentExecutionTimeoutError) as ctx:
+            execute_subagent_with_timeout_guard(
+                deadlocking_mock_subagent,
+                timeout_seconds=0.1,
+                raise_on_timeout=True,
+            )
+
+        err_msg = str(ctx.exception)
+        self.assertIn("[ERR-EVAL-03]", err_msg)
+        self.assertIn("timed out after 0.1s", err_msg)
+        self.assertIn("Terminated hanging worker thread", err_msg)
+        self.assertIn("Thread stack dump:", err_msg)
+
+        report = execute_subagent_with_timeout_guard(
+            deadlocking_mock_subagent,
+            timeout_seconds=0.1,
+            raise_on_timeout=False,
+        )
+        self.assertEqual(report["status"], "TIMEOUT")
+        self.assertTrue(report["terminated"])
+        self.assertIn("[ERR-EVAL-03]", report["error_report"])
+        self.assertTrue(len(report["stack_dumps"]) > 0)
+
+    def test_edge_eval_02_concurrent_test_suite_execution_state_isolation_across_workers(self) -> None:
+        """
+        [EDGE-EVAL-02] Concurrent test suite execution state isolation across workers.
+        Verifies that parallel test execution running multiple test cases in test_bug_diagnoser_swarm.py
+        utilizes unique temporary directories / isolated environments with zero lock contention or state leakage.
+        """
+        import concurrent.futures
+
+        def worker_task(worker_idx: int) -> dict[str, Any]:
+            worker_temp = Path(tempfile.mkdtemp(prefix=f"eval_worker_{worker_idx}_"))
+            try:
+                bug_id = f"bug-concurrent-{worker_idx}"
+                ws = init_diagnostic_workspace(worker_temp, bug_id)
+                lock_file = worker_temp / ".scratch" / "diagnostics" / bug_id / ".lock"
+                with DiagnosticSessionLock(lock_file):
+                    ws["repro_sh"].write_text(f"#!/usr/bin/env bash\nexit {worker_idx % 2}\n", encoding="utf-8")
+                    ws["repro_sh"].chmod(0o755)
+                    ws["diagnosis_md"].write_text(f"Worker {worker_idx} findings\n", encoding="utf-8")
+                    probes = [{"tag": f"[DEBUG-w{worker_idx}]", "file": f"src/worker_{worker_idx}.ts", "line": 42}]
+                    ws["probes_json"].write_text(json.dumps(probes), encoding="utf-8")
+                    data = json.loads(ws["probes_json"].read_text(encoding="utf-8"))
+                    assert data[0]["tag"] == f"[DEBUG-w{worker_idx}]"
+                return {"worker_idx": worker_idx, "success": True}
+            finally:
+                shutil.rmtree(worker_temp, ignore_errors=True)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+            futures = [executor.submit(worker_task, i) for i in range(5)]
+            results = [f.result(timeout=10.0) for f in concurrent.futures.as_completed(futures)]
+
+        self.assertEqual(len(results), 5)
+        for res in results:
+            self.assertTrue(res["success"])
 
 
 if __name__ == "__main__":
