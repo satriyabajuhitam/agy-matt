@@ -5061,6 +5061,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         phase_overrides: dict[int | str, str] | None = None,
         session_anchor: dict[str, Any] | Path | str | None = None,
         remediation_subrow: dict[str, Any] | None = None,
+        deliverable_overrides: dict[int | str, str] | None = None,
     ) -> str:
         """
         [DASH-01] [DASH-03] [COCKPIT-01] [COCKPIT-02] [LOOP-01] [LOOP-02] Renders the Dual-Layer Task Graph Cockpit:
@@ -5375,28 +5376,50 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         escaped_subrow_command = subrow_command.replace("|", "\\|")
         remediation_row = f"| | ↳ Remediation Fix | {escaped_subrow_status} | {escaped_subrow_command} | {deliverable_text} |"
 
+        deliverable_map: dict[int, str] = {
+            1: "`GLOSSARY.md`, `docs/adr/`",
+            2: f"`.scratch/{slug_str}/spec.md`",
+            3: f"`.scratch/{slug_str}/issues/*.md`",
+            4: "Verified Commits on HEAD",
+            5: f"`.scratch/{slug_str}/code-review.md`",
+            6: f"`.scratch/{slug_str}/security-audit.md`",
+            7: "Draft PR & Spec Reconciliation",
+            8: "Automated Checks & Hooks",
+        }
+        if deliverable_overrides:
+            for d_k, d_v in deliverable_overrides.items():
+                d_num = None
+                if isinstance(d_k, int):
+                    d_num = d_k
+                elif isinstance(d_k, str):
+                    m_d = re.search(r"\d+", d_k)
+                    if m_d:
+                        d_num = int(m_d.group(0))
+                if d_num is not None and d_num in deliverable_map:
+                    deliverable_map[d_num] = str(d_v).strip()
+
         lifecycle_rows = [
             "## 🧭 Main Flow Lifecycle",
             "| # | Phase | Status | Command | Deliverable |",
             "| :-: | :--- | :---: | :--- | :--- |",
-            f"| 1 | Inception & Grilling | {phase_status_map[1]} | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |",
-            f"| 2 | Living / Delta Spec | {phase_status_map[2]} | `/to-spec` | `.scratch/{slug_str}/spec.md` |",
-            f"| 3 | Ticket Decomposition | {phase_status_map[3]} | `/to-tickets` | `.scratch/{slug_str}/issues/*.md` |",
-            f"| 4 | Implementation Swarm | {phase_status_map[4]} | `/implement <NN>` | Verified Commits on HEAD |",
-            f"| 5 | Two-Axis Code Review | {phase_status_map[5]} | `/code-review` | `.scratch/{slug_str}/code-review.md` |",
+            f"| 1 | Inception & Grilling | {phase_status_map[1]} | `/grill-with-docs` | {deliverable_map[1]} |",
+            f"| 2 | Living / Delta Spec | {phase_status_map[2]} | `/to-spec` | {deliverable_map[2]} |",
+            f"| 3 | Ticket Decomposition | {phase_status_map[3]} | `/to-tickets` | {deliverable_map[3]} |",
+            f"| 4 | Implementation Swarm | {phase_status_map[4]} | `/implement <NN>` | {deliverable_map[4]} |",
+            f"| 5 | Two-Axis Code Review | {phase_status_map[5]} | `/code-review` | {deliverable_map[5]} |",
         ]
         if render_subrow and subrow_phase == 5:
             lifecycle_rows.append(remediation_row)
 
         lifecycle_rows.append(
-            f"| 6 | Semantic Security Audit | {phase_status_map[6]} | `/security-audit` | `.scratch/{slug_str}/security-audit.md` |"
+            f"| 6 | Semantic Security Audit | {phase_status_map[6]} | `/security-audit` | {deliverable_map[6]} |"
         )
         if render_subrow and subrow_phase == 6:
             lifecycle_rows.append(remediation_row)
 
         lifecycle_rows.extend([
-            f"| 7 | Pull Request & Sync | {phase_status_map[7]} | `/pr` | Draft PR & Spec Reconciliation |",
-            f"| 8 | Retrospective | {phase_status_map[8]} | `/retro` | Automated Checks & Hooks |",
+            f"| 7 | Pull Request & Sync | {phase_status_map[7]} | `/pr` | {deliverable_map[7]} |",
+            f"| 8 | Retrospective | {phase_status_map[8]} | `/retro` | {deliverable_map[8]} |",
         ])
         lifecycle_block = "\n".join(lifecycle_rows)
 

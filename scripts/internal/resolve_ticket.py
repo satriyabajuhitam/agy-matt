@@ -2247,6 +2247,216 @@ class DashboardRecoveryResult(TaskDashboardResult):
         return self.diagnostic
 
 
+class LegacyUpgradeResult(DashboardRecoveryResult):
+    """
+    [EDGE-UPGRADE-01] Structured outcome of legacy flat task graph upgrade to Clustered Subgraphs.
+    Inherits from DashboardRecoveryResult, TaskDashboardResult, and str for 100% backward compatibility.
+    """
+    is_upgraded: bool
+
+    def __new__(
+        cls,
+        artifact: str,
+        chat_stream: str = "",
+        frontier: list[str] | None = None,
+        all_resolved: bool = False,
+        total_tickets: int = 0,
+        resolved_tickets: int = 0,
+        recovery_diagnostic: str = "",
+        *,
+        is_upgraded: bool = True,
+        is_recovered: bool = True,
+        was_malformed: bool = False,
+        diagnostic: str = "",
+        errors: Sequence[str] | None = None,
+        task_graph_path: Path | str | None = None,
+        feature_dir: Path | str | None = None,
+        tickets: Sequence[dict[str, Any]] | None = None,
+    ) -> LegacyUpgradeResult:
+        diag = diagnostic or recovery_diagnostic
+        instance = super().__new__(
+            cls,
+            artifact=artifact,
+            chat_stream=chat_stream,
+            frontier=frontier,
+            all_resolved=all_resolved,
+            total_tickets=total_tickets,
+            resolved_tickets=resolved_tickets,
+            recovery_diagnostic=diag,
+            is_recovered=is_recovered,
+            was_malformed=was_malformed,
+            diagnostic=diag,
+            errors=errors,
+            task_graph_path=task_graph_path,
+            feature_dir=feature_dir,
+            tickets=tickets,
+        )
+        instance.is_upgraded = is_upgraded
+        return instance
+
+
+def is_legacy_task_graph(content: str) -> bool:
+    """
+    [EDGE-UPGRADE-01] Detects if a task-graph.md artifact uses pre-ADR-0040 legacy formatting
+    (flat unclustered Mermaid nodes, missing canonical S_* subgraphs, or CSS classDef styling).
+    """
+    if not content or not content.strip():
+        return False
+
+    mermaid_m = re.search(r"```mermaid\s*\n(.*?)```", content, re.DOTALL | re.IGNORECASE)
+    if not mermaid_m:
+        return False
+
+    body = mermaid_m.group(1)
+
+    # 1. Presence of legacy CSS class declarations or class assignments
+    if re.search(r"\bclassDef\b", body) or re.search(r"\bclass\s+[a-zA-Z0-9_-]+\s+[a-zA-Z0-9_-]+", body):
+        return True
+    if re.search(r":::[a-zA-Z0-9_-]+", body):
+        return True
+
+    # 2. Check for missing canonical clustered subgraphs
+    canonical_subgraphs = (
+        "subgraph S_RESOLVED",
+        "subgraph S_IN_PROGRESS",
+        "subgraph S_FRONTIER",
+        "subgraph S_BLOCKED",
+    )
+    for sg in canonical_subgraphs:
+        if sg not in body:
+            return True
+
+    return False
+
+
+def extract_task_graph_evidence(
+    content: str,
+) -> tuple[dict[str, str], dict[str, str], dict[int, str], dict[int, str]]:
+    """
+    [EDGE-UPGRADE-01] [EDGE-UPGRADE-CONFLICT] Extracts historical evidence from existing task-graph.md
+    prior to rebuilding or upgrading:
+    - existing_commits: historical verified commit SHAs mapped by normalized ticket ID (e.g. '01': 'abc1234')
+    - existing_statuses: historical ticket statuses mapped by normalized ticket ID (e.g. '01': 'resolved')
+    - phase_overrides: manual phase status overrides from Layer 1 table or annotations (e.g. 1: '⏭️ bypassed')
+    - deliverable_overrides: custom deliverable paths from Layer 1 table (e.g. 1: 'custom/glossary.md')
+    """
+    existing_commits: dict[str, str] = {}
+    existing_statuses: dict[str, str] = {}
+    phase_overrides: dict[int, str] = {}
+    deliverable_overrides: dict[int, str] = {}
+
+    if not content or not content.strip():
+        return existing_commits, existing_statuses, phase_overrides, deliverable_overrides
+
+    in_status_table = False
+    in_lifecycle_table = False
+
+    for raw_line in content.splitlines():
+        line_s = raw_line.strip()
+        lower_l = line_s.lower()
+        if "main flow lifecycle" in lower_l or "lifecycle tracker" in lower_l:
+            in_lifecycle_table = True
+            in_status_table = False
+            continue
+        elif "status progress table" in lower_l or ("status progress" in lower_l and line_s.startswith("#")):
+            in_status_table = True
+            in_lifecycle_table = False
+            continue
+        elif line_s.startswith("#") or "dependency dag" in lower_l:
+            in_lifecycle_table = False
+            in_status_table = False
+            continue
+
+        if in_status_table and line_s.startswith("|"):
+            parts = [c.strip() for c in line_s.split("|")]
+            if len(parts) >= 7:
+                col1 = parts[1]
+                col3_blockers = parts[3]
+                col4_status = parts[4]
+                col5_commit = parts[5].strip("` \t")
+
+                lower_col1 = col1.lower()
+                if any(h in lower_col1 for h in ("ticket", "---", ":---", ":---:")) or ("status" in col4_status.lower() and "blocker" in col3_blockers.lower()):
+                    continue
+
+                m_id = re.search(r"\b([0-9]{1,3})\b", col1)
+                if not m_id:
+                    m_id = re.search(r"\[([0-9]{1,3})\]", col1)
+                if m_id:
+                    norm_id = f"{int(m_id.group(1)):02d}"
+                else:
+                    norm_id = re.sub(r"[\[\]\(\)*`#]", "", col1).strip()
+                    if not norm_id:
+                        continue
+
+                if col5_commit and col5_commit != "-":
+                    existing_commits[norm_id] = col5_commit
+
+                if col4_status:
+                    clean_s = col4_status.strip("`* \t")
+                    if clean_s.startswith("✅"):
+                        clean_s = clean_s[1:].strip("`* \t")
+                    elif clean_s.startswith("🟡"):
+                        clean_s = clean_s[1:].strip("`* \t")
+                    existing_statuses[norm_id] = clean_s
+
+        elif in_lifecycle_table and line_s.startswith("|"):
+            parts = [c.strip() for c in line_s.split("|")]
+            if len(parts) >= 7:
+                col1 = parts[1]
+                col3_status = parts[3]
+                col5_deliv = parts[5]
+
+                m_p = re.match(r"^([1-8])$", col1)
+                if m_p:
+                    p_num = int(m_p.group(1))
+                    if col3_status:
+                        if any(k in col3_status.lower() for k in ("bypassed", "fix-loop", "escalated", "skipped")):
+                            phase_overrides[p_num] = col3_status
+                        elif p_num in (1, 2, 3) and "completed" not in col3_status.lower():
+                            phase_overrides[p_num] = col3_status
+                        elif p_num in (5, 6) and any(k in col3_status.lower() for k in ("in-progress", "completed")):
+                            phase_overrides[p_num] = col3_status
+
+                    if col5_deliv and col5_deliv != "-":
+                        deliverable_overrides[p_num] = col5_deliv
+
+    # 3. Check for text annotations: Phase <N>: <status> (e.g. <!-- Phase 1: bypassed --> or - Phase 1: bypassed)
+    for text_m in re.finditer(
+        r"(?:^|[\n\r*-]|<!--|\b)Phase\s*([1-8])\s*:\s*([^\n\r,|>-]+)",
+        content,
+        re.IGNORECASE,
+    ):
+        p_num = int(text_m.group(1))
+        raw_status = text_m.group(2).strip("`* \t")
+        if raw_status:
+            if "bypassed" in raw_status.lower() and not raw_status.startswith("⏭️"):
+                phase_overrides[p_num] = f"⏭️ {raw_status}"
+            else:
+                phase_overrides[p_num] = raw_status
+
+    # 4. Fallback status from Mermaid node labels or CSS classes
+    mermaid_m = re.search(r"```mermaid\s*\n(.*?)```", content, re.DOTALL | re.IGNORECASE)
+    if mermaid_m:
+        body = mermaid_m.group(1)
+        for node_m in re.finditer(r'T?([0-9]{1,3})\["([^"]+)"\]', body):
+            n_id = f"{int(node_m.group(1)):02d}"
+            label = node_m.group(2)
+            if "(Resolved)" in label and n_id not in existing_statuses:
+                existing_statuses[n_id] = "resolved"
+            elif "(In Progress)" in label and n_id not in existing_statuses:
+                existing_statuses[n_id] = "in-progress"
+
+        for cls_m in re.finditer(r"class\s+T?([0-9]{1,3})\s+([a-zA-Z0-9_-]+)", body):
+            n_id = f"{int(cls_m.group(1)):02d}"
+            c_name = cls_m.group(2).lower()
+            if "resolved" in c_name and n_id not in existing_statuses:
+                existing_statuses[n_id] = "resolved"
+            elif ("in_progress" in c_name or "in-progress" in c_name) and n_id not in existing_statuses:
+                existing_statuses[n_id] = "in-progress"
+
+    return existing_commits, existing_statuses, phase_overrides, deliverable_overrides
+
 
 def validate_task_graph_schema(
     content: str,
@@ -2443,7 +2653,8 @@ def recover_malformed_dashboard(
             existing_content = ""
 
     is_valid, errors = validate_task_graph_schema(existing_content, validator=v)
-    was_malformed = (not is_valid) or (not file_existed)
+    is_legacy = is_legacy_task_graph(existing_content)
+    was_malformed = (not is_valid) or (not file_existed) or is_legacy
 
     if not was_malformed and not force_heal:
         scanned = v.scan_tickets_from_tracker(issues_dir)
@@ -2476,33 +2687,23 @@ def recover_malformed_dashboard(
     error_summary = "; ".join(errors) if errors else "file missing on disk"
     tg_display = _normalize_ticket_display_path(tg_file, root_dir=base_root) if tg_file else "task-graph.md"
     issues_display = _normalize_ticket_display_path(issues_dir, root_dir=base_root) if issues_dir else "issues"
-    diagnostic = (
-        f"[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery. "
-        f"Malformed task graph schema rejected in {tg_display}: {error_summary}. "
-        f"Actionable Recovery: Self-healing task-graph.md by regenerating directly from authoritative ticket files under {issues_display}."
-    )
-    sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
-    sys.stdout.flush()
+    if is_legacy:
+        diagnostic = (
+            f"[UPGRADE-01] Legacy flat task graph detected in {tg_display}, "
+            f"automatically upgraded to native Clustered Subgraphs preserving historical commits and lifecycle state."
+        )
+        sys.stdout.write("[UPGRADE-01] Legacy flat task graph detected, initiating automatic upgrade to native Clustered Subgraphs\n")
+        sys.stdout.flush()
+    else:
+        diagnostic = (
+            f"[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery. "
+            f"Malformed task graph schema rejected in {tg_display}: {error_summary}. "
+            f"Actionable Recovery: Self-healing task-graph.md by regenerating directly from authoritative ticket files under {issues_display}."
+        )
+        sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+        sys.stdout.flush()
 
-    existing_commits: dict[str, str] = {}
-    if existing_content:
-        for row_m in re.finditer(
-            r"^[ \t]*\|[ \t]*\*{0,2}(?:ticket-|issue-|#)?([0-9]{1,3})[a-zA-Z0-9_-]*\*{0,2}[ \t]*\|[ \t]*[^|]+?[ \t]*\|[ \t]*[^|]+?[ \t]*\|[ \t]*[^|]+?[ \t]*\|[ \t]*([^|]+?)[ \t]*\|",
-            existing_content,
-            re.MULTILINE,
-        ):
-            t_num = f"{int(row_m.group(1)):02d}"
-            c_val = row_m.group(2).strip("` \t")
-            if c_val and c_val != "-":
-                existing_commits[t_num] = c_val
-
-    phase_overrides: dict[int, str] = {}
-    if existing_content:
-        for p_m in re.finditer(r"^[ \t]*\|[ \t]*([1-8])[ \t]*\|[ \t]*[^|]+?[ \t]*\|[ \t]*([^|]+?)[ \t]*\|", existing_content, re.MULTILINE):
-            p_num = int(p_m.group(1))
-            p_stat = p_m.group(2).strip()
-            if any(k in p_stat for k in ("fix-loop", "escalated", "bypassed")):
-                phase_overrides[p_num] = p_stat
+    existing_commits, existing_statuses, phase_overrides, deliverable_overrides = extract_task_graph_evidence(existing_content)
 
     scanned_tickets = v.scan_tickets_from_tracker(issues_dir)
     if scanned_tickets:
@@ -2513,6 +2714,15 @@ def recover_malformed_dashboard(
             curr_c = str(st.get("commit") or st.get("commit_sha") or "").strip()
             if (not curr_c or curr_c == "-") and norm_id in existing_commits:
                 st["commit"] = existing_commits[norm_id]
+            curr_s = str(st.get("status", "")).strip()
+            if norm_id in existing_commits and existing_commits[norm_id] != "-":
+                st["status"] = "resolved"
+            elif norm_id in existing_statuses:
+                ex_s = existing_statuses[norm_id]
+                if v._is_status_resolved(ex_s):
+                    st["status"] = "resolved"
+                elif v._is_status_in_progress(ex_s) and not v._is_status_resolved(curr_s):
+                    st["status"] = "in-progress"
 
     frontier_ids = v.calculate_unblocked_frontier(scanned_tickets)
     resolved_count = sum(1 for t in scanned_tickets if v._is_status_resolved(t.get("status", "")))
@@ -2525,6 +2735,7 @@ def recover_malformed_dashboard(
         feature_slug=detected_slug,
         phase_overrides=phase_overrides if phase_overrides else None,
         session_anchor=feature_dir,
+        deliverable_overrides=deliverable_overrides if deliverable_overrides else None,
     )
 
     if write_back and tg_file:
@@ -2560,7 +2771,8 @@ def recover_malformed_dashboard(
             feature_slug=detected_slug,
         )
 
-    return DashboardRecoveryResult(
+    res_cls = LegacyUpgradeResult if is_legacy else DashboardRecoveryResult
+    return res_cls(
         artifact=healed_dashboard,
         chat_stream=chat_stream,
         frontier=frontier_ids,
@@ -2574,6 +2786,47 @@ def recover_malformed_dashboard(
         task_graph_path=tg_file,
         feature_dir=feature_dir,
         tickets=scanned_tickets,
+    )
+
+
+def upgrade_legacy_task_graph(
+    target_or_path: Path | str,
+    *,
+    root_dir: Path | str | None = None,
+    validator: ManifestValidator | None = None,
+    write_back: bool = True,
+) -> LegacyUpgradeResult:
+    """
+    [EDGE-UPGRADE-01] [EDGE-UPGRADE-CONFLICT] Seamless legacy upgrade in scripts/internal/resolve_ticket.py
+    allowing older pre-ADR-0040 feature directories containing flat unclustered Mermaid graphs
+    or CSS classes to be automatically upgraded to native Clustered Subgraphs (S_RESOLVED,
+    S_IN_PROGRESS, S_FRONTIER, S_BLOCKED) upon rescan, while preserving all historical verified
+    commit SHAs, phase overrides, deliverable paths, and ticket statuses.
+    """
+    rec_res = recover_malformed_dashboard(
+        target_or_path,
+        root_dir=root_dir,
+        validator=validator,
+        force_heal=True,
+        write_back=write_back,
+    )
+    if isinstance(rec_res, LegacyUpgradeResult):
+        return rec_res
+    return LegacyUpgradeResult(
+        artifact=rec_res.artifact,
+        chat_stream=rec_res.chat_stream,
+        frontier=rec_res.frontier,
+        all_resolved=rec_res.all_resolved,
+        total_tickets=rec_res.total_tickets,
+        resolved_tickets=rec_res.resolved_tickets,
+        is_upgraded=True,
+        is_recovered=rec_res.is_recovered,
+        was_malformed=rec_res.was_malformed,
+        diagnostic=rec_res.diagnostic,
+        errors=rec_res.errors,
+        task_graph_path=rec_res.task_graph_path,
+        feature_dir=rec_res.feature_dir,
+        tickets=rec_res.tickets,
     )
 
 
@@ -2971,6 +3224,7 @@ def render_task_dashboard(
     phase_overrides: dict[int | str, str] | None = None,
     session_anchor: dict[str, Any] | Path | str | None = None,
     remediation_subrow: dict[str, Any] | None = None,
+    deliverable_overrides: dict[int | str, str] | None = None,
     validator: ManifestValidator | None = None,
     root_dir: Path | str | None = None,
     include_heading: bool = True,
@@ -3044,19 +3298,21 @@ def render_task_dashboard(
             )
     elif isinstance(tickets_or_tracker, (list, tuple)):
         scanned_tickets = list(tickets_or_tracker)
-        if not scanned_tickets:
-            slug_name = detected_slug or "unknown"
-            raise ScaffoldEmptyError(
-                f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{slug_name}/issues/. Deconstruct spec before rendering dashboard."
-            )
     else:
         scanned_tickets = [tickets_or_tracker]
+
+    existing_commits: dict[str, str] = {}
+    existing_statuses: dict[str, str] = {}
+    extracted_phase_overrides: dict[int, str] = {}
+    extracted_deliverables: dict[int, str] = {}
 
     if tg_disk_file and tg_disk_file.is_file():
         try:
             tg_raw = tg_disk_file.read_text(encoding="utf-8")
+            existing_commits, existing_statuses, extracted_phase_overrides, extracted_deliverables = extract_task_graph_evidence(tg_raw)
             is_tg_valid, _ = validate_task_graph_schema(tg_raw, validator=v)
-            if not is_tg_valid:
+            is_legacy = is_legacy_task_graph(tg_raw)
+            if not is_tg_valid or is_legacy:
                 rec_res = recover_malformed_dashboard(
                     tg_disk_file,
                     root_dir=base_root,
@@ -3082,6 +3338,22 @@ def render_task_dashboard(
 
     if scanned_tickets:
         topological_sort_tickets(scanned_tickets, validator=v, root_dir=base_root)
+        for st in scanned_tickets:
+            if isinstance(st, dict):
+                st_id = str(st.get("id", "")).strip().lstrip("#")
+                norm_id = f"{int(st_id):02d}" if st_id.isdigit() else st_id
+                curr_c = str(st.get("commit") or st.get("commit_sha") or "").strip()
+                if (not curr_c or curr_c == "-") and norm_id in existing_commits:
+                    st["commit"] = existing_commits[norm_id]
+                curr_s = str(st.get("status", "")).strip()
+                if norm_id in existing_commits and existing_commits[norm_id] != "-":
+                    st["status"] = "resolved"
+                elif norm_id in existing_statuses:
+                    ex_s = existing_statuses[norm_id]
+                    if v._is_status_resolved(ex_s):
+                        st["status"] = "resolved"
+                    elif v._is_status_in_progress(ex_s) and not v._is_status_resolved(curr_s):
+                        st["status"] = "in-progress"
 
     frontier_ids: list[str] = []
     if active_frontier is not None:
@@ -3113,13 +3385,22 @@ def render_task_dashboard(
 
     all_resolved = total_tickets > 0 and resolved_count >= total_tickets
 
+    merged_phase_overrides: dict[int | str, str] = dict(extracted_phase_overrides)
+    if phase_overrides:
+        merged_phase_overrides.update(phase_overrides)
+
+    merged_deliverables: dict[int | str, str] = dict(extracted_deliverables)
+    if deliverable_overrides:
+        merged_deliverables.update(deliverable_overrides)
+
     artifact = v.render_task_dashboard(
         tickets=scanned_tickets,
         active_frontier=frontier_ids,
         feature_slug=detected_slug,
-        phase_overrides=phase_overrides,
+        phase_overrides=merged_phase_overrides if merged_phase_overrides else None,
         session_anchor=session_anchor,
         remediation_subrow=remediation_subrow,
+        deliverable_overrides=merged_deliverables if merged_deliverables else None,
     )
 
     if tg_disk_file and (write_back or recovery_diagnostic):
