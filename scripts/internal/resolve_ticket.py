@@ -3768,10 +3768,12 @@ def _migrate_clustered_subgraph_node(
     if num_val is not None:
         target_ids.append(rf"T0*{num_val}")
         target_ids.append(rf"ticket-0*{num_val}")
+        target_ids.append(rf"ticket_0*{num_val}")
+        target_ids.append(rf"0*{num_val}")
     target_ids.append(rf"{re.escape(canonical_id)}")
     combined_prefix = "|".join(target_ids)
     node_decl_pattern = re.compile(
-        rf'^[ \t]*((?:{combined_prefix})\s*\[)(["\']?)(.*?)\2(\])[ \t]*$',
+        rf'^[ \t]*((?:{combined_prefix})[a-zA-Z0-9_-]*)\s*\[(["\']?)(.*?)\2\][ \t]*$',
         re.IGNORECASE,
     )
 
@@ -3785,6 +3787,7 @@ def _migrate_clustered_subgraph_node(
     current_sg: str | None = None
     seen_any_sg = False
     found_node_line: str | None = None
+    matched_node_var: str | None = None
 
     for line in lines:
         stripped = line.strip()
@@ -3805,8 +3808,10 @@ def _migrate_clustered_subgraph_node(
         if current_sg is not None:
             if stripped.startswith("%% None"):
                 continue
-            if node_decl_pattern.match(stripped):
+            m_decl = node_decl_pattern.match(stripped)
+            if m_decl:
                 found_node_line = stripped
+                matched_node_var = m_decl.group(1)
                 continue
             if stripped:
                 subgraph_nodes[current_sg].append(stripped)
@@ -3815,17 +3820,21 @@ def _migrate_clustered_subgraph_node(
                 if stripped:
                     top_lines.append(line)
             else:
-                if node_decl_pattern.match(stripped):
+                m_decl = node_decl_pattern.match(stripped)
+                if m_decl:
                     found_node_line = stripped
+                    matched_node_var = m_decl.group(1)
                     continue
                 if stripped:
                     trailing_lines.append(stripped)
 
-    # Determine node variable and updated label
     if found_node_line:
         m_decl = node_decl_pattern.match(found_node_line)
-        m_var = re.match(r"^[ \t]*([A-Za-z0-9_]+)", found_node_line)
-        node_var = m_var.group(1) if m_var else (f"T{num_val:02d}" if num_val is not None else f"T{canonical_id}")
+        raw_node_var = matched_node_var or (m_decl.group(1) if m_decl else "")
+        if raw_node_var.isdigit():
+            node_var = f"T{int(raw_node_var):02d}"
+        else:
+            node_var = raw_node_var
         raw_label = m_decl.group(3) if m_decl else ""
         clean_label = re.sub(
             r"\s*[\(\[](?:Frontier|Ready|In[- ]Progress|Resolved|Blocked)[\)\]]\s*$",
@@ -3851,7 +3860,7 @@ def _migrate_clustered_subgraph_node(
         clean_label = f"{canonical_id}: {ticket_title}".strip() if ticket_title else canonical_id
 
     new_label = f"{clean_label} {new_suffix}".strip()
-    new_node_decl = f'T{re.sub(r"^T", "", node_var)}["{new_label}"]'
+    new_node_decl = f'{node_var}["{new_label}"]'
 
     canonical_headers = {
         "S_RESOLVED": 'subgraph S_RESOLVED["✅ Completed & Verified"]',
@@ -3865,14 +3874,128 @@ def _migrate_clustered_subgraph_node(
         subgraph_nodes[target_subgraph] = []
         subgraph_headers[target_subgraph] = f"  {canonical_headers.get(target_subgraph, f'subgraph {target_subgraph}')}"
 
-    # Add the migrated node to target subgraph
     subgraph_nodes[target_subgraph].append(new_node_decl)
 
     def _sort_key(node_str: str) -> tuple[int, str]:
-        m_k = re.search(r'\bT([0-9]{1,4})\b', node_str)
+        m_k = re.search(r'\b(?:T|ticket[-_]?)?([0-9]{1,4})\b', node_str, re.IGNORECASE)
         return (int(m_k.group(1)), node_str) if m_k else (9999, node_str)
 
     subgraph_nodes[target_subgraph].sort(key=_sort_key)
+
+    if target_subgraph == "S_RESOLVED":
+        resolved_ids: set[str] = {canonical_id}
+        if num_val is not None:
+            resolved_ids.add(f"{num_val:02d}")
+            resolved_ids.add(str(num_val))
+
+        for rn in subgraph_nodes.get("S_RESOLVED", []):
+            m_r = re.search(r'\b(?:T|ticket[-_]?)?([0-9]{1,4})\b', rn, re.IGNORECASE)
+            if m_r:
+                r_num = int(m_r.group(1))
+                resolved_ids.add(f"{r_num:02d}")
+                resolved_ids.add(str(r_num))
+
+        ticket_blockers: dict[str, list[str]] = {}
+        if scanned_tickets:
+            for st in scanned_tickets:
+                st_id = str(st.get("id", "")).strip().lstrip("#")
+                if st_id.isdigit():
+                    norm_tid = f"{int(st_id):02d}"
+                    raw_b = st.get("blockers") or st.get("blocked_by") or st.get("Blocked by")
+                    b_list: list[str] = []
+                    if raw_b is not None:
+                        if isinstance(raw_b, list):
+                            for b in raw_b:
+                                b_s = str(b).strip().lstrip("#")
+                                if b_s.isdigit():
+                                    b_list.append(f"{int(b_s):02d}")
+                        else:
+                            for b_match in re.finditer(r"\b([0-9]{1,3})\b", str(raw_b)):
+                                b_list.append(f"{int(b_match.group(1)):02d}")
+                    ticket_blockers[norm_tid] = b_list
+
+        table_row_pattern = re.compile(
+            r"^[ \t]*\|[ \t]*([^|]+?)[ \t]*\|[ \t]*([^|]+?)[ \t]*\|[ \t]*([^|]+?)[ \t]*\|[ \t]*([^|]+?)[ \t]*\|",
+            re.MULTILINE,
+        )
+        for match in table_row_pattern.finditer(text):
+            c1 = match.group(1).strip()
+            c3 = match.group(3).strip()
+            c4 = match.group(4).strip()
+            if re.match(r"^:?-+:?$", c1):
+                continue
+            c1_clean = re.sub(r"^\[(.*?)\](?:\(.*\))?$", r"\1", c1).strip("*`# \t")
+            m_row_id = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})\b", c1_clean, re.IGNORECASE)
+            if not m_row_id:
+                continue
+            row_num = int(m_row_id.group(1))
+            norm_row_id = f"{row_num:02d}"
+
+            if "resolved" in c4.lower():
+                resolved_ids.add(norm_row_id)
+                resolved_ids.add(str(row_num))
+
+            if norm_row_id not in ticket_blockers:
+                b_list_row: list[str] = []
+                if not re.search(r"\bnone\b", c3, re.IGNORECASE):
+                    for b_match in re.finditer(r"\b([0-9]{1,3})\b", c3):
+                        b_list_row.append(f"{int(b_match.group(1)):02d}")
+                ticket_blockers[norm_row_id] = b_list_row
+
+        edge_pattern = re.compile(
+            r"^[ \t]*(?:T|ticket[-_]?)?([0-9]{1,4})\s*(?:-->|-.->|==>)(?:\|[^|]*\|)?\s*(?:T|ticket[-_]?)?([0-9]{1,4})\b",
+            re.IGNORECASE,
+        )
+        for tr in lines:
+            m_edge = edge_pattern.search(tr.strip())
+            if m_edge:
+                src_tid = f"{int(m_edge.group(1)):02d}"
+                dst_tid = f"{int(m_edge.group(2)):02d}"
+                if dst_tid not in ticket_blockers:
+                    ticket_blockers[dst_tid] = []
+                if src_tid not in ticket_blockers[dst_tid]:
+                    ticket_blockers[dst_tid].append(src_tid)
+
+        if "S_FRONTIER" not in subgraph_order:
+            subgraph_order.append("S_FRONTIER")
+            subgraph_nodes["S_FRONTIER"] = []
+            subgraph_headers["S_FRONTIER"] = f"  {canonical_headers['S_FRONTIER']}"
+
+        remaining_blocked: list[str] = []
+        for blk_decl in subgraph_nodes.get("S_BLOCKED", []):
+            m_blk_tid = re.search(r'\b(?:T|ticket[-_]?)?([0-9]{1,4})\b', blk_decl, re.IGNORECASE)
+            blk_tid = f"{int(m_blk_tid.group(1)):02d}" if m_blk_tid else ""
+            blk_blockers = ticket_blockers.get(blk_tid, [])
+            if blk_tid and blk_blockers and all(b in resolved_ids for b in blk_blockers):
+                m_nd = re.match(r'^[ \t]*([A-Za-z0-9_-]+)\s*\[(["\']?)(.*?)\2\]', blk_decl)
+                if m_nd:
+                    blk_var = m_nd.group(1)
+                    raw_blk_lbl = m_nd.group(3)
+                    clean_blk_lbl = re.sub(
+                        r"\s*[\(\[](?:Frontier|Ready|In[- ]Progress|Resolved|Blocked)[\)\]]\s*$",
+                        "",
+                        raw_blk_lbl,
+                        flags=re.IGNORECASE,
+                    ).strip()
+                    new_blk_decl = f'{blk_var}["{clean_blk_lbl} (Frontier)"]'
+                    subgraph_nodes["S_FRONTIER"].append(new_blk_decl)
+                else:
+                    subgraph_nodes["S_FRONTIER"].append(blk_decl)
+            else:
+                remaining_blocked.append(blk_decl)
+
+        subgraph_nodes["S_BLOCKED"] = remaining_blocked
+        subgraph_nodes["S_FRONTIER"].sort(key=_sort_key)
+        subgraph_nodes["S_BLOCKED"].sort(key=_sort_key)
+
+    canonical_sg_order = ["S_RESOLVED", "S_IN_PROGRESS", "S_FRONTIER", "S_BLOCKED"]
+    for sg_key in canonical_sg_order:
+        if sg_key in (target_subgraph, "S_RESOLVED", "S_FRONTIER") and sg_key not in subgraph_order:
+            subgraph_order.append(sg_key)
+            subgraph_nodes[sg_key] = []
+            subgraph_headers[sg_key] = f"  {canonical_headers.get(sg_key, f'subgraph {sg_key}')}"
+
+    subgraph_order.sort(key=lambda s: canonical_sg_order.index(s) if s in canonical_sg_order else 99)
 
     out_body_lines: list[str] = []
     if top_lines:
@@ -4670,21 +4793,35 @@ def claim_ticket(
     ]
 
     seen_tg_paths: set[Path] = set()
-    for tg_candidate in task_graph_candidates:
-        try:
+    target_failing = next((c for c in task_graph_candidates if c.is_file()), feature_dir / "task-graph.md")
+    try:
+        for tg_candidate in task_graph_candidates:
             if tg_candidate.is_file():
                 resolved_tg = tg_candidate.resolve()
                 if resolved_tg not in seen_tg_paths:
                     seen_tg_paths.add(resolved_tg)
+                    target_failing = tg_candidate
                     update_task_graph_progress(
                         resolved_tg,
                         canonical_id,
                         "🟡 in-progress",
                         dag_complete=False,
                         validator=validator,
+                        raise_on_error=True,
                     )
+    except OSError as exc:
+        try:
+            validator.update_ticket_status(ticket_path, existing_status or "ready-for-agent")
         except Exception:
             pass
+        failing_target = _normalize_failing_path(target_failing, exc)
+        return handle_filesystem_io_error(
+            target_path=failing_target,
+            exc=exc,
+            ticket_id=canonical_id,
+            feature_dir=feature_dir,
+            action="claim ticket and synchronize task graph on disk",
+        )
 
     confirm_msg = f"✅ Ticket '{canonical_id}' claimed on disk (status: 'in-progress')."
     return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
@@ -4750,6 +4887,13 @@ def resolve_ticket_atomic(
 
     issues_dir = ticket_path.parent
     feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    try:
+        raw_ticket_text = ticket_path.read_text(encoding="utf-8")
+        meta = validator._parse_ticket_markdown(raw_ticket_text, ticket_path.stem)
+        existing_status = meta.get("Status", meta.get("status", "")).strip()
+    except Exception:
+        existing_status = "in-progress"
 
     # [RUN-02] Verify execution state machine presence and stage gating before resolving
     state_dir = feature_dir if (feature_dir / "execution-state.json").is_file() else (
@@ -4857,6 +5001,10 @@ def resolve_ticket_atomic(
                 raise_on_error=True,
             )
         except OSError as exc:
+            try:
+                validator.update_ticket_status(ticket_path, existing_status or "in-progress")
+            except Exception:
+                pass
             failing_target = _normalize_failing_path(target_failing, exc)
             return handle_filesystem_io_error(
                 target_path=failing_target,
@@ -4936,6 +5084,10 @@ def resolve_ticket_atomic(
             raise_on_error=True,
         )
     except OSError as exc:
+        try:
+            validator.update_ticket_status(ticket_path, existing_status or "in-progress")
+        except Exception:
+            pass
         failing_target = _normalize_failing_path(target_failing, exc)
         return handle_filesystem_io_error(
             target_path=failing_target,
