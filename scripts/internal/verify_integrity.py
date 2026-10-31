@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Sequence
 from urllib.parse import unquote
 
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 logger = logging.getLogger(__name__)
 
 
@@ -6871,9 +6872,90 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if re.search(r"^#+\s*(?:Ready-to-Run\s+)?Starter\s+Prompt", content, re.MULTILINE | re.IGNORECASE):
             errors.append("Task graph artifact contains prohibited 'Ready-to-Run Starter Prompt' section")
 
+        if re.search(r"^#+\s*Layer\s+3", content, re.MULTILINE | re.IGNORECASE):
+            errors.append("Task graph artifact contains prohibited 'Layer 3' handoff section")
+
         code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
         if any("/implement" in block for block in code_blocks):
             errors.append("Task graph artifact contains prohibited starter prompt code block with '/implement'")
+
+        return len(errors) == 0, errors
+
+    def validate_task_graph_template_contract(
+        self,
+        template_or_content: Path | str | None = None,
+        *,
+        root_dir: Path | str | None = None,
+    ) -> tuple[bool, list[str]]:
+        """
+        [TMPL-01] [EDGE-TMPL-PROMPT-FENCE] Validates canonical task graph template contract:
+        - Must exist on disk at skills/to-tickets/resources/task-graph-template.md when checked by path.
+        - Must define the Dual-Layer Task Graph Cockpit structure:
+          * Layer 1: Macro 8-phase Lifecycle Tracker table
+          * Layer 2: Clustered Subgraphs in Mermaid graph TD (S_RESOLVED, S_IN_PROGRESS, S_FRONTIER, S_BLOCKED)
+          * 5-column status table (| Ticket | Title | Blockers | Status | Verified Commit |)
+        - Must contain zero raw starter prompt code blocks or Layer 3 code fences.
+        """
+        errors: list[str] = []
+        base_root = Path(root_dir) if root_dir else REPO_ROOT
+
+        content = ""
+        if template_or_content is None:
+            tmpl_file = base_root / "skills" / "to-tickets" / "resources" / "task-graph-template.md"
+            if not tmpl_file.is_file():
+                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {tmpl_file}"]
+            try:
+                content = tmpl_file.read_text(encoding="utf-8")
+            except Exception as exc:
+                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing or unreadable: {exc}"]
+        elif isinstance(template_or_content, Path):
+            if not template_or_content.is_file():
+                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {template_or_content}"]
+            try:
+                content = template_or_content.read_text(encoding="utf-8")
+            except Exception as exc:
+                return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing or unreadable: {exc}"]
+        else:
+            s = str(template_or_content)
+            if "\n" not in s and (s.endswith(".md") or (base_root / s).is_file()):
+                p = Path(s) if Path(s).is_absolute() else base_root / s
+                if not p.is_file():
+                    return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at {p}"]
+                try:
+                    content = p.read_text(encoding="utf-8")
+                except Exception as exc:
+                    return False, [f"[ERR-TMPL-NOT-FOUND] Canonical task graph template missing or unreadable: {exc}"]
+            else:
+                content = s
+
+        code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
+        has_prompt_fence = False
+        if any("/implement" in b for b in code_blocks):
+            has_prompt_fence = True
+        if re.search(r"^#+\s*Layer\s+3", content, re.MULTILINE | re.IGNORECASE):
+            has_prompt_fence = True
+        if re.search(r"^#+\s*(?:Ready-to-Run\s+)?Starter\s+Prompt", content, re.MULTILINE | re.IGNORECASE):
+            has_prompt_fence = True
+
+        if has_prompt_fence:
+            errors.append(
+                "[ERR-TMPL-PROMPT-FENCE] task-graph-template.md must remain purely visual and contain zero raw starter prompt code blocks"
+            )
+
+        has_l1_table = bool(re.search(r"\|\s*#\s*\|\s*Phase\s*\|\s*Status\s*\|\s*Command\s*\|\s*Deliverable\s*\|", content, re.IGNORECASE))
+        if not has_l1_table:
+            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing Layer 1 Lifecycle table)")
+
+        has_mermaid = bool(re.search(r"(?:`{3,}|~{3,})mermaid\s*\n\s*graph\s+TD", content, re.IGNORECASE))
+        has_subgraphs = all(
+            sg in content for sg in ("subgraph S_RESOLVED", "subgraph S_IN_PROGRESS", "subgraph S_FRONTIER", "subgraph S_BLOCKED")
+        )
+        if not has_mermaid or not has_subgraphs:
+            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing Layer 2 Clustered Subgraphs in Mermaid graph TD)")
+
+        has_status_table = bool(re.search(r"\|\s*Ticket\s*\|\s*Title\s*\|\s*Blockers\s*\|\s*Status\s*\|\s*Verified Commit\s*\|", content, re.IGNORECASE))
+        if not has_status_table:
+            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing 5-column status progress table)")
 
         return len(errors) == 0, errors
 
@@ -10413,6 +10495,19 @@ def slugify_heading(text: str) -> str:
     cleaned = re.sub(r"[^\w\s-]", "", cleaned, flags=re.UNICODE)
     slug = re.sub(r"[\s_]+", "-", cleaned).strip("-")
     return slug
+
+
+def validate_task_graph_template_contract(
+    template_or_content: Path | str | None = None,
+    *,
+    root_dir: Path | str | None = None,
+    validator: ManifestValidator | None = None,
+) -> tuple[bool, list[str]]:
+    """
+    [TMPL-01] [EDGE-TMPL-PROMPT-FENCE] Functional entrypoint validating canonical task graph template contract.
+    """
+    v = validator or ManifestValidator()
+    return v.validate_task_graph_template_contract(template_or_content, root_dir=root_dir)
 
 
 class LinkIntegrityValidator:

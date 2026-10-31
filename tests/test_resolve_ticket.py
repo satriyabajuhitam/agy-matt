@@ -7011,8 +7011,166 @@ graph TD
         self.assertIn("01", tg_text)
 
 
+class TestTaskGraphSchemaAndTemplateHygiene(unittest.TestCase):
+    """
+    [TMPL-01] [EDGE-TMPL-PROMPT-FENCE] Test suite for Task Graph Schema Content Hygiene
+    and Canonical Template Contract.
+    """
+
+    def setUp(self):
+        from scripts.internal.verify_integrity import ManifestValidator
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.validator = ManifestValidator()
+        self.template_path = REPO_ROOT / "skills" / "to-tickets" / "resources" / "task-graph-template.md"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_validate_task_graph_schema_content_hygiene(self):
+        """
+        [TMPL-01] [EDGE-TMPL-PROMPT-FENCE] Validates validate_task_graph_schema content hygiene:
+        - Accepts valid Dual-Layer Task Graph Cockpit schemas.
+        - Rejects prohibited starter prompt code blocks containing '/implement'.
+        - Rejects prohibited 'Ready-to-Run Starter Prompt' sections.
+        - Rejects prohibited 'Layer 3' handoff sections.
+        """
+        from scripts.internal.resolve_ticket import validate_task_graph_schema
+
+        valid_cockpit = (
+            "# Task Graph: Feature Dashboard\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md` |\n"
+            "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/feat/spec.md` |\n"
+            "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/feat/issues/*.md` |\n"
+            "| 4 | Implementation Swarm | 🟡 in-progress (0/2 resolved) | `/implement <NN>` | Verified Commits |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/feat/code-review.md` |\n"
+            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/feat/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR |\n"
+            "| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks |\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  subgraph S_RESOLVED["✅ Completed & Verified"]\n'
+            "    %% None\n"
+            "  end\n"
+            '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+            "    %% None\n"
+            "  end\n"
+            '  subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]\n'
+            '    T01["01: Core Architecture Slice (Frontier)"]\n'
+            "  end\n"
+            '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n'
+            '    T02["02: Dependent Engine Slice"]\n'
+            "  end\n"
+            "  T01 --> T02\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture Slice | None (Frontier) | ready-for-agent | - |\n"
+            "| 02 | Dependent Engine Slice | 01 | blocked | - |\n"
+        )
+        is_valid, errors = validate_task_graph_schema(valid_cockpit)
+        self.assertTrue(is_valid, f"Expected valid cockpit, got errors: {errors}")
+
+        # Prohibited /implement block
+        bad_implement = valid_cockpit + "\n```bash\n/implement 01\n```\n"
+        is_valid, errors = validate_task_graph_schema(bad_implement)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("prohibited starter prompt code block" in e for e in errors))
+
+        # Prohibited Starter Prompt header
+        bad_starter = valid_cockpit + "\n## Ready-to-Run Starter Prompt\nRun /implement 01\n"
+        is_valid, errors = validate_task_graph_schema(bad_starter)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("prohibited 'Ready-to-Run Starter Prompt' section" in e for e in errors))
+
+        # Prohibited Layer 3 header
+        bad_layer3 = valid_cockpit + "\n## Layer 3: Active Frontier & Next Action Handoff\nRun /implement 01\n"
+        is_valid, errors = validate_task_graph_schema(bad_layer3)
+        self.assertFalse(is_valid)
+        self.assertTrue(any("prohibited 'Layer 3' handoff section" in e for e in errors))
+
+    def test_validate_task_graph_schema_content_hygiene_tmpl_01(self):
+        """
+        [TMPL-01] GIVEN the /to-tickets skill assets and resources,
+        WHEN inspecting skills/to-tickets/resources/task-graph-template.md,
+        THEN the template file MUST define the canonical Dual-Layer Task Graph Cockpit structure
+        containing Layer 1 (Macro 8-phase Lifecycle Tracker table), Layer 2 (Clustered Subgraphs
+        in Mermaid graph TD with S_RESOLVED, S_IN_PROGRESS, S_FRONTIER, S_BLOCKED), and the 5-column
+        status table (| Ticket | Title | Blockers | Status | Verified Commit |),
+        AND the template MUST contain zero raw starter prompt code blocks or Layer 3 code fences.
+        """
+        self.assertTrue(self.template_path.is_file(), f"Missing template file: {self.template_path}")
+        content = self.template_path.read_text(encoding="utf-8")
+
+        # Layer 1: Macro 8-phase Lifecycle Tracker table
+        self.assertIn("## 🧭 Main Flow Lifecycle", content)
+        self.assertIn("| # | Phase | Status | Command | Deliverable |", content)
+        for phase_num in range(1, 9):
+            self.assertRegex(content, rf"\|\s*{phase_num}\s*\|")
+
+        # Layer 2: Clustered Subgraphs in Mermaid graph TD
+        self.assertIn("```mermaid", content)
+        self.assertIn("graph TD", content)
+        self.assertIn("subgraph S_RESOLVED", content)
+        self.assertIn("subgraph S_IN_PROGRESS", content)
+        self.assertIn("subgraph S_FRONTIER", content)
+        self.assertIn("subgraph S_BLOCKED", content)
+
+        # 5-column status table
+        self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", content)
+
+        # Zero raw starter prompt code blocks or Layer 3 code fences
+        code_blocks = re.findall(r"(?:`{3,}|~{3,})[a-zA-Z0-9_-]*\s*\n(.*?)[\s\n]*(?:`{3,}|~{3,})", content, re.DOTALL)
+        self.assertFalse(any("/implement" in b for b in code_blocks), "Template contains prohibited /implement block")
+        self.assertNotRegex(content, r"(?m)^#+\s*Layer\s+3")
+        self.assertNotRegex(content, r"(?m)^#+\s*(?:Ready-to-Run\s+)?Starter\s+Prompt")
+
+    def test_validate_task_graph_schema_content_hygiene_edge_tmpl_prompt_fence(self):
+        """
+        [EDGE-TMPL-PROMPT-FENCE] GIVEN an edit or inspection of skills/to-tickets/resources/task-graph-template.md
+        attempting to re-introduce raw starter prompt code fences or ## Layer 3 handoff blocks,
+        WHEN the template file is audited against [DASH-01] and [SUMM-02] dashboard rules,
+        THEN the validator detects the forbidden triple-backtick prompt code fences or Layer 3 header,
+        AND raises diagnostic '[ERR-TMPL-PROMPT-FENCE] task-graph-template.md must remain purely visual and contain zero raw starter prompt code blocks',
+        failing with exit code 1 until prompt fences are removed.
+        """
+        from scripts.internal.resolve_ticket import validate_task_graph_template_contract
+
+        # 1. Clean template passes
+        is_valid, errors = validate_task_graph_template_contract(self.template_path)
+        self.assertTrue(is_valid, f"Expected clean template to pass, got errors: {errors}")
+
+        # 2. Re-introducing /implement prompt fence triggers [ERR-TMPL-PROMPT-FENCE]
+        corrupted_fence = self.template_path.read_text(encoding="utf-8") + "\n```bash\n/implement 01\n```\n"
+        is_valid, errors = validate_task_graph_template_contract(corrupted_fence)
+        self.assertFalse(is_valid)
+        self.assertTrue(
+            any("[ERR-TMPL-PROMPT-FENCE]" in e for e in errors),
+            f"Expected [ERR-TMPL-PROMPT-FENCE] in errors: {errors}",
+        )
+        self.assertTrue(
+            any("task-graph-template.md must remain purely visual and contain zero raw starter prompt code blocks" in e for e in errors),
+            f"Expected visual-only prompt diagnostic in errors: {errors}",
+        )
+
+        # 3. Re-introducing ## Layer 3 handoff block triggers [ERR-TMPL-PROMPT-FENCE]
+        corrupted_layer3 = self.template_path.read_text(encoding="utf-8") + "\n## Layer 3: Active Frontier & Next Action Handoff\n"
+        is_valid, errors = validate_task_graph_template_contract(corrupted_layer3)
+        self.assertFalse(is_valid)
+        self.assertTrue(
+            any("[ERR-TMPL-PROMPT-FENCE]" in e for e in errors),
+            f"Expected [ERR-TMPL-PROMPT-FENCE] in errors: {errors}",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

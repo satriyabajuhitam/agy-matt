@@ -24,13 +24,24 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 try:
-    from scripts.internal.verify_integrity import ManifestValidator, parse_frontmatter, FrontmatterParseError
+    from scripts.internal.verify_integrity import (
+        ManifestValidator,
+        parse_frontmatter,
+        FrontmatterParseError,
+        validate_task_graph_template_contract,
+    )
 except ImportError:
     try:
-        from verify_integrity import ManifestValidator, parse_frontmatter, FrontmatterParseError  # type: ignore[no-redef]
+        from verify_integrity import (  # type: ignore[no-redef]
+            ManifestValidator,
+            parse_frontmatter,
+            FrontmatterParseError,
+            validate_task_graph_template_contract,
+        )
     except ImportError:
         ManifestValidator = None  # type: ignore[assignment]
         parse_frontmatter = None  # type: ignore[assignment]
+        validate_task_graph_template_contract = None  # type: ignore[assignment]
         class FrontmatterParseError(Exception):  # type: ignore[no-redef]
             pass
 
@@ -2267,6 +2278,9 @@ def validate_task_graph_schema(
 
     if re.search(r"^#+\s*(?:Ready-to-Run\s+)?Starter\s+Prompt", content, re.MULTILINE | re.IGNORECASE):
         errors.append("Task graph artifact contains prohibited 'Ready-to-Run Starter Prompt' section")
+
+    if re.search(r"^#+\s*Layer\s+3", content, re.MULTILINE | re.IGNORECASE):
+        errors.append("Task graph artifact contains prohibited 'Layer 3' handoff section")
 
     return len(errors) == 0, errors
 

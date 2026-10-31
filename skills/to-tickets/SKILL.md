@@ -77,10 +77,10 @@ Every ticket produced by `/to-tickets` must declare unambiguous, binding executi
 1. **Canonical On-Disk Persistence & Prohibition of Brain Mirroring ([DISK-01], [DISK-02], [BAN-01])**:
    - **Mandatory Creation of On-Disk Canonical `task-graph.md` ([DISK-01])**:
      When task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`, the engine MUST write the initial Dual-Layer Task Graph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem.
-     The on-disk canonical file MUST contain:
+     The on-disk canonical file follows the canonical visual contract at [`skills/to-tickets/resources/task-graph-template.md`](./resources/task-graph-template.md) and MUST contain:
      - **Layer 1: Macro Main Flow Lifecycle Tracker**: Phase 1, Phase 2, and Phase 3 marked as `✅ completed`, Phase 4 marked as `🟡 in-progress (0/N resolved)`, and downstream review phases (Phases 5-8) marked as `⬜ pending`.
      - **Layer 2: Micro Ticket Dependency DAG (`graph TD`) & Status Progress Table**: Mapping all tickets, blocking edges, resolved states, and highlighting all active frontier tickets.
-     - **Layer 3: Active Frontier & Next Action Handoff**: 1-line execution commands for all unblocked frontier tickets.
+     - **Zero Prompt Code Blocks**: Must remain purely visual and contain zero raw starter prompt code blocks or Layer 3 code fences ([TMPL-01]). Handoff execution commands are delivered exclusively via the Command Center chat stream ([DASH-02]).
    - **Absolute Ban on Brain UI Artifact Mirroring ([DISK-02], [BAN-01])**:
      Per ADR 0035, mirroring task graphs into conversation brain artifact directories (`<appDataDir>/brain/<conversation-id>/task-graph.md`) is permanently deprecated and prohibited. Task graph state is maintained exclusively on the workspace filesystem at `.scratch/<feature-slug>/task-graph.md`. Sessions and scripts are strictly barred from invoking `write_file` or `edit_file` to create or update task graph files in `<appDataDir>/brain/`.
      Worker sessions running in separate conversation tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target on the workspace filesystem.
