@@ -1114,7 +1114,6 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         Exercises dual operational execution scopes across Scope 1 (Survey-First Discovery),
         Scope 2 (Targeted Module Deepening), and Scope 3 (--direct single-turn hotfix).
         """
-        # Scope 1: Survey mode without path arguments
         scope1_cfg = resolve_architecture_execution_scope([], repo_root=self.repo_root, git_commit_count=50)
         self.assertEqual(scope1_cfg.scope, SCOPE_1_SURVEY)
         self.assertTrue(scope1_cfg.is_survey)
@@ -1123,13 +1122,11 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         self.assertIsNone(scope1_cfg.module_path)
         self.assertFalse(scope1_cfg.fallback_active)
 
-        # Transition survey candidate to swarm
         candidate_ws = transition_survey_candidate_to_swarm(self.repo_root, "src/auth/session-token.ts")
         self.assertTrue(candidate_ws["workspace"].is_dir())
         self.assertTrue(candidate_ws["proposals"].is_dir())
         self.assertTrue(candidate_ws["critiques"].is_dir())
 
-        # Scope 2: Targeted mode with explicit path
         sample_file = self.repo_root / "src" / "auth" / "session-token.ts"
         sample_file.write_text("export interface SessionToken {}", encoding="utf-8")
         scope2_cfg = resolve_architecture_execution_scope(["src/auth/session-token.ts"], repo_root=self.repo_root)
@@ -1140,7 +1137,6 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         self.assertIsNotNone(scope2_cfg.workspace_paths)
         self.assertTrue(scope2_cfg.workspace_paths["workspace"].is_dir())
 
-        # Scope 3: Direct mode
         helper_file = self.repo_root / "src" / "utils" / "string-formatter.ts"
         helper_file.write_text("export function formatStr(): string { return ''; }", encoding="utf-8")
         scope3_cfg = resolve_architecture_execution_scope(["--direct", "src/utils/string-formatter.ts"], repo_root=self.repo_root)
@@ -1159,7 +1155,6 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         """
         content = self.skill_content
 
-        # Verifies skill markdown contains [SCOPE-01] and workflow invariants
         self.assertIn("[SCOPE-01]", content)
         self.assertRegex(content, r"(?i)last\s+50\s+commits|commit\s+churn")
         self.assertRegex(content, r"\.scratch/reports/.*?\.html|\.scratch/reports/<timestamp>")
@@ -1167,14 +1162,12 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         self.assertIn("ask_question", content)
         self.assertIn(".scratch/architecture/<selected-module-slug>/", content)
 
-        # Programmatic helper: resolve_architecture_execution_scope
         scope_cfg = resolve_architecture_execution_scope([], repo_root=self.repo_root, git_commit_count=50)
         self.assertEqual(scope_cfg.scope, SCOPE_1_SURVEY)
         self.assertTrue(scope_cfg.is_survey)
         self.assertIsNone(scope_cfg.module_path)
         self.assertIsNone(scope_cfg.module_slug)
 
-        # Transition candidate to swarm
         ws_paths = transition_survey_candidate_to_swarm(self.repo_root, "src/billing/payment-gateway.ts")
         expected_ws = self.repo_root / ".scratch" / "architecture" / "payment-gateway"
         self.assertEqual(ws_paths["workspace"], expected_ws)
@@ -1192,17 +1185,14 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         """
         content = self.skill_content
 
-        # Verifies skill markdown contains [SCOPE-02] and direct targeted invariants
         self.assertIn("[SCOPE-02]", content)
         self.assertRegex(content, r"(?i)bypasses\s+repository-wide|bypasses.*?churn")
         self.assertRegex(content, r"(?i)immediately\s+initializes.*?\.scratch/architecture/")
         self.assertRegex(content, r"(?i)directly\s+launches.*?swarm")
 
-        # Create target file on disk
         target_file = self.repo_root / "src" / "auth" / "token-service.ts"
         target_file.write_text("export interface TokenService { verify(): boolean; }", encoding="utf-8")
 
-        # Resolve targeted execution scope
         scope_cfg = resolve_architecture_execution_scope(["src/auth/token-service.ts"], repo_root=self.repo_root)
         self.assertEqual(scope_cfg.scope, SCOPE_2_TARGETED)
         self.assertTrue(scope_cfg.is_targeted)
@@ -1226,7 +1216,6 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         """
         content = self.skill_content
 
-        # Verifies skill markdown contains [SCOPE-03] and direct mode invariants
         self.assertIn("[SCOPE-03]", content)
         self.assertIn("--direct", content)
         self.assertRegex(content, r"(?i)single-turn|single\s+turn")
@@ -1234,7 +1223,6 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         self.assertIn("Deletion Test", content)
         self.assertIn("Recommend-and-Stop", content)
 
-        # Create target file on disk
         util_file = self.repo_root / "src" / "utils" / "date-parser.ts"
         util_file.write_text("export function parseDate(d: string): Date { return new Date(d); }", encoding="utf-8")
 
@@ -1265,9 +1253,43 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         self.assertIn("not found", str(ctx.exception).lower())
         self.assertIn(non_existent_path, str(ctx.exception))
 
-        # Confirm scratch directory was NOT spawned
         ws_candidate = self.repo_root / ".scratch" / "architecture" / "ghost-service"
         self.assertFalse(ws_candidate.exists(), "No architecture workspace should be initialized on invalid path")
+
+    def test_ERR_SCOPE_01_directory_target_rejection(self) -> None:
+        """
+        [ERR-SCOPE-01]: When <module-path> resolves to an existing directory instead of a module file,
+        the validator intercepts the command with exit code 1 and prevents workspace creation.
+        """
+        dir_path = self.repo_root / "src" / "auth"
+        self.assertTrue(dir_path.is_dir())
+
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx:
+            resolve_architecture_execution_scope(["src/auth"], repo_root=self.repo_root)
+
+        self.assertEqual(ctx.exception.exit_code, 1)
+        self.assertIn("invalid target", str(ctx.exception).lower())
+
+        ws_candidate = self.repo_root / ".scratch" / "architecture" / "auth"
+        self.assertFalse(ws_candidate.exists(), "No architecture workspace should be initialized on directory target")
+
+    def test_ERR_SCOPE_01_whitespace_only_path_rejection(self) -> None:
+        """
+        [ERR-SCOPE-01]: Reject empty or whitespace-only paths with exit code 1 rather than silently starting Scope 1.
+        """
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx:
+            resolve_architecture_execution_scope(["   "], repo_root=self.repo_root)
+        self.assertEqual(ctx.exception.exit_code, 1)
+        self.assertIn("empty or whitespace only", str(ctx.exception).lower())
+
+    def test_ERR_SCOPE_01_default_repo_root_validation(self) -> None:
+        """
+        [ERR-SCOPE-01]: When repo_root is None, resolution falls back to cwd and enforces disk validation.
+        """
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx:
+            resolve_architecture_execution_scope(["src/nonexistent-absent-ghost.ts"], repo_root=None)
+        self.assertEqual(ctx.exception.exit_code, 1)
+        self.assertIn("not found", str(ctx.exception).lower())
 
     def test_EDGE_SCOPE_01_survey_candidate_rejection_and_adr_recording_offer(self) -> None:
         """
@@ -1295,6 +1317,15 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         self.assertIn("options", offer)
         self.assertTrue(len(offer["options"]) >= 2)
 
+    def test_EDGE_SCOPE_01_empty_rejection_reason_validation(self) -> None:
+        """
+        [EDGE-SCOPE-01]: Empty or whitespace rejection reason raises error with exit code 1.
+        """
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx:
+            build_adr_offer_on_rejection("token-service", "   ")
+        self.assertEqual(ctx.exception.exit_code, 1)
+        self.assertIn("empty or whitespace", str(ctx.exception).lower())
+
     def test_ERR_SCOPE_02_ambiguous_or_conflicting_execution_flags(self) -> None:
         """
         [ERR-SCOPE-02]: GIVEN an operator invoking /improve-codebase-architecture with conflicting arguments,
@@ -1310,22 +1341,44 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         self.assertRegex(content, r"(?i)conflicting\s+arguments|--direct\s+without\s+specifying")
         self.assertRegex(content, r"(?i)exit\s+code\s+1")
 
-        # --direct with no path
         with self.assertRaises(ArchitectureWorkspaceError) as ctx_no_path:
             resolve_architecture_execution_scope(["--direct"], repo_root=self.repo_root)
         self.assertEqual(ctx_no_path.exception.exit_code, 1)
         self.assertIn("--direct requires a concrete file path", str(ctx_no_path.exception))
 
-        # Too many arguments with --direct
         with self.assertRaises(ArchitectureWorkspaceError) as ctx_too_many:
             resolve_architecture_execution_scope(["--direct", "file1.ts", "file2.ts"], repo_root=self.repo_root)
         self.assertEqual(ctx_too_many.exception.exit_code, 1)
 
-        # Conflicting arguments without --direct (more than 1 target path)
         with self.assertRaises(ArchitectureWorkspaceError) as ctx_conflicting:
             resolve_architecture_execution_scope(["file1.ts", "file2.ts"], repo_root=self.repo_root)
         self.assertEqual(ctx_conflicting.exception.exit_code, 1)
         self.assertIn("conflicting", str(ctx_conflicting.exception).lower())
+
+    def test_ERR_SCOPE_02_survey_flag_combinations_and_unknown_flags(self) -> None:
+        """
+        [ERR-SCOPE-02]: Survey mode flags combinations, duplicate --direct, and unrecognized flags.
+        """
+        survey_cfg = resolve_architecture_execution_scope(["--survey"], repo_root=self.repo_root, git_commit_count=50)
+        self.assertEqual(survey_cfg.scope, SCOPE_1_SURVEY)
+
+        sample_file = self.repo_root / "src" / "auth" / "sample.ts"
+        sample_file.write_text("export const x = 1;", encoding="utf-8")
+
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx_survey_conflict:
+            resolve_architecture_execution_scope(["--survey", "src/auth/sample.ts"], repo_root=self.repo_root)
+        self.assertEqual(ctx_survey_conflict.exception.exit_code, 1)
+        self.assertIn("combining survey mode", str(ctx_survey_conflict.exception).lower())
+
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx_dup:
+            resolve_architecture_execution_scope(["--direct", "--direct", "src/auth/sample.ts"], repo_root=self.repo_root)
+        self.assertEqual(ctx_dup.exception.exit_code, 1)
+        self.assertIn("duplicate --direct", str(ctx_dup.exception).lower())
+
+        with self.assertRaises(ArchitectureWorkspaceError) as ctx_unknown:
+            resolve_architecture_execution_scope(["--unsupported-flag"], repo_root=self.repo_root)
+        self.assertEqual(ctx_unknown.exception.exit_code, 1)
+        self.assertIn("unrecognized flag", str(ctx_unknown.exception).lower())
 
     def test_EDGE_SCOPE_02_shallow_or_sparse_commit_history_fallback(self) -> None:
         """
@@ -1342,17 +1395,61 @@ class TestSCOPEArchitectureExecutionScopes(unittest.TestCase):
         self.assertRegex(content, r"(?i)structural\s+ast\s+complexity")
         self.assertRegex(content, r"(?i)without\s+crashing")
 
-        # Sparse history (< 5 commits)
         churn_sparse = analyze_repository_churn(repo_root=self.repo_root, git_commit_count=3)
         self.assertTrue(churn_sparse["fallback_active"])
         self.assertEqual(churn_sparse["fallback_mode"], "structural_ast_complexity")
         self.assertIn("[EDGE-SCOPE-02]", churn_sparse["summary_note"])
         self.assertIn("AST complexity", churn_sparse["summary_note"])
+        self.assertEqual(churn_sparse["hotspots"], [])
 
-        # Sufficient history (>= 5 commits)
         churn_normal = analyze_repository_churn(repo_root=self.repo_root, git_commit_count=50)
         self.assertFalse(churn_normal["fallback_active"])
         self.assertIsNone(churn_normal["fallback_mode"])
+        self.assertIsInstance(churn_normal["hotspots"], list)
+
+    def test_slugify_module_path_consistency_and_edge_cases(self) -> None:
+        """
+        Validates module slugification across Path and string inputs, PascalCase conversions,
+        compound extensions (.service.ts, .test.ts, .d.ts), and invalid inputs.
+        """
+        self.assertEqual(slugify_module_path(Path("src/auth/token-service.service.ts")), "token-service-service")
+        self.assertEqual(slugify_module_path("src/auth/token-service.service.ts"), "token-service-service")
+
+        self.assertEqual(slugify_module_path(Path("src/auth/session.token.ts")), "session-token")
+        self.assertEqual(slugify_module_path("src/auth/session.token.ts"), "session-token")
+
+        self.assertEqual(slugify_module_path("src/auth/TokenService.ts"), "token-service")
+        self.assertEqual(slugify_module_path("src/billing/OrderIntakePipeline.spec.ts"), "order-intake-pipeline")
+        self.assertEqual(slugify_module_path("src/types/token-provider.d.ts"), "token-provider")
+
+        with self.assertRaises(ArchitectureWorkspaceError):
+            slugify_module_path("   ")
+        with self.assertRaises(ArchitectureWorkspaceError):
+            slugify_module_path(".")
+
+    def test_SCOPE_CLI_execution_via_main(self) -> None:
+        """
+        Validates CLI execution of scope resolution via main() conforming to [SCOPE-01], [SCOPE-02], [SCOPE-03].
+        """
+        from scripts.internal.verify_architecture_workspace import main
+
+        code_s1 = main(["--root", str(self.repo_root), "--resolve-scope"])
+        self.assertEqual(code_s1, 0)
+
+        target_file = self.repo_root / "src" / "auth" / "cli-target.ts"
+        target_file.write_text("export const cli = true;", encoding="utf-8")
+
+        code_s2 = main(["--root", str(self.repo_root), "--resolve-scope", "src/auth/cli-target.ts"])
+        self.assertEqual(code_s2, 0)
+
+        code_s3 = main(["--root", str(self.repo_root), "--resolve-scope", "--direct", "src/auth/cli-target.ts"])
+        self.assertEqual(code_s3, 0)
+
+        code_err_direct = main(["--root", str(self.repo_root), "--resolve-scope", "--direct"])
+        self.assertEqual(code_err_direct, 1)
+
+        code_err_not_found = main(["--root", str(self.repo_root), "--resolve-scope", "src/auth/absent-file.ts"])
+        self.assertEqual(code_err_not_found, 1)
 
 
 if __name__ == "__main__":

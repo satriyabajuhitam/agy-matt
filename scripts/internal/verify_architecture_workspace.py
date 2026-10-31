@@ -19,7 +19,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Generator, Mapping, Sequence
+from typing import Any, Generator, Mapping, Sequence, TypedDict
 
 SLUG_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
@@ -66,6 +66,24 @@ SCOPE_2_TARGETED = "scope-2-targeted"
 SCOPE_3_DIRECT = "scope-3-direct"
 
 
+class ChurnAnalysisResult(TypedDict):
+    commit_count: int
+    fallback_active: bool
+    fallback_mode: str | None
+    summary_note: str
+    hotspots: list[dict[str, Any]]
+
+
+class AdrOfferResult(TypedDict):
+    module: str
+    module_slug: str
+    rejection_reason: str
+    adr_title: str
+    suggested_adr_path: str
+    ask_question_prompt: str
+    options: list[str]
+
+
 class ArchitectureScopeConfig:
     """
     Structured execution scope configuration for /improve-codebase-architecture ([SCOPE-01], [SCOPE-02], [SCOPE-03]).
@@ -81,7 +99,7 @@ class ArchitectureScopeConfig:
         is_direct: bool = False,
         fallback_active: bool = False,
         fallback_mode: str | None = None,
-        workspace_paths: dict[str, Path] | None = None,
+        workspace_paths: Mapping[str, Any] | None = None,
     ) -> None:
         self.scope = scope
         self.module_path = module_path
@@ -1188,18 +1206,55 @@ def validate_ephemeral_conversation_isolation(
 def slugify_module_path(module_path: Path | str) -> str:
     """
     Derives a normalized kebab-case module slug from a file path or module name ([SCOPE-01], [SCOPE-02]).
+    Converts PascalCase and camelCase tokens, replaces dots and underscores with hyphens,
+    and guarantees identical behavior across Path objects and string paths.
     """
     if isinstance(module_path, Path):
-        raw = module_path.stem
-    else:
         cleaned_str = str(module_path).strip()
-        if not cleaned_str:
-            raise ArchitectureWorkspaceError("Module path cannot be empty or whitespace only.", exit_code=1)
-        basename = Path(cleaned_str).name
-        raw = basename.split(".")[0] if "." in basename else basename
+    else:
+        if not isinstance(module_path, str):
+            raise ArchitectureWorkspaceError(
+                f"Invalid module path type: {type(module_path).__name__}. Must be string or Path.",
+                exit_code=1,
+            )
+        cleaned_str = module_path.strip()
 
-    slug = re.sub(r"[\s_]+", "-", raw.strip().lower())
-    slug = re.sub(r"[^a-z0-9\-]", "", slug)
+    if not cleaned_str or cleaned_str == ".":
+        raise ArchitectureWorkspaceError("Module path cannot be empty or whitespace only.", exit_code=1)
+
+    path_obj = Path(cleaned_str)
+    basename = path_obj.name or path_obj.stem
+    if not basename:
+        raise ArchitectureWorkspaceError(
+            f"Could not derive valid module slug from path '{module_path}'.",
+            exit_code=1,
+        )
+
+    name = basename
+    compound_extensions = (
+        ".d.ts",
+        ".test.ts",
+        ".spec.ts",
+        ".test.tsx",
+        ".spec.tsx",
+        ".test.js",
+        ".spec.js",
+        ".test.jsx",
+        ".spec.jsx",
+    )
+    lower_name = name.lower()
+    matched_ext = False
+    for ext in compound_extensions:
+        if lower_name.endswith(ext):
+            name = name[: -len(ext)]
+            matched_ext = True
+            break
+    if not matched_ext and "." in name:
+        name = name.rsplit(".", 1)[0]
+
+    name = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", name)
+    name = re.sub(r"[\s_.]+", "-", name)
+    slug = re.sub(r"[^a-z0-9\-]", "", name.lower())
     slug = re.sub(r"-+", "-", slug).strip("-")
     if not slug:
         raise ArchitectureWorkspaceError(
@@ -1214,13 +1269,15 @@ def analyze_repository_churn(
     commit_limit: int = 50,
     min_commits: int = 5,
     git_commit_count: int | None = None,
-) -> dict[str, Any]:
+) -> ChurnAnalysisResult:
     """
     [SCOPE-01], [EDGE-SCOPE-02] Analyzes git commit churn across the last 50 commits to identify hotspot modules.
     If commit history is sparse (< 5 commits), detects shallow clone without crashing and automatically falls
     back from churn-based ranking to structural AST complexity scanning across public exported interfaces.
     """
     count = git_commit_count
+    hotspots: list[dict[str, Any]] = []
+
     if count is None and repo_root is not None:
         try:
             import subprocess
@@ -1252,36 +1309,67 @@ def analyze_repository_churn(
                 "Automatically falling back from churn-based hotspot ranking to structural "
                 "AST complexity scanning across public exported interfaces [EDGE-SCOPE-02]."
             ),
+            "hotspots": [],
         }
+
+    if repo_root is not None:
+        try:
+            import subprocess
+
+            log_res = subprocess.run(
+                ["git", "log", "--format=format:", "--name-only", "-n", str(commit_limit)],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if log_res.returncode == 0:
+                counts: dict[str, int] = {}
+                for line in log_res.stdout.splitlines():
+                    trimmed = line.strip()
+                    if trimmed:
+                        counts[trimmed] = counts.get(trimmed, 0) + 1
+                sorted_files = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)[:15]
+                hotspots = [{"path": f, "churn_count": c} for f, c in sorted_files]
+        except Exception:
+            pass
 
     return {
         "commit_count": count,
         "fallback_active": False,
         "fallback_mode": None,
         "summary_note": f"Analyzed git commit churn across last {commit_limit} commits [SCOPE-01].",
+        "hotspots": hotspots,
     }
 
 
 def build_adr_offer_on_rejection(
     module_name: str,
     rejection_reason: str,
-) -> dict[str, Any]:
+) -> AdrOfferResult:
     """
     [EDGE-SCOPE-01] Records rejection rationale when deepening candidates are rejected with a load-bearing
     architectural reason, and offers to capture the decision as an ADR in docs/adr/ via ask_question.
     """
+    if not isinstance(rejection_reason, str) or not rejection_reason.strip():
+        raise ArchitectureWorkspaceError(
+            "Rejection rationale cannot be empty or whitespace only.",
+            exit_code=1,
+        )
+
+    clean_reason = rejection_reason.strip()
     slug = slugify_module_path(module_name)
     adr_title = f"Retain architectural boundary for {module_name}"
     suggested_adr_path = f"docs/adr/xxxx-retain-{slug}-boundary.md"
     prompt = (
-        f"Deepening candidate '{module_name}' was rejected with architectural rationale: '{rejection_reason}'.\n"
+        f"Deepening candidate '{module_name}' was rejected with architectural rationale: '{clean_reason}'.\n"
         f"Would you like me to record this decision as an ADR in docs/adr/ so future architecture reviews "
         f"don't re-suggest it? [EDGE-SCOPE-01]"
     )
     return {
         "module": module_name,
         "module_slug": slug,
-        "rejection_reason": rejection_reason,
+        "rejection_reason": clean_reason,
         "adr_title": adr_title,
         "suggested_adr_path": suggested_adr_path,
         "ask_question_prompt": prompt,
@@ -1295,7 +1383,7 @@ def build_adr_offer_on_rejection(
 def transition_survey_candidate_to_swarm(
     repo_root: Path | str,
     selected_candidate: str,
-) -> dict[str, Path]:
+) -> dict[str, Any]:
     """
     [SCOPE-01] Transitions selected candidate from Scope 1 survey into the 3-Stage Design It Twice swarm
     under .scratch/architecture/<selected-module-slug>/.
@@ -1312,13 +1400,33 @@ def resolve_architecture_execution_scope(
     """
     [SCOPE-01], [SCOPE-02], [SCOPE-03], [ERR-SCOPE-01], [ERR-SCOPE-02], [EDGE-SCOPE-02]
     Resolves CLI arguments into one of the three architectural execution scopes:
-    - Scope 1: Survey-First Discovery (no arguments)
+    - Scope 1: Survey-First Discovery (no arguments or --survey)
     - Scope 2: Targeted Module Deepening (<module-path>)
     - Scope 3: Single-Turn Direct Escape Hatch (--direct <module-path>)
     """
-    raw_args = [a.strip() for a in (args or []) if a.strip()]
+    if args is not None and len(args) > 0:
+        stripped_tokens = [a.strip() for a in args if a.strip()]
+        if not stripped_tokens:
+            raise ArchitectureWorkspaceError(
+                "[ERR-SCOPE-01] Module path cannot be empty or whitespace only.",
+                exit_code=1,
+            )
+        raw_args = stripped_tokens
+    else:
+        raw_args = []
+
+    if raw_args.count("--direct") > 1:
+        raise ArchitectureWorkspaceError(
+            "[ERR-SCOPE-02] Conflicting arguments detected: duplicate --direct flags.",
+            exit_code=1,
+        )
 
     if "--direct" in raw_args:
+        if "--survey" in raw_args:
+            raise ArchitectureWorkspaceError(
+                "[ERR-SCOPE-02] Conflicting arguments detected: combining --direct with --survey is not permitted.",
+                exit_code=1,
+            )
         non_flag_args = [a for a in raw_args if a != "--direct"]
         if not non_flag_args:
             raise ArchitectureWorkspaceError(
@@ -1334,23 +1442,30 @@ def resolve_architecture_execution_scope(
             )
 
         target_str = non_flag_args[0]
-        if repo_root is not None:
-            root = Path(repo_root).resolve()
-            target_path = Path(target_str) if Path(target_str).is_absolute() else (root / target_str)
-            if not target_path.exists():
-                raise ArchitectureWorkspaceError(
-                    f"[ERR-SCOPE-01] Module path not found: '{target_str}'. Verify that file exists on disk.",
-                    exit_code=1,
-                )
-            slug = slugify_module_path(target_path)
-            resolved_path = target_path
-        else:
-            slug = slugify_module_path(target_str)
-            resolved_path = Path(target_str)
+        if target_str.startswith("-"):
+            raise ArchitectureWorkspaceError(
+                f"[ERR-SCOPE-02] Invalid syntax: --direct requires a concrete file path, got flag '{target_str}'.",
+                exit_code=1,
+            )
 
+        root = Path(repo_root).resolve() if repo_root is not None else Path.cwd().resolve()
+        target_path = Path(target_str) if Path(target_str).is_absolute() else (root / target_str)
+        if not target_path.exists():
+            raise ArchitectureWorkspaceError(
+                f"[ERR-SCOPE-01] Module path not found: '{target_str}'. Verify that file exists on disk.",
+                exit_code=1,
+            )
+        if target_path.is_dir():
+            raise ArchitectureWorkspaceError(
+                f"[ERR-SCOPE-01] Module path resolves to an invalid target (directory): '{target_str}'. "
+                "Expected a concrete module file.",
+                exit_code=1,
+            )
+
+        slug = slugify_module_path(target_path)
         return ArchitectureScopeConfig(
             scope=SCOPE_3_DIRECT,
-            module_path=resolved_path,
+            module_path=target_path,
             module_slug=slug,
             is_survey=False,
             is_targeted=False,
@@ -1360,9 +1475,7 @@ def resolve_architecture_execution_scope(
             workspace_paths=None,
         )
 
-    # Non-direct mode
-    if len(raw_args) == 0:
-        # Scope 1: Survey-First Discovery
+    if raw_args in ([], ["--survey"]):
         churn = analyze_repository_churn(
             repo_root=repo_root,
             commit_limit=50,
@@ -1381,28 +1494,42 @@ def resolve_architecture_execution_scope(
             workspace_paths=None,
         )
 
-    if len(raw_args) == 1:
-        # Scope 2: Targeted Module Deepening
-        target_str = raw_args[0]
-        if repo_root is not None:
-            root = Path(repo_root).resolve()
-            target_path = Path(target_str) if Path(target_str).is_absolute() else (root / target_str)
-            if not target_path.exists():
-                raise ArchitectureWorkspaceError(
-                    f"[ERR-SCOPE-01] Module path not found: '{target_str}'. Verify that file exists on disk.",
-                    exit_code=1,
-                )
-            slug = slugify_module_path(target_path)
-            ws_paths = init_architecture_workspace(repo_root, slug)
-            resolved_path = target_path
-        else:
-            slug = slugify_module_path(target_str)
-            ws_paths = None
-            resolved_path = Path(target_str)
+    if "--survey" in raw_args:
+        raise ArchitectureWorkspaceError(
+            f"[ERR-SCOPE-02] Conflicting arguments detected: {raw_args}. "
+            "Combining survey mode with targeted deepening flags is not permitted.",
+            exit_code=1,
+        )
 
+    for a in raw_args:
+        if a.startswith("-"):
+            raise ArchitectureWorkspaceError(
+                f"[ERR-SCOPE-02] Unrecognized flag or option: '{a}'. "
+                "Specify either no arguments for repository survey mode, or a single module path for targeted deepening.",
+                exit_code=1,
+            )
+
+    if len(raw_args) == 1:
+        target_str = raw_args[0]
+        root = Path(repo_root).resolve() if repo_root is not None else Path.cwd().resolve()
+        target_path = Path(target_str) if Path(target_str).is_absolute() else (root / target_str)
+        if not target_path.exists():
+            raise ArchitectureWorkspaceError(
+                f"[ERR-SCOPE-01] Module path not found: '{target_str}'. Verify that file exists on disk.",
+                exit_code=1,
+            )
+        if target_path.is_dir():
+            raise ArchitectureWorkspaceError(
+                f"[ERR-SCOPE-01] Module path resolves to an invalid target (directory): '{target_str}'. "
+                "Expected a concrete module file.",
+                exit_code=1,
+            )
+
+        slug = slugify_module_path(target_path)
+        ws_paths = init_architecture_workspace(root, slug)
         return ArchitectureScopeConfig(
             scope=SCOPE_2_TARGETED,
-            module_path=resolved_path,
+            module_path=target_path,
             module_slug=slug,
             is_survey=False,
             is_targeted=True,
@@ -1412,7 +1539,6 @@ def resolve_architecture_execution_scope(
             workspace_paths=ws_paths,
         )
 
-    # Conflicting / multiple paths without --direct
     raise ArchitectureWorkspaceError(
         f"[ERR-SCOPE-02] Conflicting arguments detected: {raw_args}. "
         "Specify either no arguments for repository survey mode, or a single module path for targeted deepening.",
@@ -1434,8 +1560,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--module-slug",
         type=str,
-        required=True,
-        help="Module identifier slug (e.g. 'order-pipeline').",
+        default=None,
+        help="Module identifier slug (e.g. 'order-pipeline'). Required unless --resolve-scope is specified.",
+    )
+    parser.add_argument(
+        "--resolve-scope",
+        action="store_true",
+        help="Resolve architectural execution scope from remaining arguments ([SCOPE-01], [SCOPE-02], [SCOPE-03]).",
     )
     parser.add_argument(
         "--check-brain",
@@ -1458,10 +1589,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Release concurrency lock for module workspace ([ERR-DISK-03]).",
     )
+    parser.add_argument(
+        "--direct",
+        action="store_true",
+        help="Single-turn direct escape hatch mode ([SCOPE-03]).",
+    )
+    parser.add_argument(
+        "--survey",
+        action="store_true",
+        help="Whole-repository survey mode ([SCOPE-01]).",
+    )
+    parser.add_argument(
+        "scope_args",
+        nargs="*",
+        help="Positional arguments for scope resolution when --resolve-scope is passed.",
+    )
 
-    args = parser.parse_args(argv)
+    args, extra = parser.parse_known_args(argv)
 
     try:
+        if args.resolve_scope:
+            scope_tokens: list[str] = []
+            if args.direct:
+                scope_tokens.append("--direct")
+            if args.survey:
+                scope_tokens.append("--survey")
+            scope_tokens.extend(args.scope_args)
+            scope_tokens.extend(extra)
+            cfg = resolve_architecture_execution_scope(scope_tokens, repo_root=args.root)
+            print(f"✓ Resolved architecture scope: {cfg.scope} (module_slug={cfg.module_slug})")
+            return 0
+
+        if extra:
+            parser.error(f"unrecognized arguments: {' '.join(extra)}")
+
+        if not args.module_slug:
+            parser.error("the following arguments are required: --module-slug (unless --resolve-scope is specified)")
+
         if args.release_lock:
             released = release_workspace_lock(args.root, args.module_slug)
             status_text = "released" if released else "not held"
