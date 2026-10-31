@@ -782,6 +782,20 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - **Inbound Triage Multi-Attribute Screening**: Replace heavy `model: pro` LLM subagents in `skills/triage/SKILL.md` and `agents/issue-triager.md` with batched parallel TypeSafe questions (Category `Choice`, Repro `Noul`, Human-only `Noul`, Completeness `Score`) evaluated via a Python truth table in <300ms.
   - **Pre-PR Security Threat Screening**: Batch 5 full-stack threat vectors (IDOR, unauthenticated server action, missing schema validation, mass assignment, client secret leak) into a single TypeSafe parallel call in `skills/security-audit/` and `agents/security-auditor.md`, running 10x faster and 12x cheaper before escalating to full subagents.
 
+#### Track 43: Multi-Perspective 'Design It Twice' Architecture Swarm (ADR 0039) 🏛️
+- **Status**: 🟡 In Progress (Phase 4 Implementation Swarm — 2/8 Tickets Resolved).
+- **Issue Tracker**: [`.scratch/boost-swarm-architecture/issues/`](./.scratch/boost-swarm-architecture/issues/) (8 tickets)
+- **Active Frontier**: Tickets 03, 04, 05 unblocked on DAG.
+- [x] [**`01-greenfield-test-suite-and-workspace-validator.md`**](./.scratch/boost-swarm-architecture/issues/01-greenfield-test-suite-and-workspace-validator.md) *(Completed & Verified)*: Implemented architecture workspace directory scaffolding and verification engine in `scripts/internal/verify_architecture_workspace.py` with test suite `tests/test_architecture_swarm.py` asserting `[DISK-01]` and `[DISK-03]`.
+- [x] [**`02-three-stage-ephemeral-swarm-pipeline.md`**](./.scratch/boost-swarm-architecture/issues/02-three-stage-ephemeral-swarm-pipeline.md) *(Completed & Verified)*: Implemented Three-Stage Ephemeral Architecture Swarm Pipeline in `skills/improve-codebase-architecture/SKILL.md` and `scripts/internal/verify_architecture_workspace.py`, decoupling module deepening into Stage 1 (Parallel Exploration - Pass 1), Stage 2 (Adversarial Cross-Examination - Pass 2), and Stage 3 (Synthesis & Codemod Migration Assessment) with multi-archetype brief generation (Variant A Minimalist, Variant B Extensible, Variant C Common-Path) and ephemeral conversation isolation validator preventing conversation ID reuse ([SWARM-01], [SWARM-02], [EPHM-02]). Commit `4ea0708`.
+- [ ] **`03-adversarial-cross-critique-and-hybrid-synthesis.md`**: Cross-critique dispatch across rival archetypes and optimal hybrid design synthesis ([SWARM-03], [SWARM-04]).
+- [ ] **`04-workspace-contract-and-concurrency-protection.md`**: File-based lockfile concurrency protection and atomic proposal writes ([DISK-02], [ERR-DISK-01]).
+- [ ] **`05-dual-execution-scopes-and-workflow-integration.md`**: Dual-scope workflow routing (targeted single-module and full-codebase survey) ([SCOPE-01], [SCOPE-02]).
+- [ ] **`06-caller-blast-radius-scanner-and-codemod-recipes.md`**: Automated caller blast radius scanner and prescriptive codemod migration recipe synthesis ([RADIUS-01], [RECIPE-01]).
+- [ ] **`07-four-tier-double-verification-and-preview-daemon.md`**: Four-tier double-verification gate and ephemeral preview report daemon ([GATE-01], [PREVIEW-01]).
+- [ ] **`08-downstream-phase-routing-and-integrity-evaluator.md`**: Downstream phase routing, mechanical reconciliation, and plugin integrity validation ([ROUTE-01], [RECON-01]).
+
+
 
 
 
