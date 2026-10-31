@@ -17,6 +17,7 @@ import re
 import sys
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Generator, Mapping, Sequence, TypedDict
@@ -82,6 +83,33 @@ class AdrOfferResult(TypedDict):
     suggested_adr_path: str
     ask_question_prompt: str
     options: list[str]
+
+
+@dataclass(frozen=True)
+class CallerCallSite:
+    """
+    [MOD-01] Represents an audited call site or import invoking a module interface.
+    """
+    file_path: str
+    line_number: int
+    invocation_signature: str
+
+
+@dataclass(frozen=True)
+class BlastRadiusScore:
+    """
+    [MOD-01] Represents the Caller Blast Radius Score defined by distinct caller files
+    and total invocation sites.
+    """
+    distinct_caller_files: int
+    total_invocation_sites: int
+
+    @property
+    def is_high_blast_radius(self) -> bool:
+        """
+        Returns True if 3 or more caller files are impacted ([MOD-02]).
+        """
+        return self.distinct_caller_files >= 3
 
 
 class ArchitectureScopeConfig:
@@ -957,8 +985,9 @@ Stage 3 Synthesis Directives [SWARM-04]:
    - Counter-defenses (rebuttals, adapter fakes, extensions)
 2. Optimal Hybrid Design:
    Synthesize an opinionated optimal hybrid design capturing the strengths of multiple archetypes (e.g., Common-Path convenience helper layered cleanly over a Minimalist deep core engine).
-3. Caller Blast Radius & Batch Migration Assessment:
-   Audit repository call sites. If >= 3 callers are affected, author an automated batch codemod recipe utilizing `/codemod` (`ts-morph` or TypeScript compiler API) in migration-assessment.md.
+3. Caller Blast Radius Scoring & Prescriptive Codemod Recipe Engine [MOD-01] [MOD-02]:
+   - [MOD-01]: Audit existing caller references across the codebase via AST search or symbol queries identifying all import statements and call sites invoking the prior module interface. Enumerate affected file paths, line numbers, and invocation signatures, and compute the Caller Blast Radius Score (distinct caller files and total invocation sites) into migration-assessment.md.
+   - [MOD-02]: If the Caller Blast Radius Score indicates 3 or more caller files (>= 3) are impacted, generate a deterministic AST transformation script (using ts-morph or TypeScript compiler API) conforming to the `/codemod` skill specification with a 3-step auto-rollback safety gate: clean git status check (git status --porcelain), AST migration execution, and automatic rollback (git checkout -- .) if compiler verification fails (tsc --noEmit). Embed the runnable recipe into migration-assessment.md.
 4. Visual Before/After HTML Report:
    Render report.html utilizing templates/report-template.html and templates/report-tokens.css for live preview via scripts/serve-report.sh.
 </architectural_seam>
@@ -1162,6 +1191,279 @@ def render_report_html(
 </html>
 """
     return rendered
+
+
+def calculate_caller_blast_radius(
+    call_sites: Sequence[CallerCallSite | dict[str, Any]],
+) -> BlastRadiusScore:
+    """
+    [MOD-01] Computes the Caller Blast Radius Score defined by the count of distinct
+    caller files and total invocation sites across the codebase.
+    """
+    distinct_files: set[str] = set()
+    for cs in call_sites:
+        if isinstance(cs, CallerCallSite):
+            if cs.file_path:
+                distinct_files.add(cs.file_path)
+        elif isinstance(cs, dict):
+            fp = cs.get("file_path")
+            if fp:
+                distinct_files.add(str(fp))
+
+    return BlastRadiusScore(
+        distinct_caller_files=len(distinct_files),
+        total_invocation_sites=len(call_sites),
+    )
+
+
+def scan_caller_references(
+    repo_root: Path | str,
+    target_symbol: str,
+    search_dirs: Sequence[str] | None = None,
+) -> list[CallerCallSite]:
+    """
+    [MOD-01] Audits caller references across typescript/javascript files in the repository.
+    Enumerates affected file paths, line numbers, and invocation signatures.
+    """
+    root = Path(repo_root).resolve()
+    dirs_to_search = search_dirs or ["src"]
+    call_sites: list[CallerCallSite] = []
+    ignored_parts = {".git", ".scratch", "node_modules", "dist", "build", "__pycache__"}
+
+    for rel_dir in dirs_to_search:
+        target_dir = root / rel_dir
+        if not target_dir.exists():
+            continue
+        for file_path in target_dir.rglob("*"):
+            if not file_path.is_file():
+                continue
+            if any(part in file_path.parts for part in ignored_parts):
+                continue
+            if file_path.suffix not in {".ts", ".tsx", ".js", ".jsx"}:
+                continue
+
+            try:
+                content = file_path.read_text(encoding="utf-8")
+                lines = content.splitlines()
+            except Exception:
+                continue
+
+            rel_path = str(file_path.relative_to(root))
+            for line_idx, line in enumerate(lines, start=1):
+                if target_symbol in line:
+                    call_sites.append(
+                        CallerCallSite(
+                            file_path=rel_path,
+                            line_number=line_idx,
+                            invocation_signature=line.strip(),
+                        )
+                    )
+
+    return call_sites
+
+
+def generate_codemod_recipe(
+    module_slug: str,
+    target_module: str,
+    transform_description: str,
+    engine: str = "ts-morph",
+) -> str:
+    """
+    [MOD-02] Generates a deterministic AST transformation script conforming to /codemod
+    protected by a 3-step auto-rollback safety gate:
+    1. Pre-flight check: git status --porcelain
+    2. AST transformation execution
+    3. Verification & auto-rollback gate: tsc --noEmit (rollback via git checkout -- .)
+    """
+    cleaned_slug = validate_module_slug(module_slug)
+    recipe = f"""# Codemod Recipe: {cleaned_slug} Caller Migration
+
+## Target Module
+`{target_module}`
+
+## Transformation Description
+{transform_description}
+
+## Automation Engine
+`{engine}` (conforming to `/codemod` skill specification)
+
+## 3-Step Auto-Rollback Safety Gate Protocol
+
+```bash
+# Step 1: Pre-Flight Check (git status --porcelain)
+# Verifies working tree is pristine before AST transformation begins
+if [[ -n $(git status --porcelain) ]]; then
+  echo "Error: Working tree contains uncommitted changes. Stash or commit before running codemod." >&2
+  exit 1
+fi
+
+# Step 2: AST Transform Execution
+# Executes deterministic AST mutations across affected caller files
+./scripts/codemod.sh --script ./scripts/codemods/migrate-{cleaned_slug}.ts --target "src/**/*.ts"
+
+# Step 3: Verification & Auto-Rollback Gate
+# Runs compiler verification; automatically reverts workspace if compilation fails
+if ! npx tsc --noEmit; then
+  echo "[AUTO-ROLLBACK] TypeScript compiler verification failed! Reverting working tree..." >&2
+  git checkout -- .
+  exit 1
+fi
+```
+
+### Runnable AST Script Scaffold (`scripts/codemods/migrate-{cleaned_slug}.ts`)
+```typescript
+import {{ Project }} from "ts-morph";
+
+const project = new Project({{
+  tsConfigFilePath: "tsconfig.json",
+}});
+
+const sourceFiles = project.getSourceFiles("src/**/*.ts");
+for (const file of sourceFiles) {{
+  // Deterministic call-site transformation
+}}
+
+project.saveSync();
+```
+"""
+    return recipe
+
+
+def compile_migration_assessment(
+    module_slug: str,
+    target_module: str,
+    call_sites: Sequence[CallerCallSite | dict[str, Any]],
+    hybrid_summary: str | None = None,
+    codemod_script: str | None = None,
+) -> str:
+    """
+    [MOD-01], [MOD-02] Compiles .scratch/architecture/<module-slug>/migration-assessment.md
+    recording caller call sites, Caller Blast Radius Score, and prescriptive codemod recipe or manual guide.
+    """
+    cleaned_slug = validate_module_slug(module_slug)
+    normalized_call_sites: list[CallerCallSite] = []
+    for cs in call_sites:
+        if isinstance(cs, CallerCallSite):
+            normalized_call_sites.append(cs)
+        elif isinstance(cs, dict):
+            normalized_call_sites.append(
+                CallerCallSite(
+                    file_path=str(cs.get("file_path", "")),
+                    line_number=int(cs.get("line_number", 0)),
+                    invocation_signature=str(cs.get("invocation_signature", "")),
+                )
+            )
+
+    score = calculate_caller_blast_radius(normalized_call_sites)
+    summary_text = hybrid_summary or "Optimal hybrid module interface synthesized in Stage 3."
+
+    lines: list[str] = [
+        f"# Migration Assessment: {cleaned_slug}",
+        "",
+        "## Executive Summary",
+        f"- Target Module: `{target_module}`",
+        f"- Redesigned Seam: {summary_text}",
+        "",
+        "## Caller Blast Radius Score",
+        f"- Distinct Caller Files: {score.distinct_caller_files}",
+        f"- Total Invocation Sites: {score.total_invocation_sites}",
+    ]
+
+    if score.is_high_blast_radius:
+        lines.append("- Classification: High Blast Radius (>= 3 caller files)")
+    else:
+        lines.append("- Classification: Low Blast Radius (< 3 caller files)")
+
+    lines.extend([
+        "",
+        "## Affected Call Sites",
+        "| File Path | Line | Invocation Signature |",
+        "| :--- | :--- | :--- |",
+    ])
+
+    for cs in normalized_call_sites:
+        lines.append(f"| `{cs.file_path}` | {cs.line_number} | `{cs.invocation_signature}` |")
+
+    if score.is_high_blast_radius:
+        lines.extend([
+            "",
+            "## Automated Prescriptive Codemod Recipe",
+            "Because 3 or more caller files are impacted by the redesigned seam, migration MUST execute deterministically under the 3-step auto-rollback safety gate ([MOD-02]):",
+            "- Step 1: Pre-flight `git status --porcelain` check.",
+            "- Step 2: AST transformation execution via `ts-morph` or TypeScript compiler API conforming to `/codemod`.",
+            "- Step 3: Verification gate via `tsc --noEmit` with automatic rollback (`git checkout -- .`) on failure.",
+            "",
+        ])
+        if codemod_script:
+            lines.append(codemod_script)
+        else:
+            lines.append(
+                generate_codemod_recipe(
+                    module_slug=cleaned_slug,
+                    target_module=target_module,
+                    transform_description=f"Automated migration for {cleaned_slug}",
+                )
+            )
+    else:
+        lines.extend([
+            "",
+            "## Low Blast Radius (< 3 caller files) Manual Migration Guide",
+            "Because fewer than 3 caller files are impacted, automated codemod scripting overhead is bypassed ([MOD-03]).",
+            "Perform manual refactoring following the line-by-line Before/After diffs below:",
+            "",
+        ])
+        for cs in normalized_call_sites:
+            lines.extend([
+                f"### `{cs.file_path}` (Line {cs.line_number})",
+                "```diff",
+                f"- {cs.invocation_signature}",
+                f"+ // Updated invocation conforming to redesigned seam",
+                "```",
+                "",
+            ])
+
+    return "\n".join(lines)
+
+
+def validate_migration_assessment_content(content_or_path: str | Path) -> bool:
+    """
+    [MOD-01], [MOD-02] Validates content of migration-assessment.md.
+    Asserts presence of:
+    - Heading '# Migration Assessment'
+    - Caller Blast Radius Score with distinct files and total invocation sites
+    - Affected call sites enumeration
+    - If high blast radius (>= 3 caller files): asserts prescriptive codemod recipe with 3-step auto-rollback safety gate:
+      'git status --porcelain', 'tsc --noEmit', 'git checkout -- .'
+    """
+    if isinstance(content_or_path, Path):
+        if not content_or_path.is_file():
+            return False
+        text = content_or_path.read_text(encoding="utf-8")
+    else:
+        text = str(content_or_path)
+
+    if "# Migration Assessment" not in text:
+        return False
+
+    if "Caller Blast Radius Score" not in text:
+        return False
+
+    if not re.search(r"Distinct Caller Files:\s*\d+", text):
+        return False
+
+    if not re.search(r"Total Invocation Sites:\s*\d+", text):
+        return False
+
+    is_high = bool(re.search(r"(?i)high\s+blast\s+radius|distinct\s+caller\s+files:\s*([3-9]|\d{2,})", text))
+    if is_high:
+        if "git status --porcelain" not in text:
+            return False
+        if "tsc --noEmit" not in text:
+            return False
+        if "git checkout -- ." not in text:
+            return False
+
+    return True
 
 
 def validate_ephemeral_conversation_isolation(

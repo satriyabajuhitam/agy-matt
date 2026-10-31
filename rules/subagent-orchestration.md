@@ -372,7 +372,7 @@ The primary agent must evaluate user requests against these triggers and autonom
          | **Adversarial Vulnerabilities** | Rigid for edge cases | Steep cognitive friction | Leaks if defaults fail |
          | **Counter-Defenses** | Plugin callback hook | Factory presets | Foundation for Variant A |
        - Synthesize an opinionated optimal hybrid design capturing the strengths of multiple archetypes (such as a Common-Path convenience entry point layered over a Minimalist deep core engine).
-       - Audit caller blast radius and produce automated `/codemod` recipe in `.scratch/architecture/<module-slug>/migration-assessment.md` if $\ge 3$ callers affected.
+       - Audit caller blast radius ([MOD-01]) and produce automated prescriptive `/codemod` recipe in `.scratch/architecture/<module-slug>/migration-assessment.md` with 3-step auto-rollback safety gate if $\ge 3$ callers affected ([MOD-02]).
        - Render the visual Before/After HTML report (`report.html`) utilizing `templates/report-template.html` and `templates/report-tokens.css` into `.scratch/architecture/<module-slug>/report.html`.
      - **Stage 4 (Double-Verification Gate & Presentation)**:
        - Independently verify all workspace artifacts on disk via `scripts/internal/verify_architecture_workspace.py`.

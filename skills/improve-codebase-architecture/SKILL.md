@@ -154,8 +154,13 @@ Once the developer selects a candidate:
      > *"Want me to record this as an ADR so future architecture reviews don't re-suggest it?"*
 4. **Design the Interface Twice via Ephemeral Swarm ([SWARM-01])**:
    - Instead of monolithic interface drafting in the primary session, launch the [Three-Stage Ephemeral Architecture Swarm Pipeline](#three-stage-ephemeral-architecture-swarm-pipeline) using parallel `design-explorer` subagents to explore contrasting archetypes and adversarial cross-critiques.
-5. **Batch Migration via `/codemod`**:
-   - When deepening a module interface alters method signatures or call sites across multiple caller files, recommend authoring a targeted AST transformer script using [`/codemod`](../codemod/SKILL.md) (`ts-morph` or TypeScript compiler API) under automated rollback safety rather than manual multi-file edits.
+5. **Caller Blast Radius Scoring & Prescriptive Codemod Recipe Engine ([MOD-01], [MOD-02])**:
+   - In Stage 3, audit existing caller references across the codebase via AST query or symbol search identifying all import statements and call sites invoking the prior module interface ([MOD-01]).
+   - Enumerate affected file paths, line numbers, and invocation signatures, and calculate the Caller Blast Radius Score defined by the count of distinct caller files and total invocation sites ([MOD-01]).
+   - Persist findings in `.scratch/architecture/<module-slug>/migration-assessment.md`.
+   - If the Caller Blast Radius Score indicates 3 or more caller files ($\ge 3$) are impacted, author a deterministic AST transformation script (using `ts-morph` or the TypeScript compiler API) conforming to the [`/codemod`](../codemod/SKILL.md) skill specification ([MOD-02]).
+   - The codemod script includes a 3-step auto-rollback safety gate: clean git status check prior to transform (`git status --porcelain`), AST migration execution, and automatic rollback (`git checkout -- .`) if compiler checks fail (`tsc --noEmit`) ([MOD-02]).
+   - Stage 3 embeds the runnable codemod recipe into `.scratch/architecture/<module-slug>/migration-assessment.md`.
 
 ---
 
@@ -213,7 +218,7 @@ Prior to Stage 1 dispatch, the workspace lifecycle guarantees deterministic isol
    - Each worker evaluates rival designs against the Deletion Test and Two-Adapter Law.
    - Workers persist structured critique markdown files directly to `.scratch/architecture/<module-slug>/critiques/`.
 
-### Step 4: Stage 3 — Synthesis & Codemod Migration Assessment ([SWARM-02], [SWARM-04])
+### Step 4: Stage 3 — Synthesis & Codemod Migration Assessment ([SWARM-02], [SWARM-04], [MOD-01], [MOD-02])
 1. The coordinator dispatches a fresh Stage 3 subagent instance with clean context window (0 prior tokens):
    - **TypeName**: `"design-explorer"`
    - **Role**: `"Architecture Synthesis & Migration Assessor"`
@@ -223,10 +228,19 @@ Prior to Stage 1 dispatch, the workspace lifecycle guarantees deterministic isol
    - Compiles the Cross-Examination Debate Matrix contrasting all variants across interface surface width, hidden complexity, adversarial vulnerabilities, and counter-defenses into `.scratch/architecture/<module-slug>/debate-matrix.md`.
 3. **Optimal Hybrid Design Synthesis ([SWARM-04])**:
    - Synthesizes an opinionated optimal hybrid design capturing the strengths of multiple archetypes (such as a Common-Path convenience entry point layered over a Minimalist deep core).
-4. **Caller Blast Radius & Batch Migration Assessment**:
-   - Audits repository-wide call sites to calculate the Caller Blast Radius.
-   - If $\ge 3$ caller files are impacted, authors an automated batch migration recipe utilizing [`/codemod`](../codemod/SKILL.md) (`ts-morph` or TypeScript compiler API) in `.scratch/architecture/<module-slug>/migration-assessment.md`.
-5. **Visual HTML Report Generation ([SWARM-04])**:
+4. **Caller Blast Radius Scoring & Call-Site Enumeration ([MOD-01])**:
+   - Audits existing caller references across the codebase via AST query or symbol search identifying all import statements and call sites invoking the prior module interface.
+   - Enumerate affected file paths, line numbers, and invocation signatures.
+   - Calculate the Caller Blast Radius Score defined by the count of distinct caller files and total invocation sites.
+   - Records the findings in `.scratch/architecture/<module-slug>/migration-assessment.md`.
+5. **Prescriptive Codemod Recipe Generation with Auto-Rollback Safety Gate ([MOD-02])**:
+   - If the Caller Blast Radius Score indicates 3 or more caller files ($\ge 3$) are impacted by the redesigned seam, generates a deterministic AST transformation script (using `ts-morph` or the TypeScript compiler API) conforming to the [`/codemod`](../codemod/SKILL.md) skill specification.
+   - The codemod script includes a 3-step auto-rollback safety gate:
+     1. Clean git status check prior to transform (`git status --porcelain`).
+     2. AST migration execution (`ts-morph` or TypeScript compiler API).
+     3. Automatic rollback (`git checkout -- .`) if compiler checks fail (`tsc --noEmit`).
+   - Stage 3 embeds the runnable codemod recipe into `.scratch/architecture/<module-slug>/migration-assessment.md`.
+6. **Visual HTML Report Generation ([SWARM-04])**:
    - Renders the visual Before/After HTML report (`report.html`) into `.scratch/architecture/<module-slug>/report.html` utilizing `templates/report-template.html` and `templates/report-tokens.css` for preview via `scripts/serve-report.sh`.
 
 ### Step 5: Double-Verification Gate & Cockpit Presentation

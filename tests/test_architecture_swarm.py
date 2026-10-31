@@ -56,6 +56,13 @@ from scripts.internal.verify_architecture_workspace import (
     resolve_architecture_execution_scope,
     slugify_module_path,
     transition_survey_candidate_to_swarm,
+    CallerCallSite,
+    BlastRadiusScore,
+    calculate_caller_blast_radius,
+    scan_caller_references,
+    generate_codemod_recipe,
+    compile_migration_assessment,
+    validate_migration_assessment_content,
 )
 
 
@@ -590,6 +597,243 @@ Layer a single-call dispatch function over the extensible pipeline stages.
         self.assertTrue((ws_dir / "critiques" / "critique-variant-a-vs-variant-b.md").is_file())
         self.assertTrue((ws_dir / "debate-matrix.md").is_file())
         self.assertTrue((ws_dir / "report.html").is_file())
+
+    def test_MOD_01_caller_blast_radius_calculation_and_call_site_enumeration(self) -> None:
+        """
+        [MOD-01]: GIVEN an optimal hybrid module interface synthesized in Stage 3,
+        WHEN Stage 3 audits existing caller references across the codebase,
+        THEN the worker executes AST query or symbol search identifying all import statements and call sites invoking the prior module interface,
+        AND the worker enumerates affected file paths, line numbers, and invocation signatures,
+        AND the worker calculates the Caller Blast Radius Score defined by the count of distinct caller files and total invocation sites,
+        AND the worker records the findings in .scratch/architecture/<module-slug>/migration-assessment.md.
+        """
+        content = self.skill_content
+
+        # Verifies skill markdown contains [MOD-01] and required blast radius invariants
+        self.assertIn("[MOD-01]", content)
+        self.assertRegex(content, r"(?i)caller\s+blast\s+radius")
+        self.assertRegex(content, r"(?i)distinct\s+caller\s+files")
+        self.assertRegex(content, r"(?i)total\s+invocation\s+sites|call\s+sites")
+        self.assertIn("migration-assessment.md", content)
+
+        # Verify agents/design-explorer.md documentation
+        agent_path = REPO_ROOT / "agents" / "design-explorer.md"
+        agent_content = agent_path.read_text(encoding="utf-8")
+        self.assertIn("[MOD-01]", agent_content)
+        self.assertIn("migration-assessment.md", agent_content)
+        self.assertRegex(agent_content, r"(?i)caller\s+blast\s+radius")
+
+        # Verify rules/subagent-orchestration.md Trigger E documentation
+        rules_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        rules_content = rules_path.read_text(encoding="utf-8")
+        self.assertIn("[MOD-01]", rules_content)
+        self.assertIn("migration-assessment.md", rules_content)
+
+        # Programmatic helper verification: calculate_caller_blast_radius & scan_caller_references
+        call_sites = [
+            CallerCallSite(file_path="src/controllers/orderController.ts", line_number=14, invocation_signature="dispatch(order)"),
+            CallerCallSite(file_path="src/controllers/orderController.ts", line_number=45, invocation_signature="dispatch(retryOrder)"),
+            CallerCallSite(file_path="src/services/billingService.ts", line_number=22, invocation_signature="dispatch(invoiceOrder)"),
+            CallerCallSite(file_path="src/workers/queueProcessor.ts", line_number=88, invocation_signature="dispatch(msg.order)"),
+        ]
+        score = calculate_caller_blast_radius(call_sites)
+        self.assertEqual(score.distinct_caller_files, 3)
+        self.assertEqual(score.total_invocation_sites, 4)
+        self.assertTrue(score.is_high_blast_radius)
+
+        # Test scan_caller_references on filesystem
+        src_dir = self.repo_root / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        file1 = src_dir / "user_service.ts"
+        file1.write_text("import { SessionManager } from '../auth/session';\nconst sm = new SessionManager();\nsm.validateToken(t);", encoding="utf-8")
+        file2 = src_dir / "api_handler.ts"
+        file2.write_text("import { SessionManager } from '../auth/session';\nsm.validateToken(req.token);", encoding="utf-8")
+
+        scanned = scan_caller_references(
+            repo_root=self.repo_root,
+            target_symbol="SessionManager",
+            search_dirs=["src"],
+        )
+        self.assertGreaterEqual(len(scanned), 2)
+        scanned_score = calculate_caller_blast_radius(scanned)
+        self.assertEqual(scanned_score.distinct_caller_files, 2)
+        self.assertFalse(scanned_score.is_high_blast_radius)
+
+        # Verify compile_migration_assessment generates structured markdown with blast radius and call sites
+        module_slug = "auth-session"
+        assessment_md = compile_migration_assessment(
+            module_slug=module_slug,
+            target_module="src/auth/session.ts",
+            call_sites=call_sites,
+            hybrid_summary="Common-Path layered over Minimalist core",
+        )
+        self.assertIn("# Migration Assessment: auth-session", assessment_md)
+        self.assertIn("Caller Blast Radius Score", assessment_md)
+        self.assertIn("Distinct Caller Files: 3", assessment_md)
+        self.assertIn("Total Invocation Sites: 4", assessment_md)
+        self.assertIn("src/controllers/orderController.ts", assessment_md)
+        self.assertIn("src/services/billingService.ts", assessment_md)
+        self.assertIn("src/workers/queueProcessor.ts", assessment_md)
+        self.assertTrue(validate_migration_assessment_content(assessment_md))
+
+    def test_MOD_02_automated_codemod_script_generation_for_high_blast_radius(self) -> None:
+        """
+        [MOD-02]: GIVEN a Caller Blast Radius Score indicating 3 or more caller files (>= 3) are impacted by the redesigned seam,
+        WHEN Stage 3 evaluates the migration strategy,
+        THEN Stage 3 MUST generate a deterministic AST transformation script (using ts-morph or the TypeScript compiler API) conforming to the /codemod skill specification,
+        AND the codemod script includes a 3-step auto-rollback safety gate: clean git status check prior to transform, AST migration execution, and automatic rollback (git checkout -- .) if compiler checks fail (tsc --noEmit),
+        AND Stage 3 embeds the runnable codemod recipe into .scratch/architecture/<module-slug>/migration-assessment.md.
+        """
+        content = self.skill_content
+
+        # Verifies skill markdown contains [MOD-02] and required invariants
+        self.assertIn("[MOD-02]", content)
+        self.assertRegex(content, r"(?i)3\s+or\s+more\s+caller\s+files|>=?\s*3\s+caller\s+files")
+        self.assertRegex(content, r"(?i)ts-morph|typescript\s+compiler\s+api")
+        self.assertIn("/codemod", content)
+        self.assertRegex(content, r"(?i)3-step\s+auto-rollback|auto-rollback\s+safety")
+        self.assertIn("git status --porcelain", content)
+        self.assertIn("git checkout -- .", content)
+        self.assertIn("tsc --noEmit", content)
+
+        # Verify agents/design-explorer.md documentation
+        agent_path = REPO_ROOT / "agents" / "design-explorer.md"
+        agent_content = agent_path.read_text(encoding="utf-8")
+        self.assertIn("[MOD-02]", agent_content)
+        self.assertIn("3-step auto-rollback", agent_content)
+        self.assertIn("git status --porcelain", agent_content)
+        self.assertIn("git checkout -- .", agent_content)
+        self.assertIn("tsc --noEmit", agent_content)
+
+        # Verify rules/subagent-orchestration.md Trigger E documentation
+        rules_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        rules_content = rules_path.read_text(encoding="utf-8")
+        self.assertIn("[MOD-02]", rules_content)
+        self.assertIn("3-step auto-rollback", rules_content)
+
+        # Programmatic helper: generate_codemod_recipe
+        module_slug = "auth-session-manager"
+        recipe = generate_codemod_recipe(
+            module_slug=module_slug,
+            target_module="src/auth/session.ts",
+            transform_description="Migrate legacy SessionManager.validateToken to session.authenticate()",
+            engine="ts-morph",
+        )
+        self.assertIn("Step 1: Pre-Flight Check (git status --porcelain)", recipe)
+        self.assertIn("git status --porcelain", recipe)
+        self.assertIn("Step 2: AST Transform Execution", recipe)
+        self.assertIn("ts-morph", recipe)
+        self.assertIn("Step 3: Verification & Auto-Rollback Gate", recipe)
+        self.assertIn("tsc --noEmit", recipe)
+        self.assertIn("git checkout -- .", recipe)
+        self.assertIn("./scripts/codemod.sh", recipe)
+
+        # Test high blast radius migration assessment embeds runnable codemod recipe
+        high_blast_call_sites = [
+            CallerCallSite("src/a.ts", 10, "oldCall()"),
+            CallerCallSite("src/b.ts", 20, "oldCall()"),
+            CallerCallSite("src/c.ts", 30, "oldCall()"),
+        ]
+        high_assessment_md = compile_migration_assessment(
+            module_slug=module_slug,
+            target_module="src/auth/session.ts",
+            call_sites=high_blast_call_sites,
+            codemod_script=recipe,
+        )
+        self.assertIn("High Blast Radius (>= 3 caller files)", high_assessment_md)
+        self.assertIn("Automated Prescriptive Codemod Recipe", high_assessment_md)
+        self.assertIn("git status --porcelain", high_assessment_md)
+        self.assertIn("tsc --noEmit", high_assessment_md)
+        self.assertIn("git checkout -- .", high_assessment_md)
+        self.assertTrue(validate_migration_assessment_content(high_assessment_md))
+
+        # Test validator rejects high blast radius without 3-step auto-rollback gate
+        invalid_high_assessment = """# Migration Assessment: test-slug
+## Caller Blast Radius Score
+- Distinct Caller Files: 3
+- Total Invocation Sites: 3
+High Blast Radius (>= 3 caller files)
+## Affected Call Sites
+- `src/a.ts`:10 - call()
+- `src/b.ts`:20 - call()
+- `src/c.ts`:30 - call()
+## Prescriptive Codemod Recipe
+Missing rollback safety gates!
+"""
+        self.assertFalse(validate_migration_assessment_content(invalid_high_assessment))
+
+    def test_caller_blast_radius_and_codemod(self) -> None:
+        """
+        Target Seam Seam-Binding: tests/test_architecture_swarm.py#test_caller_blast_radius_and_codemod.
+        Verifies Stage 3 Caller Blast Radius scoring ([MOD-01]) and Prescriptive Codemod Recipe Engine ([MOD-02])
+        within the Three-Stage Ephemeral Architecture Swarm Pipeline.
+        """
+        module_slug = "payment-gateway-adapter"
+        init_architecture_workspace(self.repo_root, module_slug)
+
+        # 1. Verify Stage 3 synthesis brief includes MOD-01 and MOD-02 directives
+        brief = build_stage3_synthesis_brief(
+            repo_root=self.repo_root,
+            module_slug=module_slug,
+            module_path="src/payments/gateway.ts",
+        )
+        prompt = brief["prompt"]
+        self.assertIn("[MOD-01]", prompt)
+        self.assertIn("[MOD-02]", prompt)
+        self.assertIn("Caller Blast Radius", prompt)
+        self.assertIn("3-step auto-rollback", prompt)
+
+        # 2. Simulate 4 caller files invoking old seam (High Blast Radius)
+        call_sites = [
+            CallerCallSite("src/checkout/flow.ts", 42, "gateway.processPayment(payload)"),
+            CallerCallSite("src/subscriptions/renewal.ts", 108, "gateway.processPayment(subPayload)"),
+            CallerCallSite("src/webhooks/stripe.ts", 55, "gateway.processPayment(event)"),
+            CallerCallSite("src/admin/refunds.ts", 19, "gateway.processPayment(refund)"),
+        ]
+        score = calculate_caller_blast_radius(call_sites)
+        self.assertEqual(score.distinct_caller_files, 4)
+        self.assertEqual(score.total_invocation_sites, 4)
+        self.assertTrue(score.is_high_blast_radius)
+
+        # 3. Generate recipe & compile complete migration-assessment.md
+        recipe = generate_codemod_recipe(
+            module_slug=module_slug,
+            target_module="src/payments/gateway.ts",
+            transform_description="Replace processPayment with unified executeTransaction()",
+            engine="ts-morph",
+        )
+        assessment_content = compile_migration_assessment(
+            module_slug=module_slug,
+            target_module="src/payments/gateway.ts",
+            call_sites=call_sites,
+            hybrid_summary="Unified transaction entry point encapsulating fraud checks and retry backoff",
+            codemod_script=recipe,
+        )
+
+        # 4. Write artifact via write_workspace_artifact and validate
+        write_workspace_artifact(
+            self.repo_root,
+            module_slug,
+            "migration-assessment.md",
+            assessment_content,
+        )
+        self.assertTrue(validate_migration_assessment_content(assessment_content))
+
+        # 5. Low blast radius branch verification (< 3 callers -> manual guide)
+        low_call_sites = [
+            CallerCallSite("src/internal/tool.ts", 12, "gateway.processPayment(toolPayload)"),
+        ]
+        low_assessment = compile_migration_assessment(
+            module_slug=module_slug,
+            target_module="src/payments/gateway.ts",
+            call_sites=low_call_sites,
+            hybrid_summary="Unified transaction entry point",
+        )
+        self.assertIn("Low Blast Radius (< 3 caller files)", low_assessment)
+        self.assertIn("Manual Migration Guide", low_assessment)
+        self.assertTrue(validate_migration_assessment_content(low_assessment))
+
+    test_MOD_03_caller_blast_radius_and_codemod_integration = test_caller_blast_radius_and_codemod
 
 
 class TestDISKArchitectureWorkspaceContract(unittest.TestCase):

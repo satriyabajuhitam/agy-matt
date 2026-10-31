@@ -148,8 +148,9 @@ Persist the matrix to:
 ### Step 9: Synthesize Opinionated Optimal Hybrid Design
 Synthesize an opinionated optimal hybrid design capturing the strengths of multiple archetypes (such as a Common-Path convenience entry point layered over a Minimalist deep core). Document the unified TypeScript interfaces, caller usage examples, and adapter strategies in `debate-matrix.md`.
 
-### Step 10: Caller Blast Radius & Batch Migration Assessment
-Audit repository-wide call sites to calculate the Caller Blast Radius. If $\ge 3$ caller files are impacted, author an automated batch migration recipe utilizing `/codemod` (`ts-morph` or TypeScript compiler API) directly in:
+### Step 10: Caller Blast Radius & Batch Migration Assessment ([MOD-01], [MOD-02])
+Audit repository-wide call sites via AST query or symbol search identifying all import statements and call sites invoking the prior module interface ([MOD-01]). Enumerate affected file paths, line numbers, and invocation signatures, and calculate the Caller Blast Radius Score defined by distinct caller files and total invocation sites.
+If $\ge 3$ caller files are impacted, author a deterministic AST transformation script (using `ts-morph` or the TypeScript compiler API) conforming to the `/codemod` skill specification with a 3-step auto-rollback safety gate (clean git status check via `git status --porcelain`, AST transform, and auto-rollback `git checkout -- .` on `tsc --noEmit` failure) ([MOD-02]) directly in:
 `.scratch/architecture/<module-slug>/migration-assessment.md`
 
 ### Step 11: Render Visual Before/After HTML Report
