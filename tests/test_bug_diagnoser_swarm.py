@@ -19,6 +19,7 @@ import unittest
 import unittest.mock
 import uuid
 from pathlib import Path
+from types import TracebackType
 from typing import Any, Callable, TypedDict
 
 from scripts.internal.verify_integrity import ManifestValidator, ValidationError
@@ -226,7 +227,12 @@ class DiagnosticSessionLock:
         self.acquire()
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
         self.release()
 
 
@@ -1171,7 +1177,6 @@ class TestSCOPEBugDiagnoserExecutionScopes(unittest.TestCase):
         # Programmatic read-only failure handling
         readonly_dir = self.test_dir / "readonly_fs"
         readonly_dir.mkdir(parents=True, exist_ok=True)
-        # Remove write permissions from directory
         readonly_dir.chmod(0o444)
         try:
             with self.assertRaises(DiagnosticWorkspaceError) as ctx:
@@ -1179,7 +1184,6 @@ class TestSCOPEBugDiagnoserExecutionScopes(unittest.TestCase):
             self.assertEqual(ctx.exception.exit_code, 1)
             self.assertIn("non-writable", str(ctx.exception))
         finally:
-            # Restore permissions for cleanup
             readonly_dir.chmod(0o755)
 
     def test_edge_scope_03_concurrent_direct_mode_session_lock_isolation(self) -> None:
@@ -1189,18 +1193,15 @@ class TestSCOPEBugDiagnoserExecutionScopes(unittest.TestCase):
         self.assertRegex(content, r"\.scratch/diagnostics/\.lock|\.lock")
         self.assertRegex(content, r"(?i)concurrency\s+warning|session\s+mutex\s+lock")
 
-        # Programmatic lock isolation
         lock_file = self.test_dir / ".lock"
         with DiagnosticSessionLock(lock_file) as lock1:
             self.assertTrue(lock_file.exists())
-            # Second attempt should fail with DiagnosticConcurrencyError
             with self.assertRaises(DiagnosticConcurrencyError) as ctx:
                 with DiagnosticSessionLock(lock_file):
                     pass
             self.assertIn("Concurrent diagnostic session active", str(ctx.exception))
             self.assertEqual(ctx.exception.exit_code, 1)
 
-        # After releasing first lock, second acquisition should succeed
         self.assertFalse(lock_file.exists())
         with DiagnosticSessionLock(lock_file):
             self.assertTrue(lock_file.exists())
