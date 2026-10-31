@@ -118,10 +118,32 @@ When invoked without flags, `/diagnosing-bugs` operates as a **Three-Stage Ephem
    - Applies the minimal production code fix in-place.
    - Verifies clean test suite exit code 0 and compiler checks (`tsc --noEmit`).
 
-### Step 5: Double-Verification Gate & Bounded Summary
-1. The coordinator re-executes `.scratch/diagnostics/<bug-id>/repro.sh` and the full test suite on HEAD in the primary terminal (exit code 0).
-2. Confirms `git grep '[DEBUG-'` returns zero occurrences.
-3. Renders a bounded status summary ($\le 15$ lines) in the primary chat, avoiding raw terminal dumps.
+### Step 5: Double-Verification Gate & Bounded Summary ([GATE-01], [GATE-02])
+1. **Primary Coordinator Double-Verification Execution ([GATE-01])**:
+   - The coordinator executes `.scratch/diagnostics/<bug-id>/repro.sh` in the primary terminal and asserts clean exit code 0.
+   - The coordinator executes the targeted test runner command and typechecker (`tsc --noEmit`), asserting exit code 0.
+   - The coordinator executes `git grep '[DEBUG-'`, asserting zero probe occurrences in tracked files.
+2. **Double-Verification Regression Rejection on Non-Zero Exit ([ERR-GATE-01])**:
+   - If a candidate fix that passed within the worker context fails when re-run on repository HEAD, `repro.sh` exits with non-zero status.
+   - The coordinator rejects the resolution, flags the discrepancy between worker report and HEAD reality, and dispatches a remediation worker.
+3. **Reproduction Script Permission Auto-Remediation ([ERR-GATE-03])**:
+   - If `repro.sh` was written without execute permissions (`+x`), the runner detects `PermissionError: [Errno 13] Permission denied`.
+   - The coordinator executes `chmod +x` on `repro.sh` and re-runs the verification command rather than failing prematurely.
+4. **Working Tree State Verification & Stray Artifact Cleanup ([EDGE-GATE-02])**:
+   - The coordinator executes `git status --porcelain` and `git grep '[DEBUG-'`.
+   - The gate asserts that only legitimate fix files and regression tests are modified.
+   - If untracked probe files or stray scratch logs exist outside `.scratch/diagnostics/`, the gate halts resolution until the tree is sanitized.
+5. **Bounded Chat Transcript Summary & Recommend-and-Stop ([GATE-02])**:
+   - When the coordinator renders the completion message in the primary chat, the chat summary MUST NOT dump raw stack traces, terminal test logs, or full diagnosis reports.
+   - The summary is strictly bounded to $\le 15$ lines displaying bug ID, confirmed root cause, verified seam, and artifact pointers.
+   - The coordinator concludes its turn with Recommend-and-Stop.
+6. **High-Volume Terminal Output Truncation to Bounded Summary ([EDGE-GATE-01])**:
+   - When a test runner execution emits hundreds of lines of compiler warnings or test progress indicators, all terminal standard output and error streams are suppressed from the chat transcript.
+   - Only the final exit code and a 3-line status card are presented to the operator.
+7. **Prohibited Chat Dump & Raw Trace Suppression ([ERR-GATE-02])**:
+   - If the output formatter attempts to include raw stack traces, verbose test runner stdout, or a summary exceeding 15 lines into chat, the chat formatting gate intercepts and truncates the transcript.
+   - The output is compressed strictly to $\le 15$ lines displaying only bug ID, confirmed root cause, verified seam, and artifact pointers.
+
 
 ---
 
@@ -373,11 +395,12 @@ If an agent discovers that a defect cannot be reproduced or guarded without acce
 
 Verify all checklist items before declaring diagnosis complete:
 
-- [ ] **Original Loop Green**: The initial Phase 1 feedback loop passes cleanly without errors.
-- [ ] **Regression Test Passing**: Permanent test committed at the validated seam (or absence of seam documented).
-- [ ] **Probes Purged**: All `[DEBUG-...]` instrumentation lines removed (`git grep '[DEBUG-'` returns zero results).
-- [ ] **Scratch Harnesses Cleaned**: Any throwaway scripts in `.scratch/` removed or archived.
-- [ ] **Root Cause Documented**: The validated hypothesis and rationale recorded clearly in the commit message or PR description for future maintainers.
+- [ ] **Original Loop Green ([GATE-01])**: The reproduction script `.scratch/diagnostics/<bug-id>/repro.sh` re-executed on repository HEAD passes cleanly in the primary terminal with exit code 0.
+- [ ] **Regression Test & Typechecking Passing ([GATE-01])**: Permanent regression test committed at the validated seam and `tsc --noEmit` exits code 0.
+- [ ] **Probes Purged ([GATE-01], [EDGE-GATE-02])**: `git grep '[DEBUG-'` returns zero results in tracked files.
+- [ ] **Working Tree Sanitized ([EDGE-GATE-02])**: `git status --porcelain` confirms only legitimate fix files and regression tests are modified; no untracked probe files or stray scratch logs exist outside `.scratch/diagnostics/`.
+- [ ] **Scratch Harnesses Cleaned**: Any throwaway scripts outside `.scratch/diagnostics/` removed.
+- [ ] **Bounded Chat Summary ([GATE-02], [EDGE-GATE-01], [ERR-GATE-02])**: Chat transcript summary is strictly bounded to $\le 15$ lines displaying bug ID, confirmed root cause, verified seam, artifact pointers, and concluding with Recommend-and-Stop, with all raw terminal stdout/stderr suppressed.
 
 ---
 
@@ -393,6 +416,8 @@ Bug diagnosis is the phase most susceptible to cognitive shortcuts and premature
 | *"The fix is obvious, so I'll apply it now and write a regression test afterwards."* | **Premature fix fallacy.** Applying fixes before locking in a failing regression test risks fixing the symptom rather than the root cause and provides no proof that the regression is prevented. |
 | *"No existing test file covers this module, so I'll skip adding a regression test."* | **Every bug fix requires an automated regression guard.** If no test seam exists, log an architectural finding for interface deepening, but construct an integration test at the nearest public boundary. |
 | *"Attempt 2 failed, but I have another quick tweak to try for Attempt 3."* | **Attack the Premise circuit breaker tripped.** Two consecutive failures on the same test command indicate both attempts share an unexamined false premise. Writing a third patch attempt is strictly forbidden. Isolate the `<shared_premise>` and execute a targeted `<falsification_test>` probe before proceeding. |
+| *"The worker subagent reported the fix passed, so I don't need to re-run repro.sh on HEAD."* | **Double-Verification Gate violation ([GATE-01], [ERR-GATE-01]).** Never trust worker reports blindly. The primary coordinator must independently re-run `repro.sh` and targeted test suites on repository HEAD in the primary terminal to prevent phantom resolutions. |
+| *"Dumping the full test output and stack trace into chat is helpful for debugging context."* | **Chat context pollution & bounded output violation ([GATE-02], [ERR-GATE-02]).** Chat transcripts must remain lean (< 15,000 tokens). Raw stdout, stderr, and stack traces must be suppressed; summary is strictly bounded to $\le 15$ lines with artifact pointers. |
 
 ---
 
@@ -406,4 +431,8 @@ Halt diagnosis and re-examine state if any of these red flags are observed:
 - Leaving `[DEBUG-xxxx]` probe strings in repository source files (`git grep '[DEBUG-'` must return zero results).
 - Claiming a bug is resolved without verifying that the original Phase 1 feedback loop command now passes cleanly (green).
 - Attempting a third bug patch after two consecutive test failures on the same command without writing down the `<shared_premise>` and executing a `<falsification_test>`.
+- Declaring bug resolved without independently executing `repro.sh`, targeted test suite, and `tsc --noEmit` on repository HEAD in the primary terminal ([GATE-01]).
+- Dumping raw stack traces, compiler output, or terminal progress logs exceeding 15 lines into the primary chat session ([GATE-02], [ERR-GATE-02]).
+- Leaving untracked probe files or scratch logs outside `.scratch/diagnostics/` when verifying working tree status ([EDGE-GATE-02]).
+
 

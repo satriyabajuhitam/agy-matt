@@ -3023,7 +3023,608 @@ class TestSEAMBugDiagnoserSeamValidation(unittest.TestCase):
         self.assertIn("cannot be empty", str(ctx.exception))
 
 
+class DoubleVerificationError(RuntimeError):
+    """Raised when double-verification gate detects an unhandled failure on HEAD ([GATE-01])."""
+    pass
+
+
+class DoubleVerificationRegressionError(DoubleVerificationError):
+    """Raised when a candidate fix fails on HEAD during double-verification ([ERR-GATE-01])."""
+    pass
+
+
+class UntrackedArtifactViolationError(DoubleVerificationError):
+    """Raised when untracked debug artifacts or stray files exist outside .scratch/diagnostics/ ([EDGE-GATE-02])."""
+    pass
+
+
+class ChatFormatViolationError(ValueError):
+    """Raised when chat transcript exceeds 15 lines or includes raw unsuppressed logs ([ERR-GATE-02])."""
+    pass
+
+
+class DoubleVerificationResult(TypedDict):
+    bug_id: str
+    status: str
+    repro_exit_code: int
+    test_exit_code: int
+    typecheck_exit_code: int
+    probes_found: int
+    tracked_changes: list[str]
+    clean_working_tree: bool
+    summary: str
+
+
+class BoundedChatSummaryResult(TypedDict):
+    bug_id: str
+    status: str
+    line_count: int
+    is_bounded: bool
+    summary: str
+    has_prohibited_traces: bool
+
+
+def validate_clean_working_tree(
+    repo_root: Path | str,
+    bug_id: str,
+    status_output: str | None = None,
+    allowed_patterns: list[str] | None = None,
+) -> list[str]:
+    """
+    Validates that the working tree contains only legitimate fix files and tests,
+    and no untracked probe files or stray logs exist outside .scratch/diagnostics/ ([EDGE-GATE-02]).
+    """
+    root = Path(repo_root).resolve()
+    if status_output is None:
+        if (root / ".git").exists():
+            import subprocess
+            proc = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            raw_status = proc.stdout
+        else:
+            raw_status = ""
+    else:
+        raw_status = status_output
+
+    legitimate_modified: list[str] = []
+    untracked_strays: list[str] = []
+
+    for line in raw_status.splitlines():
+        trimmed = line.strip()
+        if not trimmed:
+            continue
+        status_code = line[:2]
+        file_path_str = line[3:].strip()
+        if not file_path_str:
+            parts = trimmed.split(maxsplit=1)
+            if len(parts) == 2:
+                status_code, file_path_str = parts
+            else:
+                file_path_str = trimmed
+
+        if file_path_str.startswith('"') and file_path_str.endswith('"'):
+            file_path_str = file_path_str[1:-1]
+
+        # Ignore files within .scratch/diagnostics/
+        if file_path_str.startswith(".scratch/diagnostics/") or "/.scratch/diagnostics/" in file_path_str:
+            continue
+
+        if "??" in status_code or line.startswith("??"):
+            untracked_strays.append(file_path_str)
+        else:
+            legitimate_modified.append(file_path_str)
+
+    if untracked_strays:
+        stray_list = ", ".join(untracked_strays)
+        raise UntrackedArtifactViolationError(
+            f"[EDGE-GATE-02] Untracked probe files or stray scratch logs detected outside "
+            f".scratch/diagnostics/: {stray_list}. The Double-Verification Gate asserts that only "
+            f"legitimate fix files and regression tests are modified, and halts resolution until the tree is sanitized."
+        )
+
+    return legitimate_modified
+
+
+def format_bounded_chat_summary(
+    bug_id: str,
+    root_cause: str,
+    verified_seam: str,
+    artifact_pointers: list[str] | dict[str, str],
+    terminal_stdout: str = "",
+    terminal_stderr: str = "",
+    exit_code: int = 0,
+    max_lines: int = 15,
+) -> str:
+    """
+    Formats a bounded completion summary strictly <= 15 lines for primary chat transcript ([GATE-02], [EDGE-GATE-01], [ERR-GATE-02]).
+    Completely suppresses terminal standard output and error streams, replacing raw dumps with a 3-line status card.
+    """
+    def _sanitize(text: str) -> str:
+        if "Traceback (most recent call last):" in text or "ValueError:" in text:
+            first_meaningful = [
+                l.strip() for l in text.splitlines()
+                if l.strip() and not l.strip().startswith("File ") and not l.strip().startswith("Traceback")
+            ]
+            return first_meaningful[-1] if first_meaningful else "Confirmed defect root cause"
+        first_line = text.strip().splitlines()[0] if text.strip() else "Verified"
+        return first_line[:120]
+
+    clean_root_cause = _sanitize(root_cause)
+    clean_seam = _sanitize(verified_seam)
+
+    status_card = [
+        f"### Double-Verification Gate: PASSED (exit code {exit_code})",
+        "- Status: Repro & Targeted Tests Green [PASS]",
+        "- Probes: 0 remaining in tracked files",
+    ]
+
+    details = [
+        f"- Bug ID: {bug_id}",
+        f"- Confirmed Root Cause: {clean_root_cause}",
+        f"- Verified Seam: {clean_seam}",
+    ]
+
+    artifact_lines: list[str] = ["- Artifact Pointers:"]
+    if isinstance(artifact_pointers, dict):
+        for k, v in list(artifact_pointers.items())[:3]:
+            artifact_lines.append(f"  - {k}: {v}")
+    elif isinstance(artifact_pointers, (list, tuple)):
+        for p in artifact_pointers[:3]:
+            artifact_lines.append(f"  - {p}")
+    else:
+        artifact_lines.append(f"  - {artifact_pointers}")
+
+    conclusion = "Recommend-and-Stop: Double-verification green on HEAD. Ready for review or PR."
+
+    full_lines = status_card + details + artifact_lines + [conclusion]
+    if len(full_lines) > max_lines:
+        kept = full_lines[: max_lines - 1]
+        kept.append(conclusion)
+        full_lines = kept
+
+    return "\n".join(full_lines)
+
+
+def validate_bounded_chat_summary(
+    summary: str,
+    max_lines: int = 15,
+    strict: bool = False,
+) -> BoundedChatSummaryResult:
+    """
+    Validates that a chat transcript summary complies with the Bounded Output Invariant ([GATE-02], [ERR-GATE-02]).
+    Rejects raw stack traces, verbose dumps, or outputs exceeding max_lines in strict mode.
+    """
+    raw_lines = summary.strip().splitlines()
+    non_empty_lines = [l for l in raw_lines if l.strip()]
+    line_count = len(non_empty_lines)
+    is_bounded = line_count <= max_lines
+
+    prohibited_patterns = [
+        r"Traceback \(most recent call last\):",
+        r"^\s+at\s+[\w.<>$]+\s+\(",
+        r"\x1b\[[0-9;]*m",
+        r"FAIL\s+tests/",
+        r"Line\s+\d+:\s+verbose\s+diagnostics",
+    ]
+    has_prohibited = any(re.search(pat, summary, re.MULTILINE) for pat in prohibited_patterns)
+
+    bug_id_match = re.search(r"Bug ID:\s*([\w.-]+)", summary, re.IGNORECASE)
+    bug_id = bug_id_match.group(1) if bug_id_match else ""
+
+    if strict:
+        if not is_bounded:
+            raise ChatFormatViolationError(
+                f"[ERR-GATE-02] Prohibited chat dump: summary exceeds {max_lines} lines (actual: {line_count}). "
+                f"Double-Verification Gate output must be compressed strictly to <= {max_lines} lines."
+            )
+        if has_prohibited:
+            raise ChatFormatViolationError(
+                f"[ERR-GATE-02] Prohibited chat dump: raw stack traces or unsuppressed terminal logs detected in transcript. "
+                f"Double-Verification Gate mandates complete suppression of stdout/stderr and raw traces."
+            )
+
+    return {
+        "bug_id": bug_id,
+        "status": "VALID_BOUNDED_SUMMARY" if (is_bounded and not has_prohibited) else "VIOLATION",
+        "line_count": line_count,
+        "is_bounded": is_bounded,
+        "summary": summary,
+        "has_prohibited_traces": has_prohibited,
+    }
+
+
+def execute_double_verification_gate(
+    repo_root: Path | str,
+    bug_id: str,
+    test_command: str | list[str] | None = None,
+    typecheck_command: str | list[str] | None = None,
+    runner: Callable[[list[str] | str, Path], tuple[int, str, str]] | None = None,
+    auto_chmod_repro: bool = True,
+    allow_untracked_scratch: bool = True,
+    status_output: str | None = None,
+) -> DoubleVerificationResult:
+    """
+    Executes primary coordinator Double-Verification Gate on repository HEAD ([GATE-01], [ERR-GATE-01], [ERR-GATE-03], [EDGE-GATE-02]).
+    1. Verifies working tree state and ensures no untracked probe files exist ([EDGE-GATE-02]).
+    2. Verifies zero debug probes remain in tracked repository files ([GATE-01], [EDGE-GATE-02]).
+    3. Executes .scratch/diagnostics/<bug-id>/repro.sh on HEAD (with auto-chmod if needed) ([GATE-01], [ERR-GATE-03]).
+    4. Executes targeted test suite and tsc --noEmit ([GATE-01]).
+    5. Formats bounded completion summary strictly <= 15 lines ([GATE-02]).
+    """
+    root = Path(repo_root).resolve()
+
+    tracked_changes = validate_clean_working_tree(
+        repo_root=root,
+        bug_id=bug_id,
+        status_output=status_output,
+    )
+
+    verify_zero_probes_in_repo(root, allow_diagnostic_scratch=allow_untracked_scratch)
+
+    repro_path = root / ".scratch" / "diagnostics" / bug_id / "repro.sh"
+    if not repro_path.is_file():
+        raise DoubleVerificationError(
+            f"Reproduction script not found at '{repro_path}'. Stage 1 feedback loop is missing."
+        )
+
+    is_executable = os.access(repro_path, os.X_OK)
+    if not is_executable:
+        if auto_chmod_repro:
+            try:
+                repro_path.chmod(repro_path.stat().st_mode | 0o755)
+            except OSError as exc:
+                raise PermissionError(f"[ERR-GATE-03] Permission denied: cannot chmod +x '{repro_path}': {exc}") from exc
+        else:
+            raise PermissionError(
+                f"[ERR-GATE-03] Permission denied: reproduction script '{repro_path}' lacks execute permission (+x)."
+            )
+
+    def _run(cmd: list[str] | str) -> tuple[int, str, str]:
+        if runner is not None:
+            return runner(cmd, root)
+        import subprocess
+        try:
+            if isinstance(cmd, list):
+                cmd_args = cmd
+            else:
+                cmd_args = cmd.split()
+            proc = subprocess.run(
+                cmd_args,
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return proc.returncode, proc.stdout, proc.stderr
+        except PermissionError as p_err:
+            if auto_chmod_repro and str(repro_path) in str(cmd):
+                repro_path.chmod(repro_path.stat().st_mode | 0o755)
+                proc = subprocess.run(
+                    cmd_args,
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                return proc.returncode, proc.stdout, proc.stderr
+            raise PermissionError(
+                f"[ERR-GATE-03] Permission denied: reproduction script '{repro_path}' execution failed: {p_err}"
+            ) from p_err
+
+    repro_code, repro_out, repro_err = _run([str(repro_path)])
+    if repro_code != 0:
+        raise DoubleVerificationRegressionError(
+            f"[ERR-GATE-01] Double-verification regression detected: reproduction script '{repro_path}' "
+            f"failed when re-run on repository HEAD with exit code {repro_code}. "
+            f"Flags discrepancy between worker report and HEAD reality; coordinator rejects resolution and dispatches a remediation worker."
+        )
+
+    test_code = 0
+    if test_command:
+        test_code, test_out, test_err = _run(test_command)
+        if test_code != 0:
+            raise DoubleVerificationRegressionError(
+                f"[GATE-01] Targeted test runner command '{test_command}' failed with exit code {test_code}. "
+                f"Double-Verification Gate rejected on HEAD."
+            )
+
+    typecheck_code = 0
+    if typecheck_command:
+        typecheck_code, tc_out, tc_err = _run(typecheck_command)
+        if typecheck_code != 0:
+            raise DoubleVerificationRegressionError(
+                f"[GATE-01] Typechecker command ('tsc --noEmit') failed with exit code {typecheck_code}. "
+                f"Double-Verification Gate rejected on HEAD."
+            )
+
+    summary = format_bounded_chat_summary(
+        bug_id=bug_id,
+        root_cause="Defect root cause confirmed and verified against test seam",
+        verified_seam="Target public interface contract",
+        artifact_pointers=[
+            f".scratch/diagnostics/{bug_id}/repro.sh",
+            f".scratch/diagnostics/{bug_id}/diagnosis.md",
+        ],
+        exit_code=0,
+    )
+
+    return {
+        "bug_id": bug_id,
+        "status": "VERIFIED_GREEN",
+        "repro_exit_code": repro_code,
+        "test_exit_code": test_code,
+        "typecheck_exit_code": typecheck_code,
+        "probes_found": 0,
+        "tracked_changes": tracked_changes,
+        "clean_working_tree": True,
+        "summary": summary,
+    }
+
+
+class TestGATEBugDiagnoserDoubleVerification(unittest.TestCase):
+    """
+    Verifies Requirement: Double-Verification Gate & Bounded Output
+    Scenarios: [GATE-01], [GATE-02], [ERR-GATE-01], [EDGE-GATE-01], [ERR-GATE-02], [ERR-GATE-03], [EDGE-GATE-02].
+    """
+
+    def setUp(self) -> None:
+        self.skill_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
+        self.assertTrue(self.skill_path.is_file(), "skills/diagnosing-bugs/SKILL.md must exist")
+        self.content = self.skill_path.read_text(encoding="utf-8")
+        self.temp_dir = tempfile.mkdtemp()
+        self.repo_root = Path(self.temp_dir)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_gate_01_double_verification_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[GATE-01]", content)
+        self.assertRegex(content, r"(?i)\.scratch/diagnostics/<bug-id>/repro\.sh")
+        self.assertRegex(content, r"(?i)primary\s+terminal")
+        self.assertRegex(content, r"(?i)exit\s+code\s+0")
+        self.assertRegex(content, r"(?i)tsc\s+--noEmit")
+        self.assertRegex(content, r"(?i)git\s+grep\s+'\[DEBUG-'")
+
+    def test_gate_01_double_verification_execution(self) -> None:
+        bug_id = "bug-gate-101"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        repro_path = ws_paths["repro_sh"]
+        repro_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        repro_path.chmod(0o755)
+
+        def dummy_runner(cmd: list[str] | str, cwd: Path) -> tuple[int, str, str]:
+            return (0, "All passed\n", "")
+
+        res = execute_double_verification_gate(
+            repo_root=self.repo_root,
+            bug_id=bug_id,
+            test_command=["npm", "test"],
+            typecheck_command=["npx", "tsc", "--noEmit"],
+            runner=dummy_runner,
+            status_output="M src/order.ts\nM tests/order.test.ts\n",
+        )
+        self.assertEqual(res["status"], "VERIFIED_GREEN")
+        self.assertEqual(res["repro_exit_code"], 0)
+        self.assertEqual(res["test_exit_code"], 0)
+        self.assertEqual(res["typecheck_exit_code"], 0)
+        self.assertEqual(res["probes_found"], 0)
+        self.assertTrue(res["clean_working_tree"])
+
+    def test_gate_02_bounded_chat_summary_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[GATE-02]", content)
+        self.assertRegex(content, r"(?i)summary\s+is\s+strictly\s+bounded\s+to\s+(?:\$?\\le\s*|<=?\s*)15\$?\s+lines")
+        self.assertRegex(content, r"(?i)MUST\s+NOT\s+dump\s+raw\s+stack\s+traces")
+        self.assertRegex(content, r"(?i)bug\s+ID,\s+confirmed\s+root\s+cause,\s+verified\s+seam,\s+and\s+artifact\s+pointers")
+        self.assertIn("Recommend-and-Stop", content)
+
+    def test_gate_02_bounded_chat_summary_formatting(self) -> None:
+        bug_id = "bug-gate-102"
+        root_cause = "Null pointer dereference when user session token is uninitialized"
+        verified_seam = "AuthClient.validateSession(token: string): SessionInfo"
+        artifact_pointers = [
+            f".scratch/diagnostics/{bug_id}/repro.sh",
+            f".scratch/diagnostics/{bug_id}/diagnosis.md",
+        ]
+
+        summary = format_bounded_chat_summary(
+            bug_id=bug_id,
+            root_cause=root_cause,
+            verified_seam=verified_seam,
+            artifact_pointers=artifact_pointers,
+            exit_code=0,
+        )
+
+        res = validate_bounded_chat_summary(summary)
+        self.assertEqual(res["bug_id"], bug_id)
+        self.assertTrue(res["is_bounded"])
+        self.assertLessEqual(res["line_count"], 15)
+        self.assertFalse(res["has_prohibited_traces"])
+        self.assertIn(bug_id, summary)
+        self.assertIn(root_cause, summary)
+        self.assertIn(verified_seam, summary)
+        self.assertIn("repro.sh", summary)
+        self.assertIn("Recommend-and-Stop", summary)
+
+    def test_err_gate_01_regression_rejection_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[ERR-GATE-01]", content)
+        self.assertRegex(content, r"(?i)re-run\s+on\s+repository\s+HEAD")
+        self.assertRegex(content, r"(?i)non-zero\s+(?:status|exit)")
+        self.assertRegex(content, r"(?i)discrepancy\s+between\s+worker\s+report\s+and\s+HEAD\s+reality")
+        self.assertRegex(content, r"(?i)remediation\s+worker")
+
+    def test_err_gate_01_regression_rejection_execution(self) -> None:
+        bug_id = "bug-gate-201"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        repro_path = ws_paths["repro_sh"]
+        repro_path.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+        repro_path.chmod(0o755)
+
+        with self.assertRaises(DoubleVerificationRegressionError) as ctx:
+            execute_double_verification_gate(
+                repo_root=self.repo_root,
+                bug_id=bug_id,
+                runner=lambda cmd, cwd: (1, "", "Regression failure\n"),
+                status_output="M src/order.ts\n",
+            )
+        err = str(ctx.exception)
+        self.assertIn("[ERR-GATE-01]", err)
+        self.assertIn("discrepancy between worker report and HEAD reality", err)
+        self.assertIn("remediation", err)
+
+    def test_edge_gate_01_high_volume_terminal_truncation_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[EDGE-GATE-01]", content)
+        self.assertRegex(content, r"(?i)hundreds\s+of\s+lines\s+of\s+compiler\s+warnings")
+        self.assertRegex(content, r"(?i)suppressed\s+from\s+the\s+chat\s+transcript")
+        self.assertRegex(content, r"(?i)3-line\s+status\s+card")
+
+    def test_edge_gate_01_high_volume_terminal_truncation(self) -> None:
+        bug_id = "bug-gate-301"
+        high_volume_stdout = "\n".join([f"[WARN] TS2304: Cannot find name 'tempVar{i}'" for i in range(500)])
+        high_volume_stderr = "\n".join([f"stderr line {i}: test progress running..." for i in range(300)])
+
+        summary = format_bounded_chat_summary(
+            bug_id=bug_id,
+            root_cause="Out-of-bounds array access in packet parser",
+            verified_seam="PacketParser.readHeader()",
+            artifact_pointers=[f".scratch/diagnostics/{bug_id}/repro.sh"],
+            terminal_stdout=high_volume_stdout,
+            terminal_stderr=high_volume_stderr,
+            exit_code=0,
+        )
+
+        self.assertNotIn("TS2304", summary)
+        self.assertNotIn("stderr line", summary)
+        self.assertRegex(summary, r"(?i)###\s+Double-Verification\s+Gate")
+        self.assertRegex(summary, r"(?i)Status:\s+Repro\s+&\s+Targeted\s+Tests\s+Green")
+        self.assertRegex(summary, r"(?i)Probes:\s+0\s+remaining")
+        lines = [line for line in summary.strip().splitlines() if line.strip()]
+        self.assertLessEqual(len(lines), 15)
+
+    def test_err_gate_02_prohibited_chat_dump_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[ERR-GATE-02]", content)
+        self.assertRegex(content, r"(?i)chat\s+formatting\s+gate\s+intercepts\s+and\s+truncates")
+        self.assertRegex(content, r"(?i)compressed\s+strictly\s+to\s+(?:\$?\\le\s*|<=?\s*)15\$?\s+lines")
+
+    def test_err_gate_02_prohibited_chat_dump_interception(self) -> None:
+        raw_stack_trace = (
+            "Traceback (most recent call last):\n"
+            "  File \"app/main.py\", line 42, in handle_request\n"
+            "    raise ValueError('Corrupted token state')\n"
+            "ValueError: Corrupted token state\n"
+        )
+        verbose_unbounded = "\n".join([f"Line {i}: verbose diagnostics info..." for i in range(40)])
+
+        with self.assertRaises(ChatFormatViolationError) as ctx1:
+            validate_bounded_chat_summary(raw_stack_trace, strict=True)
+        self.assertIn("[ERR-GATE-02]", str(ctx1.exception))
+
+        with self.assertRaises(ChatFormatViolationError) as ctx2:
+            validate_bounded_chat_summary(verbose_unbounded, strict=True)
+        self.assertIn("[ERR-GATE-02]", str(ctx2.exception))
+
+        intercepted = format_bounded_chat_summary(
+            bug_id="bug-gate-401",
+            root_cause=f"Trace error: {raw_stack_trace}",
+            verified_seam="Auth.verify()",
+            artifact_pointers=[".scratch/diagnostics/bug-gate-401/repro.sh"],
+            terminal_stdout=verbose_unbounded,
+        )
+        self.assertNotIn("Traceback (most recent call last):", intercepted)
+        self.assertNotIn("verbose diagnostics info", intercepted)
+        lines = [l for l in intercepted.strip().splitlines() if l.strip()]
+        self.assertLessEqual(len(lines), 15)
+
+    def test_err_gate_03_repro_permission_auto_remediation_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[ERR-GATE-03]", content)
+        self.assertRegex(content, r"(?i)PermissionError:\s+\[Errno\s+13\]\s+Permission\s+denied")
+        self.assertRegex(content, r"(?i)chmod\s+\+x")
+        self.assertRegex(content, r"(?i)re-runs\s+the\s+verification\s+command\s+rather\s+than\s+failing")
+
+    def test_err_gate_03_repro_permission_auto_remediation(self) -> None:
+        bug_id = "bug-gate-501"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        repro_path = ws_paths["repro_sh"]
+        repro_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        repro_path.chmod(0o644)
+        self.assertFalse(os.access(repro_path, os.X_OK))
+
+        res = execute_double_verification_gate(
+            repo_root=self.repo_root,
+            bug_id=bug_id,
+            auto_chmod_repro=True,
+            status_output="M src/billing.ts\n",
+        )
+        self.assertEqual(res["status"], "VERIFIED_GREEN")
+        self.assertEqual(res["repro_exit_code"], 0)
+        self.assertTrue(os.access(repro_path, os.X_OK))
+
+        repro_path.chmod(0o644)
+        with self.assertRaises((PermissionError, DoubleVerificationError)) as ctx:
+            execute_double_verification_gate(
+                repo_root=self.repo_root,
+                bug_id=bug_id,
+                auto_chmod_repro=False,
+                status_output="M src/billing.ts\n",
+            )
+        self.assertIn("[ERR-GATE-03]", str(ctx.exception))
+
+    def test_edge_gate_02_working_tree_state_verification_in_skill_md(self) -> None:
+        content = self.content
+        self.assertIn("[EDGE-GATE-02]", content)
+        self.assertRegex(content, r"(?i)git\s+status\s+--porcelain")
+        self.assertRegex(content, r"(?i)asserts\s+that\s+only\s+legitimate\s+fix\s+files\s+and\s+regression\s+tests\s+are\s+modified")
+        self.assertRegex(content, r"(?i)untracked\s+probe\s+files\s+or\s+stray\s+scratch\s+logs\s+exist\s+outside")
+        self.assertRegex(content, r"(?i)halts\s+resolution\s+until\s+the\s+tree\s+is\s+sanitized")
+
+    def test_edge_gate_02_working_tree_state_verification(self) -> None:
+        bug_id = "bug-gate-601"
+        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
+        repro_path = ws_paths["repro_sh"]
+        repro_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        repro_path.chmod(0o755)
+
+        clean_status = (
+            " M src/auth/tokenService.ts\n"
+            " M tests/auth/tokenService.test.ts\n"
+            f"?? .scratch/diagnostics/{bug_id}/repro.sh\n"
+        )
+        legit_files = validate_clean_working_tree(
+            repo_root=self.repo_root,
+            bug_id=bug_id,
+            status_output=clean_status,
+        )
+        self.assertEqual(len(legit_files), 2)
+        self.assertIn("src/auth/tokenService.ts", legit_files)
+
+        dirty_status = (
+            " M src/auth/tokenService.ts\n"
+            "?? src/auth/temp_probe.ts\n"
+        )
+        with self.assertRaises(UntrackedArtifactViolationError) as ctx:
+            validate_clean_working_tree(
+                repo_root=self.repo_root,
+                bug_id=bug_id,
+                status_output=dirty_status,
+            )
+        err = str(ctx.exception)
+        self.assertIn("[EDGE-GATE-02]", err)
+        self.assertIn("temp_probe.ts", err)
+        self.assertIn("sanitized", err)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
