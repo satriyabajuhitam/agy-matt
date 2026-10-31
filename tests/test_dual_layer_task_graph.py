@@ -2194,6 +2194,186 @@ class TestEvaluationFallbackAndIntegrityRules(unittest.TestCase):
             )
 
 
+class TestClusteredSubgraphMermaidRenderer(unittest.TestCase):
+    """
+    Covers Ticket 05: Clustered Subgraph Mermaid Dashboard Renderer:
+    - [DASH-01]: Dual-Layer Cockpit with clustered Mermaid subgraphs (S_RESOLVED, S_IN_PROGRESS, S_FRONTIER, S_BLOCKED)
+      and 5-column Markdown status table (| Ticket | Title | Blockers | Status | Verified Commit |),
+      banning raw starter prompt code blocks.
+    - [EDGE-DASH-EMPTY-SUBGRAPH]: Theme-safe rendering of empty clustered subgraphs with clean comment placeholders ('%% None')
+      when clusters contain zero tickets.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.test_dir = tempfile.mkdtemp()
+        self.root = Path(self.test_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_clustered_subgraph_dashboard_rendering_dash_01(self):
+        """[DASH-01] render_task_dashboard partitions ticket nodes into 4 clustered subgraphs and 5-column table."""
+        from scripts.internal.resolve_ticket import render_task_dashboard, validate_task_graph_schema
+
+        tickets = [
+            {"id": "01", "title": "Core Architecture Slice", "blockers": [], "status": "resolved", "commit": "a1b2c3d"},
+            {"id": "02", "title": "Service Layer Slice", "blockers": ["01"], "status": "in-progress"},
+            {"id": "03", "title": "API Engine Slice", "blockers": ["01"], "status": "ready-for-agent"},
+            {"id": "04", "title": "UI Polish Slice", "blockers": ["02", "03"], "status": "blocked"},
+        ]
+        frontier = ["03"]
+
+        dashboard_res = render_task_dashboard(tickets, frontier, feature_slug="test-clustered-feature")
+        dashboard = str(dashboard_res)
+
+        # Layer 1 Lifecycle table checks
+        self.assertIn("## 🧭 Main Flow Lifecycle", dashboard)
+        self.assertIn("| # | Phase | Status | Command | Deliverable |", dashboard)
+        self.assertIn("| 1 | Inception & Grilling | ✅ completed |", dashboard)
+        self.assertIn("| 2 | Living / Delta Spec | ✅ completed |", dashboard)
+        self.assertIn("| 3 | Ticket Decomposition | ✅ completed |", dashboard)
+        self.assertIn("🟡 in-progress (1/4 resolved)", dashboard)
+
+        # Layer 2 Mermaid DAG checks
+        self.assertIn("```mermaid", dashboard)
+        self.assertIn("graph TD", dashboard)
+
+        # Four semantic clustered subgraphs with canonical headers
+        self.assertIn('subgraph S_RESOLVED["✅ Completed & Verified"]', dashboard)
+        self.assertIn('subgraph S_IN_PROGRESS["🟡 In Progress"]', dashboard)
+        self.assertIn('subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', dashboard)
+        self.assertIn('subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]', dashboard)
+
+        # Node declarations with status suffixes
+        self.assertIn('T01["01: Core Architecture Slice (Resolved)"]', dashboard)
+        self.assertIn('T02["02: Service Layer Slice (In Progress)"]', dashboard)
+        self.assertIn('T03["03: API Engine Slice (Frontier)"]', dashboard)
+        self.assertIn('T04["04: UI Polish Slice"]', dashboard)
+
+        # Subgraph structure verification: nodes reside within respective subgraph boundaries
+        mermaid_block = re.search(r"```mermaid\s*\n(.*?)```", dashboard, re.DOTALL).group(1)
+
+        # S_RESOLVED contains T01
+        res_match = re.search(r'subgraph S_RESOLVED\["✅ Completed & Verified"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
+        self.assertIsNotNone(res_match)
+        self.assertIn('T01["01: Core Architecture Slice (Resolved)"]', res_match.group(1))
+
+        # S_IN_PROGRESS contains T02
+        inp_match = re.search(r'subgraph S_IN_PROGRESS\["🟡 In Progress"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
+        self.assertIsNotNone(inp_match)
+        self.assertIn('T02["02: Service Layer Slice (In Progress)"]', inp_match.group(1))
+
+        # S_FRONTIER contains T03
+        fro_match = re.search(r'subgraph S_FRONTIER\["🎯 Active Frontier \(Ready to Start\)"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
+        self.assertIsNotNone(fro_match)
+        self.assertIn('T03["03: API Engine Slice (Frontier)"]', fro_match.group(1))
+
+        # S_BLOCKED contains T04
+        blk_match = re.search(r'subgraph S_BLOCKED\["⏳ Blocked \(Waiting Dependencies\)"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
+        self.assertIsNotNone(blk_match)
+        self.assertIn('T04["04: UI Polish Slice"]', blk_match.group(1))
+
+        # Dependency links rendered outside subgraphs
+        self.assertIn("T01 --> T02", mermaid_block)
+        self.assertIn("T01 --> T03", mermaid_block)
+        self.assertIn("T02 --> T04", mermaid_block)
+        self.assertIn("T03 --> T04", mermaid_block)
+
+        # 5-column status table
+        self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", dashboard)
+        self.assertIn("| 01 | Core Architecture Slice | None | ✅ resolved | a1b2c3d |", dashboard)
+        self.assertIn("| 02 | Service Layer Slice | 01 | 🟡 in-progress | - |", dashboard)
+        self.assertIn("| 03 | API Engine Slice | 01 | ready-for-agent | - |", dashboard)
+        self.assertIn("| 04 | UI Polish Slice | 02, 03 | blocked | - |", dashboard)
+
+        # Prohibited starter prompt code blocks ban
+        self.assertNotIn("## Ready-to-Run Starter Prompt", dashboard)
+        self.assertNotIn("```markdown\n/implement", dashboard)
+        self.assertNotIn("```bash\n/implement", dashboard)
+
+        # Schema & Content validity
+        is_schema_valid, schema_errs = validate_task_graph_schema(dashboard)
+        self.assertTrue(is_schema_valid, f"Task graph schema invalid: {schema_errs}")
+
+        is_content_valid, content_errs = self.validator.validate_task_dashboard_content(dashboard)
+        self.assertTrue(is_content_valid, f"Task dashboard content invalid: {content_errs}")
+
+    def test_clustered_subgraph_dashboard_rendering_edge_dash_empty_subgraph(self):
+        """[EDGE-DASH-EMPTY-SUBGRAPH] Empty semantic clusters emit clean '%% None' comment placeholders without syntax errors."""
+        from scripts.internal.resolve_ticket import render_task_dashboard, validate_task_graph_schema
+
+        # Case A: Initial state where S_RESOLVED and S_IN_PROGRESS are empty
+        tickets_initial = [
+            {"id": "01", "title": "Base Slice", "blockers": [], "status": "ready-for-agent"},
+            {"id": "02", "title": "Dependent Slice", "blockers": ["01"], "status": "blocked"},
+        ]
+        frontier_initial = ["01"]
+
+        dash_initial = str(render_task_dashboard(tickets_initial, frontier_initial, feature_slug="empty-subgraph-test"))
+        mermaid_initial = re.search(r"```mermaid\s*\n(.*?)```", dash_initial, re.DOTALL).group(1)
+
+        res_match = re.search(r'subgraph S_RESOLVED\["✅ Completed & Verified"\](.*?)\n\s*end\b', mermaid_initial, re.DOTALL)
+        self.assertIsNotNone(res_match)
+        self.assertIn("%% None", res_match.group(1))
+
+        inp_match = re.search(r'subgraph S_IN_PROGRESS\["🟡 In Progress"\](.*?)\n\s*end\b', mermaid_initial, re.DOTALL)
+        self.assertIsNotNone(inp_match)
+        self.assertIn("%% None", inp_match.group(1))
+
+        fro_match = re.search(r'subgraph S_FRONTIER\["🎯 Active Frontier \(Ready to Start\)"\](.*?)\n\s*end\b', mermaid_initial, re.DOTALL)
+        self.assertIsNotNone(fro_match)
+        self.assertIn('T01["01: Base Slice (Frontier)"]', fro_match.group(1))
+        self.assertNotIn("%% None", fro_match.group(1))
+
+        blk_match = re.search(r'subgraph S_BLOCKED\["⏳ Blocked \(Waiting Dependencies\)"\](.*?)\n\s*end\b', mermaid_initial, re.DOTALL)
+        self.assertIsNotNone(blk_match)
+        self.assertIn('T02["02: Dependent Slice"]', blk_match.group(1))
+        self.assertNotIn("%% None", blk_match.group(1))
+
+        is_valid_initial, errs_initial = validate_task_graph_schema(dash_initial)
+        self.assertTrue(is_valid_initial, f"Initial empty subgraph schema invalid: {errs_initial}")
+
+        # Case B: All tickets resolved where S_IN_PROGRESS, S_FRONTIER, and S_BLOCKED are empty
+        tickets_all_resolved = [
+            {"id": "01", "title": "Base Slice", "blockers": [], "status": "resolved", "commit": "c0ffee1"},
+            {"id": "02", "title": "Dependent Slice", "blockers": ["01"], "status": "resolved", "commit": "c0ffee2"},
+        ]
+        dash_all = str(render_task_dashboard(tickets_all_resolved, [], feature_slug="empty-subgraph-test"))
+        mermaid_all = re.search(r"```mermaid\s*\n(.*?)```", dash_all, re.DOTALL).group(1)
+
+        res_match_all = re.search(r'subgraph S_RESOLVED\["✅ Completed & Verified"\](.*?)\n\s*end\b', mermaid_all, re.DOTALL)
+        self.assertIsNotNone(res_match_all)
+        self.assertIn('T01["01: Base Slice (Resolved)"]', res_match_all.group(1))
+        self.assertIn('T02["02: Dependent Slice (Resolved)"]', res_match_all.group(1))
+        self.assertNotIn("%% None", res_match_all.group(1))
+
+        inp_match_all = re.search(r'subgraph S_IN_PROGRESS\["🟡 In Progress"\](.*?)\n\s*end\b', mermaid_all, re.DOTALL)
+        self.assertIsNotNone(inp_match_all)
+        self.assertIn("%% None", inp_match_all.group(1))
+
+        fro_match_all = re.search(r'subgraph S_FRONTIER\["🎯 Active Frontier \(Ready to Start\)"\](.*?)\n\s*end\b', mermaid_all, re.DOTALL)
+        self.assertIsNotNone(fro_match_all)
+        self.assertIn("%% None", fro_match_all.group(1))
+
+        blk_match_all = re.search(r'subgraph S_BLOCKED\["⏳ Blocked \(Waiting Dependencies\)"\](.*?)\n\s*end\b', mermaid_all, re.DOTALL)
+        self.assertIsNotNone(blk_match_all)
+        self.assertIn("%% None", blk_match_all.group(1))
+
+        is_valid_all, errs_all = validate_task_graph_schema(dash_all)
+        self.assertTrue(is_valid_all, f"All-resolved empty subgraph schema invalid: {errs_all}")
+
+        # Case C: Zero tickets scheduled
+        dash_empty = str(render_task_dashboard([], [], feature_slug="empty-subgraph-test"))
+        self.assertIn("%% Empty task graph - no tickets scheduled", dash_empty)
+        for sg_name in ('S_RESOLVED["✅ Completed & Verified"]', 'S_IN_PROGRESS["🟡 In Progress"]', 'S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', 'S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]'):
+            self.assertIn(f"subgraph {sg_name}", dash_empty)
+
+        is_valid_empty, errs_empty = validate_task_graph_schema(dash_empty)
+        self.assertTrue(is_valid_empty, f"Zero ticket dashboard schema invalid: {errs_empty}")
+
+
+
 if __name__ == "__main__":
     unittest.main()
 

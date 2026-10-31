@@ -5072,13 +5072,21 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         - Strictly omits raw starter prompt code blocks.
         """
         frontier_set: set[str] = set()
-        for f in active_frontier:
-            f_s = str(f).strip().lstrip("#").lower()
-            if f_s.startswith("ticket-"):
-                f_s = f_s[7:].strip()
-            if f_s.isdigit():
-                frontier_set.add(f"{int(f_s):02d}")
-            frontier_set.add(f_s)
+        if active_frontier is not None:
+            for f in active_frontier:
+                f_s = str(f).strip().lstrip("#").lower()
+                if f_s.startswith("ticket-"):
+                    f_s = f_s[7:].strip()
+                if f_s.isdigit():
+                    frontier_set.add(f"{int(f_s):02d}")
+                frontier_set.add(f_s)
+        else:
+            calc_f = self.calculate_unblocked_frontier(tickets)
+            for f in calc_f:
+                f_s = str(f).strip().lstrip("#").lower()
+                if f_s.isdigit():
+                    frontier_set.add(f"{int(f_s):02d}")
+                frontier_set.add(f_s)
 
         mermaid_lines = ["```mermaid", "graph TD"]
         table_rows = [
@@ -5392,6 +5400,28 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         ])
         lifecycle_block = "\n".join(lifecycle_rows)
 
+        resolved_nodes: list[str] = []
+        in_progress_nodes: list[str] = []
+        frontier_nodes: list[str] = []
+        blocked_nodes: list[str] = []
+        link_lines: list[str] = []
+
+        all_ticket_ids: set[str] = set()
+        for t in normalized_tickets:
+            raw_id = (
+                t.get("id")
+                if t.get("id") is not None
+                else (t.get("number") if t.get("number") is not None else t.get("ticket"))
+            )
+            if raw_id is not None:
+                c_id = str(raw_id).strip().lstrip("#")
+                if c_id.lower().startswith("ticket-"):
+                    c_id = c_id[7:].strip()
+                if c_id.isdigit():
+                    c_id = f"{int(c_id):02d}"
+                if c_id:
+                    all_ticket_ids.add(c_id)
+
         for t in normalized_tickets:
             raw_id = (
                 t.get("id")
@@ -5420,8 +5450,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             safe_node_id = re.sub(r"[^a-zA-Z0-9_]", "_", clean_id) if clean_id else "unknown"
             node_var = f"T{safe_node_id}"
 
-            escaped_title = title.replace('"', "#quot;")
-            label = f"{clean_id}: {escaped_title}"
+            clean_title = title.strip()
+            if clean_title.startswith(f"{clean_id}:"):
+                clean_title = clean_title.split(":", 1)[1].strip()
+            clean_title = re.sub(r"\s*\((?:Resolved|In Progress|Frontier)\)$", "", clean_title, flags=re.IGNORECASE).strip()
+            escaped_title = clean_title.replace('"', "#quot;")
 
             clean_status = status.lower().strip("`* \t")
             if clean_status.startswith("🟡"):
@@ -5430,24 +5463,30 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 clean_status = clean_status[1:].strip("`* \t")
 
             is_resolved = self._is_status_resolved(clean_status)
+            is_in_progress = self._is_status_in_progress(clean_status)
 
             if is_resolved:
-                if not label.endswith("(Resolved)"):
-                    label += " (Resolved)"
+                label = f"{clean_id}: {escaped_title} (Resolved)"
+                resolved_nodes.append(f'    {node_var}["{label}"]')
+            elif is_in_progress:
+                label = f"{clean_id}: {escaped_title} (In Progress)"
+                in_progress_nodes.append(f'    {node_var}["{label}"]')
             elif is_frontier:
-                if not label.endswith("(Frontier)"):
-                    label += " (Frontier)"
-
-            mermaid_lines.append(f'  {node_var}["{label}"]')
+                label = f"{clean_id}: {escaped_title} (Frontier)"
+                frontier_nodes.append(f'    {node_var}["{label}"]')
+            else:
+                label = f"{clean_id}: {escaped_title}"
+                blocked_nodes.append(f'    {node_var}["{label}"]')
 
             formatted_blockers: list[str] = []
             for b in blockers:
-                safe_b_id = re.sub(r"[^a-zA-Z0-9_]", "_", b) if b else "unknown"
-                node_b = f"T{safe_b_id}"
-                mermaid_lines.append(f"  {node_b} --> {node_var}")
-                formatted_blockers.append(b)
+                if b in all_ticket_ids and b != clean_id:
+                    safe_b_id = re.sub(r"[^a-zA-Z0-9_]", "_", b) if b else "unknown"
+                    node_b = f"T{safe_b_id}"
+                    link_lines.append(f"  {node_b} --> {node_var}")
+                    formatted_blockers.append(b)
 
-            if not blockers:
+            if not formatted_blockers:
                 blockers_display = "None (Frontier)" if is_frontier else "None"
             else:
                 blockers_display = ", ".join(formatted_blockers)
@@ -5457,7 +5496,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             if is_resolved:
                 if not display_status.startswith("✅"):
                     display_status = f"✅ {clean_status}"
-            elif ("in-progress" in clean_status or "in_progress" in clean_status) and not display_status.startswith("🟡"):
+            elif is_in_progress and not display_status.startswith("🟡"):
                 display_status = f"🟡 {status}"
 
             commit_val = str(t.get("commit") or t.get("commit_sha") or t.get("verified_commit") or t.get("Verified Commit") or t.get("sha") or "").strip()
@@ -5469,6 +5508,28 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             escaped_blockers_display = blockers_display.replace("|", "\\|")
 
             table_rows.append(f"| {escaped_clean_id} | {escaped_table_title} | {escaped_blockers_display} | {escaped_display_status} | {escaped_commit_display} |")
+
+        subgraphs = [
+            ('subgraph S_RESOLVED["✅ Completed & Verified"]', resolved_nodes),
+            ('subgraph S_IN_PROGRESS["🟡 In Progress"]', in_progress_nodes),
+            ('subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', frontier_nodes),
+            ('subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]', blocked_nodes),
+        ]
+
+        for header, nodes in subgraphs:
+            mermaid_lines.append(f"  {header}")
+            if nodes:
+                mermaid_lines.extend(nodes)
+            else:
+                mermaid_lines.append("    %% None")
+            mermaid_lines.append("  end")
+            mermaid_lines.append("")
+
+        if link_lines:
+            mermaid_lines.extend(link_lines)
+
+        while mermaid_lines and mermaid_lines[-1] == "":
+            mermaid_lines.pop()
 
         mermaid_lines.append("```")
 
@@ -5486,6 +5547,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             f"{table_block}\n"
         )
         return artifact
+
 
     @staticmethod
     def _is_status_in_progress(status: str) -> bool:
@@ -6352,12 +6414,15 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     pass
 
         resolved_ids: set[str] = set()
+        all_known_ids: set[str] = set()
         for t in norm_tickets:
             tid = str(t.get("id", "")).strip().lstrip("#")
             if tid.lower().startswith("ticket-"):
                 tid = tid[7:].strip()
             if tid.isdigit():
                 tid = f"{int(tid):02d}"
+            if tid:
+                all_known_ids.add(tid)
             status = str(t.get("status", "")).strip()
             if self._is_status_resolved(status):
                 resolved_ids.add(tid)
@@ -6374,10 +6439,30 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 continue
 
             clean_blockers = self._parse_blocker_ids(t.get("blockers"))
-            if all(b in resolved_ids for b in clean_blockers):
+            existing_blockers = [b for b in clean_blockers if b in all_known_ids and b != tid]
+            if all(b in resolved_ids for b in existing_blockers):
                 frontier.append(tid)
 
         return frontier
+
+    def validate_ticket_blockers(
+        self,
+        tickets: list[dict | Path | str] | Path | str,
+        root_dir: Path | str | None = None,
+        raise_on_cycle: bool = True,
+        emit_warnings: bool = True,
+    ) -> Any:
+        """
+        [EDGE-DAG-SELF-REF] [ERR-DAG-ORPHAN] Validates ticket blocker dependencies for self-loops and orphans.
+        """
+        from scripts.internal.resolve_ticket import validate_ticket_blockers
+        return validate_ticket_blockers(
+            tickets,
+            validator=self,
+            root_dir=root_dir,
+            raise_on_cycle=raise_on_cycle,
+            emit_warnings=emit_warnings,
+        )
 
     def topological_sort_tickets(self, tickets: list[dict | Path | str] | Path | str) -> list[str]:
         """

@@ -2517,18 +2517,18 @@ def _find_cycle_nodes(nodes: set[str], blockers_map: dict[str, set[str]]) -> set
     return cycle_nodes if cycle_nodes else set(nodes)
 
 
-def topological_sort_tickets(
+def _node_sort_key(node_id: str) -> tuple[int, str]:
+    clean = node_id.strip().lstrip("#")
+    if clean.lower().startswith("ticket-"):
+        clean = clean[7:].strip()
+    return (int(clean), node_id) if clean.isdigit() else (9999, node_id)
+
+
+def _normalize_scanned_tickets(
     tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
-    *,
     validator: ManifestValidator | None = None,
     root_dir: Path | str | None = None,
-) -> list[str]:
-    """
-    [DAG-01] [ERR-DAG-CYCLE] Computes deterministic topological sort order of tickets using Kahn's algorithm
-    and validates that the task graph is a directed acyclic graph (DAG) with zero cycles.
-    If a circular dependency cycle is detected, immediately halts with DagCycleError and diagnostic:
-    '[ERR-DAG-CYCLE] Deadlock detected: Circular dependency detected involving ticket(s): <cycle-ticket-ids>. Please resolve blockers.'
-    """
+) -> list[dict[str, Any]]:
     v = validator or ManifestValidator()
     base_root = Path(root_dir) if root_dir else None
 
@@ -2570,8 +2570,197 @@ def topological_sort_tickets(
     elif isinstance(tickets_or_tracker, dict):
         scanned_tickets = [dict(tickets_or_tracker)]
 
+    return scanned_tickets
+
+
+class BlockerValidationResult:
+    """
+    [EDGE-DAG-SELF-REF] [ERR-DAG-ORPHAN] Structured outcome of ticket blocker integrity validation.
+    Detects self-referential blocker loops and orphan blocker references across decomposed tickets.
+    """
+    is_valid: bool
+    self_referential_tickets: list[str]
+    orphan_blockers: list[tuple[str, str]]
+    warnings: list[str]
+    errors: list[str]
+    diagnostic: str
+
+    def __init__(
+        self,
+        is_valid: bool,
+        self_referential_tickets: Sequence[str] | None = None,
+        orphan_blockers: Sequence[tuple[str, str]] | None = None,
+        warnings: Sequence[str] | None = None,
+        errors: Sequence[str] | None = None,
+        diagnostic: str = "",
+    ) -> None:
+        self.is_valid = is_valid
+        self.self_referential_tickets = list(self_referential_tickets or [])
+        self.orphan_blockers = list(orphan_blockers or [])
+        self.warnings = list(warnings or [])
+        self.errors = list(errors or [])
+        self.diagnostic = diagnostic
+
+    @property
+    def ok(self) -> bool:
+        return self.is_valid
+
+    @property
+    def has_orphans(self) -> bool:
+        return bool(self.orphan_blockers)
+
+    @property
+    def has_self_ref(self) -> bool:
+        return bool(self.self_referential_tickets)
+
+    def format_warnings(self) -> str:
+        return "\n".join(self.warnings)
+
+    def format_errors(self) -> str:
+        return "\n".join(self.errors)
+
+    def __bool__(self) -> bool:
+        return self.is_valid
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter((self.is_valid, self.warnings, self.errors))
+
+    def __getitem__(self, index: int) -> Any:
+        return (self.is_valid, self.warnings, self.errors)[index]
+
+    def __len__(self) -> int:
+        return 3
+
+    def __repr__(self) -> str:
+        return (
+            f"BlockerValidationResult(is_valid={self.is_valid}, "
+            f"self_referential_tickets={self.self_referential_tickets!r}, "
+            f"orphan_blockers={self.orphan_blockers!r}, "
+            f"warnings={self.warnings!r}, errors={self.errors!r})"
+        )
+
+
+def validate_ticket_blockers(
+    tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
+    *,
+    validator: ManifestValidator | None = None,
+    root_dir: Path | str | None = None,
+    raise_on_cycle: bool = True,
+    emit_warnings: bool = True,
+) -> BlockerValidationResult:
+    """
+    [EDGE-DAG-SELF-REF] [ERR-DAG-ORPHAN] Validates ticket blocker dependencies for:
+    1. Single-node self-referential blocker loops (Ticket 02 blocked by 02).
+       Halts immediately with DagCycleError and diagnostic:
+       '[ERR-DAG-CYCLE] Deadlock detected: Self-referential blocker loop detected for ticket <id>. A ticket cannot block itself.'
+    2. Orphan blocker references (referencing ticket IDs that do not exist in the feature directory).
+       Emits actionable warning diagnostic:
+       '[ERR-DAG-ORPHAN] Warning: Ticket <id> references non-existent blocker ticket '<blocker>'. Blocker reference ignored.'
+    """
+    v = validator or ManifestValidator()
+    scanned_tickets = _normalize_scanned_tickets(tickets_or_tracker, validator=v, root_dir=root_dir)
+
+    ticket_map: dict[str, dict[str, Any]] = {}
+    blockers_map: dict[str, list[str]] = {}
+
+    for t in scanned_tickets:
+        raw_id = str(t.get("id", "")).strip().lstrip("#")
+        if raw_id.lower().startswith("ticket-"):
+            raw_id = raw_id[7:].strip()
+        if raw_id.isdigit():
+            tid = f"{int(raw_id):02d}"
+        elif raw_id:
+            tid = raw_id
+        elif t.get("path"):
+            stem = Path(t["path"]).stem
+            m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", stem, re.IGNORECASE)
+            tid = f"{int(m.group(1)):02d}" if m else stem
+        else:
+            raw_title = str(t.get("title", ""))
+            m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", raw_title, re.IGNORECASE)
+            tid = f"{int(m.group(1)):02d}" if m else raw_title
+
+        ticket_map[tid] = t
+        raw_blockers = t.get("blockers") or t.get("blocked_by") or t.get("Blocked by") or []
+        blockers_map[tid] = list(v._parse_blocker_ids(raw_blockers))
+
+    all_ids = sorted(ticket_map.keys(), key=_node_sort_key)
+    self_referential_tickets: list[str] = []
+    errors: list[str] = []
+
+    for tid in all_ids:
+        if tid in blockers_map.get(tid, []):
+            self_referential_tickets.append(tid)
+            err_msg = (
+                f"[ERR-DAG-CYCLE] Deadlock detected: Self-referential blocker loop "
+                f"detected for ticket {tid}. A ticket cannot block itself."
+            )
+            errors.append(err_msg)
+
+    orphan_blockers: list[tuple[str, str]] = []
+    warnings: list[str] = []
+
+    for tid in all_ids:
+        for b in blockers_map.get(tid, []):
+            if b != tid and b not in ticket_map:
+                orphan_blockers.append((tid, b))
+                warn_msg = (
+                    f"[ERR-DAG-ORPHAN] Warning: Ticket {tid} references non-existent "
+                    f"blocker ticket '{b}'. Blocker reference ignored."
+                )
+                warnings.append(warn_msg)
+
+    if emit_warnings and warnings:
+        for w in warnings:
+            sys.stderr.write(w + "\n")
+
+    if self_referential_tickets and raise_on_cycle:
+        first_tid = self_referential_tickets[0]
+        cycle_str = ", ".join(sorted(self_referential_tickets, key=_node_sort_key))
+        msg = (
+            f"[ERR-DAG-CYCLE] Deadlock detected: Self-referential blocker loop "
+            f"detected for ticket {first_tid}. A ticket cannot block itself. "
+            f"Deadlock detected: Circular dependency detected involving ticket(s): {cycle_str}. Please resolve blockers."
+        )
+        raise DagCycleError(msg, cycle_tickets=sorted(self_referential_tickets, key=_node_sort_key))
+
+    is_valid = len(errors) == 0
+    diagnostic = "\n".join(errors + warnings)
+    return BlockerValidationResult(
+        is_valid=is_valid,
+        self_referential_tickets=self_referential_tickets,
+        orphan_blockers=orphan_blockers,
+        warnings=warnings,
+        errors=errors,
+        diagnostic=diagnostic,
+    )
+
+
+def topological_sort_tickets(
+    tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
+    *,
+    validator: ManifestValidator | None = None,
+    root_dir: Path | str | None = None,
+) -> list[str]:
+    """
+    [DAG-01] [ERR-DAG-CYCLE] Computes deterministic topological sort order of tickets using Kahn's algorithm
+    and validates that the task graph is a directed acyclic graph (DAG) with zero cycles.
+    If a circular dependency cycle is detected, immediately halts with DagCycleError and diagnostic:
+    '[ERR-DAG-CYCLE] Deadlock detected: Circular dependency detected involving ticket(s): <cycle-ticket-ids>. Please resolve blockers.'
+    """
+    v = validator or ManifestValidator()
+    scanned_tickets = _normalize_scanned_tickets(tickets_or_tracker, validator=v, root_dir=root_dir)
+
     if not scanned_tickets:
         return []
+
+    validate_ticket_blockers(
+        scanned_tickets,
+        validator=v,
+        root_dir=root_dir,
+        raise_on_cycle=True,
+        emit_warnings=True,
+    )
 
     ticket_map: dict[str, dict[str, Any]] = {}
     blockers_map: dict[str, set[str]] = {}
@@ -2596,12 +2785,6 @@ def topological_sort_tickets(
         ticket_map[tid] = t
         raw_blockers = t.get("blockers") or t.get("blocked_by") or t.get("Blocked by") or []
         blockers_map[tid] = set(v._parse_blocker_ids(raw_blockers))
-
-    def _node_sort_key(node_id: str) -> tuple[int, str]:
-        clean = node_id.strip().lstrip("#")
-        if clean.lower().startswith("ticket-"):
-            clean = clean[7:].strip()
-        return (int(clean), node_id) if clean.isdigit() else (9999, node_id)
 
     all_node_ids = set(ticket_map.keys())
     in_degree: dict[str, int] = {
@@ -2638,6 +2821,7 @@ def topological_sort_tickets(
         raise DagCycleError(msg, cycle_tickets=cycle_ids_sorted)
 
     return topological_order
+
 
 
 def render_task_dashboard(
@@ -2739,6 +2923,9 @@ def render_task_dashboard(
                         detected_slug = parts[idx + 1]
                         break
 
+    if scanned_tickets:
+        topological_sort_tickets(scanned_tickets, validator=v, root_dir=base_root)
+
     frontier_ids: list[str] = []
     if active_frontier is not None:
         for f in active_frontier:
@@ -2766,9 +2953,6 @@ def render_task_dashboard(
                     resolved_count += 1
             except Exception:
                 pass
-
-    if scanned_tickets:
-        topological_sort_tickets(scanned_tickets, validator=v, root_dir=base_root)
 
     all_resolved = total_tickets > 0 and resolved_count >= total_tickets
 

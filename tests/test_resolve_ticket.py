@@ -7740,6 +7740,208 @@ class TestTopologicalDagCycleDetection(unittest.TestCase):
         self.assertEqual(sorted(ctx.exception.cycle_tickets), ["01", "02"])
 
 
+class TestOrphanAndSelfReferentialBlockers(unittest.TestCase):
+    """
+    [EDGE-DAG-SELF-REF] [ERR-DAG-ORPHAN] Test suite for Blocker Integrity Guards:
+    - Single-node self-referential blocker loops ([EDGE-DAG-SELF-REF])
+    - Orphan blocker references to non-existent tickets ([ERR-DAG-ORPHAN])
+    Tested strictly at the public seam scripts/internal/resolve_ticket.py#validate_ticket_blockers.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "test-blocker-guards-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blocked_by: str = "None (Frontier - can start immediately)",
+        context: str = ".scratch/test-blocker-guards-feature/spec.md#L46-L60",
+        seam: str = "scripts/internal/resolve_ticket.py#validate_ticket_blockers",
+        verification: str = 'python3 -m unittest tests/test_resolve_ticket.py -k "test_orphan_and_self_referential_blockers" -f',
+        scenario_tags: list[str] | None = None,
+    ) -> Path:
+        tags = scenario_tags or ["EDGE-DAG-SELF-REF"]
+        criteria_lines = "\n".join(
+            f"- [ ] **[{t}]**: GIVEN requirement for {t}, WHEN executed, THEN succeed."
+            for t in tags
+        )
+        content = (
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blocked_by}\n"
+            f"**Context:** {context}\n"
+            f"**Seam:** {seam}\n"
+            f"**Verification:** {verification}\n"
+            f"**Guardrails:** Follow TDD Red-Green-Refactor, zero any, verify tsc --noEmit.\n\n"
+            f"## What to build:\nOrphan and self-referential blocker integrity guards.\n\n"
+            f"## Acceptance Criteria\n{criteria_lines}\n\n"
+            f"## Completion Protocol\n1. Verify behavior.\n2. Commit to HEAD.\n"
+        )
+        p = self.issues_dir / filename
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_orphan_and_self_referential_blockers_edge_dag_self_ref(self):
+        """
+        [EDGE-DAG-SELF-REF] GIVEN a ticket markdown file declaring its own ticket identifier in its blockers frontmatter (e.g. Ticket 02 blocked by Ticket 02),
+        WHEN resolve_ticket.py --render-dashboard or topological sort validation executes,
+        THEN the engine detects the immediate self-loop cycle,
+        AND halts immediately with exit code 1, outputting [ERR-DAG-CYCLE] Deadlock detected: Self-referential blocker loop detected for ticket 02. A ticket cannot block itself.,
+        preventing corrupt task graph generation on disk.
+        """
+        from scripts.internal.resolve_ticket import (
+            validate_ticket_blockers,
+            topological_sort_tickets,
+            render_task_dashboard,
+            DagCycleError,
+        )
+
+        self._create_ticket("01-core.md", "01: Core Architecture", blocked_by="None")
+        self._create_ticket("02-service.md", "02: Service Layer", blocked_by="02")
+
+        # 1. Direct validation seam call with raise_on_cycle=True
+        with self.assertRaises(DagCycleError) as ctx:
+            validate_ticket_blockers(self.feature_dir, root_dir=self.test_root)
+        err_msg = str(ctx.exception)
+        self.assertIn("[ERR-DAG-CYCLE]", err_msg)
+        self.assertIn("Deadlock detected: Self-referential blocker loop detected for ticket 02. A ticket cannot block itself.", err_msg)
+        self.assertEqual(ctx.exception.cycle_tickets, ["02"])
+
+        # 2. Direct validation seam call with raise_on_cycle=False
+        res = validate_ticket_blockers(self.feature_dir, root_dir=self.test_root, raise_on_cycle=False)
+        self.assertFalse(res.is_valid)
+        self.assertTrue(res.has_self_ref)
+        self.assertEqual(res.self_referential_tickets, ["02"])
+        self.assertIn("Deadlock detected: Self-referential blocker loop detected for ticket 02. A ticket cannot block itself.", res.format_errors())
+
+        # 3. Topological sort integration
+        with self.assertRaises(DagCycleError) as ctx_topo:
+            topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+        self.assertIn("Deadlock detected: Self-referential blocker loop detected for ticket 02. A ticket cannot block itself.", str(ctx_topo.exception))
+
+        # 4. render_task_dashboard integration
+        with self.assertRaises(DagCycleError):
+            render_task_dashboard(self.feature_dir, root_dir=self.test_root)
+
+        # 5. CLI --render-dashboard halts with exit code 1 and outputs diagnostic to stderr
+        proc = subprocess.run(
+            [sys.executable, str(self.script_path), "--render-dashboard", str(self.feature_dir), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("[ERR-DAG-CYCLE]", proc.stderr)
+        self.assertIn("Deadlock detected: Self-referential blocker loop detected for ticket 02. A ticket cannot block itself.", proc.stderr)
+        self.assertNotIn("Traceback (most recent call last):", proc.stderr)
+
+        # 6. Strictly prevents corrupt task graph generation on disk
+        task_graph_path = self.feature_dir / "task-graph.md"
+        self.assertFalse(task_graph_path.exists(), "task-graph.md must NOT be created when self-referential blocker is detected")
+
+    def test_orphan_and_self_referential_blockers_err_dag_orphan(self):
+        """
+        [ERR-DAG-ORPHAN] GIVEN a ticket declaring a blocker reference that does not correspond to any existing ticket ID in the feature issues directory,
+        WHEN resolve_ticket.py evaluates graph dependencies,
+        THEN the engine detects the orphan blocker reference,
+        outputs an explicit diagnostic warning identifying the missing blocker ticket ID,
+        and prevents the orphan reference from corrupting Mermaid arrow syntax or stalling the active frontier calculation.
+        """
+        from scripts.internal.resolve_ticket import (
+            validate_ticket_blockers,
+            render_task_dashboard,
+            topological_sort_tickets,
+        )
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        # Ticket 01 is root, Ticket 02 references non-existent blocker 99
+        self._create_ticket("01-core.md", "01: Core Architecture", blocked_by="None")
+        self._create_ticket("02-service.md", "02: Service Layer", blocked_by="99")
+
+        # 1. Direct validation seam call: detects orphan reference with diagnostic warning identifying 99 and 02
+        res = validate_ticket_blockers(self.feature_dir, root_dir=self.test_root, emit_warnings=False)
+        self.assertTrue(res.is_valid)
+        self.assertTrue(res.has_orphans)
+        self.assertEqual(res.orphan_blockers, [("02", "99")])
+        self.assertTrue(
+            any("[ERR-DAG-ORPHAN]" in w and "99" in w and "02" in w for w in res.warnings),
+            f"Warnings must contain [ERR-DAG-ORPHAN] identifying missing blocker 99 and ticket 02, got: {res.warnings}",
+        )
+
+        # 2. Frontier calculation: Ticket 02 must NOT be stalled by orphan blocker 99
+        validator = ManifestValidator()
+        tickets = validator.scan_tickets_from_tracker(self.feature_dir)
+        frontier = validator.calculate_unblocked_frontier(tickets)
+        self.assertIn("01", frontier)
+        self.assertIn("02", frontier, "Ticket 02 must be in frontier; orphan blocker 99 must not stall calculation")
+
+        # 3. Topological sort succeeds without cycle errors
+        order = topological_sort_tickets(self.feature_dir, root_dir=self.test_root)
+        self.assertEqual(sorted(order), ["01", "02"])
+
+        # 4. render_task_dashboard: Mermaid syntax is not corrupted with phantom T99 arrow
+        dash_res = render_task_dashboard(self.feature_dir, root_dir=self.test_root)
+        tg_content = dash_res.artifact
+        self.assertNotIn("T99 --> T02", tg_content)
+        self.assertNotIn("T99", tg_content, "Phantom node T99 must not be emitted in Mermaid graph")
+        self.assertIn("T02", tg_content)
+
+        # 5. CLI execution: outputs diagnostic warning to stderr and succeeds with exit code 0
+        proc = subprocess.run(
+            [sys.executable, str(self.script_path), "--render-dashboard", str(self.feature_dir), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("[ERR-DAG-ORPHAN]", proc.stderr)
+        self.assertIn("99", proc.stderr)
+        self.assertIn("02", proc.stderr)
+        self.assertNotIn("T99 -->", proc.stdout)
+
+    def test_orphan_and_self_referential_blockers_in_memory_and_edge_cases(self):
+        """
+        [EDGE-DAG-SELF-REF] [ERR-DAG-ORPHAN] Validates in-memory dicts, empty input,
+        multiple orphan blockers, and complex combinations.
+        """
+        from scripts.internal.resolve_ticket import (
+            validate_ticket_blockers,
+            DagCycleError,
+        )
+
+        empty_res = validate_ticket_blockers([], emit_warnings=False)
+        self.assertTrue(empty_res.is_valid)
+        self.assertFalse(empty_res.has_orphans)
+        self.assertFalse(empty_res.has_self_ref)
+
+        multi_orphan = [
+            {"id": "01", "blockers": []},
+            {"id": "02", "blockers": ["88", "99"]},
+        ]
+        res = validate_ticket_blockers(multi_orphan, emit_warnings=False)
+        self.assertTrue(res.is_valid)
+        self.assertEqual(res.orphan_blockers, [("02", "88"), ("02", "99")])
+        self.assertEqual(len(res.warnings), 2)
+
+        self_ref_dict = [
+            {"id": "03", "blockers": ["03"]},
+        ]
+        with self.assertRaises(DagCycleError) as ctx:
+            validate_ticket_blockers(self_ref_dict)
+        self.assertIn("Deadlock detected: Self-referential blocker loop detected for ticket 03. A ticket cannot block itself.", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
 
