@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Generator, Mapping, Sequence, TypedDict
+from typing import Generator, Mapping, Sequence, TypedDict
 
 SLUG_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
@@ -87,12 +87,17 @@ class DownstreamRouteRecommendation:
     rationale: str
 
 
+class ChurnHotspot(TypedDict):
+    path: str
+    churn_count: int
+
+
 class ChurnAnalysisResult(TypedDict):
     commit_count: int
     fallback_active: bool
     fallback_mode: str | None
     summary_note: str
-    hotspots: list[dict[str, Any]]
+    hotspots: list[ChurnHotspot]
 
 
 class AdrOfferResult(TypedDict):
@@ -103,6 +108,72 @@ class AdrOfferResult(TypedDict):
     suggested_adr_path: str
     ask_question_prompt: str
     options: list[str]
+
+
+class CallerCallSiteDict(TypedDict, total=False):
+    file_path: str
+    line_number: int
+    invocation_signature: str
+
+
+class WorkspaceLockData(TypedDict, total=False):
+    pid: int
+    timestamp: float
+    created_at: str
+    module_slug: str
+    ttl_seconds: float
+
+
+class WorkspaceConcurrencyResult(TypedDict, total=False):
+    locked: bool
+    active: bool
+    lock_file: Path
+    stale_reclaimed: bool
+    owned_by_current: bool
+    pid: int | None
+
+
+class WorkspaceInitResult(TypedDict):
+    workspace: Path
+    proposals: Path
+    critiques: Path
+    debate_matrix: Path
+    migration_assessment: Path
+    report_html: Path
+    lock_file: Path
+    evicted_files: list[Path]
+
+
+class SubagentBrief(TypedDict):
+    TypeName: str
+    Role: str
+    Model: str
+    Workspace: str
+    prompt: str
+
+
+class Stage1DesignExplorerBrief(SubagentBrief):
+    archetype: str
+    target_proposal_path: str
+
+
+class Stage2CritiqueBrief(SubagentBrief):
+    author_archetype: str
+    rival_archetype: str
+    target_critique_path: str
+
+
+class Stage3SynthesisBrief(SubagentBrief):
+    target_debate_matrix_path: str
+    target_migration_path: str
+    target_report_html_path: str
+
+
+class PreviewServerResult(TypedDict):
+    port: int
+    url: str
+    network_url: str
+    target: str
 
 
 @dataclass(frozen=True)
@@ -147,7 +218,7 @@ class ArchitectureScopeConfig:
         is_direct: bool = False,
         fallback_active: bool = False,
         fallback_mode: str | None = None,
-        workspace_paths: Mapping[str, Any] | None = None,
+        workspace_paths: WorkspaceInitResult | Mapping[str, Path] | None = None,
     ) -> None:
         self.scope = scope
         self.module_path = module_path
@@ -291,7 +362,7 @@ def validate_workspace_concurrency(
     current_pid: int | None = None,
     lock_timeout_seconds: float = 3600.0,
     reclaim_stale: bool = True,
-) -> dict[str, Any]:
+) -> WorkspaceConcurrencyResult:
     """
     [ERR-DISK-03] Inspects .scratch/architecture/<module-slug>/.lock for active lock contention.
     Detects whether another active process (PID) or unexpired lock timestamp holds the workspace.
@@ -311,7 +382,7 @@ def validate_workspace_concurrency(
 
     try:
         raw_text = lock_path.read_text(encoding="utf-8")
-        lock_data: dict[str, Any] = json.loads(raw_text) if raw_text.strip() else {}
+        lock_data: WorkspaceLockData = json.loads(raw_text) if raw_text.strip() else {}
     except (OSError, json.JSONDecodeError):
         lock_data = {}
 
@@ -521,7 +592,7 @@ def init_architecture_workspace(
     evict_stale: bool = True,
     acquire_lock: bool = False,
     current_pid: int | None = None,
-) -> dict[str, Any]:
+) -> WorkspaceInitResult:
     """
     Initializes on-disk workspace directory structure for the Design It Twice swarm ([DISK-01]).
     Enforces concurrency lock checking ([ERR-DISK-03]) and clean stale artifact eviction ([ERR-DISK-01]).
@@ -736,7 +807,7 @@ def build_stage1_design_explorer_brief(
     archetype: str,
     module_path: str | None = None,
     shared_notes_path: str | None = None,
-) -> dict[str, Any]:
+) -> Stage1DesignExplorerBrief:
     """
     [SWARM-01] Generates Structured Subagent Brief for Stage 1 Architectural Design Explorer (design-explorer)
     with pristine context window (0 prior tokens), Workspace: 'inherit', Model: 'pro',
@@ -818,7 +889,7 @@ def build_stage2_critique_brief(
     rival_proposal_path: Path | str | None = None,
     module_path: str | None = None,
     shared_notes_path: str | None = None,
-) -> dict[str, Any]:
+) -> Stage2CritiqueBrief:
     """
     [SWARM-03] Generates Structured Subagent Brief for Stage 2 Adversarial Cross-Examination (design-explorer)
     with clean context window (0 prior tokens), Workspace: 'inherit', Model: 'pro'.
@@ -970,7 +1041,7 @@ def build_stage3_synthesis_brief(
     critique_paths: Sequence[Path | str] | None = None,
     module_path: str | None = None,
     shared_notes_path: str | None = None,
-) -> dict[str, Any]:
+) -> Stage3SynthesisBrief:
     """
     [SWARM-04] Generates Structured Subagent Brief for Stage 3 Synthesis Worker (design-explorer)
     with clean context window (0 prior tokens), Workspace: 'inherit', Model: 'pro'.
@@ -1231,7 +1302,7 @@ def render_report_html(
 
 
 def calculate_caller_blast_radius(
-    call_sites: Sequence[CallerCallSite | dict[str, Any]],
+    call_sites: Sequence[CallerCallSite | CallerCallSiteDict],
 ) -> BlastRadiusScore:
     """
     [MOD-01] Computes the Caller Blast Radius Score defined by the count of distinct
@@ -1369,7 +1440,7 @@ project.saveSync();
 def compile_migration_assessment(
     module_slug: str,
     target_module: str,
-    call_sites: Sequence[CallerCallSite | dict[str, Any]],
+    call_sites: Sequence[CallerCallSite | CallerCallSiteDict],
     hybrid_summary: str | None = None,
     codemod_script: str | None = None,
 ) -> str:
@@ -1615,7 +1686,7 @@ def analyze_repository_churn(
     back from churn-based ranking to structural AST complexity scanning across public exported interfaces.
     """
     count = git_commit_count
-    hotspots: list[dict[str, Any]] = []
+    hotspots: list[ChurnHotspot] = []
 
     if count is None and repo_root is not None:
         try:
@@ -1722,7 +1793,7 @@ def build_adr_offer_on_rejection(
 def transition_survey_candidate_to_swarm(
     repo_root: Path | str,
     selected_candidate: str,
-) -> dict[str, Any]:
+) -> WorkspaceInitResult:
     """
     [SCOPE-01] Transitions selected candidate from Scope 1 survey into the 3-Stage Design It Twice swarm
     under .scratch/architecture/<selected-module-slug>/.
@@ -2027,7 +2098,6 @@ def verify_tier2_interfaces(
             if not is_valid_syntax:
                 errors.append(f"[ERR-GATE-01] Invalid TypeScript interface syntax in '{p.name}': {syntax_msg}")
 
-            # Check unannotated any
             any_matches = re.findall(r"(?::\s*any\b|,\s*any\b|\(\s*any\b|=>\s*any\b|<\s*any\s*>|\bas\s+any\b)", block)
             if any_matches:
                 errors.append(
@@ -2035,14 +2105,12 @@ def verify_tier2_interfaces(
                     f"'{any_matches[0]}'. Total TypeScript enforces zero tolerance on any."
                 )
 
-            # Check blind type assertions ('as unknown as T')
             if re.search(r"\bas\s+unknown\s+as\b", block):
                 errors.append(
                     f"[ERR-GATE-01] Blind type assertion ('as unknown as T') detected in proposed TypeScript interface in '{p.name}'. "
                     "Total TypeScript bans double-casting; narrow via discriminated unions or runtime guards."
                 )
 
-            # Check blind casts 'as TargetType'
             for line in block.splitlines():
                 if "import " in line:
                     continue
@@ -2055,14 +2123,12 @@ def verify_tier2_interfaces(
                             "Total TypeScript bans blind type casting; parse at boundary with schemas or narrow via discriminated unions."
                         )
 
-        # Boundary schema validation check per proposal
         if not re.search(r"(?:z\.object\(|z\.array\(|z\.record\(|z\.union\(|v\.object\(|Type\.Object\(|\.parse\(|\.safeParse\()", text):
             errors.append(
                 f"[ERR-GATE-01] Missing boundary schema validation in proposal '{p.name}'. "
                 "Untrusted boundaries must be validated with runtime schemas (e.g. Zod, Valibot)."
             )
 
-        # Discriminated error union check per proposal
         if not re.search(r"(?:\{\s*success:\s*true\b|\bResult<|type\s+\w+\s*=.*\|.*error|\bstatus:\s*\"|error:\s*[A-Z_\"']|discriminat)", text):
             errors.append(
                 f"[ERR-GATE-01] Missing discriminated error union in proposed interface in '{p.name}'. "
@@ -2123,7 +2189,7 @@ def launch_preview_daemon(
     host: str = "0.0.0.0",
     timeout: int = 600,
     verify_http: bool = True,
-) -> dict[str, Any]:
+) -> PreviewServerResult:
     """
     [GATE-02], [ERR-GATE-03], [EDGE-GATE-01] Launches the report preview daemon via scripts/serve-report.sh
     or internal server, handling sequential port fallback (4173 to 4180).
@@ -2192,6 +2258,9 @@ def launch_preview_daemon(
         "network_url": network_url,
         "target": str(resolved_path),
     }
+
+
+launch_preview_server = launch_preview_daemon
 
 
 def verify_tier4_preview_server(
@@ -2305,7 +2374,6 @@ def execute_double_verification_gate(
     - Tier 4: preview server daemon availability and HTTP 200
     Halts with exit code 1 if any tier fails.
     """
-    # Tier 1
     t1_ok, t1_errs = verify_tier1_artifacts(repo_root, module_slug, base_dir=base_dir)
     if not t1_ok:
         raise ArchitectureWorkspaceError(
@@ -2313,7 +2381,6 @@ def execute_double_verification_gate(
             exit_code=1,
         )
 
-    # Tier 2
     t2_ok, t2_errs = verify_tier2_interfaces(repo_root, module_slug, base_dir=base_dir)
     if not t2_ok:
         raise ArchitectureWorkspaceError(
@@ -2321,7 +2388,6 @@ def execute_double_verification_gate(
             exit_code=1,
         )
 
-    # Tier 3
     t3_ok, t3_errs = verify_tier3_depth_and_deletion(repo_root, module_slug, base_dir=base_dir)
     if not t3_ok:
         raise ArchitectureWorkspaceError(
@@ -2329,7 +2395,6 @@ def execute_double_verification_gate(
             exit_code=1,
         )
 
-    # Tier 4
     t4_ok, t4_errs, preview_url = verify_tier4_preview_server(
         repo_root,
         module_slug,

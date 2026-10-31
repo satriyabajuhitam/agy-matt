@@ -18,7 +18,7 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import get_type_hints
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -70,6 +70,7 @@ from scripts.internal.verify_architecture_workspace import (
     verify_tier3_depth_and_deletion,
     verify_tier4_preview_server,
     launch_preview_daemon,
+    launch_preview_server,
     format_lean_summary,
     ROUTE_BROWNFIELD_DELTA,
     ROUTE_GREENFIELD_SPEC,
@@ -77,6 +78,18 @@ from scripts.internal.verify_architecture_workspace import (
     DownstreamRouteRecommendation,
     resolve_downstream_route,
     validate_downstream_transition_preconditions,
+    WorkspaceInitResult,
+    WorkspaceConcurrencyResult,
+    PreviewServerResult,
+    SubagentBrief,
+    Stage1DesignExplorerBrief,
+    Stage2CritiqueBrief,
+    Stage3SynthesisBrief,
+    CallerCallSiteDict,
+    ChurnHotspot,
+    ChurnAnalysisResult,
+    AdrOfferResult,
+    WorkspaceLockData,
 )
 from scripts.internal.verify_integrity import ManifestValidator, ValidationError
 
@@ -2476,6 +2489,166 @@ Conforms to Deletion Test with zero cascading breakage.
 
         code_pass = main(["--root", str(self.repo_root), "--module-slug", module_slug, "--recommend-route"])
         self.assertEqual(code_pass, 0)
+
+
+class TestArchitectureTypedDictContracts(unittest.TestCase):
+    """
+    Regression test suite covering TypedDict schemas and concrete type contracts across public seams
+    in scripts/internal/verify_architecture_workspace.py.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_arch_typed_dict_")
+        self.repo_root = Path(self.temp_dir).resolve()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_workspace_init_result_schema(self) -> None:
+        expected_keys = {
+            "workspace", "proposals", "critiques", "debate_matrix",
+            "migration_assessment", "report_html", "lock_file", "evicted_files"
+        }
+        hints = get_type_hints(WorkspaceInitResult)
+        self.assertEqual(set(hints.keys()), expected_keys)
+        self.assertEqual(hints["workspace"], Path)
+        self.assertEqual(hints["proposals"], Path)
+        self.assertEqual(hints["critiques"], Path)
+        self.assertEqual(hints["debate_matrix"], Path)
+        self.assertEqual(hints["migration_assessment"], Path)
+        self.assertEqual(hints["report_html"], Path)
+        self.assertEqual(hints["lock_file"], Path)
+        self.assertEqual(hints["evicted_files"], list[Path])
+
+        ws_res = init_architecture_workspace(self.repo_root, "test-mod")
+        self.assertIsInstance(ws_res, dict)
+        for key in expected_keys:
+            self.assertIn(key, ws_res)
+        self.assertIsInstance(ws_res["workspace"], Path)
+        self.assertIsInstance(ws_res["evicted_files"], list)
+
+        transition_res = transition_survey_candidate_to_swarm(self.repo_root, "src/auth/session.ts")
+        self.assertIsInstance(transition_res, dict)
+        for key in expected_keys:
+            self.assertIn(key, transition_res)
+
+    def test_workspace_concurrency_result_schema(self) -> None:
+        expected_keys = {"locked", "active", "lock_file", "stale_reclaimed", "owned_by_current", "pid"}
+        self.assertEqual(set(WorkspaceConcurrencyResult.__annotations__.keys()), expected_keys)
+
+        res = validate_workspace_concurrency(self.repo_root, "test-mod")
+        self.assertIsInstance(res, dict)
+        self.assertIn("locked", res)
+        self.assertIn("active", res)
+        self.assertIn("lock_file", res)
+        self.assertIn("stale_reclaimed", res)
+        self.assertFalse(res["locked"])
+        self.assertFalse(res["active"])
+        self.assertIsInstance(res["lock_file"], Path)
+
+    def test_preview_server_result_schema(self) -> None:
+        expected_keys = {"port", "url", "network_url", "target"}
+        self.assertEqual(set(PreviewServerResult.__annotations__.keys()), expected_keys)
+
+        ws_res = init_architecture_workspace(self.repo_root, "test-mod")
+        report_file = ws_res["report_html"]
+        report_file.write_text("<!DOCTYPE html><html><body>Report</body></html>", encoding="utf-8")
+
+        res = launch_preview_server(report_file, verify_http=False)
+        self.assertIsInstance(res, dict)
+        for key in expected_keys:
+            self.assertIn(key, res)
+        self.assertIsInstance(res["port"], int)
+        self.assertIsInstance(res["url"], str)
+        self.assertIsInstance(res["network_url"], str)
+        self.assertIsInstance(res["target"], str)
+        self.assertTrue(res["url"].startswith("http://localhost:"))
+
+    def test_subagent_brief_schemas_and_inheritance(self) -> None:
+        base_keys = {"TypeName", "Role", "Model", "Workspace", "prompt"}
+        self.assertEqual(set(SubagentBrief.__annotations__.keys()), base_keys)
+
+        s1_brief = build_stage1_design_explorer_brief(self.repo_root, "test-mod", ARCHETYPE_VARIANT_A)
+        self.assertIsInstance(s1_brief, dict)
+        for key in base_keys | {"archetype", "target_proposal_path"}:
+            self.assertIn(key, s1_brief)
+        self.assertEqual(s1_brief["archetype"], ARCHETYPE_VARIANT_A)
+
+        s2_brief = build_stage2_critique_brief(
+            self.repo_root,
+            "test-mod",
+            author_archetype=ARCHETYPE_VARIANT_A,
+            rival_archetype=ARCHETYPE_VARIANT_B,
+        )
+        self.assertIsInstance(s2_brief, dict)
+        for key in base_keys | {"author_archetype", "rival_archetype", "target_critique_path"}:
+            self.assertIn(key, s2_brief)
+        self.assertEqual(s2_brief["author_archetype"], ARCHETYPE_VARIANT_A)
+        self.assertEqual(s2_brief["rival_archetype"], ARCHETYPE_VARIANT_B)
+
+        s3_brief = build_stage3_synthesis_brief(self.repo_root, "test-mod")
+        self.assertIsInstance(s3_brief, dict)
+        for key in base_keys | {"target_debate_matrix_path", "target_migration_path", "target_report_html_path"}:
+            self.assertIn(key, s3_brief)
+
+    def test_caller_call_site_dict_contract(self) -> None:
+        self.assertEqual(
+            set(CallerCallSiteDict.__annotations__.keys()),
+            {"file_path", "line_number", "invocation_signature"},
+        )
+
+        dict_call_sites: list[CallerCallSiteDict] = [
+            {"file_path": "src/auth/service.ts", "line_number": 12, "invocation_signature": "login()"},
+            {"file_path": "src/api/routes.ts", "line_number": 45, "invocation_signature": "login()"},
+            {"file_path": "src/cli/index.ts", "line_number": 88, "invocation_signature": "login()"},
+        ]
+        score = calculate_caller_blast_radius(dict_call_sites)
+        self.assertEqual(score.distinct_caller_files, 3)
+        self.assertEqual(score.total_invocation_sites, 3)
+        self.assertTrue(score.is_high_blast_radius)
+
+        assessment = compile_migration_assessment(
+            module_slug="test-mod",
+            target_module="src/auth/service.ts",
+            call_sites=dict_call_sites,
+        )
+        self.assertIn("Distinct Caller Files: 3", assessment)
+        self.assertIn("Total Invocation Sites: 3", assessment)
+        self.assertIn("High Blast Radius", assessment)
+
+    def test_churn_analysis_and_hotspot_schemas(self) -> None:
+        self.assertEqual(set(ChurnHotspot.__annotations__.keys()), {"path", "churn_count"})
+        self.assertEqual(
+            set(ChurnAnalysisResult.__annotations__.keys()),
+            {"commit_count", "fallback_active", "fallback_mode", "summary_note", "hotspots"},
+        )
+        res = analyze_repository_churn(repo_root=self.repo_root, min_commits=5, git_commit_count=2)
+        self.assertIsInstance(res, dict)
+        self.assertTrue(res["fallback_active"])
+        self.assertEqual(res["fallback_mode"], "structural_ast_complexity")
+        self.assertIsInstance(res["hotspots"], list)
+
+    def test_public_seam_static_type_contracts_eliminate_unconstrained_any(self) -> None:
+        hints_init = get_type_hints(init_architecture_workspace)
+        self.assertEqual(hints_init["return"], WorkspaceInitResult)
+
+        hints_concurrency = get_type_hints(validate_workspace_concurrency)
+        self.assertEqual(hints_concurrency["return"], WorkspaceConcurrencyResult)
+
+        hints_preview = get_type_hints(launch_preview_server)
+        self.assertEqual(hints_preview["return"], PreviewServerResult)
+
+        hints_s1 = get_type_hints(build_stage1_design_explorer_brief)
+        self.assertEqual(hints_s1["return"], Stage1DesignExplorerBrief)
+
+        hints_s2 = get_type_hints(build_stage2_critique_brief)
+        self.assertEqual(hints_s2["return"], Stage2CritiqueBrief)
+
+        hints_s3 = get_type_hints(build_stage3_synthesis_brief)
+        self.assertEqual(hints_s3["return"], Stage3SynthesisBrief)
+
+        hints_trans = get_type_hints(transition_survey_candidate_to_swarm)
+        self.assertEqual(hints_trans["return"], WorkspaceInitResult)
 
 
 if __name__ == "__main__":
