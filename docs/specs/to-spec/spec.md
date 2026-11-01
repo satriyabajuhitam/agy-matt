@@ -15,15 +15,13 @@ Codified in [ADR 0034](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0034
 
 ## Requirements
 ### Requirement: Two-Stage Ephemeral Spec Swarm Orchestration
-The `/to-spec` skill and engine SHALL operate as a Two-Stage Ephemeral Swarm where specification synthesis is decoupled into Stage 1 (Spec Drafter Worker) and Stage 2 (Adversarial Spec Auditor), coordinated by the primary Pipeline Coordinator without primary context window saturation.
+The `/to-spec` skill and engine SHALL operate as a Two-Stage Ephemeral Swarm where specification synthesis is decoupled into Stage 1 (Spec Drafter Worker) and Stage 2 (Adversarial Spec Auditor), coordinated by the primary Pipeline Coordinator on the verified `feat/<feature-slug>` branch without primary context window saturation.
 
-#### Scenario: [SWARM-01] Two-stage ephemeral subagent swarm dispatch
-- GIVEN a settled architectural design and active domain vocabulary from `/grill-with-docs`
-- WHEN the operator invokes `/to-spec` without flags
+#### Scenario: [SWARM-01] Two-stage ephemeral subagent swarm dispatch on feature branch
+- GIVEN settled design decisions and a verified `feat/<feature-slug>` branch
+- WHEN the operator invokes `/to-spec`
 - THEN the primary orchestrator transitions to the Pipeline Coordinator persona
-- AND the coordinator dispatches Stage 1 Spec Drafter Worker (`TypeName: "self"`, `Role: "Spec Drafter"`, `Workspace: "inherit"`) to synthesize the initial specification draft directly to disk at `.scratch/<feature-slug>/spec.md`
-- AND upon Stage 1 completion, the coordinator dispatches Stage 2 Adversarial Spec Auditor as a distinct subagent with a pristine context window (0 prior tokens) using the Three-Tag Contract (`<original_task>`, `<prior_attempt>`, `<instructions>`)
-- AND the primary chat session context window remains lean (< 15,000 tokens), preventing Antigravity auto-compaction
+- AND Stage 1 Drafter and Stage 2 Auditor execute on the feature branch, preserving context window < 15,000 tokens
 
 #### Scenario: [SWARM-02] Single-turn direct escape hatch and failure circuit breaker
 - GIVEN an operator invoking `/to-spec --direct` for a trivial single-requirement spec or minor amendment
@@ -106,3 +104,42 @@ The mechanical integrity validator (`scripts/internal/verify_integrity.py`) SHAL
 - WHEN pytest executes the spec swarm test cases
 - THEN all tests pass with 100% clean exit code 0
 - AND tests verify swarm topology, physical seam validation, adversarial scenario quota injection, and baseline diff enforcement
+
+### Requirement: Pre-Flight Feature Branch Inception & Working Tree Integrity Gate
+Before subagent dispatch or file creation, the `/to-spec` engine MUST verify working tree cleanliness (`git status --porcelain`), verify base branch alignment (`main` or `master`), and deterministically create and switch to the feature branch `feat/<feature-slug>`.
+
+#### Scenario: [BRANCH-01] Deterministic feature branch creation and checkout on clean working tree
+- GIVEN a clean working tree on `main`
+- WHEN `/to-spec <feature-slug>` is invoked
+- THEN the engine executes `git checkout -b feat/<feature-slug>`
+- AND subsequent subagent stages run within this branch
+
+#### Scenario: [ERR-BRANCH-DIRTY] Rejection on uncommitted changes
+- GIVEN uncommitted modifications in the workspace
+- WHEN `/to-spec` is invoked
+- THEN the engine halts execution with exit code 1
+- AND the engine outputs a diagnostic directing the operator to commit or stash changes
+
+#### Scenario: [ERR-BRANCH-NESTED] Rejection on unmerged non-base branch
+- GIVEN the active git branch is an unrelated non-base branch (e.g. another feature branch)
+- WHEN `/to-spec` is invoked
+- THEN the engine halts execution with exit code 1
+- AND the engine outputs a diagnostic preventing nested feature branching
+
+#### Scenario: [ERR-BRANCH-SLUG] Malformed or empty feature slug rejection
+- GIVEN an invocation of `/to-spec` with an empty, whitespace, or invalid feature slug containing illegal characters
+- WHEN the Pre-Flight Feature Branch Gate validates the target branch identifier
+- THEN the engine rejects the input with exit code 1
+- AND the engine outputs an actionable diagnostic requiring a lowercase kebab-case slug format matching `^[a-z0-9]+(-[a-z0-9]+)*$`
+
+#### Scenario: [ERR-BRANCH-LOCK] Git locking or filesystem permission failure during branch creation
+- GIVEN a Git index lock (`.git/index.lock`) or filesystem write permission error during branch inception
+- WHEN the engine attempts to execute `git checkout -b feat/<feature-slug>`
+- THEN the engine catches the IO/filesystem failure and halts execution with exit code 1
+- AND the engine emits an actionable diagnostic directing the operator to resolve lock contention or filesystem permissions
+
+#### Scenario: [EDGE-BRANCH-EXISTS] Idempotent checkout when feature branch already exists locally
+- GIVEN the target branch `feat/<feature-slug>` already exists locally or remotely
+- WHEN `/to-spec <feature-slug>` is invoked on a clean working tree
+- THEN the engine safely executes `git checkout feat/<feature-slug>` without creating duplicate branch references or crashing
+- AND subsequent subagent stages resume execution within the existing feature branch

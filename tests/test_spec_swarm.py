@@ -255,9 +255,6 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
             self.assertIn(req_field, simulated_lineage)
             self.assertTrue(len(simulated_lineage[req_field]) > 0)
 
-    test_swarm_01_two_stage_ephemeral_subagent_swarm_dispatch = test_swarm_on_feature_branch
-    test_swarm_02_single_turn_direct_escape_hatch_and_circuit_breaker = test_swarm_circuit_breaker
-
 
 class TestSEAMPhysicalVerification(unittest.TestCase):
     """Verifies Requirement: Mandatory Physical Testing Seam Verification ([SEAM-01], [SEAM-02])."""
@@ -997,6 +994,18 @@ class TestBRANCHPreflightGate(unittest.TestCase):
         self.assertIsNotNone(match, "skills/to-spec/SKILL.md must contain executable bash block for Pre-Flight Feature Branch Gate")
         return match.group(1)
 
+    def _init_clean_repo(self, tmp: Path) -> None:
+        """Initializes a clean git repository on branch main with an initial commit."""
+        subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+
+        initial_file = tmp / "README.md"
+        initial_file.write_text("initial\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+
     def test_branch_dirty_rejection_on_uncommitted_changes(self):
         """[ERR-BRANCH-DIRTY] GIVEN uncommitted modifications in the workspace, WHEN /to-spec is invoked, THEN halt with exit code 1 and actionable diagnostic."""
         content = self.to_spec_content
@@ -1006,22 +1015,11 @@ class TestBRANCHPreflightGate(unittest.TestCase):
         self.assertRegex(content, r"(?i)exit code 1", "skills/to-spec/SKILL.md must specify halting with exit code 1 upon dirty working tree")
         self.assertRegex(content, r"(?i)commit or stash", "skills/to-spec/SKILL.md must output diagnostic directing operator to commit or stash changes")
 
-        # Functional behavior verification in git repository
         gate_script = self._extract_preflight_gate_script()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+            self._init_clean_repo(tmp)
 
-            # Initial clean commit
-            initial_file = tmp / "README.md"
-            initial_file.write_text("initial\n", encoding="utf-8")
-            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
-
-            # Introduce uncommitted modification
             dirty_file = tmp / "uncommitted.txt"
             dirty_file.write_text("dirty\n", encoding="utf-8")
 
@@ -1045,22 +1043,11 @@ class TestBRANCHPreflightGate(unittest.TestCase):
         self.assertRegex(content, r"(?i)main\b.*?\bmaster", "skills/to-spec/SKILL.md must specify validating against authoritative base branch main or master")
         self.assertRegex(content, r"(?i)nested feature branch", "skills/to-spec/SKILL.md must output diagnostic preventing nested feature branching")
 
-        # Functional behavior verification in git repository
         gate_script = self._extract_preflight_gate_script()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+            self._init_clean_repo(tmp)
 
-            # Initial clean commit on main
-            initial_file = tmp / "README.md"
-            initial_file.write_text("initial\n", encoding="utf-8")
-            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
-
-            # Switch to an unrelated non-base feature branch
             subprocess.run(["git", "checkout", "-b", "feat/unrelated-work"], cwd=tmp, check=True, capture_output=True)
 
             res = subprocess.run(
@@ -1086,15 +1073,7 @@ class TestBRANCHPreflightGate(unittest.TestCase):
         gate_script = self._extract_preflight_gate_script()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
-
-            initial_file = tmp / "README.md"
-            initial_file.write_text("initial\n", encoding="utf-8")
-            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+            self._init_clean_repo(tmp)
 
             res_no_arg = subprocess.run(
                 ["bash", "-c", gate_script],
@@ -1157,15 +1136,7 @@ class TestBRANCHPreflightGate(unittest.TestCase):
         gate_script = self._extract_preflight_gate_script()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
-
-            initial_file = tmp / "README.md"
-            initial_file.write_text("initial\n", encoding="utf-8")
-            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+            self._init_clean_repo(tmp)
 
             lock_file = tmp / ".git" / "index.lock"
             lock_file.write_text("locked\n", encoding="utf-8")
@@ -1241,15 +1212,7 @@ class TestBRANCHPreflightGate(unittest.TestCase):
         gate_script = self._extract_preflight_gate_script()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
-
-            initial_file = tmp / "README.md"
-            initial_file.write_text("initial\n", encoding="utf-8")
-            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+            self._init_clean_repo(tmp)
 
             res = subprocess.run(
                 ["bash", "-c", gate_script, "--", "feature-alpha"],
@@ -1273,15 +1236,7 @@ class TestBRANCHPreflightGate(unittest.TestCase):
         # Sub-case A: Local branch already exists
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
-
-            initial_file = tmp / "README.md"
-            initial_file.write_text("initial\n", encoding="utf-8")
-            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+            self._init_clean_repo(tmp)
 
             subprocess.run(["git", "branch", "feat/local-exists"], cwd=tmp, check=True, capture_output=True)
 
@@ -1418,15 +1373,7 @@ class TestBRANCHPreflightGate(unittest.TestCase):
         # Sub-case E: Substring branch collision does not falsely trigger checkout or crash
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
-
-            initial_file = tmp / "README.md"
-            initial_file.write_text("initial\n", encoding="utf-8")
-            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+            self._init_clean_repo(tmp)
 
             subprocess.run(["git", "branch", "archive/feat/sub-collision"], cwd=tmp, check=True, capture_output=True)
 
@@ -1443,15 +1390,7 @@ class TestBRANCHPreflightGate(unittest.TestCase):
         # Sub-case F: Tag collision creates branch without detaching HEAD
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
-
-            initial_file = tmp / "README.md"
-            initial_file.write_text("initial\n", encoding="utf-8")
-            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+            self._init_clean_repo(tmp)
 
             subprocess.run(["git", "tag", "feat/tag-collision"], cwd=tmp, check=True, capture_output=True)
 
