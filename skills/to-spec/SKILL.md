@@ -77,7 +77,7 @@ Before drafting the specification, `/to-spec` inspects the repository to automat
 
 ### Step 1: Pre-Flight Context Verification, Dual-Mode Detection & Invocation Routing
 
-#### 1. Pre-Flight Feature Branch Inception & Integrity Gate ([ERR-BRANCH-DIRTY], [ERR-BRANCH-NESTED], [ERR-BRANCH-SLUG], [ERR-BRANCH-LOCK])
+#### 1. Pre-Flight Feature Branch Inception & Integrity Gate ([BRANCH-01], [ERR-BRANCH-DIRTY], [ERR-BRANCH-NESTED], [ERR-BRANCH-SLUG], [ERR-BRANCH-LOCK], [EDGE-BRANCH-EXISTS])
 Before subagent dispatch, file creation, or branch creation, the engine MUST mechanically verify working tree cleanliness, feature slug formatting, base branch alignment, and Git lock integrity:
 
 ```bash
@@ -111,7 +111,7 @@ if [[ "$CURRENT_BRANCH" != "main" && "$CURRENT_BRANCH" != "master" && "$CURRENT_
   exit 1
 fi
 
-# 4. Feature Branch Inception & Git Lock Contention Gate ([ERR-BRANCH-LOCK])
+# 4. Feature Branch Inception, Lock Contention & Idempotent Checkout Gate ([BRANCH-01], [ERR-BRANCH-LOCK], [EDGE-BRANCH-EXISTS])
 GIT_DIR="$(git rev-parse --git-dir 2>/dev/null || echo '.git')"
 if [[ -f "${GIT_DIR}/index.lock" || -f "${GIT_DIR}/HEAD.lock" || -f "${GIT_DIR}/refs/heads/${TARGET_BRANCH}.lock" ]]; then
   echo "🛑 [ERR-BRANCH-LOCK] Git lock contention detected in '${GIT_DIR}'." >&2
@@ -122,21 +122,43 @@ if [[ -f "${GIT_DIR}/index.lock" || -f "${GIT_DIR}/HEAD.lock" || -f "${GIT_DIR}/
 fi
 
 if [[ "$CURRENT_BRANCH" != "$TARGET_BRANCH" ]]; then
-  if ! GIT_OUTPUT=$(git checkout -b "$TARGET_BRANCH" 2>&1); then
-    echo "🛑 [ERR-BRANCH-LOCK] Failed to create branch '${TARGET_BRANCH}': ${GIT_OUTPUT}" >&2
-    echo "Git lock contention or filesystem permissions error detected during branch inception." >&2
-    echo "Please resolve lock contention or filesystem permissions and re-run:" >&2
-    echo "  rm -f \"${GIT_DIR}/index.lock\" \"${GIT_DIR}/HEAD.lock\" \"${GIT_DIR}/refs/heads/${TARGET_BRANCH}.lock\"" >&2
-    echo "  chmod -R u+w \"${GIT_DIR}\"" >&2
-    exit 1
+  if git show-ref --verify --quiet "refs/heads/${TARGET_BRANCH}"; then
+    if ! GIT_OUTPUT=$(git checkout "$TARGET_BRANCH" 2>&1); then
+      echo "🛑 [ERR-BRANCH-LOCK] Failed to checkout branch '${TARGET_BRANCH}': ${GIT_OUTPUT}" >&2
+      echo "Git lock contention or filesystem permissions error detected during branch checkout." >&2
+      echo "Please resolve lock contention or filesystem permissions and re-run:" >&2
+      echo "  rm -f \"${GIT_DIR}/index.lock\" \"${GIT_DIR}/HEAD.lock\" \"${GIT_DIR}/refs/heads/${TARGET_BRANCH}.lock\"" >&2
+      echo "  chmod -R u+w \"${GIT_DIR}\"" >&2
+      exit 1
+    fi
+  elif REMOTE_REF=$(git for-each-ref --format='%(refname:short)' "refs/remotes/origin/${TARGET_BRANCH}" "refs/remotes/*/${TARGET_BRANCH}" 2>/dev/null | head -n 1) && [[ -n "$REMOTE_REF" ]]; then
+    if ! GIT_OUTPUT=$(git checkout "$TARGET_BRANCH" 2>&1) && ! GIT_OUTPUT=$(git checkout --track "$REMOTE_REF" 2>&1); then
+      echo "🛑 [ERR-BRANCH-LOCK] Failed to checkout remote branch '${TARGET_BRANCH}' tracking '${REMOTE_REF}': ${GIT_OUTPUT}" >&2
+      echo "Git lock contention or filesystem permissions error detected during branch checkout." >&2
+      echo "Please resolve lock contention or filesystem permissions and re-run:" >&2
+      echo "  rm -f \"${GIT_DIR}/index.lock\" \"${GIT_DIR}/HEAD.lock\" \"${GIT_DIR}/refs/heads/${TARGET_BRANCH}.lock\"" >&2
+      echo "  chmod -R u+w \"${GIT_DIR}\"" >&2
+      exit 1
+    fi
+  else
+    if ! GIT_OUTPUT=$(git checkout -b "$TARGET_BRANCH" 2>&1); then
+      echo "🛑 [ERR-BRANCH-LOCK] Failed to create branch '${TARGET_BRANCH}': ${GIT_OUTPUT}" >&2
+      echo "Git lock contention or filesystem permissions error detected during branch inception." >&2
+      echo "Please resolve lock contention or filesystem permissions and re-run:" >&2
+      echo "  rm -f \"${GIT_DIR}/index.lock\" \"${GIT_DIR}/HEAD.lock\" \"${GIT_DIR}/refs/heads/${TARGET_BRANCH}.lock\"" >&2
+      echo "  chmod -R u+w \"${GIT_DIR}\"" >&2
+      exit 1
+    fi
   fi
 fi
 ```
 
+- **Deterministic Branch Inception ([BRANCH-01])**: When invoked on a clean working tree on `main` (or `master`), the engine executes `git checkout -b feat/<feature-slug>` and switches to the new feature branch. Subsequent subagent stages (Spec Drafter and Spec Auditor) execute within this branch.
 - **Working Tree Cleanliness ([ERR-BRANCH-DIRTY])**: The engine checks `git status --porcelain`. If uncommitted modifications exist in the workspace, the engine halts execution with exit code 1 and outputs an actionable diagnostic directing the operator to commit or stash changes before proceeding.
 - **Feature Slug Validation ([ERR-BRANCH-SLUG])**: The engine validates the target feature slug against the lowercase kebab-case format matching `^[a-z0-9]+(-[a-z0-9]+)*$`. If the slug is empty, whitespace, or contains illegal characters, the engine halts execution with exit code 1 and outputs an actionable diagnostic requiring a lowercase kebab-case slug.
 - **Base Branch Alignment ([ERR-BRANCH-NESTED])**: The engine checks `git branch --show-current` against authoritative base branches (`main` or `master`) or the intended target feature branch (`feat/<feature-slug>`). If the active git branch is an unrelated non-base branch, the engine halts execution with exit code 1 and outputs an actionable diagnostic preventing nested feature branching.
-- **Git Lock Contention & Branch Inception ([ERR-BRANCH-LOCK])**: Before and during executing `git checkout -b feat/<feature-slug>`, the engine checks for Git index lock contention (`.git/index.lock`, `.git/HEAD.lock`) or filesystem write permission errors. If lock contention or an IO error is detected, the engine catches the failure, halts execution with exit code 1, and emits an actionable diagnostic directing the operator to resolve lock contention or filesystem permissions.
+- **Git Lock Contention & Branch Inception ([ERR-BRANCH-LOCK])**: Before and during executing `git checkout -b feat/<feature-slug>` or `git checkout feat/<feature-slug>`, the engine checks for Git index lock contention (`.git/index.lock`, `.git/HEAD.lock`) or filesystem write permission errors. If lock contention or an IO error is detected, the engine catches the failure, halts execution with exit code 1, and emits an actionable diagnostic directing the operator to resolve lock contention or filesystem permissions.
+- **Idempotent Feature Branch Checkout ([EDGE-BRANCH-EXISTS])**: If the target branch `feat/<feature-slug>` already exists locally or remotely, the engine safely executes `git checkout feat/<feature-slug>` without creating duplicate branch references or crashing, allowing subsequent subagent stages to resume execution within the existing feature branch.
 
 #### 2. Context Verification & Dual-Mode Detection
 1. Verify that issue tracker conventions exist in [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md). If missing, advise running `/setup-matt-pocock-skills`.

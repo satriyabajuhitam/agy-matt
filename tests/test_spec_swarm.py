@@ -1061,6 +1061,240 @@ class TestBRANCHPreflightGate(unittest.TestCase):
             finally:
                 os.chmod(refs_heads_dir, 0o755)
 
+    def test_branch_creation_on_clean_working_tree(self):
+        """[BRANCH-01] GIVEN clean working tree on main, WHEN /to-spec is invoked, THEN checkout -b feat/<slug> and run within branch."""
+        content = self.to_spec_content
+
+        self.assertIn("[BRANCH-01]", content, "skills/to-spec/SKILL.md must reference scenario tag [BRANCH-01]")
+        self.assertIn("git checkout -b", content, "skills/to-spec/SKILL.md must specify git checkout -b for branch creation")
+
+        gate_script = self._extract_preflight_gate_script()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+
+            initial_file = tmp / "README.md"
+            initial_file.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+
+            res = subprocess.run(
+                ["bash", "-c", gate_script, "--", "feature-alpha"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"Expected exit code 0 for branch creation, got {res.returncode}: {res.stderr}")
+            active_branch = subprocess.run(["git", "branch", "--show-current"], cwd=tmp, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch, "feat/feature-alpha")
+
+    def test_branch_exists_idempotent_checkout(self):
+        """[EDGE-BRANCH-EXISTS] GIVEN target branch already exists locally or remotely, WHEN /to-spec is invoked on clean tree, THEN safely checkout without duplicate branch errors or crashing."""
+        content = self.to_spec_content
+
+        self.assertIn("[EDGE-BRANCH-EXISTS]", content, "skills/to-spec/SKILL.md must reference scenario tag [EDGE-BRANCH-EXISTS]")
+        self.assertRegex(content, r"(?i)idempotent.*checkout", "skills/to-spec/SKILL.md must document idempotent feature branch checkout")
+
+        gate_script = self._extract_preflight_gate_script()
+
+        # Sub-case A: Local branch already exists
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+
+            initial_file = tmp / "README.md"
+            initial_file.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+
+            subprocess.run(["git", "branch", "feat/local-exists"], cwd=tmp, check=True, capture_output=True)
+
+            res = subprocess.run(
+                ["bash", "-c", gate_script, "--", "local-exists"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"Expected exit code 0 for existing local branch, got {res.returncode}: {res.stderr}")
+            active_branch = subprocess.run(["git", "branch", "--show-current"], cwd=tmp, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch, "feat/local-exists")
+
+        # Sub-case B: Remote branch already exists on origin
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            origin = tmp / "origin.git"
+            subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+
+            local = tmp / "local"
+            subprocess.run(["git", "clone", str(origin), str(local)], check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=local, check=True, capture_output=True)
+
+            readme = local / "README.md"
+            readme.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "main"], cwd=local, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "-b", "feat/remote-exists"], cwd=local, check=True, capture_output=True)
+            feature_file = local / "feature.txt"
+            feature_file.write_text("remote feature\n", encoding="utf-8")
+            subprocess.run(["git", "add", "feature.txt"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "remote feature commit"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "feat/remote-exists"], cwd=local, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "branch", "-D", "feat/remote-exists"], cwd=local, check=True, capture_output=True)
+
+            res_remote = subprocess.run(
+                ["bash", "-c", gate_script, "--", "remote-exists"],
+                cwd=local,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_remote.returncode, 0, f"Expected exit code 0 for existing remote branch, got {res_remote.returncode}: {res_remote.stderr}")
+            active_branch_remote = subprocess.run(["git", "branch", "--show-current"], cwd=local, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch_remote, "feat/remote-exists")
+
+        # Sub-case C: Remote branch exists on custom remote (e.g. upstream)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            upstream = tmp / "upstream.git"
+            subprocess.run(["git", "init", "--bare", str(upstream)], check=True, capture_output=True)
+
+            local = tmp / "local"
+            subprocess.run(["git", "clone", str(upstream), str(local)], check=True, capture_output=True)
+            subprocess.run(["git", "remote", "rename", "origin", "upstream"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=local, check=True, capture_output=True)
+
+            readme = local / "README.md"
+            readme.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "upstream", "main"], cwd=local, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "-b", "feat/upstream-exists"], cwd=local, check=True, capture_output=True)
+            feature_file = local / "feature.txt"
+            feature_file.write_text("upstream feature\n", encoding="utf-8")
+            subprocess.run(["git", "add", "feature.txt"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "upstream feature commit"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "upstream", "feat/upstream-exists"], cwd=local, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "branch", "-D", "feat/upstream-exists"], cwd=local, check=True, capture_output=True)
+
+            res_upstream = subprocess.run(
+                ["bash", "-c", gate_script, "--", "upstream-exists"],
+                cwd=local,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_upstream.returncode, 0, f"Expected exit code 0 for existing upstream branch, got {res_upstream.returncode}: {res_upstream.stderr}")
+            active_branch_upstream = subprocess.run(["git", "branch", "--show-current"], cwd=local, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch_upstream, "feat/upstream-exists")
+
+        # Sub-case D: Ambiguous remote branch tracking across multiple remotes
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            origin = tmp / "origin.git"
+            upstream = tmp / "upstream.git"
+            subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+            subprocess.run(["git", "init", "--bare", str(upstream)], check=True, capture_output=True)
+
+            local = tmp / "local"
+            subprocess.run(["git", "clone", str(origin), str(local)], check=True, capture_output=True)
+            subprocess.run(["git", "remote", "add", "upstream", str(upstream)], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=local, check=True, capture_output=True)
+
+            readme = local / "README.md"
+            readme.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "upstream", "main"], cwd=local, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "-b", "feat/multi-remote"], cwd=local, check=True, capture_output=True)
+            feature_file = local / "feature.txt"
+            feature_file.write_text("multi remote feature\n", encoding="utf-8")
+            subprocess.run(["git", "add", "feature.txt"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "multi remote feature commit"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "feat/multi-remote"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "upstream", "feat/multi-remote"], cwd=local, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "branch", "-D", "feat/multi-remote"], cwd=local, check=True, capture_output=True)
+
+            res_multi = subprocess.run(
+                ["bash", "-c", gate_script, "--", "multi-remote"],
+                cwd=local,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_multi.returncode, 0, f"Expected exit code 0 for ambiguous multi-remote branch, got {res_multi.returncode}: {res_multi.stderr}")
+            active_branch_multi = subprocess.run(["git", "branch", "--show-current"], cwd=local, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch_multi, "feat/multi-remote")
+
+        # Sub-case E: Substring branch collision does not falsely trigger checkout or crash
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+
+            initial_file = tmp / "README.md"
+            initial_file.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+
+            subprocess.run(["git", "branch", "archive/feat/sub-collision"], cwd=tmp, check=True, capture_output=True)
+
+            res_sub = subprocess.run(
+                ["bash", "-c", gate_script, "--", "sub-collision"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_sub.returncode, 0, f"Expected exit code 0 when archive branch exists, got {res_sub.returncode}: {res_sub.stderr}")
+            active_branch_sub = subprocess.run(["git", "branch", "--show-current"], cwd=tmp, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch_sub, "feat/sub-collision")
+
+        # Sub-case F: Tag collision creates branch without detaching HEAD
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+
+            initial_file = tmp / "README.md"
+            initial_file.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+
+            subprocess.run(["git", "tag", "feat/tag-collision"], cwd=tmp, check=True, capture_output=True)
+
+            res_tag = subprocess.run(
+                ["bash", "-c", gate_script, "--", "tag-collision"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_tag.returncode, 0, f"Expected exit code 0 when tag exists, got {res_tag.returncode}: {res_tag.stderr}")
+            active_branch_tag = subprocess.run(["git", "branch", "--show-current"], cwd=tmp, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch_tag, "feat/tag-collision")
+
 
 class TestEVALSpecSwarmIntegrity(unittest.TestCase):
     """Verifies Requirement: Mechanical Integrity Evaluator & Swarm Invariant Verification ([EVAL-01], [EVAL-02])."""
