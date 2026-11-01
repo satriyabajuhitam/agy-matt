@@ -813,6 +813,97 @@ class TestGATEDoubleVerificationAndCockpitSync(unittest.TestCase):
             self.assertNotEqual(res_invalid.returncode, 0, "Invalid spec should fail strict validation")
 
 
+class TestBRANCHPreflightGate(unittest.TestCase):
+    """Verifies Requirement: Pre-Flight Feature Branch Inception & Working Tree Integrity Gate ([ERR-BRANCH-DIRTY], [ERR-BRANCH-NESTED])."""
+
+    def setUp(self):
+        self.to_spec_path = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        self.assertTrue(self.to_spec_path.is_file(), "skills/to-spec/SKILL.md must exist")
+        self.to_spec_content = self.to_spec_path.read_text(encoding="utf-8")
+
+    def _extract_preflight_gate_script(self) -> str:
+        """Extracts the executable Pre-Flight Feature Branch Gate bash snippet from skills/to-spec/SKILL.md."""
+        match = re.search(r"```bash\s*\n(# Pre-Flight Feature Branch Gate.*?)\n```", self.to_spec_content, re.DOTALL)
+        self.assertIsNotNone(match, "skills/to-spec/SKILL.md must contain executable bash block for Pre-Flight Feature Branch Gate")
+        return match.group(1)
+
+    def test_branch_dirty_rejection_on_uncommitted_changes(self):
+        """[ERR-BRANCH-DIRTY] GIVEN uncommitted modifications in the workspace, WHEN /to-spec is invoked, THEN halt with exit code 1 and actionable diagnostic."""
+        content = self.to_spec_content
+
+        self.assertIn("[ERR-BRANCH-DIRTY]", content, "skills/to-spec/SKILL.md must reference scenario tag [ERR-BRANCH-DIRTY]")
+        self.assertIn("git status --porcelain", content, "skills/to-spec/SKILL.md must specify checking working tree cleanliness via git status --porcelain")
+        self.assertRegex(content, r"(?i)exit code 1", "skills/to-spec/SKILL.md must specify halting with exit code 1 upon dirty working tree")
+        self.assertRegex(content, r"(?i)commit or stash", "skills/to-spec/SKILL.md must output diagnostic directing operator to commit or stash changes")
+
+        # Functional behavior verification in git repository
+        gate_script = self._extract_preflight_gate_script()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+
+            # Initial clean commit
+            initial_file = tmp / "README.md"
+            initial_file.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+
+            # Introduce uncommitted modification
+            dirty_file = tmp / "uncommitted.txt"
+            dirty_file.write_text("dirty\n", encoding="utf-8")
+
+            res = subprocess.run(
+                ["bash", "-c", gate_script, "--", "test-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1, f"Expected exit code 1 for dirty working tree, got {res.returncode}")
+            output = res.stdout + res.stderr
+            self.assertIn("[ERR-BRANCH-DIRTY]", output, "Error output must include scenario tag [ERR-BRANCH-DIRTY]")
+            self.assertRegex(output, r"(?i)commit or stash", "Diagnostic must direct operator to commit or stash changes")
+
+    def test_branch_nested_rejection_on_unmerged_non_base_branch(self):
+        """[ERR-BRANCH-NESTED] GIVEN active git branch is unrelated non-base branch, WHEN /to-spec is invoked, THEN halt with exit code 1 and actionable diagnostic."""
+        content = self.to_spec_content
+
+        self.assertIn("[ERR-BRANCH-NESTED]", content, "skills/to-spec/SKILL.md must reference scenario tag [ERR-BRANCH-NESTED]")
+        self.assertIn("git branch --show-current", content, "skills/to-spec/SKILL.md must specify checking active git branch via git branch --show-current")
+        self.assertRegex(content, r"(?i)main\b.*?\bmaster", "skills/to-spec/SKILL.md must specify validating against authoritative base branch main or master")
+        self.assertRegex(content, r"(?i)nested feature branch", "skills/to-spec/SKILL.md must output diagnostic preventing nested feature branching")
+
+        # Functional behavior verification in git repository
+        gate_script = self._extract_preflight_gate_script()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+
+            # Initial clean commit on main
+            initial_file = tmp / "README.md"
+            initial_file.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+
+            # Switch to an unrelated non-base feature branch
+            subprocess.run(["git", "checkout", "-b", "feat/unrelated-work"], cwd=tmp, check=True, capture_output=True)
+
+            res = subprocess.run(
+                ["bash", "-c", gate_script, "--", "test-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1, f"Expected exit code 1 for nested feature branch, got {res.returncode}")
+            output = res.stdout + res.stderr
+            self.assertIn("[ERR-BRANCH-NESTED]", output, "Error output must include scenario tag [ERR-BRANCH-NESTED]")
+            self.assertRegex(output, r"(?i)nested feature branch|switch to 'main' or 'master'", "Diagnostic must prevent nested branching")
+
 
 class TestEVALSpecSwarmIntegrity(unittest.TestCase):
     """Verifies Requirement: Mechanical Integrity Evaluator & Swarm Invariant Verification ([EVAL-01], [EVAL-02])."""

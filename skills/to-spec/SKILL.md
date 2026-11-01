@@ -76,6 +76,38 @@ Before drafting the specification, `/to-spec` inspects the repository to automat
 ## Execution Runbook
 
 ### Step 1: Pre-Flight Context Verification, Dual-Mode Detection & Invocation Routing
+
+#### 1. Pre-Flight Working Tree Cleanliness & Base Alignment Gate ([ERR-BRANCH-DIRTY], [ERR-BRANCH-NESTED])
+Before subagent dispatch, file creation, or branch creation, the engine MUST mechanically verify working tree cleanliness and base branch alignment:
+
+```bash
+# Pre-Flight Feature Branch Gate
+FEATURE_SLUG="${1:-<feature-slug>}"
+
+# 1. Working Tree Cleanliness Gate ([ERR-BRANCH-DIRTY])
+if [[ -n $(git status --porcelain) ]]; then
+  echo "🛑 [ERR-BRANCH-DIRTY] Uncommitted modifications detected in working tree." >&2
+  echo "Please commit or stash changes before invoking /to-spec:" >&2
+  echo "  git stash push -m 'wip: pre-/to-spec stash'" >&2
+  exit 1
+fi
+
+# 2. Base Branch Alignment Gate ([ERR-BRANCH-NESTED])
+CURRENT_BRANCH=$(git branch --show-current)
+TARGET_BRANCH="feat/${FEATURE_SLUG}"
+
+if [[ "$CURRENT_BRANCH" != "main" && "$CURRENT_BRANCH" != "master" && "$CURRENT_BRANCH" != "$TARGET_BRANCH" ]]; then
+  echo "🛑 [ERR-BRANCH-NESTED] Active git branch '${CURRENT_BRANCH}' is an unrelated non-base branch." >&2
+  echo "To prevent nested feature branching and base branch pollution, switch to 'main' or 'master' before invoking /to-spec:" >&2
+  echo "  git checkout main && git pull origin main" >&2
+  exit 1
+fi
+```
+
+- **Working Tree Cleanliness ([ERR-BRANCH-DIRTY])**: The engine checks `git status --porcelain`. If uncommitted modifications exist in the workspace, the engine halts execution with exit code 1 and outputs an actionable diagnostic directing the operator to commit or stash changes before proceeding.
+- **Base Branch Alignment ([ERR-BRANCH-NESTED])**: The engine checks `git branch --show-current` against authoritative base branches (`main` or `master`) or the intended target feature branch (`feat/<feature-slug>`). If the active git branch is an unrelated non-base branch, the engine halts execution with exit code 1 and outputs an actionable diagnostic preventing nested feature branching.
+
+#### 2. Context Verification & Dual-Mode Detection
 1. Verify that issue tracker conventions exist in [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md). If missing, advise running `/setup-matt-pocock-skills`.
 2. Inspect existing domain vocabulary (`GLOSSARY.md`) and relevant ADRs (`docs/adr/`). Strictly use canonical domain terms and respect architectural constraints.
 3. **Execute Dual-Mode Detection**:

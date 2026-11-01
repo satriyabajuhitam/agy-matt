@@ -636,3 +636,15 @@ _Avoid_: Colored CSS graph, flat Mermaid DAG, unclustered ticket nodes
 An automated cycle and deadlock validator employing topological sorting (Kahn's Algorithm) to assert the acyclic property and reject circular blockers prior to writing or refreshing task graph artifacts on disk.
 _Avoid_: Blocker check, manual dependency review, unverified DAG topology
 
+**Pre-Flight Branch Alignment Gate**:
+The mandatory initial integrity check executed at Step 1 of `/to-spec` asserting a clean git working tree (`git status --porcelain`) and clean alignment to the base repository branch (`main`/`master`) before creating and switching to the dedicated feature branch (`feat/<feature-slug>`), preventing uncommitted pollution and accidental nested branches.
+_Avoid_: Lazy branching, mid-implementation checkout, unverified branch creation
+
+**Feature Branch Inception**:
+The architectural principle establishing that a feature's dedicated Git branch (`feat/<feature-slug>`) must be initialized at the specification phase (`/to-spec`)—when the feature slug and scope crystallize—rather than deferred to the implementation phase (`/implement`), ensuring all living specifications, delta specs, and DAG task graphs are tracked within the feature's branch history from inception.
+_Avoid_: Late branch creation, dirty main drafting, deferred feature branching
+
+**Universal Feature Branch Naming**:
+The canonical git branch naming convention standardizing on `feat/<feature-slug>` across all Main Flow skills (deprecating divergent prefixes like `feat/spec-<slug>`), paired with semantically distinct prefixes for bug remediation (`fix/<bug-slug>`) and architectural refactoring (`refactor/<module-slug>`).
+_Avoid_: Divergent branch prefixes, spec-specific branch tags, inconsistent branch naming
+
