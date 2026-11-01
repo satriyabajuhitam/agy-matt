@@ -77,12 +77,12 @@ Before drafting the specification, `/to-spec` inspects the repository to automat
 
 ### Step 1: Pre-Flight Context Verification, Dual-Mode Detection & Invocation Routing
 
-#### 1. Pre-Flight Working Tree Cleanliness & Base Alignment Gate ([ERR-BRANCH-DIRTY], [ERR-BRANCH-NESTED])
-Before subagent dispatch, file creation, or branch creation, the engine MUST mechanically verify working tree cleanliness and base branch alignment:
+#### 1. Pre-Flight Feature Branch Inception & Integrity Gate ([ERR-BRANCH-DIRTY], [ERR-BRANCH-NESTED], [ERR-BRANCH-SLUG], [ERR-BRANCH-LOCK])
+Before subagent dispatch, file creation, or branch creation, the engine MUST mechanically verify working tree cleanliness, feature slug formatting, base branch alignment, and Git lock integrity:
 
 ```bash
 # Pre-Flight Feature Branch Gate
-FEATURE_SLUG="${1:-<feature-slug>}"
+FEATURE_SLUG="${1:-}"
 
 # 1. Working Tree Cleanliness Gate ([ERR-BRANCH-DIRTY])
 if [[ -n $(git status --porcelain) ]]; then
@@ -92,7 +92,15 @@ if [[ -n $(git status --porcelain) ]]; then
   exit 1
 fi
 
-# 2. Base Branch Alignment Gate ([ERR-BRANCH-NESTED])
+# 2. Feature Slug Validation Gate ([ERR-BRANCH-SLUG])
+SLUG_REGEX='^[a-z0-9]+(-[a-z0-9]+)*$'
+if [[ -z "$FEATURE_SLUG" || ! "$FEATURE_SLUG" =~ $SLUG_REGEX ]]; then
+  echo "🛑 [ERR-BRANCH-SLUG] Malformed or empty feature slug: '${FEATURE_SLUG}'." >&2
+  echo "A lowercase kebab-case slug matching '^[a-z0-9]+(-[a-z0-9]+)*$' is required (e.g. 'auth-token-refresh')." >&2
+  exit 1
+fi
+
+# 3. Base Branch Alignment Gate ([ERR-BRANCH-NESTED])
 CURRENT_BRANCH=$(git branch --show-current)
 TARGET_BRANCH="feat/${FEATURE_SLUG}"
 
@@ -102,10 +110,33 @@ if [[ "$CURRENT_BRANCH" != "main" && "$CURRENT_BRANCH" != "master" && "$CURRENT_
   echo "  git checkout main && git pull origin main" >&2
   exit 1
 fi
+
+# 4. Feature Branch Inception & Git Lock Contention Gate ([ERR-BRANCH-LOCK])
+GIT_DIR="$(git rev-parse --git-dir 2>/dev/null || echo '.git')"
+if [[ -f "${GIT_DIR}/index.lock" || -f "${GIT_DIR}/HEAD.lock" || -f "${GIT_DIR}/refs/heads/${TARGET_BRANCH}.lock" ]]; then
+  echo "🛑 [ERR-BRANCH-LOCK] Git lock contention detected in '${GIT_DIR}'." >&2
+  echo "A stale lockfile (.git/index.lock, .git/HEAD.lock, or ref lock) is present, preventing branch inception." >&2
+  echo "Please verify no other git process is running, resolve lock contention or filesystem permissions, and re-run:" >&2
+  echo "  rm -f \"${GIT_DIR}/index.lock\" \"${GIT_DIR}/HEAD.lock\" \"${GIT_DIR}/refs/heads/${TARGET_BRANCH}.lock\"" >&2
+  exit 1
+fi
+
+if [[ "$CURRENT_BRANCH" != "$TARGET_BRANCH" ]]; then
+  if ! GIT_OUTPUT=$(git checkout -b "$TARGET_BRANCH" 2>&1); then
+    echo "🛑 [ERR-BRANCH-LOCK] Failed to create branch '${TARGET_BRANCH}': ${GIT_OUTPUT}" >&2
+    echo "Git lock contention or filesystem permissions error detected during branch inception." >&2
+    echo "Please resolve lock contention or filesystem permissions and re-run:" >&2
+    echo "  rm -f \"${GIT_DIR}/index.lock\" \"${GIT_DIR}/HEAD.lock\" \"${GIT_DIR}/refs/heads/${TARGET_BRANCH}.lock\"" >&2
+    echo "  chmod -R u+w \"${GIT_DIR}\"" >&2
+    exit 1
+  fi
+fi
 ```
 
 - **Working Tree Cleanliness ([ERR-BRANCH-DIRTY])**: The engine checks `git status --porcelain`. If uncommitted modifications exist in the workspace, the engine halts execution with exit code 1 and outputs an actionable diagnostic directing the operator to commit or stash changes before proceeding.
+- **Feature Slug Validation ([ERR-BRANCH-SLUG])**: The engine validates the target feature slug against the lowercase kebab-case format matching `^[a-z0-9]+(-[a-z0-9]+)*$`. If the slug is empty, whitespace, or contains illegal characters, the engine halts execution with exit code 1 and outputs an actionable diagnostic requiring a lowercase kebab-case slug.
 - **Base Branch Alignment ([ERR-BRANCH-NESTED])**: The engine checks `git branch --show-current` against authoritative base branches (`main` or `master`) or the intended target feature branch (`feat/<feature-slug>`). If the active git branch is an unrelated non-base branch, the engine halts execution with exit code 1 and outputs an actionable diagnostic preventing nested feature branching.
+- **Git Lock Contention & Branch Inception ([ERR-BRANCH-LOCK])**: Before and during executing `git checkout -b feat/<feature-slug>`, the engine checks for Git index lock contention (`.git/index.lock`, `.git/HEAD.lock`) or filesystem write permission errors. If lock contention or an IO error is detected, the engine catches the failure, halts execution with exit code 1, and emits an actionable diagnostic directing the operator to resolve lock contention or filesystem permissions.
 
 #### 2. Context Verification & Dual-Mode Detection
 1. Verify that issue tracker conventions exist in [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md). If missing, advise running `/setup-matt-pocock-skills`.

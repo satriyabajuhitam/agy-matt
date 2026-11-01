@@ -814,7 +814,7 @@ class TestGATEDoubleVerificationAndCockpitSync(unittest.TestCase):
 
 
 class TestBRANCHPreflightGate(unittest.TestCase):
-    """Verifies Requirement: Pre-Flight Feature Branch Inception & Working Tree Integrity Gate ([ERR-BRANCH-DIRTY], [ERR-BRANCH-NESTED])."""
+    """Verifies Requirement: Pre-Flight Feature Branch Inception & Working Tree Integrity Gate ([ERR-BRANCH-DIRTY], [ERR-BRANCH-NESTED], [ERR-BRANCH-SLUG], [ERR-BRANCH-LOCK])."""
 
     def setUp(self):
         self.to_spec_path = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
@@ -903,6 +903,163 @@ class TestBRANCHPreflightGate(unittest.TestCase):
             output = res.stdout + res.stderr
             self.assertIn("[ERR-BRANCH-NESTED]", output, "Error output must include scenario tag [ERR-BRANCH-NESTED]")
             self.assertRegex(output, r"(?i)nested feature branch|switch to 'main' or 'master'", "Diagnostic must prevent nested branching")
+
+    def test_branch_slug_rejection_on_malformed_or_empty_slug(self):
+        """[ERR-BRANCH-SLUG] GIVEN empty, whitespace, or invalid slug, WHEN /to-spec is invoked, THEN halt with exit code 1 and actionable diagnostic."""
+        content = self.to_spec_content
+
+        self.assertIn("[ERR-BRANCH-SLUG]", content, "skills/to-spec/SKILL.md must reference scenario tag [ERR-BRANCH-SLUG]")
+        self.assertIn("^[a-z0-9]+(-[a-z0-9]+)*$", content, "skills/to-spec/SKILL.md must require regex matching ^[a-z0-9]+(-[a-z0-9]+)*$")
+        self.assertRegex(content, r"(?i)kebab-case", "skills/to-spec/SKILL.md must specify lowercase kebab-case slug format")
+        self.assertRegex(content, r"(?i)exit code 1", "skills/to-spec/SKILL.md must specify halting with exit code 1 upon invalid slug")
+
+        gate_script = self._extract_preflight_gate_script()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+
+            initial_file = tmp / "README.md"
+            initial_file.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+
+            res_no_arg = subprocess.run(
+                ["bash", "-c", gate_script],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_no_arg.returncode, 1, "Expected exit code 1 when invoked with no arguments")
+            output_no_arg = res_no_arg.stdout + res_no_arg.stderr
+            self.assertIn("[ERR-BRANCH-SLUG]", output_no_arg, "Error output for missing slug must include [ERR-BRANCH-SLUG]")
+
+            invalid_slugs = [
+                "",
+                "   ",
+                "\t",
+                "InvalidSlug",
+                "invalid_slug",
+                "-leading-hyphen",
+                "trailing-hyphen-",
+                "double--hyphen",
+                "nested/branch",
+                "slug.with.dots",
+                "slug$special",
+                "space in slug",
+            ]
+            for bad_slug in invalid_slugs:
+                res = subprocess.run(
+                    ["bash", "-c", gate_script, "--", bad_slug],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 1, f"Expected exit code 1 for invalid slug '{bad_slug}', got {res.returncode}")
+                output = res.stdout + res.stderr
+                self.assertIn("[ERR-BRANCH-SLUG]", output, f"Error output for '{bad_slug}' must include scenario tag [ERR-BRANCH-SLUG]")
+                self.assertIn("^[a-z0-9]+(-[a-z0-9]+)*$", output, f"Output for '{bad_slug}' must cite kebab-case regex requirement")
+
+            valid_slugs = ["auth", "valid-feature-slug", "track-45", "auth-token-refresh-v2"]
+            for ok_slug in valid_slugs:
+                res_valid = subprocess.run(
+                    ["bash", "-c", gate_script, "--", ok_slug],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res_valid.returncode, 0, f"Expected exit code 0 for valid slug '{ok_slug}', got {res_valid.returncode}: {res_valid.stderr}")
+                active_branch = subprocess.run(["git", "branch", "--show-current"], cwd=tmp, capture_output=True, text=True).stdout.strip()
+                self.assertEqual(active_branch, f"feat/{ok_slug}")
+                subprocess.run(["git", "checkout", "main"], cwd=tmp, check=True, capture_output=True)
+
+    def test_branch_lock_failure_diagnostics(self):
+        """[ERR-BRANCH-LOCK] GIVEN git index/ref lock contention or filesystem IO error, WHEN branch inception is attempted, THEN halt with exit code 1 and actionable diagnostic."""
+        content = self.to_spec_content
+
+        self.assertIn("[ERR-BRANCH-LOCK]", content, "skills/to-spec/SKILL.md must reference scenario tag [ERR-BRANCH-LOCK]")
+        self.assertIn(".git/index.lock", content, "skills/to-spec/SKILL.md must reference .git/index.lock")
+        self.assertRegex(content, r"(?i)lock contention|filesystem permission", "skills/to-spec/SKILL.md must address lock contention or filesystem permissions")
+        self.assertRegex(content, r"(?i)exit code 1", "skills/to-spec/SKILL.md must specify halting with exit code 1 on lock contention")
+
+        gate_script = self._extract_preflight_gate_script()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+
+            initial_file = tmp / "README.md"
+            initial_file.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+
+            lock_file = tmp / ".git" / "index.lock"
+            lock_file.write_text("locked\n", encoding="utf-8")
+
+            res_lock = subprocess.run(
+                ["bash", "-c", gate_script, "--", "test-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_lock.returncode, 1, f"Expected exit code 1 for .git/index.lock contention, got {res_lock.returncode}")
+            output_lock = res_lock.stdout + res_lock.stderr
+            self.assertIn("[ERR-BRANCH-LOCK]", output_lock, "Error output must include scenario tag [ERR-BRANCH-LOCK]")
+            self.assertRegex(output_lock, r"(?i)lock contention|filesystem permission", "Diagnostic must direct operator to resolve lock contention")
+
+            lock_file.unlink()
+            head_lock = tmp / ".git" / "HEAD.lock"
+            head_lock.write_text("locked\n", encoding="utf-8")
+
+            res_head_lock = subprocess.run(
+                ["bash", "-c", gate_script, "--", "test-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_head_lock.returncode, 1, f"Expected exit code 1 for .git/HEAD.lock contention, got {res_head_lock.returncode}")
+            output_head = res_head_lock.stdout + res_head_lock.stderr
+            self.assertIn("[ERR-BRANCH-LOCK]", output_head, "Error output must include scenario tag [ERR-BRANCH-LOCK]")
+            self.assertRegex(output_head, r"(?i)lock contention|filesystem permission", "Diagnostic must direct operator to resolve lock contention")
+
+            head_lock.unlink()
+            ref_lock_dir = tmp / ".git" / "refs" / "heads" / "feat"
+            ref_lock_dir.mkdir(parents=True, exist_ok=True)
+            ref_lock = ref_lock_dir / "test-feature.lock"
+            ref_lock.write_text("locked\n", encoding="utf-8")
+
+            res_ref_lock = subprocess.run(
+                ["bash", "-c", gate_script, "--", "test-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_ref_lock.returncode, 1, f"Expected exit code 1 for ref lock contention, got {res_ref_lock.returncode}")
+            output_ref = res_ref_lock.stdout + res_ref_lock.stderr
+            self.assertIn("[ERR-BRANCH-LOCK]", output_ref, "Error output must include scenario tag [ERR-BRANCH-LOCK]")
+            self.assertRegex(output_ref, r"(?i)lock contention|filesystem permission", "Diagnostic must direct operator to resolve lock contention")
+            ref_lock.unlink()
+            ref_lock_dir.rmdir()
+
+            refs_heads_dir = tmp / ".git" / "refs" / "heads"
+            try:
+                os.chmod(refs_heads_dir, 0o555)
+                res_perm = subprocess.run(
+                    ["bash", "-c", gate_script, "--", "test-feature"],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res_perm.returncode, 1, f"Expected exit code 1 for filesystem permission error, got {res_perm.returncode}")
+                output_perm = res_perm.stdout + res_perm.stderr
+                self.assertIn("[ERR-BRANCH-LOCK]", output_perm, "Error output must include scenario tag [ERR-BRANCH-LOCK]")
+                self.assertRegex(output_perm, r"(?i)lock contention|filesystem permission", "Diagnostic must direct operator to resolve filesystem permissions")
+            finally:
+                os.chmod(refs_heads_dir, 0o755)
 
 
 class TestEVALSpecSwarmIntegrity(unittest.TestCase):
