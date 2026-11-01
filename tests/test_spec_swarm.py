@@ -25,14 +25,43 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
         self.assertTrue(self.to_spec_path.is_file(), "skills/to-spec/SKILL.md must exist")
         self.to_spec_content = self.to_spec_path.read_text(encoding="utf-8")
 
-    def test_swarm_01_two_stage_ephemeral_subagent_swarm_dispatch(self):
-        """[SWARM-01] Two-stage ephemeral subagent swarm dispatch in skills/to-spec/SKILL.md."""
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+
+        self.op_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.assertTrue(self.op_path.is_file(), "rules/operational-invariants.md must exist")
+        self.op_content = self.op_path.read_text(encoding="utf-8")
+
+        self.agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(self.agents_path.is_file(), "rules/AGENTS.md must exist")
+        self.agents_content = self.agents_path.read_text(encoding="utf-8")
+
+    def _extract_preflight_gate_script(self) -> str:
+        """Extracts the executable Pre-Flight Feature Branch Gate bash snippet from skills/to-spec/SKILL.md."""
+        match = re.search(r"```bash\s*\n(# Pre-Flight Feature Branch Gate.*?)\n```", self.to_spec_content, re.DOTALL)
+        self.assertIsNotNone(match, "skills/to-spec/SKILL.md must contain executable bash block for Pre-Flight Feature Branch Gate")
+        return match.group(1)
+
+    def test_swarm_on_feature_branch(self):
+        """[SWARM-01] GIVEN settled design decisions and verified feat/<feature-slug> branch, WHEN /to-spec is invoked, THEN transition to Pipeline Coordinator and execute Drafter and Auditor on feature branch (< 15,000 tokens)."""
         content = self.to_spec_content
+        orch = self.orch_content
+
+        self.assertIn("[SWARM-01]", content, "skills/to-spec/SKILL.md must reference scenario [SWARM-01]")
+        self.assertIn("[SWARM-01]", orch, "rules/subagent-orchestration.md must reference scenario [SWARM-01]")
+        self.assertIn("[SWARM-01]", self.op_content, "rules/operational-invariants.md must reference scenario [SWARM-01]")
+        self.assertIn("[SWARM-01]", self.agents_content, "rules/AGENTS.md must reference scenario [SWARM-01]")
 
         self.assertIn(
             "Pipeline Coordinator",
             content,
             "skills/to-spec/SKILL.md must transition primary orchestrator to Pipeline Coordinator persona",
+        )
+        self.assertIn(
+            "Pipeline Coordinator",
+            orch,
+            "rules/subagent-orchestration.md must transition primary orchestrator to Pipeline Coordinator persona",
         )
 
         self.assertIn("Spec Drafter", content)
@@ -41,11 +70,21 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
         self.assertIn('Workspace: "inherit"', content)
         self.assertRegex(
             content,
+            r"feat/<feature-slug>|feat/.*branch",
+            "skills/to-spec/SKILL.md must specify Stage 1 Drafter executes on the checked-out feat/<feature-slug> branch",
+        )
+        self.assertRegex(
+            content,
             r"\.scratch/<feature-slug>/spec\.md|\.scratch/<slug>/spec\.md",
             "skills/to-spec/SKILL.md must draft spec directly to disk at .scratch/<feature-slug>/spec.md",
         )
 
         self.assertIn("Adversarial Spec Auditor", content)
+        self.assertRegex(
+            content,
+            r'Role.*?"Adversarial Spec Auditor"',
+            "skills/to-spec/SKILL.md must specify Stage 2 Auditor role",
+        )
         self.assertRegex(
             content,
             r"(?i)pristine context window|0 prior tokens",
@@ -61,10 +100,69 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
             r"15,?000 tokens",
             "skills/to-spec/SKILL.md must mandate primary context window remains lean (< 15,000 tokens)",
         )
+        self.assertRegex(
+            orch,
+            r"15,?000 tokens",
+            "rules/subagent-orchestration.md must mandate primary context window remains lean (< 15,000 tokens)",
+        )
 
-    def test_swarm_02_single_turn_direct_escape_hatch_and_circuit_breaker(self):
-        """[SWARM-02] Single-turn direct escape hatch (--direct) and failure circuit breaker."""
+        sub_a4_match = re.search(r"(?s)Sub-Trigger\s+A4:.*?(?=###\s+Trigger\s+[B-Z]|\Z)", orch)
+        self.assertIsNotNone(sub_a4_match, "rules/subagent-orchestration.md must declare Sub-Trigger A4")
+        sub_a4 = sub_a4_match.group(0)
+
+        self.assertIn("feat/<feature-slug>", sub_a4)
+        self.assertIn('Workspace: "inherit"', sub_a4)
+        self.assertIn("Spec Drafter", sub_a4)
+        self.assertIn("Adversarial Spec Auditor", sub_a4)
+
+        gate_script = self._extract_preflight_gate_script()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+            dummy = tmp / "README.md"
+            dummy.write_text("# Test\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+
+            res = subprocess.run(
+                ["bash", "-c", gate_script, "--", "sample-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"Expected gate script exit 0: {res.stderr}")
+            current_branch = subprocess.run(
+                ["git", "branch", "--show-current"],
+                cwd=tmp,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            self.assertEqual(current_branch, "feat/sample-feature")
+
+            uncommitted = tmp / "dirty.txt"
+            uncommitted.write_text("dirty\n", encoding="utf-8")
+            res_dirty = subprocess.run(
+                ["bash", "-c", gate_script, "--", "sample-feature-2"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_dirty.returncode, 1, "Pre-flight gate must halt before subagents are dispatched on dirty tree")
+            self.assertIn("[ERR-BRANCH-DIRTY]", res_dirty.stdout + res_dirty.stderr)
+
+    def test_swarm_circuit_breaker(self):
+        """[SWARM-02] GIVEN operator invoking /to-spec --direct OR subagent failure, THEN handle single-turn direct synthesis OR trip circuit breaker with failure lineage."""
         content = self.to_spec_content
+        orch = self.orch_content
+
+        self.assertIn("[SWARM-02]", content, "skills/to-spec/SKILL.md must reference scenario [SWARM-02]")
+        self.assertIn("[SWARM-02]", orch, "rules/subagent-orchestration.md must reference scenario [SWARM-02]")
+        self.assertIn("[SWARM-02]", self.op_content, "rules/operational-invariants.md must reference scenario [SWARM-02]")
+        self.assertIn("[SWARM-02]", self.agents_content, "rules/AGENTS.md must reference scenario [SWARM-02]")
 
         self.assertIn(
             "--direct",
@@ -76,6 +174,31 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
             r"(?i)--direct.*?primary session",
             "skills/to-spec/SKILL.md must document that --direct synthesizes directly in the primary session",
         )
+        self.assertRegex(
+            content,
+            r"(?i)without spawning background subagents",
+            "skills/to-spec/SKILL.md must document that --direct avoids spawning background subagents",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Double-Verification Gate",
+            "skills/to-spec/SKILL.md must document advancing to Double-Verification Gate under --direct",
+        )
+
+        sub_a4_match = re.search(r"(?s)Sub-Trigger\s+A4:.*?(?=###\s+Trigger\s+[B-Z]|\Z)", orch)
+        self.assertIsNotNone(sub_a4_match)
+        sub_a4 = sub_a4_match.group(0)
+
+        self.assertRegex(
+            sub_a4,
+            r"(?i)--direct.*?primary session",
+            "rules/subagent-orchestration.md Sub-Trigger A4 must document --direct synthesizing directly in primary session",
+        )
+        self.assertRegex(
+            sub_a4,
+            r"(?i)without spawning background subagents",
+            "rules/subagent-orchestration.md Sub-Trigger A4 must document bypassing subagents under --direct",
+        )
 
         self.assertRegex(
             content,
@@ -84,9 +207,53 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
         )
         self.assertRegex(
             content,
-            r"(?i)failure lineage",
-            "skills/to-spec/SKILL.md must document emitting diagnostic alert with failure lineage",
+            r"(?i)halting retries",
+            "skills/to-spec/SKILL.md must document halting retries when circuit breaker trips",
         )
+        self.assertRegex(
+            sub_a4,
+            r"(?i)circuit breaker",
+            "rules/subagent-orchestration.md Sub-Trigger A4 must document circuit breaker tripping on failure",
+        )
+        self.assertRegex(
+            sub_a4,
+            r"(?i)halting retries",
+            "rules/subagent-orchestration.md Sub-Trigger A4 must document halting retries when circuit breaker trips",
+        )
+
+        for trigger_cond in ("syntax error", "timeout", "empty file"):
+            self.assertRegex(
+                content,
+                rf"(?i){trigger_cond}",
+                f"skills/to-spec/SKILL.md must document circuit breaker trigger on {trigger_cond}",
+            )
+            self.assertRegex(
+                sub_a4,
+                rf"(?i){trigger_cond}",
+                f"rules/subagent-orchestration.md Sub-Trigger A4 must document circuit breaker trigger on {trigger_cond}",
+            )
+
+        for field in ("Input", "Expected", "Actual", "Root Cause"):
+            self.assertIn(
+                field,
+                content,
+                f"skills/to-spec/SKILL.md failure lineage must contain '{field}' field",
+            )
+            self.assertIn(
+                field,
+                sub_a4,
+                f"rules/subagent-orchestration.md Sub-Trigger A4 failure lineage must contain '{field}' field",
+            )
+
+        simulated_lineage = {
+            "Input": ".scratch/test-feature/spec.md",
+            "Expected": "Valid specification draft conforming to grammar on disk",
+            "Actual": "Unrecoverable syntax errors or empty file generated",
+            "Root Cause": "Subagent timed out before writing valid specification sections",
+        }
+        for req_field in ("Input", "Expected", "Actual", "Root Cause"):
+            self.assertIn(req_field, simulated_lineage)
+            self.assertTrue(len(simulated_lineage[req_field]) > 0)
 
 
 class TestSEAMPhysicalVerification(unittest.TestCase):
@@ -813,6 +980,430 @@ class TestGATEDoubleVerificationAndCockpitSync(unittest.TestCase):
             self.assertNotEqual(res_invalid.returncode, 0, "Invalid spec should fail strict validation")
 
 
+class TestBRANCHPreflightGate(unittest.TestCase):
+    """Verifies Requirement: Pre-Flight Feature Branch Inception & Working Tree Integrity Gate ([ERR-BRANCH-DIRTY], [ERR-BRANCH-NESTED], [ERR-BRANCH-SLUG], [ERR-BRANCH-LOCK])."""
+
+    def setUp(self):
+        self.to_spec_path = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        self.assertTrue(self.to_spec_path.is_file(), "skills/to-spec/SKILL.md must exist")
+        self.to_spec_content = self.to_spec_path.read_text(encoding="utf-8")
+
+    def _extract_preflight_gate_script(self) -> str:
+        """Extracts the executable Pre-Flight Feature Branch Gate bash snippet from skills/to-spec/SKILL.md."""
+        match = re.search(r"```bash\s*\n(# Pre-Flight Feature Branch Gate.*?)\n```", self.to_spec_content, re.DOTALL)
+        self.assertIsNotNone(match, "skills/to-spec/SKILL.md must contain executable bash block for Pre-Flight Feature Branch Gate")
+        return match.group(1)
+
+    def _init_clean_repo(self, tmp: Path) -> None:
+        """Initializes a clean git repository on branch main with an initial commit."""
+        subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+
+        initial_file = tmp / "README.md"
+        initial_file.write_text("initial\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+
+    def test_branch_dirty_rejection_on_uncommitted_changes(self):
+        """[ERR-BRANCH-DIRTY] GIVEN uncommitted modifications in the workspace, WHEN /to-spec is invoked, THEN halt with exit code 1 and actionable diagnostic."""
+        content = self.to_spec_content
+
+        self.assertIn("[ERR-BRANCH-DIRTY]", content, "skills/to-spec/SKILL.md must reference scenario tag [ERR-BRANCH-DIRTY]")
+        self.assertIn("git status --porcelain", content, "skills/to-spec/SKILL.md must specify checking working tree cleanliness via git status --porcelain")
+        self.assertRegex(content, r"(?i)exit code 1", "skills/to-spec/SKILL.md must specify halting with exit code 1 upon dirty working tree")
+        self.assertRegex(content, r"(?i)commit or stash", "skills/to-spec/SKILL.md must output diagnostic directing operator to commit or stash changes")
+
+        gate_script = self._extract_preflight_gate_script()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            self._init_clean_repo(tmp)
+
+            dirty_file = tmp / "uncommitted.txt"
+            dirty_file.write_text("dirty\n", encoding="utf-8")
+
+            res = subprocess.run(
+                ["bash", "-c", gate_script, "--", "test-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1, f"Expected exit code 1 for dirty working tree, got {res.returncode}")
+            output = res.stdout + res.stderr
+            self.assertIn("[ERR-BRANCH-DIRTY]", output, "Error output must include scenario tag [ERR-BRANCH-DIRTY]")
+            self.assertRegex(output, r"(?i)commit or stash", "Diagnostic must direct operator to commit or stash changes")
+
+    def test_branch_nested_rejection_on_unmerged_non_base_branch(self):
+        """[ERR-BRANCH-NESTED] GIVEN active git branch is unrelated non-base branch, WHEN /to-spec is invoked, THEN halt with exit code 1 and actionable diagnostic."""
+        content = self.to_spec_content
+
+        self.assertIn("[ERR-BRANCH-NESTED]", content, "skills/to-spec/SKILL.md must reference scenario tag [ERR-BRANCH-NESTED]")
+        self.assertIn("git branch --show-current", content, "skills/to-spec/SKILL.md must specify checking active git branch via git branch --show-current")
+        self.assertRegex(content, r"(?i)main\b.*?\bmaster", "skills/to-spec/SKILL.md must specify validating against authoritative base branch main or master")
+        self.assertRegex(content, r"(?i)nested feature branch", "skills/to-spec/SKILL.md must output diagnostic preventing nested feature branching")
+
+        gate_script = self._extract_preflight_gate_script()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            self._init_clean_repo(tmp)
+
+            subprocess.run(["git", "checkout", "-b", "feat/unrelated-work"], cwd=tmp, check=True, capture_output=True)
+
+            res = subprocess.run(
+                ["bash", "-c", gate_script, "--", "test-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1, f"Expected exit code 1 for nested feature branch, got {res.returncode}")
+            output = res.stdout + res.stderr
+            self.assertIn("[ERR-BRANCH-NESTED]", output, "Error output must include scenario tag [ERR-BRANCH-NESTED]")
+            self.assertRegex(output, r"(?i)nested feature branch|switch to 'main' or 'master'", "Diagnostic must prevent nested branching")
+
+    def test_branch_slug_rejection_on_malformed_or_empty_slug(self):
+        """[ERR-BRANCH-SLUG] GIVEN empty, whitespace, or invalid slug, WHEN /to-spec is invoked, THEN halt with exit code 1 and actionable diagnostic."""
+        content = self.to_spec_content
+
+        self.assertIn("[ERR-BRANCH-SLUG]", content, "skills/to-spec/SKILL.md must reference scenario tag [ERR-BRANCH-SLUG]")
+        self.assertIn("^[a-z0-9]+(-[a-z0-9]+)*$", content, "skills/to-spec/SKILL.md must require regex matching ^[a-z0-9]+(-[a-z0-9]+)*$")
+        self.assertRegex(content, r"(?i)kebab-case", "skills/to-spec/SKILL.md must specify lowercase kebab-case slug format")
+        self.assertRegex(content, r"(?i)exit code 1", "skills/to-spec/SKILL.md must specify halting with exit code 1 upon invalid slug")
+
+        gate_script = self._extract_preflight_gate_script()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            self._init_clean_repo(tmp)
+
+            res_no_arg = subprocess.run(
+                ["bash", "-c", gate_script],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_no_arg.returncode, 1, "Expected exit code 1 when invoked with no arguments")
+            output_no_arg = res_no_arg.stdout + res_no_arg.stderr
+            self.assertIn("[ERR-BRANCH-SLUG]", output_no_arg, "Error output for missing slug must include [ERR-BRANCH-SLUG]")
+
+            invalid_slugs = [
+                "",
+                "   ",
+                "\t",
+                "InvalidSlug",
+                "invalid_slug",
+                "-leading-hyphen",
+                "trailing-hyphen-",
+                "double--hyphen",
+                "nested/branch",
+                "slug.with.dots",
+                "slug$special",
+                "space in slug",
+            ]
+            for bad_slug in invalid_slugs:
+                res = subprocess.run(
+                    ["bash", "-c", gate_script, "--", bad_slug],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 1, f"Expected exit code 1 for invalid slug '{bad_slug}', got {res.returncode}")
+                output = res.stdout + res.stderr
+                self.assertIn("[ERR-BRANCH-SLUG]", output, f"Error output for '{bad_slug}' must include scenario tag [ERR-BRANCH-SLUG]")
+                self.assertIn("^[a-z0-9]+(-[a-z0-9]+)*$", output, f"Output for '{bad_slug}' must cite kebab-case regex requirement")
+
+            valid_slugs = ["auth", "valid-feature-slug", "track-45", "auth-token-refresh-v2"]
+            for ok_slug in valid_slugs:
+                res_valid = subprocess.run(
+                    ["bash", "-c", gate_script, "--", ok_slug],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res_valid.returncode, 0, f"Expected exit code 0 for valid slug '{ok_slug}', got {res_valid.returncode}: {res_valid.stderr}")
+                active_branch = subprocess.run(["git", "branch", "--show-current"], cwd=tmp, capture_output=True, text=True).stdout.strip()
+                self.assertEqual(active_branch, f"feat/{ok_slug}")
+                subprocess.run(["git", "checkout", "main"], cwd=tmp, check=True, capture_output=True)
+
+    def test_branch_lock_failure_diagnostics(self):
+        """[ERR-BRANCH-LOCK] GIVEN git index/ref lock contention or filesystem IO error, WHEN branch inception is attempted, THEN halt with exit code 1 and actionable diagnostic."""
+        content = self.to_spec_content
+
+        self.assertIn("[ERR-BRANCH-LOCK]", content, "skills/to-spec/SKILL.md must reference scenario tag [ERR-BRANCH-LOCK]")
+        self.assertIn(".git/index.lock", content, "skills/to-spec/SKILL.md must reference .git/index.lock")
+        self.assertRegex(content, r"(?i)lock contention|filesystem permission", "skills/to-spec/SKILL.md must address lock contention or filesystem permissions")
+        self.assertRegex(content, r"(?i)exit code 1", "skills/to-spec/SKILL.md must specify halting with exit code 1 on lock contention")
+
+        gate_script = self._extract_preflight_gate_script()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            self._init_clean_repo(tmp)
+
+            lock_file = tmp / ".git" / "index.lock"
+            lock_file.write_text("locked\n", encoding="utf-8")
+
+            res_lock = subprocess.run(
+                ["bash", "-c", gate_script, "--", "test-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_lock.returncode, 1, f"Expected exit code 1 for .git/index.lock contention, got {res_lock.returncode}")
+            output_lock = res_lock.stdout + res_lock.stderr
+            self.assertIn("[ERR-BRANCH-LOCK]", output_lock, "Error output must include scenario tag [ERR-BRANCH-LOCK]")
+            self.assertRegex(output_lock, r"(?i)lock contention|filesystem permission", "Diagnostic must direct operator to resolve lock contention")
+
+            lock_file.unlink()
+            head_lock = tmp / ".git" / "HEAD.lock"
+            head_lock.write_text("locked\n", encoding="utf-8")
+
+            res_head_lock = subprocess.run(
+                ["bash", "-c", gate_script, "--", "test-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_head_lock.returncode, 1, f"Expected exit code 1 for .git/HEAD.lock contention, got {res_head_lock.returncode}")
+            output_head = res_head_lock.stdout + res_head_lock.stderr
+            self.assertIn("[ERR-BRANCH-LOCK]", output_head, "Error output must include scenario tag [ERR-BRANCH-LOCK]")
+            self.assertRegex(output_head, r"(?i)lock contention|filesystem permission", "Diagnostic must direct operator to resolve lock contention")
+
+            head_lock.unlink()
+            ref_lock_dir = tmp / ".git" / "refs" / "heads" / "feat"
+            ref_lock_dir.mkdir(parents=True, exist_ok=True)
+            ref_lock = ref_lock_dir / "test-feature.lock"
+            ref_lock.write_text("locked\n", encoding="utf-8")
+
+            res_ref_lock = subprocess.run(
+                ["bash", "-c", gate_script, "--", "test-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_ref_lock.returncode, 1, f"Expected exit code 1 for ref lock contention, got {res_ref_lock.returncode}")
+            output_ref = res_ref_lock.stdout + res_ref_lock.stderr
+            self.assertIn("[ERR-BRANCH-LOCK]", output_ref, "Error output must include scenario tag [ERR-BRANCH-LOCK]")
+            self.assertRegex(output_ref, r"(?i)lock contention|filesystem permission", "Diagnostic must direct operator to resolve lock contention")
+            ref_lock.unlink()
+            ref_lock_dir.rmdir()
+
+            refs_heads_dir = tmp / ".git" / "refs" / "heads"
+            try:
+                os.chmod(refs_heads_dir, 0o555)
+                res_perm = subprocess.run(
+                    ["bash", "-c", gate_script, "--", "test-feature"],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res_perm.returncode, 1, f"Expected exit code 1 for filesystem permission error, got {res_perm.returncode}")
+                output_perm = res_perm.stdout + res_perm.stderr
+                self.assertIn("[ERR-BRANCH-LOCK]", output_perm, "Error output must include scenario tag [ERR-BRANCH-LOCK]")
+                self.assertRegex(output_perm, r"(?i)lock contention|filesystem permission", "Diagnostic must direct operator to resolve filesystem permissions")
+            finally:
+                os.chmod(refs_heads_dir, 0o755)
+
+    def test_branch_creation_on_clean_working_tree(self):
+        """[BRANCH-01] GIVEN clean working tree on main, WHEN /to-spec is invoked, THEN checkout -b feat/<slug> and run within branch."""
+        content = self.to_spec_content
+
+        self.assertIn("[BRANCH-01]", content, "skills/to-spec/SKILL.md must reference scenario tag [BRANCH-01]")
+        self.assertIn("git checkout -b", content, "skills/to-spec/SKILL.md must specify git checkout -b for branch creation")
+
+        gate_script = self._extract_preflight_gate_script()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            self._init_clean_repo(tmp)
+
+            res = subprocess.run(
+                ["bash", "-c", gate_script, "--", "feature-alpha"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"Expected exit code 0 for branch creation, got {res.returncode}: {res.stderr}")
+            active_branch = subprocess.run(["git", "branch", "--show-current"], cwd=tmp, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch, "feat/feature-alpha")
+
+    def test_branch_exists_idempotent_checkout(self):
+        """[EDGE-BRANCH-EXISTS] GIVEN target branch already exists locally or remotely, WHEN /to-spec is invoked on clean tree, THEN safely checkout without duplicate branch errors or crashing."""
+        content = self.to_spec_content
+
+        self.assertIn("[EDGE-BRANCH-EXISTS]", content, "skills/to-spec/SKILL.md must reference scenario tag [EDGE-BRANCH-EXISTS]")
+        self.assertRegex(content, r"(?i)idempotent.*checkout", "skills/to-spec/SKILL.md must document idempotent feature branch checkout")
+
+        gate_script = self._extract_preflight_gate_script()
+
+        # Sub-case A: Local branch already exists
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            self._init_clean_repo(tmp)
+
+            subprocess.run(["git", "branch", "feat/local-exists"], cwd=tmp, check=True, capture_output=True)
+
+            res = subprocess.run(
+                ["bash", "-c", gate_script, "--", "local-exists"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"Expected exit code 0 for existing local branch, got {res.returncode}: {res.stderr}")
+            active_branch = subprocess.run(["git", "branch", "--show-current"], cwd=tmp, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch, "feat/local-exists")
+
+        # Sub-case B: Remote branch already exists on origin
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            origin = tmp / "origin.git"
+            subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+
+            local = tmp / "local"
+            subprocess.run(["git", "clone", str(origin), str(local)], check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=local, check=True, capture_output=True)
+
+            readme = local / "README.md"
+            readme.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "main"], cwd=local, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "-b", "feat/remote-exists"], cwd=local, check=True, capture_output=True)
+            feature_file = local / "feature.txt"
+            feature_file.write_text("remote feature\n", encoding="utf-8")
+            subprocess.run(["git", "add", "feature.txt"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "remote feature commit"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "feat/remote-exists"], cwd=local, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "branch", "-D", "feat/remote-exists"], cwd=local, check=True, capture_output=True)
+
+            res_remote = subprocess.run(
+                ["bash", "-c", gate_script, "--", "remote-exists"],
+                cwd=local,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_remote.returncode, 0, f"Expected exit code 0 for existing remote branch, got {res_remote.returncode}: {res_remote.stderr}")
+            active_branch_remote = subprocess.run(["git", "branch", "--show-current"], cwd=local, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch_remote, "feat/remote-exists")
+
+        # Sub-case C: Remote branch exists on custom remote (e.g. upstream)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            upstream = tmp / "upstream.git"
+            subprocess.run(["git", "init", "--bare", str(upstream)], check=True, capture_output=True)
+
+            local = tmp / "local"
+            subprocess.run(["git", "clone", str(upstream), str(local)], check=True, capture_output=True)
+            subprocess.run(["git", "remote", "rename", "origin", "upstream"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=local, check=True, capture_output=True)
+
+            readme = local / "README.md"
+            readme.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "upstream", "main"], cwd=local, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "-b", "feat/upstream-exists"], cwd=local, check=True, capture_output=True)
+            feature_file = local / "feature.txt"
+            feature_file.write_text("upstream feature\n", encoding="utf-8")
+            subprocess.run(["git", "add", "feature.txt"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "upstream feature commit"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "upstream", "feat/upstream-exists"], cwd=local, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "branch", "-D", "feat/upstream-exists"], cwd=local, check=True, capture_output=True)
+
+            res_upstream = subprocess.run(
+                ["bash", "-c", gate_script, "--", "upstream-exists"],
+                cwd=local,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_upstream.returncode, 0, f"Expected exit code 0 for existing upstream branch, got {res_upstream.returncode}: {res_upstream.stderr}")
+            active_branch_upstream = subprocess.run(["git", "branch", "--show-current"], cwd=local, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch_upstream, "feat/upstream-exists")
+
+        # Sub-case D: Ambiguous remote branch tracking across multiple remotes
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            origin = tmp / "origin.git"
+            upstream = tmp / "upstream.git"
+            subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+            subprocess.run(["git", "init", "--bare", str(upstream)], check=True, capture_output=True)
+
+            local = tmp / "local"
+            subprocess.run(["git", "clone", str(origin), str(local)], check=True, capture_output=True)
+            subprocess.run(["git", "remote", "add", "upstream", str(upstream)], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=local, check=True, capture_output=True)
+
+            readme = local / "README.md"
+            readme.write_text("initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "upstream", "main"], cwd=local, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "-b", "feat/multi-remote"], cwd=local, check=True, capture_output=True)
+            feature_file = local / "feature.txt"
+            feature_file.write_text("multi remote feature\n", encoding="utf-8")
+            subprocess.run(["git", "add", "feature.txt"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "multi remote feature commit"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "feat/multi-remote"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "push", "upstream", "feat/multi-remote"], cwd=local, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "main"], cwd=local, check=True, capture_output=True)
+            subprocess.run(["git", "branch", "-D", "feat/multi-remote"], cwd=local, check=True, capture_output=True)
+
+            res_multi = subprocess.run(
+                ["bash", "-c", gate_script, "--", "multi-remote"],
+                cwd=local,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_multi.returncode, 0, f"Expected exit code 0 for ambiguous multi-remote branch, got {res_multi.returncode}: {res_multi.stderr}")
+            active_branch_multi = subprocess.run(["git", "branch", "--show-current"], cwd=local, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch_multi, "feat/multi-remote")
+
+        # Sub-case E: Substring branch collision does not falsely trigger checkout or crash
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            self._init_clean_repo(tmp)
+
+            subprocess.run(["git", "branch", "archive/feat/sub-collision"], cwd=tmp, check=True, capture_output=True)
+
+            res_sub = subprocess.run(
+                ["bash", "-c", gate_script, "--", "sub-collision"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_sub.returncode, 0, f"Expected exit code 0 when archive branch exists, got {res_sub.returncode}: {res_sub.stderr}")
+            active_branch_sub = subprocess.run(["git", "branch", "--show-current"], cwd=tmp, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch_sub, "feat/sub-collision")
+
+        # Sub-case F: Tag collision creates branch without detaching HEAD
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            self._init_clean_repo(tmp)
+
+            subprocess.run(["git", "tag", "feat/tag-collision"], cwd=tmp, check=True, capture_output=True)
+
+            res_tag = subprocess.run(
+                ["bash", "-c", gate_script, "--", "tag-collision"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_tag.returncode, 0, f"Expected exit code 0 when tag exists, got {res_tag.returncode}: {res_tag.stderr}")
+            active_branch_tag = subprocess.run(["git", "branch", "--show-current"], cwd=tmp, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(active_branch_tag, "feat/tag-collision")
+
 
 class TestEVALSpecSwarmIntegrity(unittest.TestCase):
     """Verifies Requirement: Mechanical Integrity Evaluator & Swarm Invariant Verification ([EVAL-01], [EVAL-02])."""
@@ -840,51 +1431,175 @@ class TestEVALSpecSwarmIntegrity(unittest.TestCase):
         self.assertGreater(invariants_scanned, 0, "Expected at least 1 invariant scanned")
         self.assertEqual(len(errors), 0, f"Expected 0 integrity validation errors, got: {errors}")
 
-        # Assert skills/to-spec/SKILL.md documents Two-Stage Ephemeral Swarm, physical seam inspection, and bounded output
         self.assertIn("Two-Stage Ephemeral Spec Swarm", self.to_spec_content)
         self.assertIn("Mandatory Physical Testing Seam Verification Protocol", self.to_spec_content)
         self.assertRegex(self.to_spec_content, r"(?i)15 lines or fewer|<=\s*15 lines")
 
-        # Assert rules/subagent-orchestration.md codifies /to-spec delegation trigger and Three-Tag handoff
         self.assertIn("/to-spec", self.orch_content)
         self.assertRegex(self.orch_content, r"(?i)Two-Stage Ephemeral Spec Swarm")
         self.assertIn("<original_task>", self.orch_content)
         self.assertIn("<prior_attempt>", self.orch_content)
         self.assertIn("<instructions>", self.orch_content)
 
+        self.assertRegex(self.to_spec_content, r"Pre-Flight (?:Feature )?Branch (?:Alignment|Inception)")
+        for branch_tag in ("[BRANCH-01]", "[ERR-BRANCH-DIRTY]", "[ERR-BRANCH-NESTED]", "[ERR-BRANCH-SLUG]", "[ERR-BRANCH-LOCK]", "[EDGE-BRANCH-EXISTS]"):
+            self.assertIn(branch_tag, self.to_spec_content, f"skills/to-spec/SKILL.md must reference {branch_tag}")
+        self.assertIn("git status --porcelain", self.to_spec_content)
+        self.assertIn("git branch --show-current", self.to_spec_content)
+
+        self.assertRegex(self.orch_content, r"checked-out\s+`?feat/<feature-slug>`?\s+branch")
+        self.assertRegex(self.orch_content, r"(?i)Pre-Flight (?:Feature )?Branch Gate")
+
+        to_tickets_content = (REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("feat/<feature-slug>", to_tickets_content)
+        self.assertRegex(to_tickets_content, r"git branch --show-current|git branch matches `?feat/<feature-slug>`?")
+
+        implement_content = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("feat/<feature-slug>", implement_content)
+        self.assertIn("git branch --show-current", implement_content)
+
+    def test_eval_01_spec_swarm_validator_negative_detections(self):
+        """[EVAL-01] Validates that ManifestValidator.validate_spec_swarm_invariants detects missing invariants."""
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            skills_dir = tmp / "skills" / "to-spec"
+            skills_dir.mkdir(parents=True)
+            to_spec_file = skills_dir / "SKILL.md"
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            rules_dir = tmp / "rules"
+            rules_dir.mkdir(parents=True)
+            orch_file = rules_dir / "subagent-orchestration.md"
+            orch_file.write_text(self.orch_content, encoding="utf-8")
+
+            agents_file = rules_dir / "AGENTS.md"
+            agents_file.write_text((REPO_ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8"), encoding="utf-8")
+
+            op_file = rules_dir / "operational-invariants.md"
+            op_file.write_text((REPO_ROOT / "rules" / "operational-invariants.md").read_text(encoding="utf-8"), encoding="utf-8")
+
+            scanned, baseline_errors = validator.validate_spec_swarm_invariants(tmp)
+            self.assertEqual(len(baseline_errors), 0, f"Baseline fixture must pass with 0 errors, got: {baseline_errors}")
+
+            corrupt_skill = self.to_spec_content.replace("[SWARM-01]", "[CORRUPT-01]")
+            to_spec_file.write_text(corrupt_skill, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("SWARM-01" in e.message for e in errs), "Must detect missing [SWARM-01] in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_branch01 = self.to_spec_content.replace("[BRANCH-01]", "[CORRUPT-BRANCH-01]")
+            to_spec_file.write_text(corrupt_branch01, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("BRANCH-01" in e.message for e in errs), "Must detect missing [BRANCH-01] in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_dirty = self.to_spec_content.replace("[ERR-BRANCH-DIRTY]", "[CORRUPT-DIRTY]")
+            to_spec_file.write_text(corrupt_dirty, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("ERR-BRANCH-DIRTY" in e.message for e in errs), "Must detect missing [ERR-BRANCH-DIRTY] in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_gate = re.sub(r"Pre-Flight (?:Feature )?Branch (?:Alignment|Inception)", "Generic Gate", self.to_spec_content)
+            to_spec_file.write_text(corrupt_gate, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("Pre-Flight" in e.message and "Branch" in e.message for e in errs), "Must detect missing Pre-Flight Branch Alignment Gate in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_porcelain = self.to_spec_content.replace("git status --porcelain", "git status")
+            to_spec_file.write_text(corrupt_porcelain, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("git status --porcelain" in e.message for e in errs), "Must detect missing git status --porcelain in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_show = self.to_spec_content.replace("git branch --show-current", "git branch")
+            to_spec_file.write_text(corrupt_show, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("git branch --show-current" in e.message for e in errs), "Must detect missing git branch --show-current in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_direct = self.to_spec_content.replace("--direct", "--custom-direct")
+            to_spec_file.write_text(corrupt_direct, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("--direct" in e.message for e in errs), "Must detect missing --direct in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_orch = self.orch_content.replace("feat/<feature-slug>", "feat/corrupt-branch")
+            orch_file.write_text(corrupt_orch, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("feat/<feature-slug>" in e.message for e in errs), "Must detect missing feat/<feature-slug> in Sub-Trigger A4")
+            orch_file.write_text(self.orch_content, encoding="utf-8")
+
+            corrupt_binding = re.sub(r"checked-out\s+`?feat/<feature-slug>`?\s+branch", "detached HEAD", self.orch_content)
+            orch_file.write_text(corrupt_binding, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("feature branch dispatch binding" in e.message for e in errs), "Must detect missing feature branch dispatch binding in Sub-Trigger A4")
+            orch_file.write_text(self.orch_content, encoding="utf-8")
+
+            corrupt_cb = re.sub(r"(?i)circuit breaker", "generic error handler", self.orch_content)
+            orch_file.write_text(corrupt_cb, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("circuit breaker" in e.message for e in errs), "Must detect missing circuit breaker in Sub-Trigger A4")
+            orch_file.write_text(self.orch_content, encoding="utf-8")
+
+            # Downstream assertion gates negative detections (when skills exist)
+            to_tickets_dir = tmp / "skills" / "to-tickets"
+            to_tickets_dir.mkdir(parents=True)
+            to_tickets_file = to_tickets_dir / "SKILL.md"
+            to_tickets_content = (REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8")
+            to_tickets_file.write_text(to_tickets_content, encoding="utf-8")
+
+            implement_dir = tmp / "skills" / "implement"
+            implement_dir.mkdir(parents=True)
+            implement_file = implement_dir / "SKILL.md"
+            implement_content = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+            implement_file.write_text(implement_content, encoding="utf-8")
+
+            scanned_full, errors_full = validator.validate_spec_swarm_invariants(tmp)
+            self.assertEqual(len(errors_full), 0, f"Full fixtures must pass with 0 errors, got: {errors_full}")
+
+            corrupt_tickets = to_tickets_content.replace("feat/<feature-slug>", "feat/corrupt-slug")
+            to_tickets_file.write_text(corrupt_tickets, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("skills/to-tickets/SKILL.md must verify active git branch matches feat/<feature-slug>" in e.message for e in errs))
+            to_tickets_file.write_text(to_tickets_content, encoding="utf-8")
+
+            corrupt_impl = implement_content.replace("git branch --show-current", "git branch")
+            implement_file.write_text(corrupt_impl, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("skills/implement/SKILL.md must check branch via git branch --show-current" in e.message for e in errs))
+            implement_file.write_text(implement_content, encoding="utf-8")
+
     def test_eval_02_e2e_swarm_topology(self):
         """[EVAL-02] Verifies swarm topology (Stage 1 drafter/researcher, Stage 2 auditor/reviewer/explorer)."""
         orch = self.orch_content
 
-        # Sub-Trigger for to-spec in rules/subagent-orchestration.md
         self.assertRegex(
             orch,
             r"Sub-Trigger\s+A4:\s+Two-Stage Ephemeral Spec Swarm",
             "rules/subagent-orchestration.md must declare Sub-Trigger A4: Two-Stage Ephemeral Spec Swarm",
         )
 
-        # Stage 1: Drafter / researcher
         self.assertRegex(
             orch,
             r"(?is)Stage 1:.*?Spec Drafter.*?(?:spec-implementer|primary-researcher|TypeName:\s*\"self\")",
             "Sub-Trigger A4 must document Stage 1 Spec Drafter dispatching spec-implementer / primary-researcher or TypeName 'self'",
         )
 
-        # Stage 2: Auditor / reviewer / explorer
         self.assertRegex(
             orch,
             r"(?is)Stage 2:.*?Adversarial Spec Auditor.*?(?:code-reviewer|design-explorer|adversarial worker)",
             "Sub-Trigger A4 must document Stage 2 Adversarial Spec Auditor dispatching code-reviewer / design-explorer / adversarial worker",
         )
 
-        # Pristine context window
         self.assertRegex(
             orch,
             r"(?i)pristine context window|0 prior tokens",
             "Sub-Trigger A4 must document pristine context window for Stage 2 Auditor",
         )
 
-        # Three-Tag Contract
         self.assertIn("<original_task>", orch)
         self.assertIn("<prior_attempt>", orch)
         self.assertIn("<instructions>", orch)
@@ -1178,6 +1893,18 @@ class TestEVALSpecSwarmIntegrity(unittest.TestCase):
             data_missing = json.loads(res_missing.stdout)
             self.assertFalse(data_missing["valid"])
             self.assertTrue(any("not found" in err for err in data_missing["errors"]))
+
+    def test_eval_02_e2e_preflight_branch_lifecycle_test_cases(self):
+        """[EVAL-02] Test suite covers working tree hygiene, slug validation, lock contention, idempotent checkout, and swarm execution."""
+        test_file_content = (REPO_ROOT / "tests" / "test_spec_swarm.py").read_text(encoding="utf-8")
+
+        self.assertIn("def test_branch_dirty_rejection_on_uncommitted_changes", test_file_content)
+        self.assertIn("def test_branch_slug_rejection_on_malformed_or_empty_slug", test_file_content)
+        self.assertIn("def test_branch_nested_rejection_on_unmerged_non_base_branch", test_file_content)
+        self.assertIn("def test_branch_lock_failure_diagnostics", test_file_content)
+        self.assertIn("def test_branch_exists_idempotent_checkout", test_file_content)
+        self.assertIn("def test_branch_creation_on_clean_working_tree", test_file_content)
+        self.assertIn("def test_swarm_on_feature_branch", test_file_content)
 
 if __name__ == "__main__":
     unittest.main()

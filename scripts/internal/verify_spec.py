@@ -1042,7 +1042,7 @@ class SpecSeamVerifier:
 
         found_paths: Set[str] = set()
 
-        seams_section_match = re.search(r"(?is)##\s*(?:User Stories\s*&\s*)?Testing Seams.*?(?=\n##|\Z)", spec_content)
+        seams_section_match = re.search(r"(?is)##\s*(?:User Stories\s*&\s*)?Testing Seams.*?(?=\n##(?!#)|\Z)", spec_content)
         if seams_section_match:
             section_text = seams_section_match.group(0)
             for m in re.finditer(r"[`'\"]([a-zA-Z0-9_\-./]+\.[a-zA-Z0-9]+(?:[#:].*?)?)[`'\"]", section_text):

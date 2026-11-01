@@ -175,15 +175,14 @@ The primary agent must evaluate user requests against these triggers and autonom
   - In standard multi-requirement specification mode, the primary orchestrator operates exclusively as the **Pipeline Coordinator**.
   - Monolithic in-session drafting of full specifications in the primary chat session is strictly prohibited (**Anti-Monolithic Invariant**).
   - Encapsulating drafting and adversarial auditing in ephemeral subagents preserves a lean primary context window (< 15,000 tokens), preventing Antigravity auto-compaction and memory loss during subsequent ticket deconstruction.
-- **Single-Turn Direct Escape Hatch (`--direct`) ([SWARM-02])**:
-  - For trivial single-requirement spec updates, minor docstring corrections, or single-scenario amendments, the operator may supply `--direct` (`/to-spec --direct` or `/to-spec --delta <domain> --direct`).
-  - Under `--direct`, the coordinator synthesizes the specification directly in the primary session without spawning background subagents, bypassing the two-stage swarm, and advances directly to the Double-Verification Gate (Step 4).
-- **Two-Stage Swarm Topology & Handoff Lifecycle ([SWARM-01])**:
+- **Two-Stage Swarm Topology & Feature Branch Execution Lifecycle ([SWARM-01])**:
+  - Prior to subagent dispatch, the coordinator verifies working tree cleanliness and checks out the target feature branch `feat/<feature-slug>` deterministically (via Step 1 Pre-Flight Feature Branch Gate).
+  - Stage 1 Spec Drafter Worker and Stage 2 Adversarial Spec Auditor execute directly on the checked-out `feat/<feature-slug>` branch (`Workspace: "inherit"`), preserving clean context isolation (< 15,000 tokens).
   1. **Stage 1: Spec Drafter Worker Dispatch**:
      - The coordinator dispatches Stage 1 Spec Drafter Worker via `invoke_subagent`:
        - **TypeName**: `"self"` (or specialized builder subagent `spec-implementer` / `primary-researcher` for external fact-finding)
        - **Role**: `"Spec Drafter"`
-       - **Workspace**: `"inherit"`
+       - **Workspace**: `"inherit"` (executes directly on checked-out `feat/<feature-slug>` branch)
        - **Prompt**: Encapsulates design decisions, target domain, active glossary, ADR constraints, and canonical template (Greenfield Living System Spec or Brownfield Delta Spec).
      - The worker synthesizes the initial specification draft directly to disk at `.scratch/<feature-slug>/spec.md`.
      - The worker reports stage completion via `send_message` with a concise summary (feature slug, mode, requirement count, proposed seams, scenario count).
@@ -193,7 +192,7 @@ The primary agent must evaluate user requests against these triggers and autonom
      - The coordinator dispatches Stage 2 Adversarial Spec Auditor as a distinct subagent via `invoke_subagent`:
        - **TypeName**: `"self"` (or specialized reviewer subagent `code-reviewer` / `design-explorer` / adversarial worker)
        - **Role**: `"Adversarial Spec Auditor"`
-       - **Workspace**: `"inherit"`
+       - **Workspace**: `"inherit"` (executes directly on checked-out `feat/<feature-slug>` branch)
        - **Pristine Context Window**: Spawns as a brand-new subagent with a pristine context window (0 prior tokens), completely insulated from conversational history and Stage 1 tool traces.
        - **Standardized Three-Tag Worker Handoff Contract**: State is encapsulated strictly using three tags without dumping raw terminal test runner outputs or verbose compiler logs:
          ```markdown
@@ -233,9 +232,16 @@ The primary agent must evaluate user requests against these triggers and autonom
        /to-tickets .scratch/<feature-slug>/spec.md
        ```
      - Concludes its turn without making further tool calls or initiating implementation (**Recommend-and-Stop**).
-  5. **Failure Circuit Breaker & Lineage Alert ([SWARM-02])**:
-     - If any subagent stage encounters unrecoverable syntax errors, timeout, or empty file generation, the coordinator trips the circuit breaker immediately.
-     - Emits a diagnostic alert in chat with structured failure lineage (`Input`, `Expected`, `Actual`, `Root Cause`).
+- **Single-Turn Direct Escape Hatch (`--direct`) & Failure Circuit Breaker ([SWARM-02])**:
+  - For trivial single-requirement spec updates, minor docstring corrections, or single-scenario amendments, the operator may supply `--direct` (`/to-spec --direct` or `/to-spec --delta <domain> --direct`).
+  - Under `--direct`, the coordinator synthesizes the specification directly in the primary session without spawning background subagents, bypassing the two-stage swarm, and advances directly to the Double-Verification Gate (Step 4).
+  - **Failure Circuit Breaker & Lineage Alert ([SWARM-02])**:
+    - If any subagent stage encounters unrecoverable syntax errors, timeout, or empty file generation, the coordinator trips the circuit breaker immediately, halting retries and avoiding runaway loops.
+    - Emits a high-priority diagnostic alert in chat with structured failure lineage:
+      - `Input`: Specification parameters and draft path.
+      - `Expected`: Valid specification draft conforming to grammar on disk.
+      - `Actual`: Error condition (e.g., timeout, syntax error, or empty file).
+      - `Root Cause`: Identified failure reason.
 
 
 ### Trigger B: Code Review & Pre-Merge Audit $\to$ Auto-Dispatch `code-reviewer`
