@@ -10156,6 +10156,15 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", f"skills/to-spec/SKILL.md failure lineage must contain '{field}' field"))
                 if not re.search(r"(?i)15 lines or fewer|<=\s*15 lines", content):
                     errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must bound chat summary output to 15 lines or fewer"))
+                if not re.search(r"Pre-Flight (?:Feature )?Branch (?:Alignment|Inception)", content):
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must document Pre-Flight Branch Alignment Gate and feature branch inception"))
+                for branch_tag in ("[BRANCH-01]", "[ERR-BRANCH-DIRTY]", "[ERR-BRANCH-NESTED]", "[ERR-BRANCH-SLUG]", "[ERR-BRANCH-LOCK]", "[EDGE-BRANCH-EXISTS]"):
+                    if branch_tag not in content:
+                        errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", f"skills/to-spec/SKILL.md must reference scenario tag {branch_tag}"))
+                if "git status --porcelain" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must verify working tree cleanliness via 'git status --porcelain'"))
+                if "git branch --show-current" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must verify base branch alignment via 'git branch --show-current'"))
 
             except Exception as exc:
                 errors.append(ValidationError(to_spec_skill, "FILE_READ_ERROR", f"Could not read {to_spec_skill.name}: {exc}"))
@@ -10200,6 +10209,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     sub_a4_text = sub_a4_match.group(0)
                     if "feat/<feature-slug>" not in sub_a4_text:
                         errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A4 must specify execution on feat/<feature-slug>"))
+                    if not re.search(r"checked-out\s+`?feat/<feature-slug>`?\s+branch", sub_a4_text):
+                        errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A4 must codify feature branch dispatch binding"))
                     if "--direct" not in sub_a4_text:
                         errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A4 must document --direct escape hatch"))
                     if not re.search(r"(?i)circuit breaker", sub_a4_text):
@@ -10237,7 +10248,29 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             except Exception as exc:
                 errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
 
-        invariants_scanned = 8
+        to_tickets_skill = root_dir / "skills" / "to-tickets" / "SKILL.md"
+        if to_tickets_skill.is_file():
+            try:
+                tickets_content = to_tickets_skill.read_text(encoding="utf-8")
+                if "feat/<feature-slug>" not in tickets_content:
+                    errors.append(ValidationError(to_tickets_skill, "SPEC_SWARM_VIOLATION", "skills/to-tickets/SKILL.md must verify active git branch matches feat/<feature-slug>"))
+                if not re.search(r"git branch --show-current|git branch matches `?feat/<feature-slug>`?", tickets_content):
+                    errors.append(ValidationError(to_tickets_skill, "SPEC_SWARM_VIOLATION", "skills/to-tickets/SKILL.md must assert active branch via git branch --show-current"))
+            except Exception as exc:
+                errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
+
+        implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
+        if implement_skill.is_file():
+            try:
+                impl_content = implement_skill.read_text(encoding="utf-8")
+                if "feat/<feature-slug>" not in impl_content:
+                    errors.append(ValidationError(implement_skill, "SPEC_SWARM_VIOLATION", "skills/implement/SKILL.md must assert active git branch matches feat/<feature-slug>"))
+                if "git branch --show-current" not in impl_content:
+                    errors.append(ValidationError(implement_skill, "SPEC_SWARM_VIOLATION", "skills/implement/SKILL.md must check branch via git branch --show-current"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
+
+        invariants_scanned = 12
         return invariants_scanned, errors
 
     def validate_track_34_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:

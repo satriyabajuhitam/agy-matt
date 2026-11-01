@@ -1502,6 +1502,23 @@ class TestEVALSpecSwarmIntegrity(unittest.TestCase):
         self.assertIn("<prior_attempt>", self.orch_content)
         self.assertIn("<instructions>", self.orch_content)
 
+        self.assertRegex(self.to_spec_content, r"Pre-Flight (?:Feature )?Branch (?:Alignment|Inception)")
+        for branch_tag in ("[BRANCH-01]", "[ERR-BRANCH-DIRTY]", "[ERR-BRANCH-NESTED]", "[ERR-BRANCH-SLUG]", "[ERR-BRANCH-LOCK]", "[EDGE-BRANCH-EXISTS]"):
+            self.assertIn(branch_tag, self.to_spec_content, f"skills/to-spec/SKILL.md must reference {branch_tag}")
+        self.assertIn("git status --porcelain", self.to_spec_content)
+        self.assertIn("git branch --show-current", self.to_spec_content)
+
+        self.assertRegex(self.orch_content, r"checked-out\s+`?feat/<feature-slug>`?\s+branch")
+        self.assertRegex(self.orch_content, r"(?i)Pre-Flight (?:Feature )?Branch Gate")
+
+        to_tickets_content = (REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("feat/<feature-slug>", to_tickets_content)
+        self.assertRegex(to_tickets_content, r"git branch --show-current|git branch matches `?feat/<feature-slug>`?")
+
+        implement_content = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("feat/<feature-slug>", implement_content)
+        self.assertIn("git branch --show-current", implement_content)
+
     def test_eval_01_spec_swarm_validator_negative_detections(self):
         """[EVAL-01] Validates that ManifestValidator.validate_spec_swarm_invariants detects missing invariants."""
         from scripts.internal.verify_integrity import ManifestValidator
@@ -1534,6 +1551,36 @@ class TestEVALSpecSwarmIntegrity(unittest.TestCase):
             self.assertTrue(any("SWARM-01" in e.message for e in errs), "Must detect missing [SWARM-01] in SKILL.md")
             to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
 
+            corrupt_branch01 = self.to_spec_content.replace("[BRANCH-01]", "[CORRUPT-BRANCH-01]")
+            to_spec_file.write_text(corrupt_branch01, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("BRANCH-01" in e.message for e in errs), "Must detect missing [BRANCH-01] in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_dirty = self.to_spec_content.replace("[ERR-BRANCH-DIRTY]", "[CORRUPT-DIRTY]")
+            to_spec_file.write_text(corrupt_dirty, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("ERR-BRANCH-DIRTY" in e.message for e in errs), "Must detect missing [ERR-BRANCH-DIRTY] in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_gate = re.sub(r"Pre-Flight (?:Feature )?Branch (?:Alignment|Inception)", "Generic Gate", self.to_spec_content)
+            to_spec_file.write_text(corrupt_gate, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("Pre-Flight" in e.message and "Branch" in e.message for e in errs), "Must detect missing Pre-Flight Branch Alignment Gate in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_porcelain = self.to_spec_content.replace("git status --porcelain", "git status")
+            to_spec_file.write_text(corrupt_porcelain, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("git status --porcelain" in e.message for e in errs), "Must detect missing git status --porcelain in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_show = self.to_spec_content.replace("git branch --show-current", "git branch")
+            to_spec_file.write_text(corrupt_show, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("git branch --show-current" in e.message for e in errs), "Must detect missing git branch --show-current in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
             corrupt_direct = self.to_spec_content.replace("--direct", "--custom-direct")
             to_spec_file.write_text(corrupt_direct, encoding="utf-8")
             _, errs = validator.validate_spec_swarm_invariants(tmp)
@@ -1546,11 +1593,45 @@ class TestEVALSpecSwarmIntegrity(unittest.TestCase):
             self.assertTrue(any("feat/<feature-slug>" in e.message for e in errs), "Must detect missing feat/<feature-slug> in Sub-Trigger A4")
             orch_file.write_text(self.orch_content, encoding="utf-8")
 
+            corrupt_binding = re.sub(r"checked-out\s+`?feat/<feature-slug>`?\s+branch", "detached HEAD", self.orch_content)
+            orch_file.write_text(corrupt_binding, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("feature branch dispatch binding" in e.message for e in errs), "Must detect missing feature branch dispatch binding in Sub-Trigger A4")
+            orch_file.write_text(self.orch_content, encoding="utf-8")
+
             corrupt_cb = re.sub(r"(?i)circuit breaker", "generic error handler", self.orch_content)
             orch_file.write_text(corrupt_cb, encoding="utf-8")
             _, errs = validator.validate_spec_swarm_invariants(tmp)
             self.assertTrue(any("circuit breaker" in e.message for e in errs), "Must detect missing circuit breaker in Sub-Trigger A4")
             orch_file.write_text(self.orch_content, encoding="utf-8")
+
+            # Downstream assertion gates negative detections (when skills exist)
+            to_tickets_dir = tmp / "skills" / "to-tickets"
+            to_tickets_dir.mkdir(parents=True)
+            to_tickets_file = to_tickets_dir / "SKILL.md"
+            to_tickets_content = (REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8")
+            to_tickets_file.write_text(to_tickets_content, encoding="utf-8")
+
+            implement_dir = tmp / "skills" / "implement"
+            implement_dir.mkdir(parents=True)
+            implement_file = implement_dir / "SKILL.md"
+            implement_content = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+            implement_file.write_text(implement_content, encoding="utf-8")
+
+            scanned_full, errors_full = validator.validate_spec_swarm_invariants(tmp)
+            self.assertEqual(len(errors_full), 0, f"Full fixtures must pass with 0 errors, got: {errors_full}")
+
+            corrupt_tickets = to_tickets_content.replace("feat/<feature-slug>", "feat/corrupt-slug")
+            to_tickets_file.write_text(corrupt_tickets, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("skills/to-tickets/SKILL.md must verify active git branch matches feat/<feature-slug>" in e.message for e in errs))
+            to_tickets_file.write_text(to_tickets_content, encoding="utf-8")
+
+            corrupt_impl = implement_content.replace("git branch --show-current", "git branch")
+            implement_file.write_text(corrupt_impl, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("skills/implement/SKILL.md must check branch via git branch --show-current" in e.message for e in errs))
+            implement_file.write_text(implement_content, encoding="utf-8")
 
     def test_eval_02_e2e_swarm_topology(self):
         """[EVAL-02] Verifies swarm topology (Stage 1 drafter/researcher, Stage 2 auditor/reviewer/explorer)."""
@@ -1873,6 +1954,18 @@ class TestEVALSpecSwarmIntegrity(unittest.TestCase):
             data_missing = json.loads(res_missing.stdout)
             self.assertFalse(data_missing["valid"])
             self.assertTrue(any("not found" in err for err in data_missing["errors"]))
+
+    def test_eval_02_e2e_preflight_branch_lifecycle_test_cases(self):
+        """[EVAL-02] Test suite covers working tree hygiene, slug validation, lock contention, idempotent checkout, and swarm execution."""
+        test_file_content = (REPO_ROOT / "tests" / "test_spec_swarm.py").read_text(encoding="utf-8")
+
+        self.assertIn("def test_branch_dirty_rejection_on_uncommitted_changes", test_file_content)
+        self.assertIn("def test_branch_slug_rejection_on_malformed_or_empty_slug", test_file_content)
+        self.assertIn("def test_branch_nested_rejection_on_unmerged_non_base_branch", test_file_content)
+        self.assertIn("def test_branch_lock_failure_diagnostics", test_file_content)
+        self.assertIn("def test_branch_exists_idempotent_checkout", test_file_content)
+        self.assertIn("def test_branch_creation_on_clean_working_tree", test_file_content)
+        self.assertIn("def test_swarm_on_feature_branch", test_file_content)
 
 if __name__ == "__main__":
     unittest.main()
