@@ -25,14 +25,43 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
         self.assertTrue(self.to_spec_path.is_file(), "skills/to-spec/SKILL.md must exist")
         self.to_spec_content = self.to_spec_path.read_text(encoding="utf-8")
 
-    def test_swarm_01_two_stage_ephemeral_subagent_swarm_dispatch(self):
-        """[SWARM-01] Two-stage ephemeral subagent swarm dispatch in skills/to-spec/SKILL.md."""
+        self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
+        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+
+        self.op_path = REPO_ROOT / "rules" / "operational-invariants.md"
+        self.assertTrue(self.op_path.is_file(), "rules/operational-invariants.md must exist")
+        self.op_content = self.op_path.read_text(encoding="utf-8")
+
+        self.agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(self.agents_path.is_file(), "rules/AGENTS.md must exist")
+        self.agents_content = self.agents_path.read_text(encoding="utf-8")
+
+    def _extract_preflight_gate_script(self) -> str:
+        """Extracts the executable Pre-Flight Feature Branch Gate bash snippet from skills/to-spec/SKILL.md."""
+        match = re.search(r"```bash\s*\n(# Pre-Flight Feature Branch Gate.*?)\n```", self.to_spec_content, re.DOTALL)
+        self.assertIsNotNone(match, "skills/to-spec/SKILL.md must contain executable bash block for Pre-Flight Feature Branch Gate")
+        return match.group(1)
+
+    def test_swarm_on_feature_branch(self):
+        """[SWARM-01] GIVEN settled design decisions and verified feat/<feature-slug> branch, WHEN /to-spec is invoked, THEN transition to Pipeline Coordinator and execute Drafter and Auditor on feature branch (< 15,000 tokens)."""
         content = self.to_spec_content
+        orch = self.orch_content
+
+        self.assertIn("[SWARM-01]", content, "skills/to-spec/SKILL.md must reference scenario [SWARM-01]")
+        self.assertIn("[SWARM-01]", orch, "rules/subagent-orchestration.md must reference scenario [SWARM-01]")
+        self.assertIn("[SWARM-01]", self.op_content, "rules/operational-invariants.md must reference scenario [SWARM-01]")
+        self.assertIn("[SWARM-01]", self.agents_content, "rules/AGENTS.md must reference scenario [SWARM-01]")
 
         self.assertIn(
             "Pipeline Coordinator",
             content,
             "skills/to-spec/SKILL.md must transition primary orchestrator to Pipeline Coordinator persona",
+        )
+        self.assertIn(
+            "Pipeline Coordinator",
+            orch,
+            "rules/subagent-orchestration.md must transition primary orchestrator to Pipeline Coordinator persona",
         )
 
         self.assertIn("Spec Drafter", content)
@@ -41,11 +70,21 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
         self.assertIn('Workspace: "inherit"', content)
         self.assertRegex(
             content,
+            r"feat/<feature-slug>|feat/.*branch",
+            "skills/to-spec/SKILL.md must specify Stage 1 Drafter executes on the checked-out feat/<feature-slug> branch",
+        )
+        self.assertRegex(
+            content,
             r"\.scratch/<feature-slug>/spec\.md|\.scratch/<slug>/spec\.md",
             "skills/to-spec/SKILL.md must draft spec directly to disk at .scratch/<feature-slug>/spec.md",
         )
 
         self.assertIn("Adversarial Spec Auditor", content)
+        self.assertRegex(
+            content,
+            r'Role.*?"Adversarial Spec Auditor"',
+            "skills/to-spec/SKILL.md must specify Stage 2 Auditor role",
+        )
         self.assertRegex(
             content,
             r"(?i)pristine context window|0 prior tokens",
@@ -61,10 +100,69 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
             r"15,?000 tokens",
             "skills/to-spec/SKILL.md must mandate primary context window remains lean (< 15,000 tokens)",
         )
+        self.assertRegex(
+            orch,
+            r"15,?000 tokens",
+            "rules/subagent-orchestration.md must mandate primary context window remains lean (< 15,000 tokens)",
+        )
 
-    def test_swarm_02_single_turn_direct_escape_hatch_and_circuit_breaker(self):
-        """[SWARM-02] Single-turn direct escape hatch (--direct) and failure circuit breaker."""
+        sub_a4_match = re.search(r"(?s)Sub-Trigger\s+A4:.*?(?=###\s+Trigger\s+[B-Z]|\Z)", orch)
+        self.assertIsNotNone(sub_a4_match, "rules/subagent-orchestration.md must declare Sub-Trigger A4")
+        sub_a4 = sub_a4_match.group(0)
+
+        self.assertIn("feat/<feature-slug>", sub_a4)
+        self.assertIn('Workspace: "inherit"', sub_a4)
+        self.assertIn("Spec Drafter", sub_a4)
+        self.assertIn("Adversarial Spec Auditor", sub_a4)
+
+        gate_script = self._extract_preflight_gate_script()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+            dummy = tmp / "README.md"
+            dummy.write_text("# Test\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+
+            res = subprocess.run(
+                ["bash", "-c", gate_script, "--", "sample-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"Expected gate script exit 0: {res.stderr}")
+            current_branch = subprocess.run(
+                ["git", "branch", "--show-current"],
+                cwd=tmp,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            self.assertEqual(current_branch, "feat/sample-feature")
+
+            uncommitted = tmp / "dirty.txt"
+            uncommitted.write_text("dirty\n", encoding="utf-8")
+            res_dirty = subprocess.run(
+                ["bash", "-c", gate_script, "--", "sample-feature-2"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_dirty.returncode, 1, "Pre-flight gate must halt before subagents are dispatched on dirty tree")
+            self.assertIn("[ERR-BRANCH-DIRTY]", res_dirty.stdout + res_dirty.stderr)
+
+    def test_swarm_circuit_breaker(self):
+        """[SWARM-02] GIVEN operator invoking /to-spec --direct OR subagent failure, THEN handle single-turn direct synthesis OR trip circuit breaker with failure lineage."""
         content = self.to_spec_content
+        orch = self.orch_content
+
+        self.assertIn("[SWARM-02]", content, "skills/to-spec/SKILL.md must reference scenario [SWARM-02]")
+        self.assertIn("[SWARM-02]", orch, "rules/subagent-orchestration.md must reference scenario [SWARM-02]")
+        self.assertIn("[SWARM-02]", self.op_content, "rules/operational-invariants.md must reference scenario [SWARM-02]")
+        self.assertIn("[SWARM-02]", self.agents_content, "rules/AGENTS.md must reference scenario [SWARM-02]")
 
         self.assertIn(
             "--direct",
@@ -76,6 +174,31 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
             r"(?i)--direct.*?primary session",
             "skills/to-spec/SKILL.md must document that --direct synthesizes directly in the primary session",
         )
+        self.assertRegex(
+            content,
+            r"(?i)without spawning background subagents",
+            "skills/to-spec/SKILL.md must document that --direct avoids spawning background subagents",
+        )
+        self.assertRegex(
+            content,
+            r"(?i)Double-Verification Gate",
+            "skills/to-spec/SKILL.md must document advancing to Double-Verification Gate under --direct",
+        )
+
+        sub_a4_match = re.search(r"(?s)Sub-Trigger\s+A4:.*?(?=###\s+Trigger\s+[B-Z]|\Z)", orch)
+        self.assertIsNotNone(sub_a4_match)
+        sub_a4 = sub_a4_match.group(0)
+
+        self.assertRegex(
+            sub_a4,
+            r"(?i)--direct.*?primary session",
+            "rules/subagent-orchestration.md Sub-Trigger A4 must document --direct synthesizing directly in primary session",
+        )
+        self.assertRegex(
+            sub_a4,
+            r"(?i)without spawning background subagents",
+            "rules/subagent-orchestration.md Sub-Trigger A4 must document bypassing subagents under --direct",
+        )
 
         self.assertRegex(
             content,
@@ -84,9 +207,56 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
         )
         self.assertRegex(
             content,
-            r"(?i)failure lineage",
-            "skills/to-spec/SKILL.md must document emitting diagnostic alert with failure lineage",
+            r"(?i)halting retries",
+            "skills/to-spec/SKILL.md must document halting retries when circuit breaker trips",
         )
+        self.assertRegex(
+            sub_a4,
+            r"(?i)circuit breaker",
+            "rules/subagent-orchestration.md Sub-Trigger A4 must document circuit breaker tripping on failure",
+        )
+        self.assertRegex(
+            sub_a4,
+            r"(?i)halting retries",
+            "rules/subagent-orchestration.md Sub-Trigger A4 must document halting retries when circuit breaker trips",
+        )
+
+        for trigger_cond in ("syntax error", "timeout", "empty file"):
+            self.assertRegex(
+                content,
+                rf"(?i){trigger_cond}",
+                f"skills/to-spec/SKILL.md must document circuit breaker trigger on {trigger_cond}",
+            )
+            self.assertRegex(
+                sub_a4,
+                rf"(?i){trigger_cond}",
+                f"rules/subagent-orchestration.md Sub-Trigger A4 must document circuit breaker trigger on {trigger_cond}",
+            )
+
+        for field in ("Input", "Expected", "Actual", "Root Cause"):
+            self.assertIn(
+                field,
+                content,
+                f"skills/to-spec/SKILL.md failure lineage must contain '{field}' field",
+            )
+            self.assertIn(
+                field,
+                sub_a4,
+                f"rules/subagent-orchestration.md Sub-Trigger A4 failure lineage must contain '{field}' field",
+            )
+
+        simulated_lineage = {
+            "Input": ".scratch/test-feature/spec.md",
+            "Expected": "Valid specification draft conforming to grammar on disk",
+            "Actual": "Unrecoverable syntax errors or empty file generated",
+            "Root Cause": "Subagent timed out before writing valid specification sections",
+        }
+        for req_field in ("Input", "Expected", "Actual", "Root Cause"):
+            self.assertIn(req_field, simulated_lineage)
+            self.assertTrue(len(simulated_lineage[req_field]) > 0)
+
+    test_swarm_01_two_stage_ephemeral_subagent_swarm_dispatch = test_swarm_on_feature_branch
+    test_swarm_02_single_turn_direct_escape_hatch_and_circuit_breaker = test_swarm_circuit_breaker
 
 
 class TestSEAMPhysicalVerification(unittest.TestCase):
@@ -1322,51 +1492,94 @@ class TestEVALSpecSwarmIntegrity(unittest.TestCase):
         self.assertGreater(invariants_scanned, 0, "Expected at least 1 invariant scanned")
         self.assertEqual(len(errors), 0, f"Expected 0 integrity validation errors, got: {errors}")
 
-        # Assert skills/to-spec/SKILL.md documents Two-Stage Ephemeral Swarm, physical seam inspection, and bounded output
         self.assertIn("Two-Stage Ephemeral Spec Swarm", self.to_spec_content)
         self.assertIn("Mandatory Physical Testing Seam Verification Protocol", self.to_spec_content)
         self.assertRegex(self.to_spec_content, r"(?i)15 lines or fewer|<=\s*15 lines")
 
-        # Assert rules/subagent-orchestration.md codifies /to-spec delegation trigger and Three-Tag handoff
         self.assertIn("/to-spec", self.orch_content)
         self.assertRegex(self.orch_content, r"(?i)Two-Stage Ephemeral Spec Swarm")
         self.assertIn("<original_task>", self.orch_content)
         self.assertIn("<prior_attempt>", self.orch_content)
         self.assertIn("<instructions>", self.orch_content)
 
+    def test_eval_01_spec_swarm_validator_negative_detections(self):
+        """[EVAL-01] Validates that ManifestValidator.validate_spec_swarm_invariants detects missing invariants."""
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            skills_dir = tmp / "skills" / "to-spec"
+            skills_dir.mkdir(parents=True)
+            to_spec_file = skills_dir / "SKILL.md"
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            rules_dir = tmp / "rules"
+            rules_dir.mkdir(parents=True)
+            orch_file = rules_dir / "subagent-orchestration.md"
+            orch_file.write_text(self.orch_content, encoding="utf-8")
+
+            agents_file = rules_dir / "AGENTS.md"
+            agents_file.write_text((REPO_ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8"), encoding="utf-8")
+
+            op_file = rules_dir / "operational-invariants.md"
+            op_file.write_text((REPO_ROOT / "rules" / "operational-invariants.md").read_text(encoding="utf-8"), encoding="utf-8")
+
+            scanned, baseline_errors = validator.validate_spec_swarm_invariants(tmp)
+            self.assertEqual(len(baseline_errors), 0, f"Baseline fixture must pass with 0 errors, got: {baseline_errors}")
+
+            corrupt_skill = self.to_spec_content.replace("[SWARM-01]", "[CORRUPT-01]")
+            to_spec_file.write_text(corrupt_skill, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("SWARM-01" in e.message for e in errs), "Must detect missing [SWARM-01] in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_direct = self.to_spec_content.replace("--direct", "--custom-direct")
+            to_spec_file.write_text(corrupt_direct, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("--direct" in e.message for e in errs), "Must detect missing --direct in SKILL.md")
+            to_spec_file.write_text(self.to_spec_content, encoding="utf-8")
+
+            corrupt_orch = self.orch_content.replace("feat/<feature-slug>", "feat/corrupt-branch")
+            orch_file.write_text(corrupt_orch, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("feat/<feature-slug>" in e.message for e in errs), "Must detect missing feat/<feature-slug> in Sub-Trigger A4")
+            orch_file.write_text(self.orch_content, encoding="utf-8")
+
+            corrupt_cb = re.sub(r"(?i)circuit breaker", "generic error handler", self.orch_content)
+            orch_file.write_text(corrupt_cb, encoding="utf-8")
+            _, errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any("circuit breaker" in e.message for e in errs), "Must detect missing circuit breaker in Sub-Trigger A4")
+            orch_file.write_text(self.orch_content, encoding="utf-8")
+
     def test_eval_02_e2e_swarm_topology(self):
         """[EVAL-02] Verifies swarm topology (Stage 1 drafter/researcher, Stage 2 auditor/reviewer/explorer)."""
         orch = self.orch_content
 
-        # Sub-Trigger for to-spec in rules/subagent-orchestration.md
         self.assertRegex(
             orch,
             r"Sub-Trigger\s+A4:\s+Two-Stage Ephemeral Spec Swarm",
             "rules/subagent-orchestration.md must declare Sub-Trigger A4: Two-Stage Ephemeral Spec Swarm",
         )
 
-        # Stage 1: Drafter / researcher
         self.assertRegex(
             orch,
             r"(?is)Stage 1:.*?Spec Drafter.*?(?:spec-implementer|primary-researcher|TypeName:\s*\"self\")",
             "Sub-Trigger A4 must document Stage 1 Spec Drafter dispatching spec-implementer / primary-researcher or TypeName 'self'",
         )
 
-        # Stage 2: Auditor / reviewer / explorer
         self.assertRegex(
             orch,
             r"(?is)Stage 2:.*?Adversarial Spec Auditor.*?(?:code-reviewer|design-explorer|adversarial worker)",
             "Sub-Trigger A4 must document Stage 2 Adversarial Spec Auditor dispatching code-reviewer / design-explorer / adversarial worker",
         )
 
-        # Pristine context window
         self.assertRegex(
             orch,
             r"(?i)pristine context window|0 prior tokens",
             "Sub-Trigger A4 must document pristine context window for Stage 2 Auditor",
         )
 
-        # Three-Tag Contract
         self.assertIn("<original_task>", orch)
         self.assertIn("<prior_attempt>", orch)
         self.assertIn("<instructions>", orch)

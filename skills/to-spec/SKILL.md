@@ -194,13 +194,13 @@ During specification auditing, the Stage 2 Adversarial Spec Auditor MUST physica
 ### Step 3: Two-Stage Ephemeral Spec Swarm Execution
 
 #### 1. Transition to Pipeline Coordinator Persona ([SWARM-01])
-When invoked without flags, the primary orchestrator transitions to the **Pipeline Coordinator** persona. Inline specification authoring in the primary chat session is strictly prohibited. The primary context window remains lean (< 15,000 tokens), preventing Antigravity auto-compaction and memory loss during subsequent ticket decomposition.
+When invoked without flags, the primary orchestrator transitions to the **Pipeline Coordinator** persona. Inline specification authoring in the primary chat session is strictly prohibited. The primary context window remains lean (< 15,000 tokens), preventing Antigravity auto-compaction and memory loss during subsequent ticket decomposition. Stage 1 Spec Drafter Worker and Stage 2 Adversarial Spec Auditor execute directly on the checked-out `feat/<feature-slug>` branch (via `Workspace: "inherit"`), preserving clean context isolation (< 15,000 tokens).
 
 #### 2. Stage 1: Spec Drafter Worker Dispatch ([SWARM-01])
 1. Dispatch Stage 1 Spec Drafter Worker via `invoke_subagent`:
    - **TypeName**: `"self"`
    - **Role**: `"Spec Drafter"`
-   - **Workspace**: `"inherit"`
+   - **Workspace**: `"inherit"` (executing directly on checked-out `feat/<feature-slug>` branch)
    - **Prompt**: Enclose the design decisions, target domain, active glossary, ADR constraints, and canonical template (Greenfield vs Brownfield Delta).
 2. The worker synthesizes the initial specification draft directly to disk at `.scratch/<feature-slug>/spec.md`.
 3. The worker reports stage completion via `send_message` with a concise summary (feature slug, mode, requirement count, proposed seams, scenario count).
@@ -211,7 +211,7 @@ When invoked without flags, the primary orchestrator transitions to the **Pipeli
 1. Upon receiving Stage 1 completion, the coordinator dispatches Stage 2 Adversarial Spec Auditor as a distinct subagent via `invoke_subagent`:
    - **TypeName**: `"self"`
    - **Role**: `"Adversarial Spec Auditor"`
-   - **Workspace**: `"inherit"`
+   - **Workspace**: `"inherit"` (executing directly on checked-out `feat/<feature-slug>` branch)
    - **Pristine Context Window**: Spawns as a brand-new subagent with a pristine context window (0 prior tokens), completely insulated from conversational history and Stage 1 tool traces.
    - **Three-Tag Worker Handoff Contract**: State is encapsulated strictly using three tags:
      - `<original_task>`: Feature title, target domain, and core requirements from `/grill-with-docs`.

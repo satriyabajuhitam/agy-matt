@@ -13,7 +13,7 @@
 - **Three-Tag Handoff Contract ([TAG-01], [TAG-02])**: Uses `<original_task>`, `<prior_attempt>`, `<instructions>`.
 - **Fail-Safe Escalation Degradation ([ESC-01])**: Logs ESCALATION_BYPASSED_TIMEOUT; Double-Verification Gate.
 - **Pipeline Coordinator Exclusivity & Stage-Gated Single-Dispatch Invariant ([GATE-01])**: Stage reports only; `Status: resolved` barred; Double-Verification Gate.
-- **Sub-Trigger A4 Two-Stage Ephemeral Spec Swarm (`/to-spec`)**: Drafter & Auditor swarm; Double-Verification Gate.
+- **Sub-Trigger A4 Two-Stage Ephemeral Spec Swarm (`/to-spec`)**: Drafter & Auditor swarm on verified feature branch (`feat/<feature-slug>`); Double-Verification Gate; `--direct` escape hatch & failure circuit breaker ([SWARM-01], [SWARM-02]).
 - **Sub-Trigger C Three-Stage Ephemeral Bug Isolator Swarm (`/diagnosing-bugs`)**: Isolator, Falsifier, Fixer swarm; Diagnostic Workspace.
 - **Milestone Notification Stream**: Emits 1-line updates.
 

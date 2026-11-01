@@ -10143,6 +10143,17 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
                 if "[GATE-01]" not in content or "[GATE-02]" not in content:
                     errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must reference scenario tags [GATE-01] and [GATE-02]"))
+                if "[SWARM-01]" not in content or "[SWARM-02]" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must reference scenario tags [SWARM-01] and [SWARM-02]"))
+                if "feat/<feature-slug>" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must specify execution on feat/<feature-slug>"))
+                if "--direct" not in content:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must document --direct escape hatch"))
+                if not re.search(r"(?i)circuit breaker", content):
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must document failure circuit breaker"))
+                for field in ("Input", "Expected", "Actual", "Root Cause"):
+                    if field not in content:
+                        errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", f"skills/to-spec/SKILL.md failure lineage must contain '{field}' field"))
                 if not re.search(r"(?i)15 lines or fewer|<=\s*15 lines", content):
                     errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must bound chat summary output to 15 lines or fewer"))
 
@@ -10179,6 +10190,24 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 if "[GATE-01]" not in orch_content or "[GATE-02]" not in orch_content:
                     errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md must reference [GATE-01] and [GATE-02]"))
 
+                if "[SWARM-01]" not in orch_content or "[SWARM-02]" not in orch_content:
+                    errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md must reference [SWARM-01] and [SWARM-02]"))
+
+                sub_a4_match = re.search(r"(?s)Sub-Trigger\s+A4:.*?(?=###\s+Trigger\s+[B-Z]|\Z)", orch_content)
+                if not sub_a4_match:
+                    errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md must contain Sub-Trigger A4 section"))
+                else:
+                    sub_a4_text = sub_a4_match.group(0)
+                    if "feat/<feature-slug>" not in sub_a4_text:
+                        errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A4 must specify execution on feat/<feature-slug>"))
+                    if "--direct" not in sub_a4_text:
+                        errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A4 must document --direct escape hatch"))
+                    if not re.search(r"(?i)circuit breaker", sub_a4_text):
+                        errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A4 must document failure circuit breaker"))
+                    for field in ("Input", "Expected", "Actual", "Root Cause"):
+                        if field not in sub_a4_text:
+                            errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", f"rules/subagent-orchestration.md Sub-Trigger A4 failure lineage must contain '{field}' field"))
+
             except Exception as exc:
                 errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
 
@@ -10190,6 +10219,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 agents_content = agents_rule.read_text(encoding="utf-8")
                 if "Sub-Trigger A4" not in agents_content and "Two-Stage Ephemeral Spec Swarm" not in agents_content:
                     errors.append(ValidationError(agents_rule, "SPEC_SWARM_VIOLATION", "rules/AGENTS.md must reference Sub-Trigger A4 or Two-Stage Ephemeral Spec Swarm"))
+                if "[SWARM-01]" not in agents_content or "[SWARM-02]" not in agents_content:
+                    errors.append(ValidationError(agents_rule, "SPEC_SWARM_VIOLATION", "rules/AGENTS.md must reference [SWARM-01] and [SWARM-02]"))
             except Exception as exc:
                 errors.append(ValidationError(agents_rule, "FILE_READ_ERROR", f"Could not read {agents_rule.name}: {exc}"))
 
@@ -10201,6 +10232,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 op_content = op_rule.read_text(encoding="utf-8")
                 if "Sub-Trigger A4" not in op_content and "Two-Stage Ephemeral Spec Swarm" not in op_content:
                     errors.append(ValidationError(op_rule, "SPEC_SWARM_VIOLATION", "rules/operational-invariants.md must reference Sub-Trigger A4 or Two-Stage Ephemeral Spec Swarm"))
+                if "feat/<feature-slug>" not in op_content:
+                    errors.append(ValidationError(op_rule, "SPEC_SWARM_VIOLATION", "rules/operational-invariants.md must reference feat/<feature-slug> for Sub-Trigger A4"))
             except Exception as exc:
                 errors.append(ValidationError(op_rule, "FILE_READ_ERROR", f"Could not read {op_rule.name}: {exc}"))
 
