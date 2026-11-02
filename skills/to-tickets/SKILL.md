@@ -93,22 +93,40 @@ Every ticket produced by `/to-tickets` must declare unambiguous, binding executi
      Worker sessions running in separate conversation tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target on the workspace filesystem.
 
 2. **Render Clean Visual Task Dashboard Artifact [DASH-01]**:
-   Create a markdown artifact containing exclusively the interactive visual roadmap:
-   - **Interactive Mermaid Dependency DAG (`graph TD`)**: Maps all tickets, dependencies, and highlights all active frontier tickets (Multi-Frontier):
+   Persist and render the canonical task graph cockpit directly to `.scratch/<feature-slug>/task-graph.md` on disk (banning raw starter prompt code blocks) containing exclusively the interactive visual roadmap:
+   - **Interactive Mermaid Dependency DAG (`graph TD`)**: Maps all tickets, dependencies, and clusters nodes into 4 native subgraphs (`subgraph S_RESOLVED`, `subgraph S_IN_PROGRESS`, `subgraph S_FRONTIER`, `subgraph S_BLOCKED`), highlighting all active frontier tickets (Multi-Frontier):
      ```mermaid
      graph TD
-       T01["01: [PRUNE] Eliminate Legacy Wrappers (Frontier)"] --> T02["02: New Core Engine Slice"]
-       T01 --> T03["03: Secondary Feature Slice"]
-       T02 --> T04["04: End-to-End Integration"]
+       subgraph S_RESOLVED["✅ Completed & Verified"]
+         %% None
+       end
+
+       subgraph S_IN_PROGRESS["🟡 In Progress"]
+         %% None
+       end
+
+       subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]
+         T01["01: [PRUNE] Eliminate Legacy Wrappers (Frontier)"]
+       end
+
+       subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]
+         T02["02: New Core Engine Slice"]
+         T03["03: Secondary Feature Slice"]
+         T04["04: End-to-End Integration"]
+       end
+
+       T01 --> T02
+       T01 --> T03
+       T02 --> T04
        T03 --> T04
      ```
-   - **Markdown Status Progress Table**: Renders an uncluttered status table mapping Ticket, Title, Blockers, and Status:
-     | Ticket | Title | Blockers | Status |
-     | :--- | :--- | :--- | :--- |
-     | 01 | [PRUNE] Eliminate Legacy Wrappers | None (Frontier) | ready-for-agent |
-     | 02 | New Core Engine Slice | 01 | blocked |
-     | 03 | Secondary Feature Slice | 01 | blocked |
-     | 04 | End-to-End Integration | 02, 03 | blocked |
+   - **Markdown Status Progress Table**: Renders an uncluttered 5-column status progress table mapping Ticket, Title, Blockers, Status, and Verified Commit:
+     | Ticket | Title | Blockers | Status | Verified Commit |
+     | :--- | :--- | :--- | :--- | :--- |
+     | 01 | [PRUNE] Eliminate Legacy Wrappers | None (Frontier) | ready-for-agent | - |
+     | 02 | New Core Engine Slice | 01 | blocked | - |
+     | 03 | Secondary Feature Slice | 01 | blocked | - |
+     | 04 | End-to-End Integration | 02, 03 | blocked | - |
    - **Strict Prohibition on Prompt Code Blocks in Artifacts**:
      - Do NOT duplicate or output raw starter prompt code blocks in the task graph artifact.
      - Eliminate all fenced `/implement` prompt blocks or `## Ready-to-Run Starter Prompt` sections from artifacts. Artifacts serve purely as high-level visual progress dashboards.
@@ -145,7 +163,7 @@ Write each ticket as a separate file under `.scratch/<feature-slug>/issues/<NN>-
     1. Targeted verification asserting clean exit code 0 (`Verification` command).
     2. Static typing and compiler integrity with zero errors.
     3. Commit verified slice to Git HEAD (`git commit -m "feat(<scope>): <description>"`).
-    4. Update ticket frontmatter to `Status: resolved` and update `.scratch/<feature-slug>/task-graph.md`.
+    4. Resolve ticket on disk by executing the resilient script resolution command cascade (`[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`), which atomically updates ticket frontmatter to `Status: resolved`, records verified commit SHA, and synchronizes `.scratch/<feature-slug>/task-graph.md` on disk (manual markdown edits strictly prohibited).
     5. Conclude turn with Recommend-and-Stop: emit a concise 2-line completion confirmation and advise the operator to report back to the Command Center (CC).
 - **Prohibition on Legacy Ticket Cloning ([CLONE-01])**:
   - The ticket synthesizer is **strictly prohibited** from reading or copying markdown structures from legacy or arbitrary issue files across `.scratch/`.
@@ -188,9 +206,9 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
       - Whenever the user or worker indicates ticket completion, or when an operator returns to the Command Center session tab after executing a ticket in a worker session and provides input (or sends an update message/prompt), the Command Center agent MUST immediately autonomously re-scan `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard` ([REFRESH-01]).
       - The agent updates `.scratch/<feature-slug>/task-graph.md` directly on the workspace filesystem in-place with zero Brain UI Artifact mirroring ([REFRESH-01], [BAN-01]).
       - The refreshed on-disk task graph immediately reflects newly resolved tickets, updated Mermaid graph (`(Resolved)` and `(Frontier)` nodes), and recalculated unblocked frontier tickets ([REFRESH-01]).
-    - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard file (`task-graph.md`) in place:
-      - Marks the completed ticket as `✅ resolved` in the status progress table.
-      - Updates the interactive Mermaid DAG (`graph TD`) to reflect resolved states and highlight newly unblocked frontier tickets.
+    - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard file (`task-graph.md`) in place via `rescan_and_refresh_dashboard` (or `python3 scripts/internal/resolve_ticket.py --render-dashboard .scratch/<feature-slug>`):
+      - Marks the completed ticket as `✅ resolved` with its verified commit SHA in the status progress table.
+      - Updates the interactive Mermaid DAG (`graph TD`) to reflect resolved states in `subgraph S_RESOLVED` and highlight newly unblocked frontier tickets in `subgraph S_FRONTIER`.
       - Recalculates the active unblocked frontier tickets based on resolved blockers.
     - **Dynamic Frontier Handoff & Lean 3-Line Summary Protocol ([REACT-02], [REFRESH-02], [BRIEF-01], [SUMM-01], [SUMM-02])**:
       - Recalculates unblocked active frontier tickets from the refreshed on-disk state ([REFRESH-02]).

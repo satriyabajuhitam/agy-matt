@@ -163,10 +163,16 @@ Upon synthesizing the on-disk review report and rendering verdicts across both a
    - If either axis yields `FAIL`:
      Instruct the user to address violations in an active ticket or revision session before re-reviewing (or invoke `/code-review --fix`). Conclude the turn immediately with **Recommend-and-Stop**.
    - If both axes yield `PASS` / `CONFORMANT`:
+     Evaluate the diff against the **Dual-Domain Attack Surface Matrix** ([ROUTE-01], [BRIEF-02], [DUDO-01]):
+     - **Domain A (Web & Application Endpoints)**: `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or any file declaring `'use server'`.
+     - **Domain B (CLI, Tooling & Platform Infrastructure)**: Shell scripts (`scripts/**/*.sh`), internal helpers (`scripts/internal/**/*.py`), process execution helpers (`subprocess`, `os.system`), SQLite database queries (`sqlite3`), and lifecycle manifests/hooks (`hooks.json`, `hooks/**/*.sh`).
+
      Automatically output minimal, 1-line execution handoff commands directly in chat (prohibiting multi-line starter prompt blocks):
-     1. **Pre-PR Security Gate** (mandatory if attack surfaces `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/auth/**` were modified):
+     1. **Pre-PR Security Gate (Trigger H Activated)**: If any modified files match Domain A or Domain B attack surfaces:
+        `> 🛡️ Security Gate: Trigger H Activated (Attack surfaces detected). Advancing to /security-audit.`
         `/security-audit`
-     2. **Pull Request Synthesis**:
+     2. **Direct Pull Request Handoff (Trigger H Bypassed)**: If changes are strictly confined to non-attack surfaces (documentation, living specs, ADRs, glossary, or pure unit tests):
+        `> 🛡️ Security Gate: Bypassed (0 attack surface files detected in diff). Advancing directly to /pr.`
         `/pr`
 
 5. **STOP YOUR TURN IMMEDIATELY**:

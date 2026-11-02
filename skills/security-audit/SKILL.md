@@ -321,10 +321,9 @@ For Medium and Low findings:
 
 ```mermaid
 flowchart LR
-    IMP["/implement (Ticket Done)"] --> AUDIT["/security-audit<br/>(5 Threat Vectors)"]
-    AUDIT -->|Clean or Remediated| REV["/code-review<br/>(Standards & Spec)"]
-    REV --> PR["/pr<br/>(Trigger H Pre-PR Check)"]
+    REV["/code-review (Phase 5)<br/>(Standards & Spec)"] --> AUDIT["/security-audit (Phase 6)<br/>(5 Threat Vectors & Domain B)"]
+    AUDIT -->|Clean or Remediated| PR["/pr (Phase 7)<br/>(Pull Request & Living Spec Reconciliation)"]
 ```
 
-- **Preceding Phase**: Invoked after `/implement` finishes code implementation, or independently on any feature branch.
-- **Succeeding Phase**: Once security checks are clean or resolved, proceed to [`/code-review`](../code-review/SKILL.md) for Standards & Spec verification, followed by [`/pr`](../pr/SKILL.md) for pull request authoring.
+- **Preceding Phase**: Invoked after [`/code-review`](../code-review/SKILL.md) finishes Standards & Spec verification, or independently on any feature branch when public attack surfaces are modified (Trigger H).
+- **Succeeding Phase**: Once security checks are clean or resolved, proceed to [`/pr`](../pr/SKILL.md) for Living System Specification reconciliation and pull request authoring.

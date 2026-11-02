@@ -143,6 +143,27 @@ When invoked without flags, `/diagnosing-bugs` operates as a **Three-Stage Ephem
 7. **Prohibited Chat Dump & Raw Trace Suppression ([ERR-GATE-02])**:
    - If the output formatter attempts to include raw stack traces, verbose test runner stdout, or a summary exceeding 15 lines into chat, the chat formatting gate intercepts and truncates the transcript.
    - The output is compressed strictly to $\le 15$ lines displaying only bug ID, confirmed root cause, verified seam, and artifact pointers.
+8. **Downstream Phase Routing ([ROUT-01])**:
+   - Following Double-Verification Gate clearance, the Pipeline Coordinator formulates the authoritative downstream handoff recommendation:
+     - **Stage 3 Fix Applied on HEAD**: When production source files and regression tests have been modified and verified on HEAD, recommend downstream code review:
+       ```bash
+       /code-review
+       ```
+       Providing a ready-to-run starter prompt referencing the diagnostic context: `/code-review --context .scratch/diagnostics/<bug-id>/`. Followed by `/security-audit` (Phase 6) and `/pr` (Phase 7).
+     - **Observational Scope (`--diagnose-only`)**: When root cause is isolated without source code modifications, recommend implementation:
+       ```bash
+       /diagnosing-bugs <symptom> # without --diagnose-only to apply fix
+       # or
+       /implement <ticket-path>
+       ```
+     - **Architectural Seam Finding ([SEAM-02])**: When defect cannot be cleanly guarded without private mocks and `seam-finding.md` was authored, recommend module deepening:
+       ```bash
+       /improve-codebase-architecture --context .scratch/diagnostics/<bug-id>/seam-finding.md
+       ```
+9. **Recommend-and-Stop & Airgap Preservation ([ROUT-02], [AIRGAP-01], [AIRGAP-03])**:
+   - Upon gate clearance and emission of the bounded summary card, the coordinator halts execution immediately under **Recommend-and-Stop**.
+   - The coordinator is **strictly prohibited from autonomously crossing into `/code-review`, `/security-audit`, or `/pr` without explicit operator instruction** ([AIRGAP-01], [AIRGAP-03]).
+   - Roadmaps or downstream steps in diagnostic findings are informational only; crossing any phase boundary requires explicit operator commands.
 
 
 ---
@@ -401,6 +422,7 @@ Verify all checklist items before declaring diagnosis complete:
 - [ ] **Working Tree Sanitized ([EDGE-GATE-02])**: `git status --porcelain` confirms only legitimate fix files and regression tests are modified; no untracked probe files or stray scratch logs exist outside `.scratch/diagnostics/`.
 - [ ] **Scratch Harnesses Cleaned**: Any throwaway scripts outside `.scratch/diagnostics/` removed.
 - [ ] **Bounded Chat Summary ([GATE-02], [EDGE-GATE-01], [ERR-GATE-02])**: Chat transcript summary is strictly bounded to $\le 15$ lines displaying bug ID, confirmed root cause, verified seam, artifact pointers, and concluding with Recommend-and-Stop, with all raw terminal stdout/stderr suppressed.
+- [ ] **Downstream Phase Routing & Airgap Preservation ([ROUT-01], [ROUT-02], [AIRGAP-01], [AIRGAP-03])**: Output bounded summary card with downstream recommendation (/code-review -> /security-audit -> /pr for fix, /diagnosing-bugs or /implement for diagnose-only, /improve-codebase-architecture for seam findings) and conclude under Recommend-and-Stop without autonomous phase transitions.
 
 ---
 

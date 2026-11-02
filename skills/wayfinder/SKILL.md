@@ -28,7 +28,9 @@ Always refer to the map and tickets by their descriptive **Name / Title**, embed
 
 ## Anatomy of the Map
 
-The map is a single issue on the configured tracker (labeled `wayfinder:map`). It serves as an **index**, not a data silo.
+The map acts as an **index**, not a data silo. It supports dual-mode tracking based on repository configuration (per [`skills/setup-matt-pocock-skills`](../setup-matt-pocock-skills/SKILL.md) and `docs/agents/issue-tracker.md`):
+- **Remote Issue Tracker (GitHub / GitLab)**: A single issue on the configured tracker (labeled `wayfinder:map`), formatted using [`resources/map-template-github.md`](resources/map-template-github.md). Individual tickets are issues labeled `wayfinder:<type>`.
+- **Local Markdown Tracker (.scratch)**: A local markdown document persisted to `.scratch/<effort-slug>/map.md`, formatted using [`resources/map-template-local.md`](resources/map-template-local.md). Individual tickets reside at `.scratch/<effort-slug>/issues/<id>-<title>.md`.
 
 ```markdown
 ## Destination
@@ -56,9 +58,9 @@ Every ticket is labeled `wayfinder:<type>` and carries no triage labels:
 
 | Type | Nature | Execution Engine |
 | :--- | :--- | :--- |
-| **`grilling`** | HITL | Structured interview with Bang Ben to settle an architectural trade-off. |
-| **`research`** | AFK | Dispatched to Antigravity's background `research` subagent (`Model: "flash"`). |
-| **`prototype`** | AFK / HITL | Small throwaway spike executed in an isolated workspace branch (`Workspace: "branch"`). |
+| **`grilling`** | HITL | Structured interview with Bang Ben to settle an architectural trade-off ([`/grilling`](../grilling/SKILL.md)). |
+| **`research`** | AFK | Dispatched to dedicated `primary-researcher` subagent (`TypeName: "self"` / `"primary-researcher"`, or built-in `"research"`, `Model: "flash"`) under Trigger D. |
+| **`prototype`** | AFK / HITL | Dispatched to dedicated `prototype-builder` subagent (`TypeName: "self"` / `"prototype-builder"`, `Workspace: "branch"`) under Trigger F to build throwaway spikes. |
 | **`task`** | AFK / HITL | Prerequisite manual setup (cloud permissions, credentials, data moving) that unblocks decisions. |
 
 ---
@@ -71,11 +73,11 @@ When charting a new map, recommend **`/boost`** mode. Deep multi-perspective rea
 ### 2. Interactive Map Artifact & Mermaid Fog Visualizer
 Render the active map state as an Antigravity Artifact using the [Fog Visualizer Template](./resources/fog-visualizer-template.md). Highlights the *Destination* (Gold), *Decisions So Far* (Green), *Active Frontier* (Blue), and *Fog of War* (Dashed Gray).
 
-### 3. Parallel Background Research Subagents
-During charting, immediately spawn native `research` subagents (`invoke_subagent`) in parallel for all identified `research` tickets, capturing findings on throwaway branches without stalling the conversation.
+### 3. Parallel Background Research Subagents (Trigger D)
+During charting, immediately spawn dedicated `primary-researcher` subagents (`invoke_subagent`, `TypeName: "primary-researcher"` or `"research"`, `Model: "flash"`) in parallel for all identified `research` tickets, capturing findings on throwaway branches without stalling the conversation.
 
-### 4. Isolated Prototype Spikes (`Workspace: "branch"`)
-When tackling a `prototype` ticket, launch a subagent with `Workspace: "branch"` so throwaway code is explored in complete isolation without polluting the main working branch.
+### 4. Isolated Prototype Spikes (Trigger F: `Workspace: "branch"`)
+When tackling a `prototype` ticket, dispatch the dedicated `prototype-builder` subagent (`invoke_subagent`, `TypeName: "prototype-builder"`, `Workspace: "branch"`) so throwaway code (Logic Prototype HTML demo or 3 UI structural variants) is explored in complete isolation without polluting the main working branch.
 
 ---
 
@@ -99,4 +101,12 @@ When tackling a `prototype` ticket, launch a subagent with `Workspace: "branch"`
    - Append one-line summary to *Decisions so far* in the map.
    - Graduate now-specifiable fog from *Not yet specified* into fresh child tickets.
    - Rule out-of-scope items if the decision pruned branches.
-6. **Hand-Off**: When all tickets are closed and *Not yet specified* is empty, hand off to **`/to-spec`**.
+6. **Hand-Off & Downstream Phase Routing ([ROUT-01], [ROUT-02], [AIRGAP-03])**:
+   - When all tickets are closed and *Not yet specified* is empty, the way is clear: the initiative has graduated from foggy exploration into actionable specification.
+   - Formulate downstream phase recommendation to **`/to-spec`**, providing a ready-to-run starter prompt referencing the Destination, settled ADRs in `docs/adr/`, and `GLOSSARY.md`:
+     ```bash
+     /to-spec --context .scratch/<effort-slug>/map.md
+     ```
+   - **Recommend-and-Stop & Airgap Preservation ([ROUT-02], [AIRGAP-03])**:
+     - The coordinator MUST conclude the turn immediately under **Recommend-and-Stop**.
+     - The agent is **strictly prohibited from autonomously crossing into `/to-spec` or `/to-tickets` in the same turn without explicit operator confirmation** ([AIRGAP-03]).

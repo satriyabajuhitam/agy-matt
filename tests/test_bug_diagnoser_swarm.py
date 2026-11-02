@@ -3731,6 +3731,10 @@ class TestEVALBugDiagnoserMechanicalIntegrity(unittest.TestCase):
         self.assertIn("Attack the Premise", skill_content)
         self.assertIn("probes.json", skill_content)
         self.assertIn("[DEBUG-", skill_content)
+        self.assertIn("Downstream Phase Routing", skill_content)
+        self.assertIn("/code-review", skill_content)
+        self.assertIn("[AIRGAP-01]", skill_content)
+        self.assertIn("[AIRGAP-03]", skill_content)
 
         agent_content = (REPO_ROOT / "agents" / "bug-diagnoser.md").read_text(encoding="utf-8")
         self.assertIn("name: bug-diagnoser", agent_content)
@@ -3746,6 +3750,8 @@ class TestEVALBugDiagnoserMechanicalIntegrity(unittest.TestCase):
         self.assertIn("<repro_command>", orch_content)
         self.assertIn("<instructions>", orch_content)
         self.assertIn("Attack the Premise", orch_content)
+        self.assertIn("Downstream Phase Routing", orch_content)
+        self.assertIn("/code-review", orch_content)
 
     def test_eval_02_end_to_end_bug_diagnoser_swarm_execution(self) -> None:
         """

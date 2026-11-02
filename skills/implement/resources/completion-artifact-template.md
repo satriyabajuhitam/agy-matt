@@ -34,7 +34,7 @@ Render this artifact to the user upon completing a ticket in `/implement`.
 ---
 
 ## 4. Next Frontier Actions
-- Marked ticket `{Ticket Number}` as `resolved`.
+- Resolved on disk via `resolve-ticket.sh` (Dual-Layer Cockpit updated: Layer 1 Phase 4 counter incremented and commit `{commit_sha}` verified).
 - **Newly Unblocked Tickets**: `{List tickets in DAG now unblocked}`
-- **Phase Transition**: Recommended to `/clear` context before picking up the next ticket.
+- **Phase Transition**: Conclude turn with Recommend-and-Stop. Return to Command Center session, or execute the next unblocked ticket.
 ```

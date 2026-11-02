@@ -253,6 +253,32 @@ class TestResilientPhaseReportingCascade(unittest.TestCase):
         session_data = json.loads((self.scratch_dir / "session.json").read_text(encoding="utf-8"))
         self.assertEqual(session_data.get("activePhase"), "code-review")
 
+    def test_report_phase_refreshes_task_graph_on_disk(self):
+        """[SYNC-02] report_phase_atomic refreshes task-graph.md on disk when issues/ exists."""
+        from scripts.internal.report_phase import report_phase_atomic
+
+        issues_dir = self.scratch_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+        (issues_dir / "01-feat.md").write_text(
+            "---\ntitle: Feature Ticket\nStatus: resolved\nVerified Commit: abc1234\n---\n",
+            encoding="utf-8",
+        )
+
+        res = report_phase_atomic(
+            phase="code-review",
+            verdict="PASS",
+            feature_dir=self.scratch_dir,
+            summary="All standards and specs met",
+        )
+        self.assertEqual(res.exit_code, 0)
+
+        # task-graph.md must be generated / updated on disk
+        tg_file = self.scratch_dir / "task-graph.md"
+        self.assertTrue(tg_file.is_file(), "task-graph.md must exist on disk after report_phase")
+        content = tg_file.read_text(encoding="utf-8")
+        self.assertIn("Main Flow Lifecycle", content)
+        self.assertIn("Feature Ticket", content)
+
 
 if __name__ == "__main__":
     unittest.main()

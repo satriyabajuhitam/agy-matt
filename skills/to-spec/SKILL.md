@@ -48,7 +48,7 @@ flowchart TD
 
     Coord --> Gate["Double-Verification Gate<br/>- verify-spec.sh --validate <spec> --strict<br/>- Seam File Existence Check<br/>- Bounded Output (<= 15 lines in chat)"]
 
-    Gate --> Sync["Task Graph Cockpit Sync<br/>- Mark Phase 2 as completed in task-graph.md<br/>- Recommend /to-tickets & Stop"]
+    Gate --> Sync["Task Graph Cockpit Sync<br/>- If task-graph.md exists, mark Phase 2 completed<br/>- Recommend /to-tickets & Stop"]
 ```
 
 ---
@@ -306,10 +306,12 @@ Once the Stage 2 Adversarial Spec Auditor reports completion (or directly under 
      4. No empty descriptions or missing scenarios.
 
 3. **Task Graph Cockpit Synchronization ([GATE-01])**:
-   - Upon asserting exit code 0 from `./scripts/verify-spec.sh`, the coordinator updates Layer 1 Phase 2 (Living / Delta Spec) in `.scratch/<feature-slug>/task-graph.md` to `✅ completed`:
+   - **Deterministic Scaffolding Invariant**: Note that on greenfield features prior to ticket deconstruction, `.scratch/<feature-slug>/task-graph.md` does not yet exist on disk (and cannot exist because ticket files under `issues/` are required to scaffold Layer 2). The coordinator **MUST NOT** attempt to manually synthesize an empty or free-text `task-graph.md` file (which violates `[DISK-01]` and fails with `[ERR-SCAFFOLD-EMPTY]`).
+   - If `.scratch/<feature-slug>/task-graph.md` already exists on disk (e.g. brownfield specification revisions or pre-existing feature tracks), the coordinator updates Layer 1 Phase 2 (Living / Delta Spec) in `.scratch/<feature-slug>/task-graph.md` to `✅ completed`:
      ```markdown
      | 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/<feature-slug>/spec.md` |
      ```
+   - Otherwise, when `task-graph.md` does not yet exist on disk, canonical cockpit initialization and Phase 2 completion registration are deferred to and handled automatically by `/to-tickets` when the task graph cockpit is first scaffolded.
    - Preserves canonical on-disk synchronization across all workspace sessions before ticket decomposition.
 
 ### Step 5: Publish to Issue Tracker, Bounded Output & Handoff ([GATE-02])

@@ -25,7 +25,7 @@ Every claim must be traced back to the primary source that owns the truth (offic
 
 ### 3. Bounded Subagent Execution (Preventing Issue #530)
 In unconstrained agent systems, research prompts frequently suffer from **recursive subagent spawning** (a subagent invoking another subagent, consuming hundreds of thousands of tokens).
-- In Antigravity, research tasks MUST be delegated to the built-in **`research` subagent** (`TypeName: "research"`).
+- In Antigravity, research tasks MUST be delegated to the dedicated **`primary-researcher`** subagent (`TypeName: "primary-researcher"` or `"research"`, `Model: "flash"`).
 - This subagent operates exclusively with **read-only tools** (search, URL reading, codebase browsing) and lacks subagent-spawning tools, structurally eliminating recursive loops.
 
 ### 4. Output to File or Artifact, Never Ephemeral Chat
@@ -69,10 +69,10 @@ State the question with precision, including applicable versions, frameworks, an
 - *Good*: "Does Better Auth support multi-tenant organization scoping with PostgreSQL adapter in Next.js 15 App Router? Trace exact API signatures and schema requirements."
 
 ### Step 2: Dispatch Bounded Background Subagent
-Invoke the background research subagent:
+Invoke the background research subagent (`primary-researcher` or built-in `research`):
 ```json
 {
-  "TypeName": "research",
+  "TypeName": "primary-researcher",
   "Role": "Documentation Researcher",
   "Prompt": "Investigate whether Better Auth supports multi-tenant organization scoping with PostgreSQL in Next.js 15. Consult only official documentation (better-auth.com) and the official GitHub repository. Save a cited findings note to .scratch/research/better-auth-multitenancy.md following the research-note-template."
 }
@@ -101,7 +101,7 @@ When the subagent completes, notify the primary conversation thread with a conci
 
 | Anti-Pattern | Why It Fails | Antidote |
 | :--- | :--- | :--- |
-| **Unbounded General Subagents** | General agents possess subagent tools and can spawn recursive loops (#530). | Always invoke dedicated `TypeName: "research"` subagents with read-only tools. |
+| **Unbounded General Subagents** | General agents possess subagent tools and can spawn recursive loops (#530). | Always invoke dedicated `TypeName: "primary-researcher"` (or `"research"`) subagents with read-only tools. |
 | **Secondary Blog Citations** | Medium / Dev.to posts often describe obsolete or incorrect versions. | Follow claims back to the official documentation or source code. |
 | **Committing Research to Git Main** | Stale research notes rot and mislead future agents reading the codebase. | Store in `.scratch/research/` or Antigravity Artifacts. Put durable decisions in ADRs. |
 | **Uncited Statements** | Assertions without URLs require manual re-verification by developers. | Mandate a direct URL anchor for every technical claim. |
