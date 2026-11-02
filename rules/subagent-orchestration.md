@@ -220,7 +220,7 @@ The primary agent must evaluate user requests against these triggers and autonom
        ./scripts/verify-spec.sh --validate .scratch/<feature-slug>/spec.md --strict
        ```
      - Validates physical seam existence on disk using `read_file`.
-     - Updates Layer 1 Phase 2 (Living / Delta Spec) in `.scratch/<feature-slug>/task-graph.md` to `✅ completed`.
+     - Updates Layer 1 Phase 2 (Living / Delta Spec) in `.scratch/<feature-slug>/task-graph.md` to `✅ completed` if `task-graph.md` exists on disk, or defers canonical cockpit initialization to `/to-tickets`.
   4. **Stage 4: Bounded Chat Transcript Output & Recommend-and-Stop Handoff ([GATE-02])**:
      - The chat summary MUST NOT dump the raw specification content into the transcript.
      - Strictly bounds chat output to 15 lines or fewer displaying:
@@ -314,6 +314,12 @@ The primary agent must evaluate user requests against these triggers and autonom
      - The coordinator independently executes `repro.sh` and the full test suite in the primary terminal (exit code 0).
      - Verifies probe cleanup gate (`git grep '[DEBUG-'` returns 0).
      - Strictly bounds chat transcript summary to $\le 15$ lines with Recommend-and-Stop.
+  6. **Downstream Phase Routing & Airgap Preservation ([ROUT-01], [ROUT-02], [AIRGAP-01], [AIRGAP-03])**:
+     - Following Double-Verification Gate clearance, the coordinator formulates downstream phase recommendations:
+       - Stage 3 Fix Applied on HEAD: Recommend `/code-review` (Phase 5) $\to$ `/security-audit` (Phase 6) $\to$ `/pr` (Phase 7).
+       - Observational Scope (`--diagnose-only`): Recommend `/diagnosing-bugs` without flags or `/implement <ticket>` to apply fix.
+       - Architectural Seam Finding ([SEAM-02]): Recommend `/improve-codebase-architecture`.
+     - **Recommend-and-Stop**: Coordinator concludes turn immediately without code edits. Autonomous crossing into `/code-review`, `/security-audit`, or `/pr` is strictly prohibited ([AIRGAP-01], [AIRGAP-03]).
 
 ### Trigger D: External Fact-Finding & API Discovery $\to$ Auto-Dispatch `primary-researcher`
 - **Detection**: An architectural decision depends on external library behavior, unfamiliar third-party APIs, or conflicting documentation.
@@ -424,7 +430,7 @@ The primary agent must evaluate user requests against these triggers and autonom
      - **TypeName**: `"self"` / `security-auditor`
      - **Workspace**: `"inherit"`
      - **Model**: `"inherit"`
-     - **Prompt**: Direct the subagent to audit the staged changes against the 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, schema validation, mass assignment, client secret exposure) and output `.scratch/security/audit-<sha>.md`.
+     - **Prompt**: Direct the subagent to audit the staged changes against the 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, schema validation, mass assignment, client secret exposure) and output `.scratch/<feature-slug>/security-audit.md` (or `.scratch/security/security-audit-<sha>.md`).
   5. Enforce the Severity Gate:
      - **Critical / High Findings**: Halt PR generation immediately with formatted remediation patch diffs; demand resolution before proceeding.
      - **Medium / Low Findings**: Advisory pass; append findings summary and recommendations under `## Merge Danger (Blast Radius)` in the PR description.
