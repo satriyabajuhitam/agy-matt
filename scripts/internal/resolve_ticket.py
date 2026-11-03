@@ -2715,16 +2715,29 @@ def recover_malformed_dashboard(
             st_id = str(st.get("id", "")).strip().lstrip("#")
             norm_id = f"{int(st_id):02d}" if st_id.isdigit() else st_id
             curr_c = str(st.get("commit") or st.get("commit_sha") or "").strip()
-            if (not curr_c or curr_c == "-") and norm_id in existing_commits:
-                st["commit"] = existing_commits[norm_id]
             curr_s = str(st.get("status", "")).strip()
-            if norm_id in existing_commits and existing_commits[norm_id] != "-":
+
+            has_disk_commit = bool(curr_c and curr_c != "-")
+            is_disk_unresolved = bool(curr_s and not v._is_status_resolved(curr_s))
+
+            if (not curr_c or curr_c == "-") and norm_id in existing_commits:
+                if not is_disk_unresolved:
+                    st["commit"] = existing_commits[norm_id]
+
+            if has_disk_commit:
+                st["status"] = "resolved"
+            elif is_disk_unresolved:
+                if norm_id in existing_statuses and v._is_status_in_progress(existing_statuses[norm_id]):
+                    st["status"] = "in-progress"
+                else:
+                    st["status"] = curr_s
+            elif norm_id in existing_commits and existing_commits[norm_id] != "-":
                 st["status"] = "resolved"
             elif norm_id in existing_statuses:
                 ex_s = existing_statuses[norm_id]
                 if v._is_status_resolved(ex_s):
                     st["status"] = "resolved"
-                elif v._is_status_in_progress(ex_s) and not v._is_status_resolved(curr_s):
+                elif v._is_status_in_progress(ex_s):
                     st["status"] = "in-progress"
 
     frontier_ids = v.calculate_unblocked_frontier(scanned_tickets)
@@ -3346,16 +3359,29 @@ def render_task_dashboard(
                 st_id = str(st.get("id", "")).strip().lstrip("#")
                 norm_id = f"{int(st_id):02d}" if st_id.isdigit() else st_id
                 curr_c = str(st.get("commit") or st.get("commit_sha") or "").strip()
-                if (not curr_c or curr_c == "-") and norm_id in existing_commits:
-                    st["commit"] = existing_commits[norm_id]
                 curr_s = str(st.get("status", "")).strip()
-                if norm_id in existing_commits and existing_commits[norm_id] != "-":
+
+                has_disk_commit = bool(curr_c and curr_c != "-")
+                is_disk_unresolved = bool(curr_s and not v._is_status_resolved(curr_s))
+
+                if (not curr_c or curr_c == "-") and norm_id in existing_commits:
+                    if not is_disk_unresolved:
+                        st["commit"] = existing_commits[norm_id]
+
+                if has_disk_commit:
+                    st["status"] = "resolved"
+                elif is_disk_unresolved:
+                    if norm_id in existing_statuses and v._is_status_in_progress(existing_statuses[norm_id]):
+                        st["status"] = "in-progress"
+                    else:
+                        st["status"] = curr_s
+                elif norm_id in existing_commits and existing_commits[norm_id] != "-":
                     st["status"] = "resolved"
                 elif norm_id in existing_statuses:
                     ex_s = existing_statuses[norm_id]
                     if v._is_status_resolved(ex_s):
                         st["status"] = "resolved"
-                    elif v._is_status_in_progress(ex_s) and not v._is_status_resolved(curr_s):
+                    elif v._is_status_in_progress(ex_s):
                         st["status"] = "in-progress"
 
     frontier_ids: list[str] = []

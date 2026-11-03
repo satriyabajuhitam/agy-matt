@@ -863,7 +863,12 @@ class SpecCoverageChecker:
     def __init__(self) -> None:
         self.parser = SpecASTParser()
 
-    def check_coverage_file(self, delta_path: Path | str, issues_dir: Path | str) -> Dict[str, Any]:
+    def check_coverage_file(
+        self,
+        delta_path: Path | str,
+        issues_dir: Path | str,
+        target_spec: Path | str | None = None,
+    ) -> Dict[str, Any]:
         d_path = Path(delta_path)
         if d_path.is_dir() and (d_path / "spec.md").is_file():
             d_path = d_path / "spec.md"
@@ -873,9 +878,14 @@ class SpecCoverageChecker:
         i_path = Path(issues_dir)
         if i_path.is_dir() and (i_path / "issues").is_dir():
             i_path = i_path / "issues"
-        return self.check_coverage_string(content, i_path)
+        return self.check_coverage_string(content, i_path, target_spec=target_spec)
 
-    def check_coverage_string(self, delta_content: str, issues_dir: Path | str) -> Dict[str, Any]:
+    def check_coverage_string(
+        self,
+        delta_content: str,
+        issues_dir: Path | str,
+        target_spec: Path | str | None = None,
+    ) -> Dict[str, Any]:
         ast = self.parser.parse_string(delta_content)
         issues_path = Path(issues_dir)
 
@@ -898,9 +908,104 @@ class SpecCoverageChecker:
         for f in issue_files:
             issue_texts[f.name] = f.read_text(encoding="utf-8")
 
-        all_reqs_raw: List[Requirement] = (
-            ast.requirements + ast.added_requirements + ast.modified_requirements + ast.removed_requirements
-        )
+        # Discover baseline living specification if delta specification
+        baseline_scenarios_by_key: Dict[str, Scenario] = {}
+        if ast.spec_type == "delta" or ast.headers.get("Target Spec"):
+            t_path: Optional[Path] = None
+            if target_spec:
+                t_path = Path(target_spec)
+                if t_path.is_dir() and (t_path / "spec.md").is_file():
+                    t_path = t_path / "spec.md"
+            else:
+                spec_target_header = ast.headers.get("Target Spec")
+                if spec_target_header:
+                    t_path = Path(spec_target_header)
+                else:
+                    domain = ast.headers.get("Target Domain") or ast.headers.get("Domain")
+                    if domain:
+                        t_path = Path(f"docs/specs/{domain}/spec.md")
+
+            if t_path and t_path.is_file():
+                try:
+                    living_content = t_path.read_text(encoding="utf-8")
+                    living_ast = self.parser.parse_string(living_content)
+
+                    # Check if living_ast was already reconciled with this delta spec
+                    # (i.e. all delta scenarios are already present in living_ast)
+                    all_delta_sc_tags = {
+                        sc.tag.lower() for r in (ast.added_requirements + ast.modified_requirements)
+                        for sc in r.scenarios if sc.tag
+                    }
+                    living_sc_tags = {
+                        sc.tag.lower() for r in living_ast.requirements for sc in r.scenarios if sc.tag
+                    }
+                    if all_delta_sc_tags and all_delta_sc_tags.issubset(living_sc_tags):
+                        try:
+                            rel_path = t_path.relative_to(Path.cwd()) if t_path.is_absolute() else t_path
+                            res = subprocess.run(
+                                ["git", "show", f"HEAD~1:{rel_path}"],
+                                capture_output=True,
+                                text=True,
+                                check=False,
+                            )
+                            if res.returncode == 0 and res.stdout.strip():
+                                git_living_ast = self.parser.parse_string(res.stdout)
+                                git_living_tags = {
+                                    sc.tag.lower() for r in git_living_ast.requirements for sc in r.scenarios if sc.tag
+                                }
+                                if not all_delta_sc_tags.issubset(git_living_tags):
+                                    living_ast = git_living_ast
+                        except Exception:
+                            pass
+
+                    for r in living_ast.requirements:
+                        for sc in r.scenarios:
+                            sc_key = (sc.tag.lower() if sc.tag else "") + "::" + sc.name.strip().lower()
+                            baseline_scenarios_by_key[sc_key] = sc
+                            if sc.tag:
+                                baseline_scenarios_by_key[sc.tag.strip().lower()] = sc
+                except Exception:
+                    pass
+
+        if baseline_scenarios_by_key:
+            all_reqs_raw: List[Requirement] = list(ast.added_requirements) + list(ast.removed_requirements)
+            all_scenarios_raw: List[Scenario] = []
+            for r in ast.added_requirements:
+                all_scenarios_raw.extend(r.scenarios)
+
+            for r in ast.modified_requirements:
+                req_delta_scenarios: List[Scenario] = []
+                for sc in r.scenarios:
+                    sc_key = (sc.tag.lower() if sc.tag else "") + "::" + sc.name.strip().lower()
+                    base_match = baseline_scenarios_by_key.get(sc_key)
+                    if not base_match and sc.tag:
+                        base_match = baseline_scenarios_by_key.get(sc.tag.strip().lower())
+
+                    is_unchanged_baseline = False
+                    if base_match:
+                        if sc.steps == base_match.steps or not sc.steps:
+                            is_unchanged_baseline = True
+
+                    if not is_unchanged_baseline:
+                        req_delta_scenarios.append(sc)
+
+                if req_delta_scenarios:
+                    r_copy = Requirement(
+                        name=r.name,
+                        description=r.description,
+                        scenarios=req_delta_scenarios,
+                        raw_text=r.raw_text,
+                    )
+                    all_reqs_raw.append(r_copy)
+                    all_scenarios_raw.extend(req_delta_scenarios)
+        else:
+            all_reqs_raw = (
+                ast.requirements + ast.added_requirements + ast.modified_requirements + ast.removed_requirements
+            )
+            all_scenarios_raw = []
+            for r in ast.requirements + ast.added_requirements + ast.modified_requirements:
+                all_scenarios_raw.extend(r.scenarios)
+
         seen_reqs: Set[str] = set()
         all_reqs: List[Requirement] = []
         for r in all_reqs_raw:
@@ -909,9 +1014,6 @@ class SpecCoverageChecker:
                 seen_reqs.add(r_norm)
                 all_reqs.append(r)
 
-        all_scenarios_raw: List[Scenario] = []
-        for r in ast.requirements + ast.added_requirements + ast.modified_requirements:
-            all_scenarios_raw.extend(r.scenarios)
         seen_scenarios: Set[str] = set()
         all_scenarios: List[Scenario] = []
         for sc in all_scenarios_raw:
@@ -2290,10 +2392,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     rec_parser.add_argument("--target", help="Explicit target Living Specification (default: inferred from Target Spec header)")
     rec_parser.add_argument("--dry-run", action="store_true", help="Output reconciled spec to stdout without modifying disk")
 
-    # Mode 3: --check-coverage [<delta_file>] [<issues_dir>] [--json]
+    # Mode 3: --check-coverage [<delta_file>] [<issues_dir>] [--target <living_spec>] [--json]
     cov_parser = subparsers.add_parser("check-coverage", help="Verify delta spec requirements and scenarios map to issue files")
     cov_parser.add_argument("delta_file", nargs="?", default=None, help="Path to Delta Specification file")
     cov_parser.add_argument("issues_dir", nargs="?", default=None, help="Directory containing implementation issue markdown files")
+    cov_parser.add_argument("--target", help="Explicit target living specification (default: inferred from Target Spec header)")
     cov_parser.add_argument("--json", action="store_true", help="Output structured JSON coverage report")
 
     # Mode 4: --check-dag <workflow_schema> <target_phase> [--context <dir>] [--json]
@@ -2437,7 +2540,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         except ValueError:
             rel_issues = issues_path
 
-        report = checker.check_coverage_file(delta_path, issues_path)
+        report = checker.check_coverage_file(delta_path, issues_path, target_spec=args.get("target"))
         if not delta_arg or not issues_arg:
             report["auto_discovered"] = {
                 "delta_file": str(rel_delta),

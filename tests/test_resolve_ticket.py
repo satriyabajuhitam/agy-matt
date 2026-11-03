@@ -8465,6 +8465,54 @@ class TestDeterministicCliScaffolding(unittest.TestCase):
         self.assertIn("[ERR-SCAFFOLD-EMPTY]", str(ctx.exception))
         self.assertIn("No ticket files found in .scratch/missing-feature/issues/.", str(ctx.exception))
 
+    def test_fresh_ticket_frontmatter_precedence_over_stale_task_graph_resolved(self):
+        """
+        [RETRO-C2] Verifies freshly scaffolded ticket frontmatter ('Status: ready-for-agent')
+        takes precedence over stale resolved rows and commits in pre-existing task-graph.md.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        feat_slug = "fresh-ticket-precedence-feature"
+        feat_dir = self.test_root / ".scratch" / feat_slug
+        issues_dir = feat_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Stale task-graph.md with ticket 01 marked resolved with verified commit
+        stale_tg = feat_dir / "task-graph.md"
+        stale_tg.write_text(
+            "# Task Graph: Feature Dashboard (100% complete)\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md` |\n\n"
+            "## 📋 Ticket Execution Status Progress Table\n"
+            "| ID | Title | Blockers | Status | Verified Commit |\n"
+            "| :---: | :--- | :--- | :---: | :---: |\n"
+            "| [01] | Prior Stale Ticket | None | ✅ resolved | abc1234 |\n\n"
+            "## Dependency DAG\n```mermaid\ngraph TD\n  T01[\"01: Prior Stale Ticket (Resolved)\"]\n```\n",
+            encoding="utf-8",
+        )
+
+        # 2. Freshly scaffolded ticket 01 on disk with Status: ready-for-agent and no commit
+        ticket_01 = issues_dir / "01-fresh-feature.md"
+        ticket_01.write_text(
+            "---\n"
+            "id: '01'\n"
+            "title: 'Fresh Feature Ticket'\n"
+            "Status: ready-for-agent\n"
+            "blockers: []\n"
+            "---\n\n"
+            "# Fresh Feature Ticket\n\n"
+            "Implementation details.\n",
+            encoding="utf-8",
+        )
+
+        rendered = render_task_dashboard(feat_dir, root_dir=self.test_root)
+        # Ticket 01 MUST NOT be marked resolved and MUST NOT inherit stale commit abc1234
+        self.assertNotIn("✅ resolved", rendered)
+        self.assertNotIn("abc1234", rendered)
+        self.assertIn("ready-for-agent", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()
