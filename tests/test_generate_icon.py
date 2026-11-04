@@ -301,7 +301,7 @@ class TestGenerateIconContract(unittest.TestCase):
             self.assertEqual(default_run.returncode, 0, f"Default CLI invocation failed: {default_run.stderr}")
             self.assertEqual(hashlib.sha256(DEFAULT_ICON_PATH.read_bytes()).hexdigest(), baseline_root_digest)
 
-    def test_err_manifest_02_icon_write_failure_emits_oserror_without_partial_files(self) -> None:
+    def test_err_manifest_02_icon_write_io_error_handling(self) -> None:
         """[ERR-MANIFEST-02] Read-only dir or locked target fails cleanly with OSError stderr and zero partial files."""
         script_path = REPO_ROOT / "scripts" / "internal" / "generate_icon.py"
 
@@ -371,6 +371,8 @@ class TestGenerateIconContract(unittest.TestCase):
             finally:
                 readonly_dir.chmod(0o755)
                 locked_target.chmod(0o644)
+
+    test_err_manifest_02_icon_write_failure_emits_oserror_without_partial_files = test_err_manifest_02_icon_write_io_error_handling
 
 
 if __name__ == "__main__":

@@ -110,6 +110,10 @@ def _write_bytes_atomically(target: Path, payload: bytes) -> None:
         os.replace(tmp_path, target)
     except BaseException:
         try:
+            os.close(tmp_fd)
+        except OSError:
+            pass
+        try:
             tmp_path.unlink(missing_ok=True)
         except OSError:
             pass

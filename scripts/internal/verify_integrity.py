@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -367,11 +368,21 @@ class ManifestValidator:
 
     def validate_manifest(self, manifest_path: Path, skills_dir: Path) -> list[ValidationError]:
         errors: list[ValidationError] = []
-        if not manifest_path.exists():
+        try:
+            manifest_stat = manifest_path.stat()
+            if not stat.S_ISREG(manifest_stat.st_mode):
+                return [ValidationError(manifest_path, "MANIFEST_NOT_FOUND", "Missing required manifest 'plugin.json' at workspace root")]
+        except FileNotFoundError:
             return [ValidationError(manifest_path, "MANIFEST_NOT_FOUND", "Missing required manifest 'plugin.json' at workspace root")]
+        except OSError as exc:
+            return [ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not inspect manifest file '{manifest_path.name}': {exc}")]
 
         try:
             content = manifest_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            return [ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not read manifest file: {exc}")]
+        except UnicodeDecodeError as exc:
+            return [ValidationError(manifest_path, "MANIFEST_MALFORMED", f"Invalid UTF-8 in manifest file: {exc}")]
         except Exception as exc:
             return [ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not read manifest file: {exc}")]
 
@@ -569,8 +580,12 @@ class ManifestValidator:
             target_path = manifest_path.parent / rel_token
 
             try:
-                file_exists = target_path.exists()
-                file_is_regular = target_path.is_file()
+                target_stat = target_path.stat()
+                file_is_regular = stat.S_ISREG(target_stat.st_mode)
+                file_exists = True
+            except FileNotFoundError:
+                file_exists = False
+                file_is_regular = False
             except OSError as exc:
                 errors.append(
                     ValidationError(

@@ -984,8 +984,8 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "MANIFEST_PARITY_VIOLATION" for err in errors))
             self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" for err in errors))
 
-    def test_dual_manifest_unreadable_file_oserror(self):
-        """[ERR-MANIFEST-02] OSError during file read safely returns FILE_READ_ERROR."""
+    def test_err_manifest_02_manifest_and_assets_io_error_handling(self):
+        """[ERR-MANIFEST-02] OSError during plugin.json, icon.png, or hooks.json read safely returns FILE_READ_ERROR."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -994,7 +994,7 @@ class TestDualManifestValidator(unittest.TestCase):
             icon_file = tmppath / "icon.png"
             icon_file.write_bytes(_create_test_png(256, 256, 8, 6))
             hooks_file = tmppath / "hooks.json"
-            hooks_file.write_text('{}', encoding="utf-8")
+            hooks_file.write_text("{}", encoding="utf-8")
 
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
@@ -1007,6 +1007,7 @@ class TestDualManifestValidator(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            # Test 1: unreadable icon.png
             try:
                 icon_file.chmod(0o000)
                 try:
@@ -1018,9 +1019,83 @@ class TestDualManifestValidator(unittest.TestCase):
                 chmod_effective = False
 
             if chmod_effective:
-                errors = self.validator.validate_manifest(manifest_file, skills_dir)
-                self.assertTrue(any(err.category == "FILE_READ_ERROR" for err in errors))
-                icon_file.chmod(0o644)
+                try:
+                    errors = self.validator.validate_manifest(manifest_file, skills_dir)
+                    self.assertTrue(
+                        any(err.category == "FILE_READ_ERROR" for err in errors),
+                        "Expected FILE_READ_ERROR for unreadable icon.png",
+                    )
+                finally:
+                    icon_file.chmod(0o644)
+
+            # Test 2: unreadable hooks.json
+            try:
+                hooks_file.chmod(0o000)
+                try:
+                    hooks_file.read_text(encoding="utf-8")
+                    chmod_effective = False
+                except OSError:
+                    chmod_effective = True
+            except Exception:
+                chmod_effective = False
+
+            if chmod_effective:
+                try:
+                    errors = self.validator.validate_manifest(manifest_file, skills_dir)
+                    self.assertTrue(
+                        any(err.category == "FILE_READ_ERROR" for err in errors),
+                        "Expected FILE_READ_ERROR for unreadable hooks.json",
+                    )
+                finally:
+                    hooks_file.chmod(0o644)
+
+            # Test 3: unreadable plugin.json
+            try:
+                manifest_file.chmod(0o000)
+                try:
+                    manifest_file.read_text(encoding="utf-8")
+                    chmod_effective = False
+                except OSError:
+                    chmod_effective = True
+            except Exception:
+                chmod_effective = False
+
+            if chmod_effective:
+                try:
+                    errors = self.validator.validate_manifest(manifest_file, skills_dir)
+                    self.assertTrue(
+                        any(err.category == "FILE_READ_ERROR" for err in errors),
+                        "Expected FILE_READ_ERROR for unreadable plugin.json",
+                    )
+                finally:
+                    manifest_file.chmod(0o644)
+
+            # Test 4: manifest in locked/unreadable directory
+            locked_dir = tmppath / "locked_manifest_dir"
+            locked_dir.mkdir()
+            locked_manifest = locked_dir / "plugin.json"
+            locked_manifest.write_text('{"name": "agy-matt"}', encoding="utf-8")
+            try:
+                locked_dir.chmod(0o000)
+                try:
+                    locked_manifest.stat()
+                    chmod_effective = False
+                except OSError:
+                    chmod_effective = True
+            except Exception:
+                chmod_effective = False
+
+            if chmod_effective:
+                try:
+                    errors = self.validator.validate_manifest(locked_manifest, skills_dir)
+                    self.assertTrue(
+                        any(err.category == "FILE_READ_ERROR" for err in errors),
+                        "Expected FILE_READ_ERROR for manifest in locked directory",
+                    )
+                finally:
+                    locked_dir.chmod(0o755)
+
+    test_dual_manifest_unreadable_file_oserror = test_err_manifest_02_manifest_and_assets_io_error_handling
 
 
 class TestHooksValidator(unittest.TestCase):
