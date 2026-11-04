@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -353,16 +354,141 @@ def load_constraints(repo_dir: Path, current_date: Optional[datetime.date] = Non
         return None
 
 
-def resolve_verification_runner(repo_dir: Path) -> Tuple[Optional[str], int]:
+_EMPTY_VERIFICATION_SENTINELS = frozenset({
+    "",
+    "-",
+    "none",
+    "null",
+    "n/a",
+    "na",
+    "test_cmd",
+    "<verification-command>",
+})
+
+
+def extract_ticket_verification_command(ticket_path: Union[Path, str]) -> Optional[str]:
+    """Extract explicit Verification: command contract from a ticket markdown file."""
+    path_obj = Path(ticket_path)
+    if not path_obj.is_file():
+        return None
+    try:
+        content = path_obj.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+    for raw_line in content.splitlines():
+        match = re.match(
+            r"^\s*(?:[-*]\s*)?(?:\*\*Verification:\*\*|Verification:|\*\*Verification\*\*:)\s*(.+?)\s*$",
+            raw_line,
+            re.IGNORECASE,
+        )
+        if not match:
+            continue
+        candidate = match.group(1).strip().strip("`").strip()
+        if candidate.lower() in _EMPTY_VERIFICATION_SENTINELS:
+            return None
+        return candidate
+    return None
+
+
+def _referenced_local_paths_exist(repo_dir: Path, command: str) -> bool:
     """
-    Resolve the verification command and timeout using the 4-tier cascade:
+    Verify workspace-relative test or script file paths cited in an auto-discovered
+    ticket command exist on disk so synthetic fixtures without local test trees fall
+    through cleanly instead of failing on missing files.
+    """
+    tokens = re.findall(r"""[^\s"'`;&|()]+""", command)
+    if not tokens:
+        return False
+
+    workspace_files_found = 0
+    for tok in tokens:
+        if tok.startswith("-"):
+            continue
+        cleaned = tok.split("::", 1)[0]
+        looks_like_workspace_file = (
+            cleaned.startswith(("./", "tests/", "scripts/", "hooks/", "src/"))
+            or cleaned.endswith((".py", ".sh", ".ts", ".tsx", ".js", ".jsx", ".rs", ".go"))
+        )
+        if looks_like_workspace_file and ("/" in cleaned or (repo_dir / cleaned).exists()):
+            workspace_files_found += 1
+            if not (repo_dir / cleaned).exists():
+                return False
+
+    if workspace_files_found == 0:
+        first_token = tokens[0]
+        if "/" in first_token:
+            if not (repo_dir / first_token).exists():
+                return False
+        elif not shutil.which(first_token):
+            return False
+
+    return True
+
+
+def _discover_active_ticket_verification(repo_dir: Path) -> Optional[str]:
+    """Locate an active in-progress ticket under .scratch/ and return its Verification: command."""
+    scratch_dir = repo_dir / ".scratch"
+    if not scratch_dir.is_dir():
+        return None
+
+    candidate_files: List[Path] = []
+    for feature_dir in sorted(scratch_dir.iterdir()):
+        if not feature_dir.is_dir():
+            continue
+        issues_dir = feature_dir / "issues"
+        if issues_dir.is_dir():
+            candidate_files.extend(sorted(issues_dir.glob("*.md")))
+
+    for ticket_file in candidate_files:
+        try:
+            text = ticket_file.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not re.search(r"(?i)(?:\*\*Status:\*\*|Status:)\s*in-progress\b", text):
+            continue
+        cmd = extract_ticket_verification_command(ticket_file)
+        if cmd and _referenced_local_paths_exist(repo_dir, cmd):
+            return cmd
+    return None
+
+
+def _chain_typescript_typecheck(repo_dir: Path, command: str) -> str:
+    """Enforce [TYPE-01] static typechecking ahead of verification commands in TypeScript workspaces."""
+    if not (repo_dir / "tsconfig.json").is_file():
+        return command
+    prefix_steps: List[str] = []
+    if is_schema_modified(repo_dir) and "prisma generate" not in command:
+        prefix_steps.append("npx prisma generate")
+    if not re.search(r"\btsc\b", command):
+        prefix_steps.append("tsc -b" if is_monorepo(repo_dir) else "tsc --noEmit")
+    if not prefix_steps:
+        return command
+    return " && ".join([*prefix_steps, command])
+
+
+def resolve_verification_runner(
+    repo_dir: Union[Path, str],
+    ticket_path: Optional[Union[Path, str]] = None,
+) -> Tuple[Optional[str], int]:
+    """
+    Resolve the verification command and timeout using Ticket-First + 4-tier cascade:
+    Ticket-First (when explicit ticket_path is provided): ticket Verification: command
+      (strictly chained with tsc --noEmit when tsconfig.json is present per [TYPE-01])
     Tier 1: Explicit scripts (./scripts/verify-build.sh, ./scripts/verify-plugin-integrity.sh)
     Tier 2: Declarative config (.agents/matt-gate.json, CONSTRAINTS.md)
-    Tier 3: Toolchain manifests (tsconfig, package.json, Cargo.toml, go.mod, pytest)
+    Active Ticket Discovery: in-progress ticket under .scratch/<feature>/issues/
+    Tier 3: Toolchain manifests (tsconfig, package.json, Cargo.toml, go.mod, pytest, stdlib unittest)
     Tier 4: None (Graceful fallback)
     """
-    # Tier 1: Explicit project verification scripts
-    scripts_dir = repo_dir / "scripts"
+    root = Path(repo_dir)
+
+    if ticket_path is not None:
+        explicit_ticket_cmd = extract_ticket_verification_command(ticket_path)
+        if explicit_ticket_cmd:
+            return _chain_typescript_typecheck(root, explicit_ticket_cmd), DEFAULT_TIMEOUT
+
+    scripts_dir = root / "scripts"
     verify_build = scripts_dir / "verify-build.sh"
     if verify_build.is_file():
         return "./scripts/verify-build.sh", DEFAULT_TIMEOUT
@@ -371,8 +497,7 @@ def resolve_verification_runner(repo_dir: Path) -> Tuple[Optional[str], int]:
     if verify_plugin.is_file():
         return "./scripts/verify-plugin-integrity.sh", DEFAULT_TIMEOUT
 
-    # Tier 2: Declarative project configuration (.agents/matt-gate.json, CONSTRAINTS.md)
-    config_file = repo_dir / ".agents" / "matt-gate.json"
+    config_file = root / ".agents" / "matt-gate.json"
     if config_file.is_file():
         try:
             config_data = json.loads(config_file.read_text(encoding="utf-8"))
@@ -381,64 +506,66 @@ def resolve_verification_runner(repo_dir: Path) -> Tuple[Optional[str], int]:
                     return None, DEFAULT_TIMEOUT
                 command = config_data.get("command")
                 if isinstance(command, str) and command.strip():
-                    timeout = config_data.get("timeout", DEFAULT_TIMEOUT)
+                    raw_timeout = config_data.get("timeout", DEFAULT_TIMEOUT)
                     try:
-                        timeout = int(timeout)
-                        if timeout <= 0:
-                            timeout = DEFAULT_TIMEOUT
+                        parsed_timeout = int(raw_timeout)
+                        if parsed_timeout <= 0:
+                            parsed_timeout = DEFAULT_TIMEOUT
                     except (ValueError, TypeError):
-                        timeout = DEFAULT_TIMEOUT
-                    return command.strip(), timeout
+                        parsed_timeout = DEFAULT_TIMEOUT
+                    return command.strip(), parsed_timeout
         except Exception:
             pass
 
-    constraints = load_constraints(repo_dir)
+    constraints = load_constraints(root)
     if constraints and constraints.get("commands"):
         return " && ".join(constraints["commands"]), DEFAULT_TIMEOUT
 
-    # Tier 3: Toolchain heuristics
-    monorepo = is_monorepo(repo_dir)
-    schema_modified = is_schema_modified(repo_dir)
-    has_tsconfig = (repo_dir / "tsconfig.json").is_file()
-    has_package = (repo_dir / "package.json").is_file()
+    active_ticket_cmd = _discover_active_ticket_verification(root)
+    if active_ticket_cmd:
+        return _chain_typescript_typecheck(root, active_ticket_cmd), DEFAULT_TIMEOUT
 
-    # 1. TypeScript and/or Monorepo / Node ecosystem
+    monorepo = is_monorepo(root)
+    schema_modified = is_schema_modified(root)
+    has_tsconfig = (root / "tsconfig.json").is_file()
+    has_package = (root / "package.json").is_file()
+
     if has_tsconfig or monorepo or has_package:
-        steps = []
+        steps: List[str] = []
         if schema_modified:
             steps.append("npx prisma generate")
 
         if has_tsconfig:
             steps.append("tsc -b" if monorepo else "tsc --noEmit")
-            test_cmd = get_package_test_runner(repo_dir, require_test_script=True)
+            test_cmd = get_package_test_runner(root, require_test_script=True)
             if test_cmd:
                 steps.append(test_cmd)
         elif monorepo:
-            test_cmd = get_package_test_runner(repo_dir, require_test_script=False)
+            test_cmd = get_package_test_runner(root, require_test_script=False)
             if not test_cmd:
-                test_cmd = "pnpm test" if (repo_dir / "pnpm-workspace.yaml").is_file() else "npm test"
+                test_cmd = "pnpm test" if (root / "pnpm-workspace.yaml").is_file() else "npm test"
             steps.append(test_cmd)
         elif has_package:
-            test_cmd = get_package_test_runner(repo_dir, require_test_script=False)
+            test_cmd = get_package_test_runner(root, require_test_script=False)
             if test_cmd:
                 steps.append(test_cmd)
 
         if steps:
             return " && ".join(steps), DEFAULT_TIMEOUT
 
-    # 2. Rust
-    if (repo_dir / "Cargo.toml").is_file():
+    if (root / "Cargo.toml").is_file():
         return "cargo test --quiet", DEFAULT_TIMEOUT
 
-    # 3. Go
-    if (repo_dir / "go.mod").is_file():
+    if (root / "go.mod").is_file():
         return "go test ./...", DEFAULT_TIMEOUT
 
-    # 4. Python
-    if (repo_dir / "pytest.ini").is_file() or (repo_dir / "pyproject.toml").is_file():
+    if (root / "pytest.ini").is_file() or (root / "pyproject.toml").is_file():
         return "pytest", DEFAULT_TIMEOUT
 
-    # Tier 4: Graceful fallback
+    tests_dir = root / "tests"
+    if tests_dir.is_dir() and any(tests_dir.glob("test*.py")):
+        return "python3 -m unittest discover -s tests", DEFAULT_TIMEOUT
+
     return None, DEFAULT_TIMEOUT
 
 
@@ -778,7 +905,11 @@ def format_gate_response(decision: Optional[str] = None, reason: Optional[str] =
     return "{}"
 
 
-def run_adaptive_gate(repo_dir: Optional[Union[Path, str]], stdin_text: str) -> Dict[str, Any]:
+def run_adaptive_gate(
+    repo_dir: Optional[Union[Path, str]],
+    stdin_text: str,
+    ticket_path: Optional[Union[Path, str]] = None,
+) -> Dict[str, Any]:
     """
     Execute the adaptive gate against the specified repository directory.
     Returns dictionary payload conforming to Stop hook schema:
@@ -791,7 +922,6 @@ def run_adaptive_gate(repo_dir: Optional[Union[Path, str]], stdin_text: str) -> 
 
     target_dir = resolve_target_repo(repo_dir, payload)
 
-    # Check for expired exceptions in CONSTRAINTS.md
     constraints = load_constraints(target_dir)
     if constraints and constraints.get("expired_exceptions"):
         expired = constraints["expired_exceptions"]
@@ -808,7 +938,7 @@ def run_adaptive_gate(repo_dir: Optional[Union[Path, str]], stdin_text: str) -> 
             "reason": "\n".join(lines),
         }
 
-    cmd, timeout = resolve_verification_runner(target_dir)
+    cmd, timeout = resolve_verification_runner(target_dir, ticket_path=ticket_path)
     if not cmd:
         return {}
 
@@ -849,11 +979,13 @@ def run_adaptive_gate(repo_dir: Optional[Union[Path, str]], stdin_text: str) -> 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Antigravity Adaptive Quality Gate")
     parser.add_argument("--root", type=str, default=None, help="Repository root path")
+    parser.add_argument("--ticket", type=str, default=None, help="Optional active ticket path for ticket-first verification")
     parser.add_argument("--handle-stop", "--check-unsignaled-ticket-commits", action="store_true", dest="handle_stop", help="Execute auto-healing Stop gate signal check directly")
     parser.add_argument("--current-conversation-id", type=str, default=None, help="Current active conversation ID for self-guard evaluation")
     args, _ = parser.parse_known_args()
 
     explicit_root = Path(args.root).resolve() if args.root else None
+    explicit_ticket = Path(args.ticket).resolve() if getattr(args, "ticket", None) else None
 
     if getattr(args, "handle_stop", False):
         heal_res = handle_stop(
@@ -866,14 +998,13 @@ def main() -> None:
     stdin_text = ""
     try:
         if sys.stdin.isatty():
-            # In interactive terminal manual invocation, default to NO_TOOL_CALL to run the gate
             stdin_text = json.dumps({"terminationReason": "NO_TOOL_CALL"})
         else:
             stdin_text = sys.stdin.read()
     except Exception:
         stdin_text = ""
 
-    result = run_adaptive_gate(explicit_root, stdin_text)
+    result = run_adaptive_gate(explicit_root, stdin_text, ticket_path=explicit_ticket)
     print(format_gate_response(result.get("decision"), result.get("reason")))
     sys.exit(0)
 

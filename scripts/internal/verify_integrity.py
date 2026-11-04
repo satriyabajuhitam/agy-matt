@@ -10531,6 +10531,238 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return total_pairs, errors
 
+    def validate_polyglot_subagent_verification_invariants(
+        self,
+        root_dir: Path | str,
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Polyglot Subagent Verification Invariant ([POLY-01], [ERR-POLY-01]):
+        Audits agents/spec-implementer.md, agents/bug-diagnoser.md, and agents/code-reviewer.md
+        to guarantee ticket-first Verification: priority, 4-tier polyglot verification cascade
+        fallback, cross-language blind type-suppression bans, and absence of unconditional
+        TypeScript-only compiler mandates.
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 6
+        root = Path(root_dir)
+        agents_dir = root / "agents"
+
+        target_agents = (
+            "spec-implementer.md",
+            "bug-diagnoser.md",
+            "code-reviewer.md",
+        )
+        contents: dict[str, str] = {}
+
+        for agent_name in target_agents:
+            agent_file = agents_dir / agent_name
+            if not agent_file.is_file():
+                errors.append(
+                    ValidationError(
+                        agent_file,
+                        "POLYGLOT_VERIFICATION_VIOLATION",
+                        f"Polyglot Verification Invariant: missing required subagent 'agents/{agent_name}'",
+                    )
+                )
+                continue
+            try:
+                contents[agent_name] = agent_file.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(
+                    ValidationError(
+                        agent_file,
+                        "FILE_READ_ERROR",
+                        f"Polyglot Verification Invariant: could not read {agent_name}: {exc}",
+                    )
+                )
+
+        legacy_ts_only_patterns: tuple[tuple[str, str], ...] = (
+            (
+                r"(?i)always\s+ensure\s+`?tsc\s+--noEmit`?\s+passes\s+with\s+0\s+errors",
+                "unconditional 'Always ensure tsc --noEmit passes with 0 errors' mandate",
+            ),
+            (
+                r"(?i)run\s+`?tsc\s+--noEmit`?\s+repeatedly\s+during\s+editing",
+                "unconditional 'Run tsc --noEmit repeatedly during editing' mandate",
+            ),
+            (
+                r"(?i)run\s+`?tsc\s+--noEmit`?\s+to\s+verify\s+zero\s+type\s+regressions",
+                "unconditional 'Run tsc --noEmit to verify zero type regressions' mandate",
+            ),
+            (
+                r"(?i)demand\s+non-negotiable\s+verification\s+via\s+`?tsc\s+--noEmit`?\s+and\s+focused\s+tests",
+                "unconditional 'Demand non-negotiable verification via tsc --noEmit' mandate",
+            ),
+            (
+                r"(?i)compiler\s+checks\s*\(\s*`?tsc\s+--noEmit`?\s+or\s+`?\./scripts/verify-build\.sh`?\s*\)",
+                "incomplete two-command compiler check omitting ticket Verification: and 4-tier polyglot cascade",
+            ),
+            (
+                r"(?m)^\s*npm\s+run\s+check\s*\|\|\s*\(\s*tsc\s+--noEmit\s*&&\s*npm\s+test\s*\)\s*$",
+                "hardcoded npm/tsc-only pre-completion command block",
+            ),
+            (
+                r"(?m)^\s*npm\s+test\s+--\s+<test-file>\s+-t\s+\"<scenario-tag>\"\s+--bail\s+1\s*\|\|\s*pytest\s+<test-file>\s+-k\s+\"<scenario-tag>\"\s+--maxfail=1\s*$",
+                "Red-phase runner command omitting ticket Verification: and stdlib unittest fallback",
+            ),
+        )
+
+        cascade_tokens = (
+            "Verification:",
+            "./scripts/verify-build.sh",
+            "./scripts/verify-plugin-integrity.sh",
+            "tsc --noEmit",
+            "[TYPE-01]",
+            "python3 -m mypy",
+            "cargo check",
+            "go vet",
+        )
+        polyglot_line_qualifiers = (
+            "verification:",
+            "tsconfig.json",
+            "typescript",
+            "verify-build.sh",
+            "verify-plugin-integrity.sh",
+            "mypy",
+            "cargo",
+            "polyglot",
+        )
+
+        for agent_name, text in contents.items():
+            agent_file = agents_dir / agent_name
+
+            for pattern, reason in legacy_ts_only_patterns:
+                if re.search(pattern, text):
+                    errors.append(
+                        ValidationError(
+                            agent_file,
+                            "POLYGLOT_VERIFICATION_VIOLATION",
+                            f"Polyglot Verification Invariant violated in agents/{agent_name}: detected {reason}",
+                        )
+                    )
+
+            body_start_idx = 0
+            lines = text.splitlines()
+            if lines and lines[0].strip() == "---":
+                for idx in range(1, len(lines)):
+                    if lines[idx].strip() == "---":
+                        body_start_idx = idx + 1
+                        break
+
+            for line_no, raw_line in enumerate(lines[body_start_idx:], start=body_start_idx + 1):
+                if "tsc --noEmit" in raw_line:
+                    lowered = raw_line.lower()
+                    if not any(q in lowered for q in polyglot_line_qualifiers):
+                        errors.append(
+                            ValidationError(
+                                agent_file,
+                                "POLYGLOT_VERIFICATION_VIOLATION",
+                                f"Polyglot Verification Invariant violated in agents/{agent_name}: unconditional 'tsc --noEmit' without ticket Verification: or polyglot cascade scoping",
+                                line=line_no,
+                            )
+                        )
+
+            for token in cascade_tokens:
+                if token not in text:
+                    errors.append(
+                        ValidationError(
+                            agent_file,
+                            "POLYGLOT_VERIFICATION_VIOLATION",
+                            f"Polyglot Verification Invariant violated in agents/{agent_name}: missing required cascade reference '{token}'",
+                        )
+                    )
+
+            if "python3 -m unittest" not in text and "pytest" not in text:
+                errors.append(
+                    ValidationError(
+                        agent_file,
+                        "POLYGLOT_VERIFICATION_VIOLATION",
+                        f"Polyglot Verification Invariant violated in agents/{agent_name}: missing Python test runner reference ('python3 -m unittest' or 'pytest')",
+                    )
+                )
+
+        suppression_tokens = (
+            "any",
+            "@ts-ignore",
+            "@ts-expect-error",
+            "@ts-nocheck",
+            "# type: ignore",
+            "#[allow(",
+            "//nolint",
+        )
+        for sup_agent in ("spec-implementer.md", "code-reviewer.md"):
+            if sup_agent not in contents:
+                continue
+            sup_text = contents[sup_agent]
+            sup_file = agents_dir / sup_agent
+            for token in suppression_tokens:
+                if token not in sup_text:
+                    errors.append(
+                        ValidationError(
+                            sup_file,
+                            "POLYGLOT_VERIFICATION_VIOLATION",
+                            f"Polyglot Verification Invariant violated in agents/{sup_agent}: must prohibit cross-language blind type-suppression token '{token}'",
+                        )
+                    )
+
+        if "spec-implementer.md" in contents:
+            impl_text = contents["spec-implementer.md"]
+            impl_file = agents_dir / "spec-implementer.md"
+            if "## Core Operational Invariants" not in impl_text:
+                errors.append(
+                    ValidationError(
+                        impl_file,
+                        "POLYGLOT_VERIFICATION_VIOLATION",
+                        "Polyglot Verification Invariant violated in agents/spec-implementer.md: missing '## Core Operational Invariants' seam heading",
+                    )
+                )
+            for heading_pattern, label in (
+                (r"## Core Operational Invariants\b(.*?)(?=\n## |\Z)", "Core Operational Invariants"),
+                (r"### Step 3: Vertical Slice TDD Loop\b(.*?)(?=\n### |\Z)", "Step 3: Vertical Slice TDD Loop"),
+                (r"### Step 4: Pre-Completion Sync & Verification\b(.*?)(?=\n### |\Z)", "Step 4: Pre-Completion Sync & Verification"),
+            ):
+                sec_match = re.search(heading_pattern, impl_text, re.DOTALL)
+                if not sec_match or "Verification:" not in sec_match.group(1) or "./scripts/verify-plugin-integrity.sh" not in sec_match.group(1):
+                    errors.append(
+                        ValidationError(
+                            impl_file,
+                            "POLYGLOT_VERIFICATION_VIOLATION",
+                            f"Polyglot Verification Invariant violated in agents/spec-implementer.md: section '{label}' must prioritize ticket Verification: and reference the 4-tier polyglot cascade",
+                        )
+                    )
+
+        if "bug-diagnoser.md" in contents:
+            bug_text = contents["bug-diagnoser.md"]
+            bug_file = agents_dir / "bug-diagnoser.md"
+            phase4_match = re.search(r"## Phase 4: Regression Lock & Handoff\b(.*?)(?=\n## |\Z)", bug_text, re.DOTALL)
+            if not phase4_match or "Verification:" not in phase4_match.group(1) or "./scripts/verify-plugin-integrity.sh" not in phase4_match.group(1):
+                errors.append(
+                    ValidationError(
+                        bug_file,
+                        "POLYGLOT_VERIFICATION_VIOLATION",
+                        "Polyglot Verification Invariant violated in agents/bug-diagnoser.md: Phase 4 must prioritize ticket Verification: and reference the 4-tier polyglot cascade",
+                    )
+                )
+
+        if "code-reviewer.md" in contents:
+            rev_text = contents["code-reviewer.md"]
+            rev_file = agents_dir / "code-reviewer.md"
+            for heading_pattern, label in (
+                (r"## Axis A: Standards Reviewer\b(.*?)(?=\n## |\Z)", "Axis A: Standards Reviewer"),
+                (r"## Active Improvement Worker Mode\b(.*?)(?=\n## |\Z)", "Active Improvement Worker Mode"),
+            ):
+                sec_match = re.search(heading_pattern, rev_text, re.DOTALL)
+                if not sec_match or "Verification:" not in sec_match.group(1) or "./scripts/verify-plugin-integrity.sh" not in sec_match.group(1):
+                    errors.append(
+                        ValidationError(
+                            rev_file,
+                            "POLYGLOT_VERIFICATION_VIOLATION",
+                            f"Polyglot Verification Invariant violated in agents/code-reviewer.md: section '{label}' must prioritize ticket Verification: and reference the 4-tier polyglot cascade",
+                        )
+                    )
+
+        return invariants_scanned, errors
+
     def validate_downstream_manifest_sync(
         self,
         root_dir: Path,
@@ -11463,6 +11695,11 @@ def run_integrity_check(
     all_errors.extend(track35_errors)
     if verbose or not track35_errors:
         reporter.report_success("Track 35 architecture swarm & phase routing invariants", track35_scanned)
+
+    polyglot_scanned, polyglot_errors = manifest_validator.validate_polyglot_subagent_verification_invariants(root_dir)
+    all_errors.extend(polyglot_errors)
+    if verbose or not polyglot_errors:
+        reporter.report_success("Polyglot Verification Invariant across subagent definitions ([POLY-01])", polyglot_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)
