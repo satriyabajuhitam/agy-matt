@@ -363,6 +363,27 @@ class ManifestValidator:
         "tdd-and-verification.md",
     )
 
+    CANONICAL_RUNTIME_ASSETS: tuple[str, ...] = (
+        "plugin.json",
+        "hooks.json",
+        "icon.png",
+        "README.md",
+        "skills",
+        "agents",
+        "rules",
+        "scripts",
+        "hooks",
+        "templates",
+        "schemas",
+    )
+
+    INSTALLER_CHANNELS: tuple[str, ...] = (
+        "install.sh",
+        "scripts/install.sh",
+        "scripts/enable-in-project.sh",
+        "scripts/package-bundle.sh",
+    )
+
     def __init__(self) -> None:
         self._preceding_ticket_cache: dict[str, dict[str, Any]] = {}
 
@@ -11084,6 +11105,112 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def validate_installer_asset_parity(
+        self,
+        root_dir: Path | str,
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        [PARITY-02] [ERR-PARITY-01] Validates that install.sh, scripts/install.sh,
+        scripts/enable-in-project.sh, and scripts/package-bundle.sh declare the canonical
+        11-asset bundle, purge bytecode caches, and enforce executable bits.
+        """
+        errors: list[ValidationError] = []
+        root = Path(root_dir)
+        scanned = 0
+
+        for channel in self.INSTALLER_CHANNELS:
+            scanned += 1
+            script_path = root / channel
+            if not script_path.exists():
+                errors.append(
+                    ValidationError(
+                        script_path,
+                        "INSTALLER_NOT_FOUND",
+                        f"Installer distribution script '{channel}' not found",
+                    )
+                )
+                continue
+
+            try:
+                content = script_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(
+                    ValidationError(
+                        script_path,
+                        "FILE_READ_ERROR",
+                        f"Could not read installer script '{channel}': {exc}",
+                    )
+                )
+                continue
+
+            match = re.search(r"RUNTIME_ASSETS=\s*\((.*?)\)", content, re.DOTALL)
+            if not match:
+                errors.append(
+                    ValidationError(
+                        script_path,
+                        "INSTALLER_PARITY_VIOLATION",
+                        f"Installer distribution script '{channel}' does not declare RUNTIME_ASSETS array",
+                    )
+                )
+            else:
+                raw_assets = match.group(1)
+                declared_assets = [
+                    item.strip("\"'")
+                    for item in raw_assets.split()
+                    if item.strip("\"'") and not item.strip().startswith("#")
+                ]
+                missing = [a for a in self.CANONICAL_RUNTIME_ASSETS if a not in declared_assets]
+                extraneous = [a for a in declared_assets if a not in self.CANONICAL_RUNTIME_ASSETS]
+
+                if missing:
+                    errors.append(
+                        ValidationError(
+                            script_path,
+                            "INSTALLER_PARITY_VIOLATION",
+                            f"Installer distribution script '{channel}' has drifted from canonical 11-asset bundle: missing required runtime asset(s): {', '.join(sorted(missing))}",
+                        )
+                    )
+                if extraneous:
+                    errors.append(
+                        ValidationError(
+                            script_path,
+                            "INSTALLER_PARITY_VIOLATION",
+                            f"Installer distribution script '{channel}' declares extraneous or unapproved authoring asset(s): {', '.join(sorted(extraneous))}",
+                        )
+                    )
+
+            has_pycache_purge = "__pycache__" in content
+            has_pyc_purge = "*.pyc" in content or r"\.pyc" in content
+            if not (has_pycache_purge and has_pyc_purge):
+                errors.append(
+                    ValidationError(
+                        script_path,
+                        "INSTALLER_PARITY_VIOLATION",
+                        f"Installer distribution script '{channel}' is missing bytecode cache purging (__pycache__ or *.pyc)",
+                    )
+                )
+
+            has_scripts_chmod = bool(re.search(r"chmod\s+(?:-[a-zA-Z]+\s+)*\+x\s+.*scripts", content))
+            has_hooks_chmod = bool(re.search(r"chmod\s+(?:-[a-zA-Z]+\s+)*\+x\s+.*hooks", content))
+            if not has_scripts_chmod:
+                errors.append(
+                    ValidationError(
+                        script_path,
+                        "INSTALLER_PARITY_VIOLATION",
+                        f"Installer distribution script '{channel}' is missing executable permission (+x) enforcement on scripts/",
+                    )
+                )
+            if not has_hooks_chmod:
+                errors.append(
+                    ValidationError(
+                        script_path,
+                        "INSTALLER_PARITY_VIOLATION",
+                        f"Installer distribution script '{channel}' is missing executable permission (+x) enforcement on hooks/",
+                    )
+                )
+
+        return scanned, errors
+
     def validate_downstream_manifest_sync(
         self,
         root_dir: Path,
@@ -12021,6 +12148,12 @@ def run_integrity_check(
     all_errors.extend(polyglot_errors)
     if verbose or not polyglot_errors:
         reporter.report_success("Polyglot Verification Invariant across subagent definitions ([POLY-01])", polyglot_scanned)
+
+    # 3zo. Mechanical 11-asset installer parity gate across all four distribution channels ([PARITY-02], [ERR-PARITY-01])
+    parity_scanned, parity_errors = manifest_validator.validate_installer_asset_parity(root_dir)
+    all_errors.extend(parity_errors)
+    if verbose or not parity_errors:
+        reporter.report_success("11-asset installer parity & cache hygiene across distribution channels", parity_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

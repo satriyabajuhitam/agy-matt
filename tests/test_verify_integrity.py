@@ -1847,6 +1847,216 @@ class TestUpstreamTicketStandardsIntegrityValidator(unittest.TestCase):
         self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
 
 
+class TestInstallerAssetParityGate(unittest.TestCase):
+    """
+    [PARITY-02] [ERR-PARITY-01]
+    Verifies mechanical 11-asset installer parity, bytecode purging, and executable
+    permission enforcement across all four distribution channels.
+    """
+
+    def setUp(self):
+        if ManifestValidator is None:
+            self.fail("ManifestValidator could not be imported (RED phase)")
+        self.validator = ManifestValidator()
+
+    def _create_mock_distribution_env(self, base_path: Path):
+        """Helper to create minimal valid distribution scripts in a temp directory."""
+        install_sh = base_path / "install.sh"
+        scripts_dir = base_path / "scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        scripts_install = scripts_dir / "install.sh"
+        scripts_enable = scripts_dir / "enable-in-project.sh"
+        scripts_package = scripts_dir / "package-bundle.sh"
+
+        valid_content = (
+            "#!/usr/bin/env bash\n"
+            "RUNTIME_ASSETS=(\n"
+            '  "plugin.json"\n'
+            '  "hooks.json"\n'
+            '  "icon.png"\n'
+            '  "README.md"\n'
+            '  "skills"\n'
+            '  "agents"\n'
+            '  "rules"\n'
+            '  "scripts"\n'
+            '  "hooks"\n'
+            '  "templates"\n'
+            '  "schemas"\n'
+            ")\n"
+            'find "${TARGET_DIR}" -type d -name "__pycache__" -exec rm -rf {} +\n'
+            'find "${TARGET_DIR}" -type f -name "*.pyc" -delete\n'
+            'chmod -R +x "${TARGET_DIR}/scripts"\n'
+            'chmod -R +x "${TARGET_DIR}/hooks"\n'
+        )
+
+        for p in (install_sh, scripts_install, scripts_enable, scripts_package):
+            p.write_text(valid_content, encoding="utf-8")
+
+        return install_sh, scripts_install, scripts_enable, scripts_package
+
+    def test_installer_parity_live_repo(self):
+        """[PARITY-02] Live repo distribution scripts conform to 11-asset bundle with zero errors."""
+        scanned, errors = self.validator.validate_installer_asset_parity(REPO_ROOT)
+        self.assertEqual(scanned, 4)
+        self.assertEqual(errors, [], f"Expected 0 errors on live repo, got: {[e.format() for e in errors]}")
+
+    def test_installer_parity_mock_clean(self):
+        """[PARITY-02] Mocked clean distribution environment passes with 4 channels scanned."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            self._create_mock_distribution_env(tmppath)
+            scanned, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertEqual(scanned, 4)
+            self.assertEqual(errors, [])
+
+    def test_installer_parity_missing_required_asset(self):
+        """[ERR-PARITY-01] Omission of required asset (e.g. schemas) emits actionable ValidationError."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            self._create_mock_distribution_env(tmppath)
+            drifted_script = tmppath / "scripts" / "install.sh"
+            bad_content = (
+                "#!/usr/bin/env bash\n"
+                "RUNTIME_ASSETS=(\n"
+                '  "plugin.json"\n'
+                '  "hooks.json"\n'
+                '  "icon.png"\n'
+                '  "README.md"\n'
+                '  "skills"\n'
+                '  "agents"\n'
+                '  "rules"\n'
+                '  "scripts"\n'
+                '  "hooks"\n'
+                '  "templates"\n'
+                ")\n"
+                'find "${TARGET_DIR}" -type d -name "__pycache__" -exec rm -rf {} +\n'
+                'find "${TARGET_DIR}" -type f -name "*.pyc" -delete\n'
+                'chmod -R +x "${TARGET_DIR}/scripts"\n'
+                'chmod -R +x "${TARGET_DIR}/hooks"\n'
+            )
+            drifted_script.write_text(bad_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertEqual(scanned, 4)
+            self.assertEqual(len(errors), 1)
+            err = errors[0]
+            self.assertEqual(err.file_path, drifted_script)
+            self.assertEqual(err.category, "INSTALLER_PARITY_VIOLATION")
+            self.assertIn("schemas", err.message)
+            self.assertIn("scripts/install.sh", err.message)
+
+    def test_installer_parity_extraneous_authoring_asset(self):
+        """[ERR-PARITY-01] Inclusion of unapproved authoring dir (e.g. tests or docs) emits ValidationError."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            self._create_mock_distribution_env(tmppath)
+            drifted_script = tmppath / "install.sh"
+            bad_content = (
+                "#!/usr/bin/env bash\n"
+                "RUNTIME_ASSETS=(\n"
+                '  "plugin.json"\n'
+                '  "hooks.json"\n'
+                '  "icon.png"\n'
+                '  "README.md"\n'
+                '  "skills"\n'
+                '  "agents"\n'
+                '  "rules"\n'
+                '  "scripts"\n'
+                '  "hooks"\n'
+                '  "templates"\n'
+                '  "schemas"\n'
+                '  "tests"\n'
+                '  "docs"\n'
+                ")\n"
+                'find "${TARGET_DIR}" -type d -name "__pycache__" -exec rm -rf {} +\n'
+                'find "${TARGET_DIR}" -type f -name "*.pyc" -delete\n'
+                'chmod -R +x "${TARGET_DIR}/scripts"\n'
+                'chmod -R +x "${TARGET_DIR}/hooks"\n'
+            )
+            drifted_script.write_text(bad_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertEqual(scanned, 4)
+            self.assertEqual(len(errors), 1)
+            err = errors[0]
+            self.assertEqual(err.file_path, drifted_script)
+            self.assertEqual(err.category, "INSTALLER_PARITY_VIOLATION")
+            self.assertIn("tests", err.message)
+            self.assertIn("docs", err.message)
+
+    def test_installer_parity_missing_bytecode_purging(self):
+        """[PARITY-02] Missing bytecode cache purging (__pycache__ or *.pyc) emits ValidationError."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            self._create_mock_distribution_env(tmppath)
+            drifted_script = tmppath / "scripts" / "package-bundle.sh"
+            bad_content = (
+                "#!/usr/bin/env bash\n"
+                "RUNTIME_ASSETS=(\n"
+                '  "plugin.json"\n'
+                '  "hooks.json"\n'
+                '  "icon.png"\n'
+                '  "README.md"\n'
+                '  "skills"\n'
+                '  "agents"\n'
+                '  "rules"\n'
+                '  "scripts"\n'
+                '  "hooks"\n'
+                '  "templates"\n'
+                '  "schemas"\n'
+                ")\n"
+                'chmod -R +x "${TARGET_DIR}/scripts"\n'
+                'chmod -R +x "${TARGET_DIR}/hooks"\n'
+            )
+            drifted_script.write_text(bad_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertEqual(scanned, 4)
+            self.assertTrue(any(e.file_path == drifted_script and "__pycache__" in e.message for e in errors))
+
+    def test_installer_parity_missing_executable_permissions(self):
+        """[PARITY-02] Missing +x permission enforcement on scripts or hooks emits ValidationError."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            self._create_mock_distribution_env(tmppath)
+            drifted_script = tmppath / "scripts" / "enable-in-project.sh"
+            bad_content = (
+                "#!/usr/bin/env bash\n"
+                "RUNTIME_ASSETS=(\n"
+                '  "plugin.json"\n'
+                '  "hooks.json"\n'
+                '  "icon.png"\n'
+                '  "README.md"\n'
+                '  "skills"\n'
+                '  "agents"\n'
+                '  "rules"\n'
+                '  "scripts"\n'
+                '  "hooks"\n'
+                '  "templates"\n'
+                '  "schemas"\n'
+                ")\n"
+                'find "${TARGET_DIR}" -type d -name "__pycache__" -exec rm -rf {} +\n'
+                'find "${TARGET_DIR}" -type f -name "*.pyc" -delete\n'
+                'chmod -R +x "${TARGET_DIR}/scripts"\n'
+            )
+            drifted_script.write_text(bad_content, encoding="utf-8")
+
+            scanned, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertEqual(scanned, 4)
+            self.assertTrue(any(e.file_path == drifted_script and "hooks" in e.message for e in errors))
+
+    def test_installer_parity_missing_channel_script(self):
+        """[ERR-PARITY-01] Missing installer script emits INSTALLER_NOT_FOUND error."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            self._create_mock_distribution_env(tmppath)
+            (tmppath / "install.sh").unlink()
+
+            scanned, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertEqual(scanned, 4)
+            self.assertTrue(any(e.category == "INSTALLER_NOT_FOUND" and "install.sh" in e.message for e in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
 
