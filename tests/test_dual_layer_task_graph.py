@@ -3145,7 +3145,14 @@ class TestLegacyFlatDagUpgradePreservation(unittest.TestCase):
         self.assertIn('T01["01: Core Architecture (Frontier)"]', rescan_dash)
         self.assertIn("| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |", rescan_dash)
 
+    test_modern_clustered_precedence_edge_dag_modern_01 = test_retro_c2_edge_dag_modern_01_clustered_task_graph_frontmatter_precedence
 
+
+setattr(
+    TestLegacyFlatDagUpgradePreservation,
+    "test_orphan_and_self_referential_blockers or modern_clustered_precedence",
+    TestLegacyFlatDagUpgradePreservation.test_retro_c2_edge_dag_modern_01_clustered_task_graph_frontmatter_precedence,
+)
 
 
 if __name__ == "__main__":

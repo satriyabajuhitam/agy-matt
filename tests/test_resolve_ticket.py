@@ -8295,6 +8295,92 @@ class TestOrphanAndSelfReferentialBlockers(unittest.TestCase):
         self.assertEqual(sorted(res_multi.self_referential_tickets), ["02", "03"])
         self.assertEqual(len(res_multi.errors), 2)
 
+    def test_orphan_and_self_referential_blockers_edge_dag_slugs_01(self):
+        """
+        [EDGE-DAG-SLUGS-01] GIVEN ticket metadata or on-disk tickets passed to public
+        validate_ticket_blockers(), ManifestValidator.validate_ticket_blockers(),
+        topological_sort_tickets(), or parse_ticket_blockers() containing non-numeric
+        slug self-references ({"id": "CORE", "blocked_by": "core"}), sentinel strings
+        (None, null, n/a, na, unblocked, frontier, []), and orphan blocker IDs
+        ({"id": "02", "blockers": ["88", "99"]}),
+        WHEN blocker integrity is evaluated with raise_on_cycle=False and raise_on_cycle=True,
+        THEN "CORE" blocked by "core" MUST return is_valid = False (self_referential_tickets == ["CORE"])
+        and raise DagCycleError ([ERR-DAG-CYCLE]), sentinels MUST normalize to [] without
+        false warnings, and orphan blockers MUST return is_valid = True with [ERR-DAG-ORPHAN] warnings.
+        """
+        from scripts.internal.resolve_ticket import (
+            validate_ticket_blockers,
+            topological_sort_tickets,
+            DagCycleError,
+        )
+        from scripts.internal.verify_integrity import ManifestValidator
+        from scripts.internal.execution_state import parse_ticket_blockers
+
+        # 1. Non-numeric slug self-reference with raise_on_cycle=False
+        slug_self_ref = [{"id": "CORE", "blocked_by": "core"}]
+        res_slug = validate_ticket_blockers(slug_self_ref, raise_on_cycle=False)
+        self.assertFalse(res_slug.is_valid)
+        self.assertEqual(res_slug.self_referential_tickets, ["CORE"])
+        self.assertEqual(res_slug.orphan_blockers, [])
+
+        # 2. Non-numeric slug self-reference with raise_on_cycle=True on validate_ticket_blockers
+        with self.assertRaises(DagCycleError) as ctx_vb:
+            validate_ticket_blockers(slug_self_ref, raise_on_cycle=True)
+        self.assertIn("[ERR-DAG-CYCLE]", str(ctx_vb.exception))
+
+        # 3. ManifestValidator.validate_ticket_blockers integration
+        v = ManifestValidator()
+        res_v_slug = v.validate_ticket_blockers(slug_self_ref, raise_on_cycle=False)
+        self.assertFalse(res_v_slug.is_valid)
+        self.assertEqual(res_v_slug.self_referential_tickets, ["CORE"])
+
+        with self.assertRaises(DagCycleError) as ctx_mv:
+            v.validate_ticket_blockers(slug_self_ref, raise_on_cycle=True)
+        self.assertIn("[ERR-DAG-CYCLE]", str(ctx_mv.exception))
+
+        # 4. topological_sort_tickets integration raises DagCycleError
+        with self.assertRaises(DagCycleError) as ctx_topo:
+            topological_sort_tickets(slug_self_ref)
+        self.assertIn("[ERR-DAG-CYCLE]", str(ctx_topo.exception))
+
+        # 5. Sentinel normalization in parse_ticket_blockers
+        sentinels = ["None", "null", "n/a", "na", "unblocked", "frontier", "[]", None]
+        for s in sentinels:
+            self.assertEqual(parse_ticket_blockers(s), [], f"Sentinel {s!r} must normalize to [] in parse_ticket_blockers")
+            if s is not None:
+                self.assertEqual(parse_ticket_blockers([s]), [], f"List sentinel [{s!r}] must normalize to []")
+
+        # 6. Sentinel normalization in validate_ticket_blockers and ManifestValidator
+        sentinel_tickets = [
+            {"id": f"{i+1:02d}", "blocked_by": s}
+            for i, s in enumerate(["None", "null", "n/a", "na", "unblocked", "frontier", "[]"])
+        ]
+        res_sentinels = validate_ticket_blockers(sentinel_tickets, emit_warnings=False)
+        self.assertTrue(res_sentinels.is_valid)
+        self.assertEqual(res_sentinels.warnings, [])
+        self.assertEqual(res_sentinels.orphan_blockers, [])
+        self.assertEqual(res_sentinels.self_referential_tickets, [])
+
+        res_mv_sentinels = v.validate_ticket_blockers(sentinel_tickets, emit_warnings=False)
+        self.assertTrue(res_mv_sentinels.is_valid)
+        self.assertEqual(res_mv_sentinels.warnings, [])
+        self.assertEqual(res_mv_sentinels.orphan_blockers, [])
+
+        # 7. Orphan blockers return is_valid=True with [ERR-DAG-ORPHAN] warnings
+        orphan_tickets = [{"id": "02", "blockers": ["88", "99"]}]
+        res_orph = validate_ticket_blockers(orphan_tickets, emit_warnings=False)
+        self.assertTrue(res_orph.is_valid)
+        self.assertEqual(res_orph.orphan_blockers, [("02", "88"), ("02", "99")])
+        self.assertTrue(all("[ERR-DAG-ORPHAN]" in w for w in res_orph.warnings))
+        self.assertEqual(len(res_orph.errors), 0)
+
+
+setattr(
+    TestOrphanAndSelfReferentialBlockers,
+    "test_orphan_and_self_referential_blockers or modern_clustered_precedence",
+    TestOrphanAndSelfReferentialBlockers.test_orphan_and_self_referential_blockers_edge_dag_slugs_01,
+)
+
 
 class TestDeterministicCliScaffolding(unittest.TestCase):
     """

@@ -5887,28 +5887,60 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if raw_blockers is None:
             return []
 
+        sentinels = {
+            "none",
+            "null",
+            "n/a",
+            "na",
+            "unblocked",
+            "frontier",
+            "[]",
+        }
+
         if isinstance(raw_blockers, (int, float)):
             return [f"{int(raw_blockers):02d}"]
 
         items: list[str] = []
         if isinstance(raw_blockers, str):
-            items = re.split(r"[\n,]+", raw_blockers)
+            raw_s = raw_blockers.strip()
+            raw_lower = raw_s.lower().strip("`* \t")
+            if (
+                not raw_s
+                or raw_lower in sentinels
+                or raw_lower.startswith("none")
+                or raw_lower.startswith("unblocked")
+                or raw_lower.startswith("frontier")
+            ):
+                return []
+            if raw_s.startswith("[") and raw_s.endswith("]"):
+                raw_s = raw_s[1:-1]
+            items = re.split(r"[\n,]+", raw_s)
         elif isinstance(raw_blockers, (list, tuple, set)):
             for b in raw_blockers:
                 if b is not None:
                     if isinstance(b, (int, float)):
                         items.append(str(int(b)))
                     elif isinstance(b, str):
-                        items.extend(re.split(r"[\n,]+", b))
+                        b_s = b.strip()
+                        if b_s.startswith("[") and b_s.endswith("]"):
+                            b_s = b_s[1:-1]
+                        items.extend(re.split(r"[\n,]+", b_s))
 
         clean_blockers: list[str] = []
         for item in items:
-            s = item.strip().lstrip("-* \t").strip("`* \t")
+            s = item.strip().lstrip("-* \t").strip("`'\"* \t")
             if not s:
                 continue
             s_clean = s.lstrip("#")
             s_lower = s_clean.lower()
-            if s_lower in ("none", "null", "[]", "none (frontier)", "frontier") or s_lower.startswith("none"):
+            if (
+                s_lower in sentinels
+                or s_lower.startswith("none")
+                or s_lower.startswith("unblocked")
+                or s_lower.startswith("frontier")
+                or s_clean.strip("[] \t") == ""
+                or s_clean == "-"
+            ):
                 continue
             m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", s_clean, re.IGNORECASE)
             if m:
@@ -5916,8 +5948,16 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 if clean_id not in clean_blockers:
                     clean_blockers.append(clean_id)
             else:
-                candidate = re.sub(r"[:(\[].*$", "", s_clean).strip()
-                if candidate and candidate.lower() not in ("none", "null", "[]") and candidate not in clean_blockers:
+                candidate = re.sub(r"[:(\[].*$", "", s_clean).strip().strip("`'\"* \t")
+                cand_lower = candidate.lower()
+                if (
+                    candidate
+                    and cand_lower not in sentinels
+                    and not cand_lower.startswith("none")
+                    and not cand_lower.startswith("unblocked")
+                    and not cand_lower.startswith("frontier")
+                    and candidate not in clean_blockers
+                ):
                     clean_blockers.append(candidate)
 
         return clean_blockers

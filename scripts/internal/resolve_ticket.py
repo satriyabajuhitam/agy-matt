@@ -3569,27 +3569,39 @@ def render_task_dashboard(
                     else:
                         st["status"] = "ready-for-agent"
                 else:
-                    if has_disk_commit:
-                        st["status"] = "resolved"
-                        st["commit"] = curr_c
-                    elif is_disk_unresolved:
-                        st["status"] = curr_s
-                        st["commit"] = "-"
-                        if identity_matches and norm_id in existing_statuses and v._is_status_in_progress(existing_statuses[norm_id]):
-                            st["status"] = "in-progress"
-                    else:
-                        if identity_matches and (not curr_c or curr_c == "-") and norm_id in existing_commits:
-                            st["commit"] = existing_commits[norm_id]
-                        elif has_disk_commit:
+                    if not is_legacy:
+                        if has_disk_commit:
+                            st["status"] = "resolved"
                             st["commit"] = curr_c
+                        elif v._is_status_resolved(curr_s):
+                            st["status"] = "resolved"
+                            ex_c = existing_commits.get(norm_id, "")
+                            st["commit"] = ex_c if (ex_c and ex_c != "-") else "-"
+                        else:
+                            st["status"] = curr_s if curr_s else "ready-for-agent"
+                            st["commit"] = "-"
+                    else:
+                        if has_disk_commit:
+                            st["status"] = "resolved"
+                            st["commit"] = curr_c
+                        elif is_disk_unresolved:
+                            st["status"] = curr_s
+                            st["commit"] = "-"
+                            if identity_matches and norm_id in existing_statuses and v._is_status_in_progress(existing_statuses[norm_id]):
+                                st["status"] = "in-progress"
+                        else:
+                            if identity_matches and (not curr_c or curr_c == "-") and norm_id in existing_commits:
+                                st["commit"] = existing_commits[norm_id]
+                            elif has_disk_commit:
+                                st["commit"] = curr_c
 
-                        if norm_id in existing_statuses and v._is_status_resolved(existing_statuses[norm_id]):
-                            st["status"] = "resolved"
-                        elif curr_s and v._is_status_resolved(curr_s):
-                            st["status"] = "resolved"
-                        elif norm_id in existing_commits and existing_commits[norm_id] != "-":
-                            if identity_matches:
+                            if norm_id in existing_statuses and v._is_status_resolved(existing_statuses[norm_id]):
                                 st["status"] = "resolved"
+                            elif curr_s and v._is_status_resolved(curr_s):
+                                st["status"] = "resolved"
+                            elif norm_id in existing_commits and existing_commits[norm_id] != "-":
+                                if identity_matches:
+                                    st["status"] = "resolved"
 
     frontier_ids: list[str] = []
     if active_frontier is not None:
