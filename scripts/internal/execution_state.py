@@ -516,7 +516,7 @@ def parse_ticket_blockers(blocked_by_raw: Any) -> list[str]:
     if isinstance(blocked_by_raw, (int, float)):
         return [f"{int(blocked_by_raw):02d}"]
 
-    items: list[Any] = []
+    items: list[object] = []
     if isinstance(blocked_by_raw, (list, tuple, set)):
         items = list(blocked_by_raw)
     else:

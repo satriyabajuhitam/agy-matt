@@ -16,7 +16,7 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Iterator, NamedTuple, Sequence
+from typing import Any, Iterator, Mapping, NamedTuple, Sequence
 
 # Ensure repository root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -2357,8 +2357,8 @@ def _normalize_title_for_identity(raw_title: str) -> str:
 
 
 def ticket_identity_matches(
-    on_disk_ticket: dict[str, Any] | Any,
-    recorded_identities: dict[str, dict[str, list[str]]],
+    on_disk_ticket: object,
+    recorded_identities: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
 ) -> bool:
     """
     [DAG-UPG-01] [ERR-DAG-STALE-01] [RETRO-C2] Compares an on-disk ticket dictionary
@@ -2367,29 +2367,35 @@ def ticket_identity_matches(
     1. The normalized on-disk title matches any normalized recorded title for this ticket ID.
     2. The on-disk filename or relative path matches any recorded relative issue link path.
     """
-    if not isinstance(on_disk_ticket, dict) or not recorded_identities:
+    if not isinstance(on_disk_ticket, dict) or not recorded_identities or not isinstance(recorded_identities, Mapping):
         return False
 
-    raw_id = str(on_disk_ticket.get("id", "")).strip().lstrip("#")
+    raw_id = str(on_disk_ticket.get("id", "") or "").strip().lstrip("#")
     norm_id = f"{int(raw_id):02d}" if raw_id.isdigit() else raw_id
     if not norm_id or norm_id not in recorded_identities:
         return False
 
-    entry = recorded_identities[norm_id]
-    rec_titles = entry.get("titles", [])
-    rec_links = entry.get("links", [])
+    entry = recorded_identities.get(norm_id) if isinstance(recorded_identities, Mapping) else None
+    if not isinstance(entry, Mapping):
+        return False
+    rec_titles = entry.get("titles", []) or []
+    rec_links = entry.get("links", []) or []
+    if not isinstance(rec_titles, (list, tuple, set)):
+        rec_titles = [rec_titles] if rec_titles else []
+    if not isinstance(rec_links, (list, tuple, set)):
+        rec_links = [rec_links] if rec_links else []
 
-    disk_title = str(on_disk_ticket.get("title", "")).strip()
+    disk_title = str(on_disk_ticket.get("title", "") or "").strip()
     norm_disk_title = _normalize_title_for_identity(disk_title)
 
     if norm_disk_title and norm_disk_title in rec_titles:
         return True
 
-    disk_path_str = str(on_disk_ticket.get("path", "")).strip().replace("\\", "/").lower()
+    disk_path_str = str(on_disk_ticket.get("path", "") or "").strip().replace("\\", "/").lower()
     disk_file_name = Path(disk_path_str).name if disk_path_str else ""
 
     for lk in rec_links:
-        clean_lk = lk.strip().replace("\\", "/").lower()
+        clean_lk = str(lk).strip().replace("\\", "/").lower()
         lk_name = Path(clean_lk).name
         if disk_file_name and lk_name and disk_file_name == lk_name:
             return True

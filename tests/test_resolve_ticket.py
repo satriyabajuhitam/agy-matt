@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 
 def _init_test_execution_state(feature_dir: Path, ticket_id: str = "01") -> None:
@@ -8698,6 +8700,86 @@ class TestDeterministicCliScaffolding(unittest.TestCase):
                 self.assertIn('T01["01: Fresh Feature Ticket (Frontier)"]', artifact)
                 self.assertIn("ready-for-agent", artifact)
 
+
+class TestTicketIdentityMatches(unittest.TestCase):
+    """
+    [DAG-UPG-01] [ERR-DAG-STALE-01] [TYPE-01] Regression and safety tests for ticket_identity_matches.
+    Verifies ticket_identity_matches handles arbitrary objects (None, int, str, dict) safely
+    without unhandled exceptions and computes identity correctly.
+    """
+
+    def test_ticket_identity_matches_arbitrary_non_dict_ticket_objects(self):
+        """Verifies arbitrary non-dict on_disk_ticket inputs (None, int, str, list, object) return False safely."""
+        from scripts.internal.resolve_ticket import ticket_identity_matches
+
+        recorded = {"01": {"titles": ["core parser"], "links": ["issues/01-parser.md"]}}
+        for non_dict in (None, 123, 45.6, "01", ["list"], (1, 2), object()):
+            with self.subTest(on_disk_ticket=non_dict):
+                self.assertFalse(ticket_identity_matches(non_dict, recorded))
+
+    def test_ticket_identity_matches_arbitrary_recorded_identities_objects(self):
+        """Verifies arbitrary non-mapping recorded_identities inputs (None, int, str, list, object) return False safely."""
+        from scripts.internal.resolve_ticket import ticket_identity_matches
+
+        valid_ticket = {"id": "01", "title": "Core Parser", "path": "issues/01-parser.md"}
+        for non_mapping in (None, 123, 45.6, "string", ["list"], (1, 2), object()):
+            with self.subTest(recorded_identities=non_mapping):
+                self.assertFalse(ticket_identity_matches(valid_ticket, non_mapping))
+
+    def test_ticket_identity_matches_malformed_and_partial_dict_objects(self):
+        """Verifies dicts with missing, None, or unexpected fields are handled safely."""
+        from scripts.internal.resolve_ticket import ticket_identity_matches
+
+        recorded = {"01": {"titles": ["core parser"], "links": ["issues/01-parser.md"]}}
+
+        # Empty dict
+        self.assertFalse(ticket_identity_matches({}, recorded))
+        # Missing or None id
+        self.assertFalse(ticket_identity_matches({"id": None}, recorded))
+        self.assertFalse(ticket_identity_matches({"title": "Core Parser"}, recorded))
+        # Unrecorded id
+        self.assertFalse(ticket_identity_matches({"id": "99", "title": "Core Parser"}, recorded))
+        # Id exists, but title and path are None
+        self.assertFalse(ticket_identity_matches({"id": "01", "title": None, "path": None}, recorded))
+        # Malformed recorded entry (e.g. entry is None or non-mapping)
+        self.assertFalse(ticket_identity_matches({"id": "01", "title": "Core Parser"}, {"01": None}))
+        self.assertFalse(ticket_identity_matches({"id": "01", "title": "Core Parser"}, {"01": "not-a-dict"}))
+        self.assertFalse(ticket_identity_matches({"id": "01", "title": "Core Parser"}, {"01": {"titles": None, "links": None}}))
+
+    def test_ticket_identity_matches_successful_matching(self):
+        """Verifies positive matches on normalized titles and relative issue link paths."""
+        from scripts.internal.resolve_ticket import ticket_identity_matches
+
+        recorded = {
+            "01": {
+                "titles": ["core parser"],
+                "links": ["issues/01-core-parser.md"],
+            }
+        }
+
+        # 1. Title match (with formatting, status annotations, numeric prefixes)
+        ticket_title_match = {
+            "id": "01",
+            "title": "Ticket 01: Core Parser (Frontier)",
+            "path": "issues/different-name.md",
+        }
+        self.assertTrue(ticket_identity_matches(ticket_title_match, recorded))
+
+        # 2. Path match by filename
+        ticket_path_match = {
+            "id": "01",
+            "title": "Unrelated Title",
+            "path": ".scratch/feature-x/issues/01-core-parser.md",
+        }
+        self.assertTrue(ticket_identity_matches(ticket_path_match, recorded))
+
+        # 3. Mismatch on both title and path
+        ticket_mismatch = {
+            "id": "01",
+            "title": "Completely Different Title",
+            "path": ".scratch/feature-x/issues/01-different.md",
+        }
+        self.assertFalse(ticket_identity_matches(ticket_mismatch, recorded))
 
 
 if __name__ == "__main__":
