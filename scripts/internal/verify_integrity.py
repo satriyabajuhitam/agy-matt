@@ -542,13 +542,15 @@ class ManifestValidator:
                 continue
 
             clean_val = field_val.strip()
-            path_parts = Path(clean_val).parts
-            is_traversal = ".." in path_parts or ".." in clean_val.replace("\\", "/").split("/")
+            normalized_val = clean_val.replace("\\", "/")
+            path_parts = Path(normalized_val).parts
+            is_traversal = ".." in path_parts or ".." in normalized_val.split("/")
             is_absolute = (
                 Path(clean_val).is_absolute()
                 or clean_val.startswith("/")
                 or clean_val.startswith("\\")
                 or os.path.isabs(clean_val)
+                or bool(re.match(r"^[a-zA-Z]:", clean_val))
             )
 
             if is_traversal or is_absolute:
@@ -561,15 +563,53 @@ class ManifestValidator:
                 )
                 continue
 
-            rel_token = clean_val[2:] if clean_val.startswith("./") else clean_val
+            rel_token = normalized_val
+            while rel_token.startswith("./"):
+                rel_token = rel_token[2:]
             target_path = manifest_path.parent / rel_token
 
-            if not target_path.exists() or not target_path.is_file():
+            try:
+                file_exists = target_path.exists()
+                file_is_regular = target_path.is_file()
+            except OSError as exc:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "FILE_READ_ERROR",
+                        f"Could not inspect target file for '{req_field}' at {rel_token}: {exc}",
+                    )
+                )
+                continue
+
+            if not file_exists or not file_is_regular:
                 errors.append(
                     ValidationError(
                         manifest_path,
                         "FILE_NOT_FOUND",
                         f"Target file for '{req_field}' does not exist (expected at {rel_token})",
+                    )
+                )
+                continue
+
+            try:
+                resolved_target = target_path.resolve()
+                resolved_root = manifest_path.parent.resolve()
+                resolved_target.relative_to(resolved_root)
+            except (ValueError, RuntimeError):
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "PATH_CONFINEMENT_VIOLATION",
+                        f"Field '{req_field}' resolves outside plugin root (got '{field_val}')",
+                    )
+                )
+                continue
+            except OSError as exc:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "FILE_READ_ERROR",
+                        f"Could not resolve target path for '{req_field}' at {rel_token}: {exc}",
                     )
                 )
                 continue
@@ -589,7 +629,7 @@ class ManifestValidator:
                                 f"Manifest fields 'logo' ('{data.get('logo')}') and 'icon' ('{data.get('icon')}') must resolve to the identical file within plugin root",
                             )
                         )
-                except OSError:
+                except (OSError, RuntimeError, ValueError):
                     errors.append(
                         ValidationError(
                             manifest_path,
@@ -598,17 +638,28 @@ class ManifestValidator:
                         )
                     )
 
-        if "icon" in dual_manifest_targets:
-            icon_path = dual_manifest_targets["icon"]
+        image_fields = [f for f in ("logo", "icon") if f in dual_manifest_targets]
+        validated_image_paths: set[Path] = set()
+        for img_field in image_fields:
+            img_path = dual_manifest_targets[img_field]
+            try:
+                resolved_img = img_path.resolve()
+            except (OSError, RuntimeError, ValueError):
+                resolved_img = img_path
+
+            if resolved_img in validated_image_paths:
+                continue
+            validated_image_paths.add(resolved_img)
+
             icon_bytes: bytes | None = None
             try:
-                icon_bytes = icon_path.read_bytes()
+                icon_bytes = img_path.read_bytes()
             except OSError as exc:
                 errors.append(
                     ValidationError(
                         manifest_path,
                         "FILE_READ_ERROR",
-                        f"Could not read icon file '{icon_path.name}': {exc}",
+                        f"Could not read icon file '{img_path.name}': {exc}",
                     )
                 )
 
@@ -691,6 +742,14 @@ class ManifestValidator:
             hooks_content: str | None = None
             try:
                 hooks_content = hooks_file_target.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "HOOKS_MALFORMED",
+                        f"Invalid UTF-8 encoding in hooks file '{hooks_file_target.name}': {exc}",
+                    )
+                )
             except OSError as exc:
                 errors.append(
                     ValidationError(

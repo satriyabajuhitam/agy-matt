@@ -866,7 +866,6 @@ class TestDualManifestValidator(unittest.TestCase):
             icon_file = tmppath / "icon.png"
             icon_file.write_bytes(_create_test_png(256, 256, 8, 6))
 
-            # Non-object (array)
             hooks_file = tmppath / "hooks.json"
             hooks_file.write_text('[1, 2, 3]', encoding="utf-8")
 
@@ -883,10 +882,107 @@ class TestDualManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "HOOKS_MALFORMED" for err in errors))
 
-            # Malformed JSON syntax
             hooks_file.write_text('{"invalid_json": }', encoding="utf-8")
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "HOOKS_MALFORMED" for err in errors))
+
+    def test_dual_manifest_hooks_invalid_utf8_encoding(self):
+        """[ERR-MANIFEST-01] Non-UTF8 binary bytes in hooks.json returns HOOKS_MALFORMED without unhandled exception."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            icon_file = tmppath / "icon.png"
+            icon_file.write_bytes(_create_test_png(256, 256, 8, 6))
+            hooks_file = tmppath / "hooks.json"
+            hooks_file.write_bytes(b"\xff\xfe\x00\x00\x80\x81\x82")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "HOOKS_MALFORMED" for err in errors))
+
+    def test_dual_manifest_symlink_escape_outside_root(self):
+        """[ERR-MANIFEST-01] Symlink targets escaping plugin root raise PATH_CONFINEMENT_VIOLATION."""
+        with tempfile.TemporaryDirectory() as outside_dir, tempfile.TemporaryDirectory() as plugin_dir:
+            outside_icon = Path(outside_dir) / "outside.png"
+            outside_icon.write_bytes(_create_test_png(256, 256, 8, 6))
+
+            plugin_path = Path(plugin_dir)
+            skills_dir = plugin_path / "skills"
+            skills_dir.mkdir()
+            (plugin_path / "hooks.json").write_text("{}", encoding="utf-8")
+
+            symlink_icon = plugin_path / "icon.png"
+            symlink_icon.symlink_to(outside_icon)
+
+            manifest_file = plugin_path / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" for err in errors))
+
+    def test_dual_manifest_windows_drive_absolute_path(self):
+        """[ERR-MANIFEST-01] Windows drive absolute path patterns raise PATH_CONFINEMENT_VIOLATION."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+            (tmppath / "hooks.json").write_text("{}", encoding="utf-8")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "C:/icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" and "logo" in err.message for err in errors))
+
+    def test_dual_manifest_logo_target_png_validation(self):
+        """[ERR-MANIFEST-01] Invalid PNG format in logo target is validated and reported."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+            (tmppath / "hooks.json").write_text("{}", encoding="utf-8")
+
+            (tmppath / "icon.png").write_bytes(_create_test_png(256, 256, 8, 6))
+            (tmppath / "logo.png").write_bytes(b"not a valid png file")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "./logo.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MANIFEST_PARITY_VIOLATION" for err in errors))
+            self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" for err in errors))
 
     def test_dual_manifest_unreadable_file_oserror(self):
         """[ERR-MANIFEST-02] OSError during file read safely returns FILE_READ_ERROR."""
@@ -911,10 +1007,8 @@ class TestDualManifestValidator(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Revoke read permissions on icon.png
             try:
                 icon_file.chmod(0o000)
-                # Check if readable (some root/container environments ignore chmod 000)
                 try:
                     icon_file.read_bytes()
                     chmod_effective = False
