@@ -8513,6 +8513,106 @@ class TestDeterministicCliScaffolding(unittest.TestCase):
         self.assertNotIn("abc1234", rendered)
         self.assertIn("ready-for-agent", rendered)
 
+    def test_retro_c2_err_dag_stale_01_mismatched_title_and_link_precedence(self) -> None:
+        """
+        [ERR-DAG-STALE-01] [RETRO-C2] GIVEN a legacy flat or modern clustered task-graph.md where Ticket 01
+        is titled 'Prior Stale Ticket' or links to 'issues/01-old-slug.md' with '✅ resolved' and commit 'abc1234',
+        while freshly scaffolded on-disk 'issues/01-fresh-feature.md' is titled 'Fresh Feature Ticket'
+        with 'Status: ready-for-agent' and no commit SHA,
+        WHEN render_task_dashboard(), recover_malformed_dashboard(), or upgrade_legacy_task_graph() renders the dashboard,
+        THEN on-disk ticket frontmatter MUST take strict precedence, rendering Ticket 01 as ready-for-agent
+        in S_FRONTIER without stale commit 'abc1234'.
+        """
+        from scripts.internal.resolve_ticket import (
+            is_legacy_task_graph,
+            recover_malformed_dashboard,
+            render_task_dashboard,
+            upgrade_legacy_task_graph,
+        )
+
+        feat_slug = "stale-mismatch-precedence"
+        feat_dir = self.test_root / ".scratch" / feat_slug
+        issues_dir = feat_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        ticket_01 = issues_dir / "01-fresh-feature.md"
+        ticket_01.write_text(
+            "# 01: Fresh Feature Ticket\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n"
+            "**Context:** spec.md#L1-L10\n"
+            "**Seam:** seam.py\n"
+            "**Verification:** verify.sh\n"
+            "**Guardrails:** strict\n",
+            encoding="utf-8",
+        )
+
+        legacy_stale_link = (
+            f"# Task Graph: {feat_slug}\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  T01["01: Prior Stale Ticket (Resolved)"]\n'
+            "  classDef resolved fill:#238636;\n"
+            "  class T01 resolved;\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-old-slug.md) | Prior Stale Ticket | None | ✅ resolved | abc1234 |\n"
+        )
+        self.assertTrue(is_legacy_task_graph(legacy_stale_link))
+
+        clustered_stale_title = (
+            f"# Task Graph: {feat_slug}\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |\n"
+            f"| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/{feat_slug}/spec.md` |\n"
+            f"| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/{feat_slug}/issues/*.md` |\n"
+            f"| 4 | Implementation Swarm | ✅ completed (1/1 resolved) | `/implement <NN>` | Verified Commits on HEAD |\n"
+            f"| 5 | Two-Axis Code Review | 🟡 in-progress | `/code-review` | `.scratch/{feat_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/{feat_slug}/security-audit.md` |\n"
+            f"| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+            f"| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  subgraph S_RESOLVED["✅ Completed & Verified"]\n'
+            '    T01["01: Prior Stale Ticket (Resolved)"]\n'
+            "  end\n\n"
+            '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+            "    %% None\n"
+            "  end\n\n"
+            '  subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]\n'
+            "    %% None\n"
+            "  end\n\n"
+            '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n'
+            "    %% None\n"
+            "  end\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-old-slug.md) | Prior Stale Ticket | None | ✅ resolved | abc1234 |\n"
+        )
+        self.assertFalse(is_legacy_task_graph(clustered_stale_title))
+
+        tg_path = feat_dir / "task-graph.md"
+        for stale_variant in (legacy_stale_link, clustered_stale_title):
+            for entrypoint in (render_task_dashboard, recover_malformed_dashboard, upgrade_legacy_task_graph):
+                tg_path.write_text(stale_variant, encoding="utf-8")
+                res = entrypoint(feat_dir, root_dir=self.test_root)
+                artifact = res.artifact
+                self.assertNotIn("abc1234", artifact)
+                self.assertNotIn("✅ resolved", artifact)
+                self.assertNotIn("Prior Stale Ticket", artifact)
+                self.assertIn('subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', artifact)
+                self.assertIn('T01["01: Fresh Feature Ticket (Frontier)"]', artifact)
+                self.assertIn("ready-for-agent", artifact)
+
+
 
 if __name__ == "__main__":
     unittest.main()
