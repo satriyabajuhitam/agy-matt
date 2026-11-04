@@ -664,3 +664,15 @@ _Avoid_: Blind commit inheritance, unconditional frontmatter reset, stale graph 
 The language-agnostic subagent quality rule binding zero-error static analysis and test execution dynamically to the active repository's verification contract rather than a hardcoded single-language compiler, while strictly prohibiting type-suppression escape hatches across all ecosystems.
 _Avoid_: Hardcoded `tsc`-only prompt, language-locked builder invariant, blind type suppression
 
+**Subagent Orchestration Modules**:
+The modular decomposition of Trigger A–H subagent delegation rules into isolated, single-responsibility files under `rules/orchestration/`, composed via Antigravity include directives under `rules/subagent-orchestration.md` to prevent context window bloat while satisfying static integrity validators.
+_Avoid_: Monolithic orchestration rule, flat prompt dump, uncomposed trigger file
+
+**Progressive Disclosure Ceiling**:
+The soft structural threshold ($\le$ 250 lines) enforced on primary skill runbooks (`SKILL.md`), delegating deep operational error-handling tables, diagnostic catalogs, and edge-case matrices to dedicated files under `references/` to minimize context window bloat during initial skill routing and execution.
+_Avoid_: Monolithic runbook, unpartitioned skill prompt, unbounded markdown file
+
+**Skill Self-Containment**:
+The architectural property where a skill bundle encapsulates 100% of its required templates, schemas, and references within its own directory hierarchy (`skills/<slug>/resources/` and `skills/<slug>/references/`), eliminating hidden coupling to shared root assets and enabling true standalone portability.
+_Avoid_: Shared root dependency, cross-skill template leak, loose global assets
+
