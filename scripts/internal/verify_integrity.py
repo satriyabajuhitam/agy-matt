@@ -12144,12 +12144,13 @@ def run_integrity_check(
     if verbose or not track35_errors:
         reporter.report_success("Track 35 architecture swarm & phase routing invariants", track35_scanned)
 
+    # 3zo. Mechanical Polyglot Subagent Verification Invariant gate ([POLY-01], [ERR-POLY-01])
     polyglot_scanned, polyglot_errors = manifest_validator.validate_polyglot_subagent_verification_invariants(root_dir)
     all_errors.extend(polyglot_errors)
     if verbose or not polyglot_errors:
         reporter.report_success("Polyglot Verification Invariant across subagent definitions ([POLY-01])", polyglot_scanned)
 
-    # 3zo. Mechanical 11-asset installer parity gate across all four distribution channels ([PARITY-02], [ERR-PARITY-01])
+    # 3zp. Mechanical 11-asset installer parity gate across all four distribution channels ([PARITY-02], [ERR-PARITY-01])
     parity_scanned, parity_errors = manifest_validator.validate_installer_asset_parity(root_dir)
     all_errors.extend(parity_errors)
     if verbose or not parity_errors:

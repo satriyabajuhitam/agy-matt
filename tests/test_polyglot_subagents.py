@@ -96,7 +96,7 @@ class TestPolyglotSubagentVerification(unittest.TestCase):
         self.assertIn(_marker("TYPE-01"), implementer_text)
         self.assertIn(_marker("TYPE-01"), reviewer_text)
 
-    def test_err_polyglot_01_validator_rejects_hardcoded_typescript_only_mandates(self) -> None:
+    def test_err_polyglot_01_integrity_gate_validator_rejects_hardcoded_typescript_mandates(self) -> None:
         # Scenario: [ERR-POLY-01]
         self.assertTrue(
             hasattr(self.validator, "validate_polyglot_subagent_verification_invariants"),
@@ -152,7 +152,7 @@ class TestPolyglotSubagentVerification(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
             for item in REPO_ROOT.iterdir():
-                if item.name in (".git", ".scratch", "__pycache__"):
+                if item.name in (".git", "__pycache__"):
                     continue
                 dst = tmp_root / item.name
                 if item.name in ("agents", "rules"):
@@ -165,6 +165,8 @@ class TestPolyglotSubagentVerification(unittest.TestCase):
                     plugins_dir = dst / "plugins"
                     plugins_dir.mkdir(parents=True)
                     (plugins_dir / "agy-matt").symlink_to(tmp_root)
+                elif item.is_file():
+                    shutil.copy2(item, dst)
                 else:
                     dst.symlink_to(item)
 
@@ -177,6 +179,7 @@ class TestPolyglotSubagentVerification(unittest.TestCase):
                 f"Expected clean baseline exit 0 before injecting regression, got:\n{baseline_buf.getvalue()}",
             )
 
+            # 1. Reject regressed code-reviewer.md in full run_integrity_check
             reviewer_copy = tmp_root / "agents" / "code-reviewer.md"
             original_reviewer = reviewer_copy.read_text(encoding="utf-8")
             regressed_reviewer = re.sub(
@@ -194,6 +197,57 @@ class TestPolyglotSubagentVerification(unittest.TestCase):
             self.assertIn("POLYGLOT_VERIFICATION_VIOLATION", regressed_buf.getvalue())
             self.assertIn("Polyglot Verification Invariant", regressed_buf.getvalue())
             self.assertIn("agents/code-reviewer.md", regressed_buf.getvalue())
+            reviewer_copy.write_text(original_reviewer, encoding="utf-8")
+
+            # 2. Reject regressed spec-implementer.md in full run_integrity_check
+            implementer_copy = tmp_root / "agents" / "spec-implementer.md"
+            original_implementer = implementer_copy.read_text(encoding="utf-8")
+            regressed_implementer = re.sub(
+                r"3\. \*\*Polyglot Verification Invariant & Zero Static Forgiveness.*?\n",
+                "3. **Zero Compiler Forgiveness**: Always ensure `tsc --noEmit` passes with 0 errors.\n",
+                original_implementer,
+            )
+            self.assertNotEqual(regressed_implementer, original_implementer)
+            implementer_copy.write_text(regressed_implementer, encoding="utf-8")
+
+            regressed_buf = io.StringIO()
+            with contextlib.redirect_stdout(regressed_buf):
+                exit_code = run_integrity_check(tmp_root, no_color=True)
+            self.assertEqual(exit_code, 1)
+            self.assertIn("POLYGLOT_VERIFICATION_VIOLATION", regressed_buf.getvalue())
+            self.assertIn("Polyglot Verification Invariant", regressed_buf.getvalue())
+            self.assertIn("agents/spec-implementer.md", regressed_buf.getvalue())
+            implementer_copy.write_text(original_implementer, encoding="utf-8")
+
+            # 3. Reject regressed bug-diagnoser.md in full run_integrity_check
+            diagnoser_copy = tmp_root / "agents" / "bug-diagnoser.md"
+            original_diagnoser = diagnoser_copy.read_text(encoding="utf-8")
+            regressed_diagnoser = re.sub(
+                r"4\. \*\*Polyglot Verification Invariant.*?\n",
+                "4. Run `tsc --noEmit` to verify zero type regressions.\n",
+                original_diagnoser,
+            )
+            self.assertNotEqual(regressed_diagnoser, original_diagnoser)
+            diagnoser_copy.write_text(regressed_diagnoser, encoding="utf-8")
+
+            regressed_buf = io.StringIO()
+            with contextlib.redirect_stdout(regressed_buf):
+                exit_code = run_integrity_check(tmp_root, no_color=True)
+            self.assertEqual(exit_code, 1)
+            self.assertIn("POLYGLOT_VERIFICATION_VIOLATION", regressed_buf.getvalue())
+            self.assertIn("Polyglot Verification Invariant", regressed_buf.getvalue())
+            self.assertIn("agents/bug-diagnoser.md", regressed_buf.getvalue())
+            diagnoser_copy.write_text(original_diagnoser, encoding="utf-8")
+
+            # Verify restoration returns cleanly to exit code 0
+            clean_buf = io.StringIO()
+            with contextlib.redirect_stdout(clean_buf):
+                clean_exit = run_integrity_check(tmp_root, no_color=True)
+            self.assertEqual(clean_exit, 0)
+
+    test_err_polyglot_01_validator_rejects_hardcoded_typescript_only_mandates = (
+        test_err_polyglot_01_integrity_gate_validator_rejects_hardcoded_typescript_mandates
+    )
 
     def test_edge_polyglot_01_python_bash_plugin_workspace_resolves_without_npm_or_tsc(self) -> None:
         # Scenario: [EDGE-POLY-01]
