@@ -14,6 +14,8 @@ import json
 import logging
 import os
 import re
+import stat
+import struct
 import subprocess
 import sys
 import time
@@ -329,6 +331,8 @@ PERMITTED_MANIFEST_KEYS: set[str] = {
     "suggestedPrompts",
     "disabled",
     "logo",
+    "icon",
+    "hooks",
 }
 
 
@@ -359,16 +363,47 @@ class ManifestValidator:
         "tdd-and-verification.md",
     )
 
+    CANONICAL_RUNTIME_ASSETS: tuple[str, ...] = (
+        "plugin.json",
+        "hooks.json",
+        "icon.png",
+        "README.md",
+        "skills",
+        "agents",
+        "rules",
+        "scripts",
+        "hooks",
+        "templates",
+        "schemas",
+    )
+
+    INSTALLER_CHANNELS: tuple[str, ...] = (
+        "install.sh",
+        "scripts/install.sh",
+        "scripts/enable-in-project.sh",
+        "scripts/package-bundle.sh",
+    )
+
     def __init__(self) -> None:
         self._preceding_ticket_cache: dict[str, dict[str, Any]] = {}
 
     def validate_manifest(self, manifest_path: Path, skills_dir: Path) -> list[ValidationError]:
         errors: list[ValidationError] = []
-        if not manifest_path.exists():
+        try:
+            manifest_stat = manifest_path.stat()
+            if not stat.S_ISREG(manifest_stat.st_mode):
+                return [ValidationError(manifest_path, "MANIFEST_NOT_FOUND", "Missing required manifest 'plugin.json' at workspace root")]
+        except FileNotFoundError:
             return [ValidationError(manifest_path, "MANIFEST_NOT_FOUND", "Missing required manifest 'plugin.json' at workspace root")]
+        except OSError as exc:
+            return [ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not inspect manifest file '{manifest_path.name}': {exc}")]
 
         try:
             content = manifest_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            return [ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not read manifest file: {exc}")]
+        except UnicodeDecodeError as exc:
+            return [ValidationError(manifest_path, "MANIFEST_MALFORMED", f"Invalid UTF-8 in manifest file: {exc}")]
         except Exception as exc:
             return [ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not read manifest file: {exc}")]
 
@@ -513,6 +548,273 @@ class ManifestValidator:
                                     f"Suggested prompt references non-existent skill '/{cmd}' (expected at skills/{cmd}/SKILL.md)",
                                 )
                             )
+
+        # Validate Dual-Compatibility Manifest requirements ([MANIFEST-01], [ERR-MANIFEST-01])
+        dual_manifest_targets: dict[str, Path] = {}
+        for req_field in ("logo", "icon", "hooks"):
+            if req_field not in data or data[req_field] is None:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "MISSING_FIELD",
+                        f"Missing or empty required field '{req_field}' in plugin.json",
+                    )
+                )
+                continue
+
+            field_val = data[req_field]
+            if not isinstance(field_val, str) or not field_val.strip():
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "MALFORMED_FIELD",
+                        f"Field '{req_field}' must be a non-empty string in plugin.json",
+                    )
+                )
+                continue
+
+            clean_val = field_val.strip()
+            normalized_val = clean_val.replace("\\", "/")
+            path_parts = Path(normalized_val).parts
+            is_traversal = ".." in path_parts or ".." in normalized_val.split("/")
+            is_absolute = (
+                Path(clean_val).is_absolute()
+                or clean_val.startswith("/")
+                or clean_val.startswith("\\")
+                or os.path.isabs(clean_val)
+                or bool(re.match(r"^[a-zA-Z]:", clean_val))
+            )
+
+            if is_traversal or is_absolute:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "PATH_CONFINEMENT_VIOLATION",
+                        f"Field '{req_field}' must be a relative workspace path without parent traversal (got '{field_val}')",
+                    )
+                )
+                continue
+
+            rel_token = normalized_val
+            while rel_token.startswith("./"):
+                rel_token = rel_token[2:]
+            target_path = manifest_path.parent / rel_token
+
+            try:
+                target_stat = target_path.stat()
+                file_is_regular = stat.S_ISREG(target_stat.st_mode)
+                file_exists = True
+            except FileNotFoundError:
+                file_exists = False
+                file_is_regular = False
+            except OSError as exc:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "FILE_READ_ERROR",
+                        f"Could not inspect target file for '{req_field}' at {rel_token}: {exc}",
+                    )
+                )
+                continue
+
+            if not file_exists or not file_is_regular:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "FILE_NOT_FOUND",
+                        f"Target file for '{req_field}' does not exist (expected at {rel_token})",
+                    )
+                )
+                continue
+
+            try:
+                resolved_target = target_path.resolve()
+                resolved_root = manifest_path.parent.resolve()
+                resolved_target.relative_to(resolved_root)
+            except (ValueError, RuntimeError):
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "PATH_CONFINEMENT_VIOLATION",
+                        f"Field '{req_field}' resolves outside plugin root (got '{field_val}')",
+                    )
+                )
+                continue
+            except OSError as exc:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "FILE_READ_ERROR",
+                        f"Could not resolve target path for '{req_field}' at {rel_token}: {exc}",
+                    )
+                )
+                continue
+
+            dual_manifest_targets[req_field] = target_path
+
+        if "logo" in dual_manifest_targets and "icon" in dual_manifest_targets:
+            logo_path = dual_manifest_targets["logo"]
+            icon_path = dual_manifest_targets["icon"]
+            if logo_path != icon_path:
+                try:
+                    if logo_path.resolve() != icon_path.resolve():
+                        errors.append(
+                            ValidationError(
+                                manifest_path,
+                                "MANIFEST_PARITY_VIOLATION",
+                                f"Manifest fields 'logo' ('{data.get('logo')}') and 'icon' ('{data.get('icon')}') must resolve to the identical file within plugin root",
+                            )
+                        )
+                except (OSError, RuntimeError, ValueError):
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "MANIFEST_PARITY_VIOLATION",
+                            f"Manifest fields 'logo' ('{data.get('logo')}') and 'icon' ('{data.get('icon')}') must resolve to the identical file within plugin root",
+                        )
+                    )
+
+        image_fields = [f for f in ("logo", "icon") if f in dual_manifest_targets]
+        validated_image_paths: set[Path] = set()
+        for img_field in image_fields:
+            img_path = dual_manifest_targets[img_field]
+            try:
+                resolved_img = img_path.resolve()
+            except (OSError, RuntimeError, ValueError):
+                resolved_img = img_path
+
+            if resolved_img in validated_image_paths:
+                continue
+            validated_image_paths.add(resolved_img)
+
+            icon_bytes: bytes | None = None
+            try:
+                icon_bytes = img_path.read_bytes()
+            except OSError as exc:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "FILE_READ_ERROR",
+                        f"Could not read icon file '{img_path.name}': {exc}",
+                    )
+                )
+
+            if icon_bytes is not None:
+                if len(icon_bytes) >= 15360:
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "INVALID_ICON_SIZE",
+                            f"Icon file size {len(icon_bytes)} bytes exceeds maximum permitted 15360 bytes (15 KB)",
+                        )
+                    )
+
+                if len(icon_bytes) < 26:
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "INVALID_ICON_FORMAT",
+                            f"Icon file truncated ({len(icon_bytes)} bytes); minimum 26 header bytes required",
+                        )
+                    )
+                elif not icon_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "INVALID_ICON_FORMAT",
+                            "Icon file does not declare valid 8-byte PNG signature",
+                        )
+                    )
+                else:
+                    first_chunk_type = icon_bytes[12:16]
+                    if first_chunk_type != b"IHDR":
+                        chunk_repr = first_chunk_type.decode("latin1", errors="replace")
+                        errors.append(
+                            ValidationError(
+                                manifest_path,
+                                "INVALID_ICON_FORMAT",
+                                f"First PNG chunk must be 'IHDR', got '{chunk_repr}'",
+                            )
+                        )
+                    else:
+                        try:
+                            width, height, bit_depth, color_type = struct.unpack(">IIBB", icon_bytes[16:26])
+                        except (struct.error, IndexError) as exc:
+                            errors.append(
+                                ValidationError(
+                                    manifest_path,
+                                    "INVALID_ICON_FORMAT",
+                                    f"Failed to unpack PNG IHDR header: {exc}",
+                                )
+                            )
+                        else:
+                            if width != 256 or height != 256:
+                                errors.append(
+                                    ValidationError(
+                                        manifest_path,
+                                        "INVALID_ICON_GEOMETRY",
+                                        f"Icon dimensions must be 256x256, got {width}x{height}",
+                                    )
+                                )
+                            if bit_depth != 8:
+                                errors.append(
+                                    ValidationError(
+                                        manifest_path,
+                                        "INVALID_ICON_BIT_DEPTH",
+                                        f"Icon bit depth must be 8, got {bit_depth}",
+                                    )
+                                )
+                            if color_type != 6:
+                                errors.append(
+                                    ValidationError(
+                                        manifest_path,
+                                        "INVALID_ICON_COLOR_TYPE",
+                                        f"Icon color type must be 6 (RGBA), got {color_type}",
+                                    )
+                                )
+
+        if "hooks" in dual_manifest_targets:
+            hooks_file_target = dual_manifest_targets["hooks"]
+            hooks_content: str | None = None
+            try:
+                hooks_content = hooks_file_target.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "HOOKS_MALFORMED",
+                        f"Invalid UTF-8 encoding in hooks file '{hooks_file_target.name}': {exc}",
+                    )
+                )
+            except OSError as exc:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "FILE_READ_ERROR",
+                        f"Could not read hooks file '{hooks_file_target.name}': {exc}",
+                    )
+                )
+
+            if hooks_content is not None:
+                try:
+                    hooks_json_data = json.loads(hooks_content)
+                except Exception as exc:
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "HOOKS_MALFORMED",
+                            f"Invalid JSON in hooks file '{hooks_file_target.name}': {exc}",
+                        )
+                    )
+                else:
+                    if not isinstance(hooks_json_data, dict):
+                        errors.append(
+                            ValidationError(
+                                manifest_path,
+                                "HOOKS_MALFORMED",
+                                f"Root of hooks file '{hooks_file_target.name}' must be a JSON object",
+                            )
+                        )
 
         return errors
 
@@ -5606,28 +5908,60 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if raw_blockers is None:
             return []
 
+        sentinels = {
+            "none",
+            "null",
+            "n/a",
+            "na",
+            "unblocked",
+            "frontier",
+            "[]",
+        }
+
         if isinstance(raw_blockers, (int, float)):
             return [f"{int(raw_blockers):02d}"]
 
         items: list[str] = []
         if isinstance(raw_blockers, str):
-            items = re.split(r"[\n,]+", raw_blockers)
+            raw_s = raw_blockers.strip()
+            raw_lower = raw_s.lower().strip("`* \t")
+            if (
+                not raw_s
+                or raw_lower in sentinels
+                or raw_lower.startswith("none")
+                or raw_lower.startswith("unblocked")
+                or raw_lower.startswith("frontier")
+            ):
+                return []
+            if raw_s.startswith("[") and raw_s.endswith("]"):
+                raw_s = raw_s[1:-1]
+            items = re.split(r"[\n,]+", raw_s)
         elif isinstance(raw_blockers, (list, tuple, set)):
             for b in raw_blockers:
                 if b is not None:
                     if isinstance(b, (int, float)):
                         items.append(str(int(b)))
                     elif isinstance(b, str):
-                        items.extend(re.split(r"[\n,]+", b))
+                        b_s = b.strip()
+                        if b_s.startswith("[") and b_s.endswith("]"):
+                            b_s = b_s[1:-1]
+                        items.extend(re.split(r"[\n,]+", b_s))
 
         clean_blockers: list[str] = []
         for item in items:
-            s = item.strip().lstrip("-* \t").strip("`* \t")
+            s = item.strip().lstrip("-* \t").strip("`'\"* \t")
             if not s:
                 continue
             s_clean = s.lstrip("#")
             s_lower = s_clean.lower()
-            if s_lower in ("none", "null", "[]", "none (frontier)", "frontier") or s_lower.startswith("none"):
+            if (
+                s_lower in sentinels
+                or s_lower.startswith("none")
+                or s_lower.startswith("unblocked")
+                or s_lower.startswith("frontier")
+                or s_clean.strip("[] \t") == ""
+                or s_clean == "-"
+            ):
                 continue
             m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", s_clean, re.IGNORECASE)
             if m:
@@ -5635,8 +5969,16 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 if clean_id not in clean_blockers:
                     clean_blockers.append(clean_id)
             else:
-                candidate = re.sub(r"[:(\[].*$", "", s_clean).strip()
-                if candidate and candidate.lower() not in ("none", "null", "[]") and candidate not in clean_blockers:
+                candidate = re.sub(r"[:(\[].*$", "", s_clean).strip().strip("`'\"* \t")
+                cand_lower = candidate.lower()
+                if (
+                    candidate
+                    and cand_lower not in sentinels
+                    and not cand_lower.startswith("none")
+                    and not cand_lower.startswith("unblocked")
+                    and not cand_lower.startswith("frontier")
+                    and candidate not in clean_blockers
+                ):
                     clean_blockers.append(candidate)
 
         return clean_blockers
@@ -10531,6 +10873,344 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return total_pairs, errors
 
+    def validate_polyglot_subagent_verification_invariants(
+        self,
+        root_dir: Path | str,
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Polyglot Subagent Verification Invariant ([POLY-01], [ERR-POLY-01]):
+        Audits agents/spec-implementer.md, agents/bug-diagnoser.md, and agents/code-reviewer.md
+        to guarantee ticket-first Verification: priority, 4-tier polyglot verification cascade
+        fallback, cross-language blind type-suppression bans, and absence of unconditional
+        TypeScript-only compiler mandates.
+        """
+        errors: list[ValidationError] = []
+        invariants_scanned = 6
+        root = Path(root_dir)
+        agents_dir = root / "agents"
+
+        target_agents = (
+            "spec-implementer.md",
+            "bug-diagnoser.md",
+            "code-reviewer.md",
+        )
+        contents: dict[str, str] = {}
+
+        for agent_name in target_agents:
+            agent_file = agents_dir / agent_name
+            if not agent_file.is_file():
+                errors.append(
+                    ValidationError(
+                        agent_file,
+                        "POLYGLOT_VERIFICATION_VIOLATION",
+                        f"Polyglot Verification Invariant: missing required subagent 'agents/{agent_name}'",
+                    )
+                )
+                continue
+            try:
+                contents[agent_name] = agent_file.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(
+                    ValidationError(
+                        agent_file,
+                        "FILE_READ_ERROR",
+                        f"Polyglot Verification Invariant: could not read {agent_name}: {exc}",
+                    )
+                )
+
+        legacy_ts_only_patterns: tuple[tuple[str, str], ...] = (
+            (
+                r"(?i)always\s+ensure\s+`?tsc\s+--noEmit`?\s+passes\s+with\s+0\s+errors",
+                "unconditional 'Always ensure tsc --noEmit passes with 0 errors' mandate",
+            ),
+            (
+                r"(?i)run\s+`?tsc\s+--noEmit`?\s+repeatedly\s+during\s+editing",
+                "unconditional 'Run tsc --noEmit repeatedly during editing' mandate",
+            ),
+            (
+                r"(?i)run\s+`?tsc\s+--noEmit`?\s+to\s+verify\s+zero\s+type\s+regressions",
+                "unconditional 'Run tsc --noEmit to verify zero type regressions' mandate",
+            ),
+            (
+                r"(?i)demand\s+non-negotiable\s+verification\s+via\s+`?tsc\s+--noEmit`?\s+and\s+focused\s+tests",
+                "unconditional 'Demand non-negotiable verification via tsc --noEmit' mandate",
+            ),
+            (
+                r"(?i)compiler\s+checks\s*\(\s*`?tsc\s+--noEmit`?\s+or\s+`?\./scripts/verify-build\.sh`?\s*\)",
+                "incomplete two-command compiler check omitting ticket Verification: and 4-tier polyglot cascade",
+            ),
+            (
+                r"(?m)^\s*npm\s+run\s+check\s*\|\|\s*\(\s*tsc\s+--noEmit\s*&&\s*npm\s+test\s*\)\s*$",
+                "hardcoded npm/tsc-only pre-completion command block",
+            ),
+            (
+                r"(?m)^\s*npm\s+test\s+--\s+<test-file>\s+-t\s+\"<scenario-tag>\"\s+--bail\s+1\s*\|\|\s*pytest\s+<test-file>\s+-k\s+\"<scenario-tag>\"\s+--maxfail=1\s*$",
+                "Red-phase runner command omitting ticket Verification: and stdlib unittest fallback",
+            ),
+        )
+
+        cascade_tokens = (
+            "Verification:",
+            "./scripts/verify-build.sh",
+            "./scripts/verify-plugin-integrity.sh",
+            "tsc --noEmit",
+            "[TYPE-01]",
+            "python3 -m mypy",
+            "cargo check",
+            "go vet",
+        )
+        polyglot_line_qualifiers = (
+            "verification:",
+            "tsconfig.json",
+            "typescript",
+            "verify-build.sh",
+            "verify-plugin-integrity.sh",
+            "mypy",
+            "cargo",
+            "polyglot",
+        )
+
+        for agent_name, text in contents.items():
+            agent_file = agents_dir / agent_name
+
+            for pattern, reason in legacy_ts_only_patterns:
+                if re.search(pattern, text):
+                    errors.append(
+                        ValidationError(
+                            agent_file,
+                            "POLYGLOT_VERIFICATION_VIOLATION",
+                            f"Polyglot Verification Invariant violated in agents/{agent_name}: detected {reason}",
+                        )
+                    )
+
+            body_start_idx = 0
+            lines = text.splitlines()
+            if lines and lines[0].strip() == "---":
+                for idx in range(1, len(lines)):
+                    if lines[idx].strip() == "---":
+                        body_start_idx = idx + 1
+                        break
+
+            for line_no, raw_line in enumerate(lines[body_start_idx:], start=body_start_idx + 1):
+                if "tsc --noEmit" in raw_line:
+                    lowered = raw_line.lower()
+                    if not any(q in lowered for q in polyglot_line_qualifiers):
+                        errors.append(
+                            ValidationError(
+                                agent_file,
+                                "POLYGLOT_VERIFICATION_VIOLATION",
+                                f"Polyglot Verification Invariant violated in agents/{agent_name}: unconditional 'tsc --noEmit' without ticket Verification: or polyglot cascade scoping",
+                                line=line_no,
+                            )
+                        )
+
+            for token in cascade_tokens:
+                if token not in text:
+                    errors.append(
+                        ValidationError(
+                            agent_file,
+                            "POLYGLOT_VERIFICATION_VIOLATION",
+                            f"Polyglot Verification Invariant violated in agents/{agent_name}: missing required cascade reference '{token}'",
+                        )
+                    )
+
+            if "python3 -m unittest" not in text and "pytest" not in text:
+                errors.append(
+                    ValidationError(
+                        agent_file,
+                        "POLYGLOT_VERIFICATION_VIOLATION",
+                        f"Polyglot Verification Invariant violated in agents/{agent_name}: missing Python test runner reference ('python3 -m unittest' or 'pytest')",
+                    )
+                )
+
+        suppression_tokens = (
+            "any",
+            "@ts-ignore",
+            "@ts-expect-error",
+            "@ts-nocheck",
+            "# type: ignore",
+            "#[allow(",
+            "//nolint",
+        )
+        for sup_agent in ("spec-implementer.md", "code-reviewer.md"):
+            if sup_agent not in contents:
+                continue
+            sup_text = contents[sup_agent]
+            sup_file = agents_dir / sup_agent
+            for token in suppression_tokens:
+                if token not in sup_text:
+                    errors.append(
+                        ValidationError(
+                            sup_file,
+                            "POLYGLOT_VERIFICATION_VIOLATION",
+                            f"Polyglot Verification Invariant violated in agents/{sup_agent}: must prohibit cross-language blind type-suppression token '{token}'",
+                        )
+                    )
+
+        if "spec-implementer.md" in contents:
+            impl_text = contents["spec-implementer.md"]
+            impl_file = agents_dir / "spec-implementer.md"
+            if "## Core Operational Invariants" not in impl_text:
+                errors.append(
+                    ValidationError(
+                        impl_file,
+                        "POLYGLOT_VERIFICATION_VIOLATION",
+                        "Polyglot Verification Invariant violated in agents/spec-implementer.md: missing '## Core Operational Invariants' seam heading",
+                    )
+                )
+            for heading_pattern, label in (
+                (r"## Core Operational Invariants\b(.*?)(?=\n## |\Z)", "Core Operational Invariants"),
+                (r"### Step 3: Vertical Slice TDD Loop\b(.*?)(?=\n### |\Z)", "Step 3: Vertical Slice TDD Loop"),
+                (r"### Step 4: Pre-Completion Sync & Verification\b(.*?)(?=\n### |\Z)", "Step 4: Pre-Completion Sync & Verification"),
+            ):
+                sec_match = re.search(heading_pattern, impl_text, re.DOTALL)
+                if not sec_match or "Verification:" not in sec_match.group(1) or "./scripts/verify-plugin-integrity.sh" not in sec_match.group(1):
+                    errors.append(
+                        ValidationError(
+                            impl_file,
+                            "POLYGLOT_VERIFICATION_VIOLATION",
+                            f"Polyglot Verification Invariant violated in agents/spec-implementer.md: section '{label}' must prioritize ticket Verification: and reference the 4-tier polyglot cascade",
+                        )
+                    )
+
+        if "bug-diagnoser.md" in contents:
+            bug_text = contents["bug-diagnoser.md"]
+            bug_file = agents_dir / "bug-diagnoser.md"
+            phase4_match = re.search(r"## Phase 4: Regression Lock & Handoff\b(.*?)(?=\n## |\Z)", bug_text, re.DOTALL)
+            if not phase4_match or "Verification:" not in phase4_match.group(1) or "./scripts/verify-plugin-integrity.sh" not in phase4_match.group(1):
+                errors.append(
+                    ValidationError(
+                        bug_file,
+                        "POLYGLOT_VERIFICATION_VIOLATION",
+                        "Polyglot Verification Invariant violated in agents/bug-diagnoser.md: Phase 4 must prioritize ticket Verification: and reference the 4-tier polyglot cascade",
+                    )
+                )
+
+        if "code-reviewer.md" in contents:
+            rev_text = contents["code-reviewer.md"]
+            rev_file = agents_dir / "code-reviewer.md"
+            for heading_pattern, label in (
+                (r"## Axis A: Standards Reviewer\b(.*?)(?=\n## |\Z)", "Axis A: Standards Reviewer"),
+                (r"## Active Improvement Worker Mode\b(.*?)(?=\n## |\Z)", "Active Improvement Worker Mode"),
+            ):
+                sec_match = re.search(heading_pattern, rev_text, re.DOTALL)
+                if not sec_match or "Verification:" not in sec_match.group(1) or "./scripts/verify-plugin-integrity.sh" not in sec_match.group(1):
+                    errors.append(
+                        ValidationError(
+                            rev_file,
+                            "POLYGLOT_VERIFICATION_VIOLATION",
+                            f"Polyglot Verification Invariant violated in agents/code-reviewer.md: section '{label}' must prioritize ticket Verification: and reference the 4-tier polyglot cascade",
+                        )
+                    )
+
+        return invariants_scanned, errors
+
+    def validate_installer_asset_parity(
+        self,
+        root_dir: Path | str,
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        [PARITY-02] [ERR-PARITY-01] Validates that install.sh, scripts/install.sh,
+        scripts/enable-in-project.sh, and scripts/package-bundle.sh declare the canonical
+        11-asset bundle, purge bytecode caches, and enforce executable bits.
+        """
+        errors: list[ValidationError] = []
+        root = Path(root_dir)
+        scanned = 0
+
+        for channel in self.INSTALLER_CHANNELS:
+            scanned += 1
+            script_path = root / channel
+            if not script_path.exists():
+                errors.append(
+                    ValidationError(
+                        script_path,
+                        "INSTALLER_NOT_FOUND",
+                        f"Installer distribution script '{channel}' not found",
+                    )
+                )
+                continue
+
+            try:
+                content = script_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(
+                    ValidationError(
+                        script_path,
+                        "FILE_READ_ERROR",
+                        f"Could not read installer script '{channel}': {exc}",
+                    )
+                )
+                continue
+
+            match = re.search(r"RUNTIME_ASSETS=\s*\((.*?)\)", content, re.DOTALL)
+            if not match:
+                errors.append(
+                    ValidationError(
+                        script_path,
+                        "INSTALLER_PARITY_VIOLATION",
+                        f"Installer distribution script '{channel}' does not declare RUNTIME_ASSETS array",
+                    )
+                )
+            else:
+                raw_assets = match.group(1)
+                declared_assets = [
+                    item.strip("\"'")
+                    for item in raw_assets.split()
+                    if item.strip("\"'") and not item.strip().startswith("#")
+                ]
+                missing = [a for a in self.CANONICAL_RUNTIME_ASSETS if a not in declared_assets]
+                extraneous = [a for a in declared_assets if a not in self.CANONICAL_RUNTIME_ASSETS]
+
+                if missing:
+                    errors.append(
+                        ValidationError(
+                            script_path,
+                            "INSTALLER_PARITY_VIOLATION",
+                            f"Installer distribution script '{channel}' has drifted from canonical 11-asset bundle: missing required runtime asset(s): {', '.join(sorted(missing))}",
+                        )
+                    )
+                if extraneous:
+                    errors.append(
+                        ValidationError(
+                            script_path,
+                            "INSTALLER_PARITY_VIOLATION",
+                            f"Installer distribution script '{channel}' declares extraneous or unapproved authoring asset(s): {', '.join(sorted(extraneous))}",
+                        )
+                    )
+
+            has_pycache_purge = "__pycache__" in content
+            has_pyc_purge = "*.pyc" in content or r"\.pyc" in content
+            if not (has_pycache_purge and has_pyc_purge):
+                errors.append(
+                    ValidationError(
+                        script_path,
+                        "INSTALLER_PARITY_VIOLATION",
+                        f"Installer distribution script '{channel}' is missing bytecode cache purging (__pycache__ or *.pyc)",
+                    )
+                )
+
+            has_scripts_chmod = bool(re.search(r"chmod\s+(?:-[a-zA-Z]+\s+)*\+x\s+.*scripts", content))
+            has_hooks_chmod = bool(re.search(r"chmod\s+(?:-[a-zA-Z]+\s+)*\+x\s+.*hooks", content))
+            if not has_scripts_chmod:
+                errors.append(
+                    ValidationError(
+                        script_path,
+                        "INSTALLER_PARITY_VIOLATION",
+                        f"Installer distribution script '{channel}' is missing executable permission (+x) enforcement on scripts/",
+                    )
+                )
+            if not has_hooks_chmod:
+                errors.append(
+                    ValidationError(
+                        script_path,
+                        "INSTALLER_PARITY_VIOLATION",
+                        f"Installer distribution script '{channel}' is missing executable permission (+x) enforcement on hooks/",
+                    )
+                )
+
+        return scanned, errors
+
     def validate_downstream_manifest_sync(
         self,
         root_dir: Path,
@@ -11463,6 +12143,18 @@ def run_integrity_check(
     all_errors.extend(track35_errors)
     if verbose or not track35_errors:
         reporter.report_success("Track 35 architecture swarm & phase routing invariants", track35_scanned)
+
+    # 3zo. Mechanical Polyglot Subagent Verification Invariant gate ([POLY-01], [ERR-POLY-01])
+    polyglot_scanned, polyglot_errors = manifest_validator.validate_polyglot_subagent_verification_invariants(root_dir)
+    all_errors.extend(polyglot_errors)
+    if verbose or not polyglot_errors:
+        reporter.report_success("Polyglot Verification Invariant across subagent definitions ([POLY-01])", polyglot_scanned)
+
+    # 3zp. Mechanical 11-asset installer parity gate across all four distribution channels ([PARITY-02], [ERR-PARITY-01])
+    parity_scanned, parity_errors = manifest_validator.validate_installer_asset_parity(root_dir)
+    all_errors.extend(parity_errors)
+    if verbose or not parity_errors:
+        reporter.report_success("11-asset installer parity & cache hygiene across distribution channels", parity_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

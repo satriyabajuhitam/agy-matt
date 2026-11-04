@@ -3,6 +3,9 @@
   "displayName": "Matt Pocock Engineering Suite for Antigravity",
   "description": "Production-grade engineering skills from Matt Pocock (Total TypeScript & AI Hero) optimized for Google Antigravity with specialized subagents, TDD lifecycle hooks, and DAG orchestration.",
   "version": "0.1.0",
+  "logo": "./icon.png",
+  "icon": "./icon.png",
+  "hooks": "./hooks.json",
   "skills": [
     "./skills/ask-matt",
     "./skills/code-review",

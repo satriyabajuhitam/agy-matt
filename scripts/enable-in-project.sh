@@ -353,29 +353,67 @@ with open(path, "w") as f:
 ' "${GITIGNORE_FILE}" "${IGNORE_ENTRY}"
   fi
 
-  mkdir -p "${PLUGIN_TARGET}"
+  if ! mkdir -p "${PLUGIN_TARGET}" 2>/dev/null || [[ ! -w "${PLUGIN_TARGET}" ]]; then
+    echo "Error: Destination directory '${PLUGIN_TARGET}' is not writable." >&2
+    exit 1
+  fi
 
   # Strictly copy runtime assets per ADR 0012
-  RUNTIME_ASSETS=("plugin.json" "hooks.json" "skills" "agents" "rules" "scripts" "hooks" "templates" "README.md")
+  RUNTIME_ASSETS=(
+    "plugin.json"
+    "hooks.json"
+    "icon.png"
+    "README.md"
+    "skills"
+    "agents"
+    "rules"
+    "scripts"
+    "hooks"
+    "templates"
+    "schemas"
+  )
   echo "Copying clean runtime bundle into ${PLUGIN_TARGET}..."
   for asset in "${RUNTIME_ASSETS[@]}"; do
-    if [[ -e "${RESOLVED_SOURCE}/${asset}" ]]; then
-      rm -rf "${PLUGIN_TARGET}/${asset}"
-      cp -R "${RESOLVED_SOURCE}/${asset}" "${PLUGIN_TARGET}/${asset}"
+    SOURCE_PATH="${RESOLVED_SOURCE}/${asset}"
+    if [[ ! -e "${SOURCE_PATH}" ]]; then
+      if [[ -L "${SOURCE_PATH}" ]]; then
+        echo "Error: Runtime asset '${asset}' is a broken or cyclic symlink: ${SOURCE_PATH}" >&2
+      else
+        echo "Error: Required runtime asset '${asset}' not found in source directory: ${SOURCE_PATH}" >&2
+      fi
+      exit 1
+    fi
+    if [[ ! -r "${SOURCE_PATH}" || ( -d "${SOURCE_PATH}" && ! -x "${SOURCE_PATH}" ) ]]; then
+      echo "Error: Required runtime asset '${asset}' is not readable: ${SOURCE_PATH}" >&2
+      exit 1
+    fi
+    rm -rf "${PLUGIN_TARGET}/${asset}"
+    if ! cp -R "${SOURCE_PATH}" "${PLUGIN_TARGET}/${asset}"; then
+      echo "Error: Failed to copy runtime asset '${asset}' to ${PLUGIN_TARGET}" >&2
+      exit 1
     fi
   done
 
   # Strictly ensure developer/authoring artifacts are excluded
   rm -rf "${PLUGIN_TARGET}/.git" "${PLUGIN_TARGET}/evals" "${PLUGIN_TARGET}/tests" "${PLUGIN_TARGET}/docs" \
          "${PLUGIN_TARGET}/PROJECT_STATE.md" "${PLUGIN_TARGET}/ARCHITECTURE.md" "${PLUGIN_TARGET}/.agents" \
-         "${PLUGIN_TARGET}/.scratch" "${PLUGIN_TARGET}/CODING_STANDARDS.md"
+         "${PLUGIN_TARGET}/.scratch" "${PLUGIN_TARGET}/CODING_STANDARDS.md" "${PLUGIN_TARGET}/GLOSSARY.md"
+
+  find "${PLUGIN_TARGET}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+  find "${PLUGIN_TARGET}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
 
   # Ensure executable permissions on runtime scripts and hooks
   if [[ -d "${PLUGIN_TARGET}/scripts" ]]; then
-    chmod -R +x "${PLUGIN_TARGET}/scripts" 2>/dev/null || true
+    if ! chmod -R +x "${PLUGIN_TARGET}/scripts"; then
+      echo "Error: Failed to set executable permissions on ${PLUGIN_TARGET}/scripts" >&2
+      exit 1
+    fi
   fi
   if [[ -d "${PLUGIN_TARGET}/hooks" ]]; then
-    chmod -R +x "${PLUGIN_TARGET}/hooks" 2>/dev/null || true
+    if ! chmod -R +x "${PLUGIN_TARGET}/hooks"; then
+      echo "Error: Failed to set executable permissions on ${PLUGIN_TARGET}/hooks" >&2
+      exit 1
+    fi
   fi
 
   echo "Installed clean standalone physical bundle into ${PLUGIN_TARGET}"

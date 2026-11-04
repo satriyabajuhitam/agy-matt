@@ -12,6 +12,11 @@ import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.internal.verify_integrity import ManifestValidator
 
@@ -2940,6 +2945,219 @@ class TestLegacyFlatDagUpgradePreservation(unittest.TestCase):
         # Check completed historical work reflected without resetting
         self.assertIn("(1/2 resolved)", upgraded)
         self.assertIn('T01["01: Initial Setup (Resolved)"]', upgraded)
+
+    def test_legacy_flat_dag_upgrade_preservation_dag_upg_01_identity_matching(self) -> None:
+        """
+        [DAG-UPG-01] GIVEN on-disk ready-for-agent tickets alongside a pre-ADR-0040 legacy flat task-graph.md
+        matching ticket identities via normalized title (stripping prefixes, status suffixes, markdown, and
+        case/whitespace variance) or explicit relative issue link path ([02](issues/02-init.md)),
+        WHEN recover_malformed_dashboard(), upgrade_legacy_task_graph(), render_task_dashboard(), or
+        CLI --render-dashboard executes,
+        THEN task-graph.md migrates to Clustered Subgraphs without classDef/class directives while preserving
+        resolved statuses in S_RESOLVED, verified commit SHAs (abc1234567, c0ffee123456), Layer 1 overrides,
+        and 4-tuple return unpacking on extract_task_graph_evidence().
+        """
+        from scripts.internal.resolve_ticket import (
+            extract_task_graph_evidence,
+            is_legacy_task_graph,
+            recover_malformed_dashboard,
+            render_task_dashboard,
+            upgrade_legacy_task_graph,
+        )
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_ticket("02-init.md", "02: Initial Setup", status="ready-for-agent", blocked_by="01")
+        self._create_ticket("03-worker.md", "03: Worker Service", status="ready-for-agent", blocked_by="02")
+
+        legacy_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception & Grilling | ⏭️ bypassed | `/grill-with-docs` | `custom/glossary.md` |\n"
+            "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/legacy-upgrade-feature/custom-spec.md` |\n"
+            "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/legacy-upgrade-feature/issues/*.md` |\n"
+            "| 4 | Implementation Swarm | 🟡 in-progress (2/3 resolved) | `/implement <NN>` | Verified Commits on HEAD |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/legacy-upgrade-feature/code-review.md` |\n"
+            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/legacy-upgrade-feature/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+            "| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  T01["01: Core Architecture (Resolved)"]\n'
+            '  T02["02: Initial Setup (Resolved)"]\n'
+            '  T03["03: Worker Service"]\n'
+            "  T01 --> T02\n"
+            "  T02 --> T03\n"
+            "  classDef resolved fill:#238636,stroke:#2ea043;\n"
+            "  class T01 resolved;\n"
+            "  class T02 resolved;\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Ticket 01:   **core   architecture** (Resolved) | None (Frontier) | ✅ resolved | abc1234567 |\n"
+            "| [02](issues/02-init.md) | Abbreviated Label | 01 | ✅ resolved | c0ffee123456 |\n"
+            "| 03 | Worker Service | 02 | ready-for-agent | - |\n"
+        )
+        self.assertTrue(is_legacy_task_graph(legacy_content))
+
+        evidence = extract_task_graph_evidence(legacy_content)
+        self.assertEqual(len(evidence), 4)
+        commits, statuses, phases, deliverables = evidence
+        self.assertEqual(commits["01"], "abc1234567")
+        self.assertEqual(commits["02"], "c0ffee123456")
+        self.assertEqual(statuses["01"], "resolved")
+        self.assertEqual(phases[1], "⏭️ bypassed")
+        self.assertEqual(deliverables[1], "`custom/glossary.md`")
+
+        tg_path = self.feature_dir / "task-graph.md"
+
+        def assert_upgraded_artifact(artifact: str) -> None:
+            self.assertIn("subgraph S_RESOLVED", artifact)
+            self.assertIn("subgraph S_IN_PROGRESS", artifact)
+            self.assertIn("subgraph S_FRONTIER", artifact)
+            self.assertIn("subgraph S_BLOCKED", artifact)
+            self.assertNotIn("classDef", artifact)
+            self.assertNotIn("class T01", artifact)
+            self.assertIn('T01["01: Core Architecture (Resolved)"]', artifact)
+            self.assertIn('T02["02: Initial Setup (Resolved)"]', artifact)
+            self.assertIn('T03["03: Worker Service (Frontier)"]', artifact)
+            self.assertIn("abc1234567", artifact)
+            self.assertIn("c0ffee123456", artifact)
+            self.assertIn("custom/glossary.md", artifact)
+            self.assertIn("custom-spec.md", artifact)
+            self.assertIn("(2/3 resolved)", artifact)
+
+        # 1. recover_malformed_dashboard
+        tg_path.write_text(legacy_content, encoding="utf-8")
+        rec_res = recover_malformed_dashboard(self.feature_dir, root_dir=self.test_root)
+        assert_upgraded_artifact(rec_res.artifact)
+
+        # 2. upgrade_legacy_task_graph
+        tg_path.write_text(legacy_content, encoding="utf-8")
+        upg_res = upgrade_legacy_task_graph(self.feature_dir, root_dir=self.test_root)
+        assert_upgraded_artifact(str(upg_res))
+
+        # 3. render_task_dashboard
+        tg_path.write_text(legacy_content, encoding="utf-8")
+        ren_res = render_task_dashboard(self.feature_dir, root_dir=self.test_root)
+        assert_upgraded_artifact(ren_res.artifact)
+
+        # 4. CLI --render-dashboard
+        tg_path.write_text(legacy_content, encoding="utf-8")
+        proc = subprocess.run(
+            ["python3", str(self.resolve_py), "--render-dashboard", str(self.feature_dir), "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"--render-dashboard failed: {proc.stderr}")
+        assert_upgraded_artifact(tg_path.read_text(encoding="utf-8"))
+
+    def test_retro_c2_edge_dag_modern_01_clustered_task_graph_frontmatter_precedence(self) -> None:
+        """
+        [EDGE-DAG-MODERN-01] GIVEN a valid modern clustered task-graph.md (is_legacy_task_graph() == False)
+        where Ticket 01 ('Core Architecture') is listed as '✅ resolved' with commit 'deadbeef',
+        while authoritative on-disk 'issues/01-core.md' (also titled '01: Core Architecture') has
+        'Status: ready-for-agent' and no commit SHA (and Ticket 02 has 'Status: resolved' on disk),
+        WHEN render_task_dashboard() or ManifestValidator.rescan_and_refresh_dashboard() executes,
+        THEN Ticket 01 renders as ready-for-agent in S_FRONTIER with commit '-' without resurrecting 'deadbeef',
+        while Ticket 02 (resolved on disk) retains its verified commit SHA in render_task_dashboard().
+        """
+        from scripts.internal.resolve_ticket import is_legacy_task_graph, render_task_dashboard
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        feat_slug = "modern-clustered-precedence"
+        feat_dir = self.test_root / ".scratch" / feat_slug
+        issues_dir = feat_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        (issues_dir / "01-core.md").write_text(
+            "# 01: Core Architecture\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None (Frontier)\n"
+            "**Context:** spec.md#L1-L10\n"
+            "**Seam:** seam.py\n"
+            "**Verification:** verify.sh\n"
+            "**Guardrails:** strict\n",
+            encoding="utf-8",
+        )
+        (issues_dir / "02-foundation.md").write_text(
+            "# 02: Foundation Layer\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None (Frontier)\n"
+            "**Context:** spec.md#L11-L20\n"
+            "**Seam:** foundation.py\n"
+            "**Verification:** verify.sh\n"
+            "**Guardrails:** strict\n",
+            encoding="utf-8",
+        )
+
+        modern_tg_content = (
+            f"# Task Graph: {feat_slug}\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |\n"
+            f"| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/{feat_slug}/spec.md` |\n"
+            f"| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/{feat_slug}/issues/*.md` |\n"
+            f"| 4 | Implementation Swarm | ✅ completed (2/2 resolved) | `/implement <NN>` | Verified Commits on HEAD |\n"
+            f"| 5 | Two-Axis Code Review | 🟡 in-progress | `/code-review` | `.scratch/{feat_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/{feat_slug}/security-audit.md` |\n"
+            f"| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+            f"| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  subgraph S_RESOLVED["✅ Completed & Verified"]\n'
+            '    T01["01: Core Architecture (Resolved)"]\n'
+            '    T02["02: Foundation Layer (Resolved)"]\n'
+            "  end\n\n"
+            '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+            "    %% None\n"
+            "  end\n\n"
+            '  subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]\n'
+            "    %% None\n"
+            "  end\n\n"
+            '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n'
+            "    %% None\n"
+            "  end\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None | ✅ resolved | deadbeef |\n"
+            "| 02 | Foundation Layer | None | ✅ resolved | cafe1234 |\n"
+        )
+        self.assertFalse(is_legacy_task_graph(modern_tg_content))
+
+        tg_path = feat_dir / "task-graph.md"
+        tg_path.write_text(modern_tg_content, encoding="utf-8")
+
+        rendered = render_task_dashboard(feat_dir, root_dir=self.test_root)
+        self.assertNotIn("deadbeef", rendered.artifact)
+        self.assertIn('T01["01: Core Architecture (Frontier)"]', rendered.artifact)
+        self.assertIn("| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |", rendered.artifact)
+        self.assertIn("cafe1234", rendered.artifact)
+
+        validator = ManifestValidator()
+        tg_path.write_text(modern_tg_content, encoding="utf-8")
+        rescan_dash, rescan_frontier, rescan_all_res = validator.rescan_and_refresh_dashboard(feat_dir)
+        self.assertFalse(rescan_all_res)
+        self.assertEqual(rescan_frontier, ["01"])
+        self.assertNotIn("deadbeef", rescan_dash)
+        self.assertIn('T01["01: Core Architecture (Frontier)"]', rescan_dash)
+        self.assertIn("| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |", rescan_dash)
+
+    test_modern_clustered_precedence_edge_dag_modern_01 = test_retro_c2_edge_dag_modern_01_clustered_task_graph_frontmatter_precedence
+
+
+setattr(
+    TestLegacyFlatDagUpgradePreservation,
+    "test_orphan_and_self_referential_blockers or modern_clustered_precedence",
+    TestLegacyFlatDagUpgradePreservation.test_retro_c2_edge_dag_modern_01_clustered_task_graph_frontmatter_precedence,
+)
 
 
 if __name__ == "__main__":

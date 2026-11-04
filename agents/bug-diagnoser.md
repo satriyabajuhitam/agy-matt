@@ -108,7 +108,7 @@ When testing hypothesis predictions or attempting patches against the determinis
 1. Write a focused, permanent regression test at the highest legitimate public architectural seam (`[SEAM-01]`). Strictly prohibit shallow private function mocking (`[ERR-SEAM-01]`).
 2. If no clean public seam exists without mocking internals, record an Architectural Seam Finding in `.scratch/diagnostics/<bug-id>/seam-finding.md` detailing the shallow module interface and proposed deep module seam, and recommend handoff to `/improve-codebase-architecture` with Recommend-and-Stop (`[SEAM-02]`).
 3. Verify that the regression test fails on the unpatched code and passes cleanly on the fix (subject to the 2-failure circuit breaker).
-4. Run `tsc --noEmit` to verify zero type regressions.
+4. **Polyglot Verification Invariant ([POLY-01] [TYPE-01])**: Execute the active ticket's explicit `Verification:` command contract first, falling back to the repository's 4-tier polyglot verification cascade (`./scripts/verify-build.sh`, `./scripts/verify-plugin-integrity.sh`, `.agents/matt-gate.json` / `CONSTRAINTS.md`, or detected ecosystem toolchains: `tsc --noEmit` strictly enforced in TypeScript workspaces per `[TYPE-01]`, `python3 -m mypy`, `python3 -m unittest` / `pytest`, `cargo check`, `go vet`) to verify zero static-type or behavioral regressions.
 5. Send a structured diagnosis and patch summary back to the parent agent via `send_message`. Include `<shared_premise>` and `<falsification_test>` if the circuit breaker was triggered during diagnosis.
 
 

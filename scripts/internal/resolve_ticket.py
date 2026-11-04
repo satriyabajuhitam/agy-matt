@@ -16,7 +16,7 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Iterator, NamedTuple, Sequence
+from typing import Any, Iterator, Mapping, NamedTuple, Sequence
 
 # Ensure repository root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -2330,24 +2330,146 @@ def is_legacy_task_graph(content: str) -> bool:
     return False
 
 
+def _normalize_title_for_identity(raw_title: str) -> str:
+    """
+    [DAG-UPG-01] [ERR-DAG-STALE-01] Normalizes a ticket title or Mermaid node label
+    for deterministic identity matching:
+    - Strips markdown links: [text](url) -> text
+    - Strips markdown formatting (*, _, `, #)
+    - Strips status suffixes: (Resolved), [Resolved], (Frontier), (In Progress), etc.
+    - Strips ticket ID prefixes: Ticket 01:, 01:, #01:
+    - Collapses all whitespace and lowercases.
+    """
+    if not raw_title:
+        return ""
+    t = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", raw_title)
+    t = re.sub(r"[*_`#]", "", t)
+    t = re.sub(
+        r"[\(\[]\s*(?:Resolved|In\s+Progress|Frontier|Blocked|Ready|Completed)\s*[\)\]]",
+        "",
+        t,
+        flags=re.IGNORECASE,
+    )
+    t = re.sub(r"^(?:ticket\s*)?[#0-9]{1,3}\s*:\s*", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"^ticket\s+[#0-9]{1,3}\b", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s+", " ", t).strip().lower()
+    return t
+
+
+def ticket_identity_matches(
+    on_disk_ticket: object,
+    recorded_identities: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+) -> bool:
+    """
+    [DAG-UPG-01] [ERR-DAG-STALE-01] [RETRO-C2] Compares an on-disk ticket dictionary
+    against recorded identities (titles and relative issue links) from task-graph.md.
+    Returns True if either:
+    1. The normalized on-disk title matches any normalized recorded title for this ticket ID.
+    2. The on-disk filename or relative path matches any recorded relative issue link path.
+    """
+    if not isinstance(on_disk_ticket, dict) or not recorded_identities or not isinstance(recorded_identities, Mapping):
+        return False
+
+    raw_id = str(on_disk_ticket.get("id", "") or "").strip().lstrip("#")
+    norm_id = f"{int(raw_id):02d}" if raw_id.isdigit() else raw_id
+    if not norm_id or norm_id not in recorded_identities:
+        return False
+
+    entry = recorded_identities.get(norm_id) if isinstance(recorded_identities, Mapping) else None
+    if not isinstance(entry, Mapping):
+        return False
+    rec_titles = entry.get("titles", []) or []
+    rec_links = entry.get("links", []) or []
+    if not isinstance(rec_titles, (list, tuple, set)):
+        rec_titles = [rec_titles] if rec_titles else []
+    if not isinstance(rec_links, (list, tuple, set)):
+        rec_links = [rec_links] if rec_links else []
+
+    disk_title = str(on_disk_ticket.get("title", "") or "").strip()
+    norm_disk_title = _normalize_title_for_identity(disk_title)
+
+    if norm_disk_title and norm_disk_title in rec_titles:
+        return True
+
+    disk_path_str = str(on_disk_ticket.get("path", "") or "").strip().replace("\\", "/").lower()
+    disk_file_name = Path(disk_path_str).name if disk_path_str else ""
+
+    for lk in rec_links:
+        clean_lk = str(lk).strip().replace("\\", "/").lower()
+        lk_name = Path(clean_lk).name
+        if disk_file_name and lk_name and disk_file_name == lk_name:
+            return True
+        if clean_lk and (clean_lk in disk_path_str or disk_path_str.endswith(clean_lk)):
+            return True
+
+    return False
+
+
+class TaskGraphEvidence(tuple):
+    """
+    [DAG-UPG-01] [EDGE-UPGRADE-01] 4-tuple subclass preserving 100% backward compatibility
+    for 4-tuple return unpacking on extract_task_graph_evidence():
+    commits, statuses, phases, deliverables = extract_task_graph_evidence(content)
+    while carrying recorded ticket identities (titles and relative issue links) as an attribute.
+    """
+    recorded_identities: dict[str, dict[str, list[str]]]
+
+    def __new__(
+        cls,
+        existing_commits: dict[str, str],
+        existing_statuses: dict[str, str],
+        phase_overrides: dict[int, str],
+        deliverable_overrides: dict[int, str],
+        recorded_identities: dict[str, dict[str, list[str]]] | None = None,
+    ) -> "TaskGraphEvidence":
+        instance = super().__new__(
+            cls,
+            (existing_commits, existing_statuses, phase_overrides, deliverable_overrides),
+        )
+        instance.recorded_identities = recorded_identities if recorded_identities is not None else {}
+        return instance
+
+
 def extract_task_graph_evidence(
     content: str,
 ) -> tuple[dict[str, str], dict[str, str], dict[int, str], dict[int, str]]:
     """
-    [EDGE-UPGRADE-01] [EDGE-UPGRADE-CONFLICT] Extracts historical evidence from existing task-graph.md
+    [EDGE-UPGRADE-01] [EDGE-UPGRADE-CONFLICT] [DAG-UPG-01] Extracts historical evidence from existing task-graph.md
     prior to rebuilding or upgrading:
     - existing_commits: historical verified commit SHAs mapped by normalized ticket ID (e.g. '01': 'abc1234')
     - existing_statuses: historical ticket statuses mapped by normalized ticket ID (e.g. '01': 'resolved')
     - phase_overrides: manual phase status overrides from Layer 1 table or annotations (e.g. 1: '⏭️ bypassed')
     - deliverable_overrides: custom deliverable paths from Layer 1 table (e.g. 1: 'custom/glossary.md')
+    - recorded_identities: normalized ticket titles and relative issue links accessible via evidence.recorded_identities
     """
     existing_commits: dict[str, str] = {}
     existing_statuses: dict[str, str] = {}
     phase_overrides: dict[int, str] = {}
     deliverable_overrides: dict[int, str] = {}
+    recorded_identities: dict[str, dict[str, list[str]]] = {}
+
+    def _record_id_evidence(t_id: str, title: str | None = None, link: str | None = None) -> None:
+        if not t_id:
+            return
+        if t_id not in recorded_identities:
+            recorded_identities[t_id] = {"titles": [], "links": []}
+        if title:
+            norm_t = _normalize_title_for_identity(title)
+            if norm_t and norm_t not in recorded_identities[t_id]["titles"]:
+                recorded_identities[t_id]["titles"].append(norm_t)
+        if link:
+            clean_l = link.strip().replace("\\", "/").lower()
+            if clean_l and clean_l not in recorded_identities[t_id]["links"]:
+                recorded_identities[t_id]["links"].append(clean_l)
 
     if not content or not content.strip():
-        return existing_commits, existing_statuses, phase_overrides, deliverable_overrides
+        return TaskGraphEvidence(
+            existing_commits,
+            existing_statuses,
+            phase_overrides,
+            deliverable_overrides,
+            recorded_identities,
+        )
 
     in_status_table = False
     in_lifecycle_table = False
@@ -2372,6 +2494,7 @@ def extract_task_graph_evidence(
             parts = [c.strip() for c in line_s.split("|")]
             if len(parts) >= 7:
                 col1 = parts[1]
+                col2_title = parts[2]
                 col3_blockers = parts[3]
                 col4_status = parts[4]
                 col5_commit = parts[5].strip("` \t")
@@ -2389,6 +2512,10 @@ def extract_task_graph_evidence(
                     norm_id = re.sub(r"[\[\]\(\)*`#]", "", col1).strip()
                     if not norm_id:
                         continue
+
+                link_m = re.search(r"\[([^\]]+)\]\(([^)]+)\)", col1)
+                col1_link = link_m.group(2) if link_m else None
+                _record_id_evidence(norm_id, title=col2_title, link=col1_link)
 
                 if col5_commit and col5_commit != "-":
                     existing_commits[norm_id] = col5_commit
@@ -2436,13 +2563,14 @@ def extract_task_graph_evidence(
             else:
                 phase_overrides[p_num] = raw_status
 
-    # 4. Fallback status from Mermaid node labels or CSS classes
+    # 4. Fallback status and title evidence from Mermaid node labels or CSS classes
     mermaid_m = re.search(r"```mermaid\s*\n(.*?)```", content, re.DOTALL | re.IGNORECASE)
     if mermaid_m:
         body = mermaid_m.group(1)
         for node_m in re.finditer(r'T?([0-9]{1,3})\["([^"]+)"\]', body):
             n_id = f"{int(node_m.group(1)):02d}"
             label = node_m.group(2)
+            _record_id_evidence(n_id, title=label)
             if "(Resolved)" in label and n_id not in existing_statuses:
                 existing_statuses[n_id] = "resolved"
             elif "(In Progress)" in label and n_id not in existing_statuses:
@@ -2456,7 +2584,13 @@ def extract_task_graph_evidence(
             elif ("in_progress" in c_name or "in-progress" in c_name) and n_id not in existing_statuses:
                 existing_statuses[n_id] = "in-progress"
 
-    return existing_commits, existing_statuses, phase_overrides, deliverable_overrides
+    return TaskGraphEvidence(
+        existing_commits,
+        existing_statuses,
+        phase_overrides,
+        deliverable_overrides,
+        recorded_identities,
+    )
 
 
 def validate_task_graph_schema(
@@ -2657,8 +2791,26 @@ def recover_malformed_dashboard(
     is_legacy = is_legacy_task_graph(existing_content)
     was_malformed = (not is_valid) or (not file_existed) or is_legacy
 
+    evidence = extract_task_graph_evidence(existing_content)
+    existing_commits, existing_statuses, phase_overrides, deliverable_overrides = evidence
+    recorded_identities = getattr(evidence, "recorded_identities", {})
+
+    scanned_for_check = v.scan_tickets_from_tracker(issues_dir)
+    has_identity_divergence = False
+    if scanned_for_check and recorded_identities:
+        for st in scanned_for_check:
+            st_id = str(st.get("id", "")).strip().lstrip("#")
+            norm_id = f"{int(st_id):02d}" if st_id.isdigit() else st_id
+            if norm_id in recorded_identities:
+                if not ticket_identity_matches(st, recorded_identities):
+                    has_identity_divergence = True
+                    break
+
+    if has_identity_divergence:
+        was_malformed = True
+
     if not was_malformed and not force_heal:
-        scanned = v.scan_tickets_from_tracker(issues_dir)
+        scanned = scanned_for_check
         frontier = v.calculate_unblocked_frontier(scanned)
         resolved_count = sum(1 for t in scanned if v._is_status_resolved(t.get("status", "")))
         all_res = len(scanned) > 0 and resolved_count >= len(scanned)
@@ -2706,26 +2858,60 @@ def recover_malformed_dashboard(
             f"Actionable Recovery: Regenerated Dual-Layer Clustered Subgraph Cockpit from authoritative ticket files in {issues_display}."
         )
 
-    existing_commits, existing_statuses, phase_overrides, deliverable_overrides = extract_task_graph_evidence(existing_content)
-
-    scanned_tickets = v.scan_tickets_from_tracker(issues_dir)
+    scanned_tickets = scanned_for_check or v.scan_tickets_from_tracker(issues_dir)
     if scanned_tickets:
         topological_sort_tickets(scanned_tickets, validator=v, root_dir=base_root)
         for st in scanned_tickets:
             st_id = str(st.get("id", "")).strip().lstrip("#")
             norm_id = f"{int(st_id):02d}" if st_id.isdigit() else st_id
             curr_c = str(st.get("commit") or st.get("commit_sha") or "").strip()
-            if (not curr_c or curr_c == "-") and norm_id in existing_commits:
-                st["commit"] = existing_commits[norm_id]
             curr_s = str(st.get("status", "")).strip()
-            if norm_id in existing_commits and existing_commits[norm_id] != "-":
-                st["status"] = "resolved"
-            elif norm_id in existing_statuses:
-                ex_s = existing_statuses[norm_id]
-                if v._is_status_resolved(ex_s):
+
+            has_disk_commit = bool(curr_c and curr_c != "-")
+            is_disk_unresolved = bool(curr_s and not v._is_status_resolved(curr_s))
+            identity_matches = ticket_identity_matches(st, recorded_identities) if recorded_identities else False
+            can_upgrade_legacy = bool(is_legacy and identity_matches)
+
+            if can_upgrade_legacy:
+                ex_c = existing_commits.get(norm_id, "")
+                ex_s = existing_statuses.get(norm_id, "")
+                if ex_c and ex_c != "-":
+                    st["commit"] = ex_c
+                elif has_disk_commit:
+                    st["commit"] = curr_c
+
+                if v._is_status_resolved(ex_s) or (ex_c and ex_c != "-"):
                     st["status"] = "resolved"
-                elif v._is_status_in_progress(ex_s) and not v._is_status_resolved(curr_s):
+                elif v._is_status_in_progress(ex_s):
                     st["status"] = "in-progress"
+                elif has_disk_commit:
+                    st["status"] = "resolved"
+                elif curr_s:
+                    st["status"] = curr_s
+                else:
+                    st["status"] = "ready-for-agent"
+            else:
+                if has_disk_commit:
+                    st["status"] = "resolved"
+                    st["commit"] = curr_c
+                elif is_disk_unresolved:
+                    st["status"] = curr_s
+                    st["commit"] = "-"
+                    if identity_matches and norm_id in existing_statuses and v._is_status_in_progress(existing_statuses[norm_id]):
+                        st["status"] = "in-progress"
+                else:
+                    if identity_matches and (not curr_c or curr_c == "-") and norm_id in existing_commits:
+                        st["commit"] = existing_commits[norm_id]
+                    elif has_disk_commit:
+                        st["commit"] = curr_c
+
+                    if norm_id in existing_statuses and v._is_status_resolved(existing_statuses[norm_id]):
+                        st["status"] = "resolved"
+                    elif curr_s and v._is_status_resolved(curr_s):
+                        st["status"] = "resolved"
+                    elif norm_id in existing_commits and existing_commits[norm_id] != "-":
+                        if identity_matches:
+                            st["status"] = "resolved"
 
     frontier_ids = v.calculate_unblocked_frontier(scanned_tickets)
     resolved_count = sum(1 for t in scanned_tickets if v._is_status_resolved(t.get("status", "")))
@@ -3308,18 +3494,35 @@ def render_task_dashboard(
     existing_statuses: dict[str, str] = {}
     extracted_phase_overrides: dict[int, str] = {}
     extracted_deliverables: dict[int, str] = {}
+    recorded_identities: dict[str, dict[str, list[str]]] = {}
+    is_legacy = False
 
     if tg_disk_file and tg_disk_file.is_file():
         try:
             tg_raw = tg_disk_file.read_text(encoding="utf-8")
-            existing_commits, existing_statuses, extracted_phase_overrides, extracted_deliverables = extract_task_graph_evidence(tg_raw)
+            evidence = extract_task_graph_evidence(tg_raw)
+            existing_commits, existing_statuses, extracted_phase_overrides, extracted_deliverables = evidence
+            recorded_identities = getattr(evidence, "recorded_identities", {})
             is_tg_valid, _ = validate_task_graph_schema(tg_raw, validator=v)
             is_legacy = is_legacy_task_graph(tg_raw)
-            if not is_tg_valid or is_legacy:
+
+            has_id_divergence = False
+            if scanned_tickets and recorded_identities:
+                for st in scanned_tickets:
+                    if isinstance(st, dict):
+                        st_id = str(st.get("id", "")).strip().lstrip("#")
+                        norm_id = f"{int(st_id):02d}" if st_id.isdigit() else st_id
+                        if norm_id in recorded_identities:
+                            if not ticket_identity_matches(st, recorded_identities):
+                                has_id_divergence = True
+                                break
+
+            if not is_tg_valid or is_legacy or has_id_divergence:
                 rec_res = recover_malformed_dashboard(
                     tg_disk_file,
                     root_dir=base_root,
                     validator=v,
+                    force_heal=has_id_divergence,
                     write_back=True,
                 )
                 recovery_diagnostic = rec_res.diagnostic
@@ -3346,17 +3549,65 @@ def render_task_dashboard(
                 st_id = str(st.get("id", "")).strip().lstrip("#")
                 norm_id = f"{int(st_id):02d}" if st_id.isdigit() else st_id
                 curr_c = str(st.get("commit") or st.get("commit_sha") or "").strip()
-                if (not curr_c or curr_c == "-") and norm_id in existing_commits:
-                    st["commit"] = existing_commits[norm_id]
                 curr_s = str(st.get("status", "")).strip()
-                if norm_id in existing_commits and existing_commits[norm_id] != "-":
-                    st["status"] = "resolved"
-                elif norm_id in existing_statuses:
-                    ex_s = existing_statuses[norm_id]
-                    if v._is_status_resolved(ex_s):
+
+                has_disk_commit = bool(curr_c and curr_c != "-")
+                is_disk_unresolved = bool(curr_s and not v._is_status_resolved(curr_s))
+                identity_matches = ticket_identity_matches(st, recorded_identities) if recorded_identities else False
+                can_upgrade_legacy = bool(is_legacy and identity_matches)
+
+                if can_upgrade_legacy:
+                    ex_c = existing_commits.get(norm_id, "")
+                    ex_s = existing_statuses.get(norm_id, "")
+                    if ex_c and ex_c != "-":
+                        st["commit"] = ex_c
+                    elif has_disk_commit:
+                        st["commit"] = curr_c
+
+                    if v._is_status_resolved(ex_s) or (ex_c and ex_c != "-"):
                         st["status"] = "resolved"
-                    elif v._is_status_in_progress(ex_s) and not v._is_status_resolved(curr_s):
+                    elif v._is_status_in_progress(ex_s):
                         st["status"] = "in-progress"
+                    elif has_disk_commit:
+                        st["status"] = "resolved"
+                    elif curr_s:
+                        st["status"] = curr_s
+                    else:
+                        st["status"] = "ready-for-agent"
+                else:
+                    if not is_legacy:
+                        if has_disk_commit:
+                            st["status"] = "resolved"
+                            st["commit"] = curr_c
+                        elif v._is_status_resolved(curr_s):
+                            st["status"] = "resolved"
+                            ex_c = existing_commits.get(norm_id, "")
+                            st["commit"] = ex_c if (ex_c and ex_c != "-") else "-"
+                        else:
+                            st["status"] = curr_s if curr_s else "ready-for-agent"
+                            st["commit"] = "-"
+                    else:
+                        if has_disk_commit:
+                            st["status"] = "resolved"
+                            st["commit"] = curr_c
+                        elif is_disk_unresolved:
+                            st["status"] = curr_s
+                            st["commit"] = "-"
+                            if identity_matches and norm_id in existing_statuses and v._is_status_in_progress(existing_statuses[norm_id]):
+                                st["status"] = "in-progress"
+                        else:
+                            if identity_matches and (not curr_c or curr_c == "-") and norm_id in existing_commits:
+                                st["commit"] = existing_commits[norm_id]
+                            elif has_disk_commit:
+                                st["commit"] = curr_c
+
+                            if norm_id in existing_statuses and v._is_status_resolved(existing_statuses[norm_id]):
+                                st["status"] = "resolved"
+                            elif curr_s and v._is_status_resolved(curr_s):
+                                st["status"] = "resolved"
+                            elif norm_id in existing_commits and existing_commits[norm_id] != "-":
+                                if identity_matches:
+                                    st["status"] = "resolved"
 
     frontier_ids: list[str] = []
     if active_frontier is not None:

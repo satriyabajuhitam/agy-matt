@@ -495,26 +495,85 @@ def validate_session_anchor(
 
 
 def parse_ticket_blockers(blocked_by_raw: Any) -> list[str]:
-    """Parse blocker ticket IDs from raw 'Blocked by' field string or list."""
-    if isinstance(blocked_by_raw, list):
-        items = blocked_by_raw
+    """
+    [EDGE-DAG-SLUGS-01] Parse blocker ticket IDs from raw 'Blocked by' field string or list.
+    Normalizes sentinels (none, null, n/a, na, unblocked, frontier, []) to [] while retaining
+    numeric IDs (padded to 2 digits) and non-numeric slug tokens.
+    """
+    if blocked_by_raw is None:
+        return []
+
+    sentinels = {
+        "none",
+        "null",
+        "n/a",
+        "na",
+        "unblocked",
+        "frontier",
+        "[]",
+    }
+
+    if isinstance(blocked_by_raw, (int, float)):
+        return [f"{int(blocked_by_raw):02d}"]
+
+    items: list[object] = []
+    if isinstance(blocked_by_raw, (list, tuple, set)):
+        items = list(blocked_by_raw)
     else:
-        raw_str = str(blocked_by_raw or "").strip()
-        if not raw_str or raw_str.lower() in ("none", "none (frontier - can start immediately)", "[]"):
+        raw_str = str(blocked_by_raw).strip()
+        raw_lower = raw_str.lower().strip("`* \t")
+        if (
+            not raw_str
+            or raw_lower in sentinels
+            or raw_lower.startswith("none")
+            or raw_lower.startswith("unblocked")
+            or raw_lower.startswith("frontier")
+        ):
             return []
         if raw_str.startswith("[") and raw_str.endswith("]"):
             raw_str = raw_str[1:-1]
-        items = [p.strip() for p in raw_str.split(",") if p.strip()]
+        items = [p.strip() for p in re.split(r"[\n,]+", raw_str) if p.strip()]
 
     clean_ids: list[str] = []
     for item in items:
-        match = re.match(r"^(?:ticket-)?#?(\d+)", str(item).strip(), re.IGNORECASE)
+        if item is None:
+            continue
+        if isinstance(item, (int, float)):
+            val = f"{int(item):02d}"
+            if val not in clean_ids:
+                clean_ids.append(val)
+            continue
+        s = str(item).strip().lstrip("-* \t").strip("`'\"* \t")
+        if not s:
+            continue
+        s_clean = s.lstrip("#")
+        s_lower = s_clean.lower()
+        if (
+            s_lower in sentinels
+            or s_lower.startswith("none")
+            or s_lower.startswith("unblocked")
+            or s_lower.startswith("frontier")
+            or s_clean.strip("[] \t") == ""
+            or s_clean == "-"
+        ):
+            continue
+        match = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", s_clean, re.IGNORECASE)
         if match:
-            clean_ids.append(f"{int(match.group(1)):02d}")
+            clean_id = f"{int(match.group(1)):02d}"
+            if clean_id not in clean_ids:
+                clean_ids.append(clean_id)
         else:
-            clean_val = str(item).split(":")[0].strip().lstrip("#")
-            if clean_val and clean_val.lower() != "none":
-                clean_ids.append(clean_val)
+            candidate = re.sub(r"[:(\[].*$", "", s_clean).strip().strip("`'\"* \t")
+            cand_lower = candidate.lower()
+            if (
+                candidate
+                and cand_lower not in sentinels
+                and not cand_lower.startswith("none")
+                and not cand_lower.startswith("unblocked")
+                and not cand_lower.startswith("frontier")
+                and candidate not in clean_ids
+            ):
+                clean_ids.append(candidate)
     return clean_ids
 
 

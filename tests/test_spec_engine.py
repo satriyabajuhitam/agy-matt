@@ -482,6 +482,72 @@ Scenario: [AUTH-03] Replay Attack Detected
             self.assertTrue(report["covered"])
             self.assertEqual(report["coverage_percent"], 100.0)
 
+    def test_check_coverage_delta_spec_filters_baseline_living_scenarios(self):
+        """
+        [RETRO-C3] Verifies that check_coverage on a delta spec filters out unchanged baseline scenarios
+        present in the target living specification, requiring ticket coverage only for delta scenarios.
+        """
+        living_spec_content = """# Spec: Core Payment Service
+Domain: payment
+Status: ready-for-agent
+
+## Requirements
+### Requirement: Payment Processing
+Process cards and record ledger entries.
+#### Scenario: [PAY-01] Process Credit Card Charge
+- GIVEN a valid credit card
+- WHEN payment is charged
+- THEN return 200 OK
+#### Scenario: [PAY-02] Reject Expired Card
+- GIVEN an expired credit card
+- WHEN payment is charged
+- THEN return 400 Bad Request
+"""
+        delta_spec_content = """# Spec Delta: Payment 3D Secure Verification
+Target Domain: payment
+Target Spec: docs/specs/payment/spec.md
+Status: ready-for-agent
+
+## Context & Motivation
+Add 3DS verification.
+
+## MODIFIED Requirements
+### Requirement: Payment Processing
+Process cards with optional 3DS challenge.
+#### Scenario: [PAY-01] Process Credit Card Charge
+- GIVEN a valid credit card
+- WHEN payment is charged
+- THEN return 200 OK
+#### Scenario: [PAY-02] Reject Expired Card
+- GIVEN an expired credit card
+- WHEN payment is charged
+- THEN return 400 Bad Request
+#### Scenario: [PAY-03] Challenge 3DS Card
+- GIVEN a 3DS-enrolled card
+- WHEN payment is charged
+- THEN trigger challenge redirect
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            living_file = Path(tmpdir) / "living-spec.md"
+            living_file.write_text(living_spec_content, encoding="utf-8")
+
+            issues_dir = Path(tmpdir) / "issues"
+            issues_dir.mkdir()
+            # Only ticket covering the new delta scenario PAY-03
+            (issues_dir / "01.md").write_text("# 01\nRequirement: Payment Processing\nScenario: [PAY-03]\n", encoding="utf-8")
+
+            report = self.checker.check_coverage_string(
+                delta_spec_content,
+                issues_dir,
+                target_spec=living_file,
+            )
+            # Must achieve 100% coverage because PAY-01 and PAY-02 are baseline scenarios
+            self.assertTrue(report["covered"])
+            self.assertEqual(report["coverage_percent"], 100.0)
+            self.assertEqual(report["total_scenarios"], 1)
+            self.assertEqual(report["covered_scenarios"], ["PAY-03"])
+            self.assertEqual(report["uncovered_scenarios"], [])
+
 
 class TestWorkflowDAGChecker(unittest.TestCase):
     """Verifies declarative workflow schema DAG validation and prerequisite phase gates."""

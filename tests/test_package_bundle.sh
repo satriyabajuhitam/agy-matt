@@ -130,7 +130,7 @@ echo "Test 7: Strict archive contents inspection"
 TAR_LIST=$(tar -tzf "$TAR_FILE")
 
 # Check required runtime assets are present
-RUNTIME_REQUIRED=("plugin.json" "hooks.json" "README.md" "skills/" "agents/" "rules/" "scripts/" "hooks/" "templates/" "schemas/")
+RUNTIME_REQUIRED=("plugin.json" "hooks.json" "icon.png" "README.md" "skills/" "agents/" "rules/" "scripts/" "hooks/" "templates/" "schemas/")
 MISSING_ASSETS=()
 for asset in "${RUNTIME_REQUIRED[@]}"; do
   if ! echo "$TAR_LIST" | grep -q "^${asset}"; then
@@ -152,10 +152,14 @@ BLACKLIST_PATTERNS=(
   "^docs"
   "PROJECT_STATE\.md"
   "ARCHITECTURE\.md"
+  "CODING_STANDARDS\.md"
+  "GLOSSARY\.md"
   "^\.agents"
   "^\.scratch"
   "__pycache__"
   "\.DS_Store"
+  "Thumbs\.db"
+  "\.swp"
   "\.pyc"
   "dist"
 )
@@ -180,8 +184,8 @@ UNPACK_DIR="${TEST_TMP_DIR}/unpacked"
 mkdir -p "$UNPACK_DIR"
 tar -xzf "$TAR_FILE" -C "$UNPACK_DIR"
 
-if [[ -f "${UNPACK_DIR}/plugin.json" && -f "${UNPACK_DIR}/hooks.json" && -f "${UNPACK_DIR}/README.md" ]]; then
-  pass "Unpacked core manifest and metadata files exist"
+if [[ -f "${UNPACK_DIR}/plugin.json" && -f "${UNPACK_DIR}/hooks.json" && -f "${UNPACK_DIR}/README.md" && -f "${UNPACK_DIR}/icon.png" ]]; then
+  pass "Unpacked core manifest, logo icon, and metadata files exist"
 else
   fail "Unpacked core files missing"
 fi
@@ -239,6 +243,67 @@ if [[ -f "${REPO_DIST}/agy-matt.tar.gz" && -f "${REPO_DIST}/agy-matt.tar.gz.sha2
   pass "Default invocation successfully created ${REPO_DIST}/agy-matt.tar.gz"
 else
   fail "Default invocation failed to create ${REPO_DIST}/agy-matt.tar.gz"
+fi
+
+# Test 11: [ERR-PARITY-02] Abort on missing mandatory runtime asset in source workspace
+echo "Test 11: [ERR-PARITY-02] Abort on missing mandatory runtime asset in source workspace"
+MOCK_REPO="${TEST_TMP_DIR}/mock_bundle_repo"
+mkdir -p "${MOCK_REPO}/scripts"
+cp "${PACKAGE_SCRIPT}" "${MOCK_REPO}/scripts/package-bundle.sh"
+chmod +x "${MOCK_REPO}/scripts/package-bundle.sh"
+
+echo '{"name": "agy-matt"}' > "${MOCK_REPO}/plugin.json"
+echo '{"hooks": []}' > "${MOCK_REPO}/hooks.json"
+echo "# agy-matt" > "${MOCK_REPO}/README.md"
+mkdir -p "${MOCK_REPO}/skills" "${MOCK_REPO}/agents" "${MOCK_REPO}/rules" "${MOCK_REPO}/hooks" "${MOCK_REPO}/templates" "${MOCK_REPO}/schemas"
+
+ERR_DIST="${TEST_TMP_DIR}/err_dist_11"
+set +e
+ERR_OUT=$("${MOCK_REPO}/scripts/package-bundle.sh" --output-dir "$ERR_DIST" 2>&1)
+ERR_EXIT=$?
+set -e
+
+if [[ "$ERR_EXIT" -ne 0 && "$ERR_OUT" =~ Error && ! "$ERR_OUT" =~ "Warning:" && ! "$ERR_OUT" =~ "SUCCESS" ]]; then
+  pass "package-bundle.sh aborts with non-zero exit code on missing asset (icon.png) without success banner"
+else
+  fail "package-bundle.sh did not fail as expected on missing asset (exit: $ERR_EXIT, out: $ERR_OUT)"
+fi
+
+# Test 12: [ERR-PARITY-02] Abort on dangling or cyclic symlink in source workspace
+echo "Test 12: [ERR-PARITY-02] Abort on dangling or cyclic symlink in source workspace"
+ln -s "${MOCK_REPO}/nonexistent_target.png" "${MOCK_REPO}/icon.png"
+
+ERR_DIST_12="${TEST_TMP_DIR}/err_dist_12"
+set +e
+ERR_OUT_12=$("${MOCK_REPO}/scripts/package-bundle.sh" --output-dir "$ERR_DIST_12" 2>&1)
+ERR_EXIT_12=$?
+set -e
+
+rm -f "${MOCK_REPO}/icon.png"
+
+if [[ "$ERR_EXIT_12" -ne 0 && "$ERR_OUT_12" =~ Error && ! "$ERR_OUT_12" =~ "Warning:" && ! "$ERR_OUT_12" =~ "SUCCESS" ]]; then
+  pass "package-bundle.sh aborts with non-zero exit code on dangling symlink without success banner"
+else
+  fail "package-bundle.sh did not fail as expected on dangling symlink (exit: $ERR_EXIT_12, out: $ERR_OUT_12)"
+fi
+
+# Test 13: [ERR-PARITY-02] Abort on unwritable destination directory
+echo "Test 13: [ERR-PARITY-02] Abort on unwritable destination directory"
+echo "fake-icon" > "${MOCK_REPO}/icon.png"
+UNWRITABLE_DIST="${TEST_TMP_DIR}/unwritable_dist"
+mkdir -p "$UNWRITABLE_DIST"
+chmod 555 "$UNWRITABLE_DIST"
+
+set +e
+ERR_OUT_13=$("${MOCK_REPO}/scripts/package-bundle.sh" --output-dir "$UNWRITABLE_DIST" 2>&1)
+ERR_EXIT_13=$?
+set -e
+chmod 777 "$UNWRITABLE_DIST"
+
+if [[ "$ERR_EXIT_13" -ne 0 && "$ERR_OUT_13" =~ (writable|Permission|denied|Error) && ! "$ERR_OUT_13" =~ "SUCCESS" ]]; then
+  pass "package-bundle.sh aborts with non-zero exit code on unwritable destination directory"
+else
+  fail "package-bundle.sh did not fail as expected on unwritable destination (exit: $ERR_EXIT_13, out: $ERR_OUT_13)"
 fi
 
 echo "============================================================"

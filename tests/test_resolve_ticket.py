@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 
 def _init_test_execution_state(feature_dir: Path, ticket_id: str = "01") -> None:
@@ -8295,6 +8297,92 @@ class TestOrphanAndSelfReferentialBlockers(unittest.TestCase):
         self.assertEqual(sorted(res_multi.self_referential_tickets), ["02", "03"])
         self.assertEqual(len(res_multi.errors), 2)
 
+    def test_orphan_and_self_referential_blockers_edge_dag_slugs_01(self):
+        """
+        [EDGE-DAG-SLUGS-01] GIVEN ticket metadata or on-disk tickets passed to public
+        validate_ticket_blockers(), ManifestValidator.validate_ticket_blockers(),
+        topological_sort_tickets(), or parse_ticket_blockers() containing non-numeric
+        slug self-references ({"id": "CORE", "blocked_by": "core"}), sentinel strings
+        (None, null, n/a, na, unblocked, frontier, []), and orphan blocker IDs
+        ({"id": "02", "blockers": ["88", "99"]}),
+        WHEN blocker integrity is evaluated with raise_on_cycle=False and raise_on_cycle=True,
+        THEN "CORE" blocked by "core" MUST return is_valid = False (self_referential_tickets == ["CORE"])
+        and raise DagCycleError ([ERR-DAG-CYCLE]), sentinels MUST normalize to [] without
+        false warnings, and orphan blockers MUST return is_valid = True with [ERR-DAG-ORPHAN] warnings.
+        """
+        from scripts.internal.resolve_ticket import (
+            validate_ticket_blockers,
+            topological_sort_tickets,
+            DagCycleError,
+        )
+        from scripts.internal.verify_integrity import ManifestValidator
+        from scripts.internal.execution_state import parse_ticket_blockers
+
+        # 1. Non-numeric slug self-reference with raise_on_cycle=False
+        slug_self_ref = [{"id": "CORE", "blocked_by": "core"}]
+        res_slug = validate_ticket_blockers(slug_self_ref, raise_on_cycle=False)
+        self.assertFalse(res_slug.is_valid)
+        self.assertEqual(res_slug.self_referential_tickets, ["CORE"])
+        self.assertEqual(res_slug.orphan_blockers, [])
+
+        # 2. Non-numeric slug self-reference with raise_on_cycle=True on validate_ticket_blockers
+        with self.assertRaises(DagCycleError) as ctx_vb:
+            validate_ticket_blockers(slug_self_ref, raise_on_cycle=True)
+        self.assertIn("[ERR-DAG-CYCLE]", str(ctx_vb.exception))
+
+        # 3. ManifestValidator.validate_ticket_blockers integration
+        v = ManifestValidator()
+        res_v_slug = v.validate_ticket_blockers(slug_self_ref, raise_on_cycle=False)
+        self.assertFalse(res_v_slug.is_valid)
+        self.assertEqual(res_v_slug.self_referential_tickets, ["CORE"])
+
+        with self.assertRaises(DagCycleError) as ctx_mv:
+            v.validate_ticket_blockers(slug_self_ref, raise_on_cycle=True)
+        self.assertIn("[ERR-DAG-CYCLE]", str(ctx_mv.exception))
+
+        # 4. topological_sort_tickets integration raises DagCycleError
+        with self.assertRaises(DagCycleError) as ctx_topo:
+            topological_sort_tickets(slug_self_ref)
+        self.assertIn("[ERR-DAG-CYCLE]", str(ctx_topo.exception))
+
+        # 5. Sentinel normalization in parse_ticket_blockers
+        sentinels = ["None", "null", "n/a", "na", "unblocked", "frontier", "[]", None]
+        for s in sentinels:
+            self.assertEqual(parse_ticket_blockers(s), [], f"Sentinel {s!r} must normalize to [] in parse_ticket_blockers")
+            if s is not None:
+                self.assertEqual(parse_ticket_blockers([s]), [], f"List sentinel [{s!r}] must normalize to []")
+
+        # 6. Sentinel normalization in validate_ticket_blockers and ManifestValidator
+        sentinel_tickets = [
+            {"id": f"{i+1:02d}", "blocked_by": s}
+            for i, s in enumerate(["None", "null", "n/a", "na", "unblocked", "frontier", "[]"])
+        ]
+        res_sentinels = validate_ticket_blockers(sentinel_tickets, emit_warnings=False)
+        self.assertTrue(res_sentinels.is_valid)
+        self.assertEqual(res_sentinels.warnings, [])
+        self.assertEqual(res_sentinels.orphan_blockers, [])
+        self.assertEqual(res_sentinels.self_referential_tickets, [])
+
+        res_mv_sentinels = v.validate_ticket_blockers(sentinel_tickets, emit_warnings=False)
+        self.assertTrue(res_mv_sentinels.is_valid)
+        self.assertEqual(res_mv_sentinels.warnings, [])
+        self.assertEqual(res_mv_sentinels.orphan_blockers, [])
+
+        # 7. Orphan blockers return is_valid=True with [ERR-DAG-ORPHAN] warnings
+        orphan_tickets = [{"id": "02", "blockers": ["88", "99"]}]
+        res_orph = validate_ticket_blockers(orphan_tickets, emit_warnings=False)
+        self.assertTrue(res_orph.is_valid)
+        self.assertEqual(res_orph.orphan_blockers, [("02", "88"), ("02", "99")])
+        self.assertTrue(all("[ERR-DAG-ORPHAN]" in w for w in res_orph.warnings))
+        self.assertEqual(len(res_orph.errors), 0)
+
+
+setattr(
+    TestOrphanAndSelfReferentialBlockers,
+    "test_orphan_and_self_referential_blockers or modern_clustered_precedence",
+    TestOrphanAndSelfReferentialBlockers.test_orphan_and_self_referential_blockers_edge_dag_slugs_01,
+)
+
 
 class TestDeterministicCliScaffolding(unittest.TestCase):
     """
@@ -8464,6 +8552,234 @@ class TestDeterministicCliScaffolding(unittest.TestCase):
             render_task_dashboard(missing_slug_dir, root_dir=self.test_root)
         self.assertIn("[ERR-SCAFFOLD-EMPTY]", str(ctx.exception))
         self.assertIn("No ticket files found in .scratch/missing-feature/issues/.", str(ctx.exception))
+
+    def test_fresh_ticket_frontmatter_precedence_over_stale_task_graph_resolved(self):
+        """
+        [RETRO-C2] Verifies freshly scaffolded ticket frontmatter ('Status: ready-for-agent')
+        takes precedence over stale resolved rows and commits in pre-existing task-graph.md.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        feat_slug = "fresh-ticket-precedence-feature"
+        feat_dir = self.test_root / ".scratch" / feat_slug
+        issues_dir = feat_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Stale task-graph.md with ticket 01 marked resolved with verified commit
+        stale_tg = feat_dir / "task-graph.md"
+        stale_tg.write_text(
+            "# Task Graph: Feature Dashboard (100% complete)\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md` |\n\n"
+            "## 📋 Ticket Execution Status Progress Table\n"
+            "| ID | Title | Blockers | Status | Verified Commit |\n"
+            "| :---: | :--- | :--- | :---: | :---: |\n"
+            "| [01] | Prior Stale Ticket | None | ✅ resolved | abc1234 |\n\n"
+            "## Dependency DAG\n```mermaid\ngraph TD\n  T01[\"01: Prior Stale Ticket (Resolved)\"]\n```\n",
+            encoding="utf-8",
+        )
+
+        # 2. Freshly scaffolded ticket 01 on disk with Status: ready-for-agent and no commit
+        ticket_01 = issues_dir / "01-fresh-feature.md"
+        ticket_01.write_text(
+            "---\n"
+            "id: '01'\n"
+            "title: 'Fresh Feature Ticket'\n"
+            "Status: ready-for-agent\n"
+            "blockers: []\n"
+            "---\n\n"
+            "# Fresh Feature Ticket\n\n"
+            "Implementation details.\n",
+            encoding="utf-8",
+        )
+
+        rendered = render_task_dashboard(feat_dir, root_dir=self.test_root)
+        # Ticket 01 MUST NOT be marked resolved and MUST NOT inherit stale commit abc1234
+        self.assertNotIn("✅ resolved", rendered)
+        self.assertNotIn("abc1234", rendered)
+        self.assertIn("ready-for-agent", rendered)
+
+    def test_retro_c2_err_dag_stale_01_mismatched_title_and_link_precedence(self) -> None:
+        """
+        [ERR-DAG-STALE-01] [RETRO-C2] GIVEN a legacy flat or modern clustered task-graph.md where Ticket 01
+        is titled 'Prior Stale Ticket' or links to 'issues/01-old-slug.md' with '✅ resolved' and commit 'abc1234',
+        while freshly scaffolded on-disk 'issues/01-fresh-feature.md' is titled 'Fresh Feature Ticket'
+        with 'Status: ready-for-agent' and no commit SHA,
+        WHEN render_task_dashboard(), recover_malformed_dashboard(), or upgrade_legacy_task_graph() renders the dashboard,
+        THEN on-disk ticket frontmatter MUST take strict precedence, rendering Ticket 01 as ready-for-agent
+        in S_FRONTIER without stale commit 'abc1234'.
+        """
+        from scripts.internal.resolve_ticket import (
+            is_legacy_task_graph,
+            recover_malformed_dashboard,
+            render_task_dashboard,
+            upgrade_legacy_task_graph,
+        )
+
+        feat_slug = "stale-mismatch-precedence"
+        feat_dir = self.test_root / ".scratch" / feat_slug
+        issues_dir = feat_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        ticket_01 = issues_dir / "01-fresh-feature.md"
+        ticket_01.write_text(
+            "# 01: Fresh Feature Ticket\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n"
+            "**Context:** spec.md#L1-L10\n"
+            "**Seam:** seam.py\n"
+            "**Verification:** verify.sh\n"
+            "**Guardrails:** strict\n",
+            encoding="utf-8",
+        )
+
+        legacy_stale_link = (
+            f"# Task Graph: {feat_slug}\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  T01["01: Prior Stale Ticket (Resolved)"]\n'
+            "  classDef resolved fill:#238636;\n"
+            "  class T01 resolved;\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-old-slug.md) | Prior Stale Ticket | None | ✅ resolved | abc1234 |\n"
+        )
+        self.assertTrue(is_legacy_task_graph(legacy_stale_link))
+
+        clustered_stale_title = (
+            f"# Task Graph: {feat_slug}\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |\n"
+            f"| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/{feat_slug}/spec.md` |\n"
+            f"| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/{feat_slug}/issues/*.md` |\n"
+            f"| 4 | Implementation Swarm | ✅ completed (1/1 resolved) | `/implement <NN>` | Verified Commits on HEAD |\n"
+            f"| 5 | Two-Axis Code Review | 🟡 in-progress | `/code-review` | `.scratch/{feat_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/{feat_slug}/security-audit.md` |\n"
+            f"| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+            f"| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |\n\n"
+            "## Dependency DAG\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  subgraph S_RESOLVED["✅ Completed & Verified"]\n'
+            '    T01["01: Prior Stale Ticket (Resolved)"]\n'
+            "  end\n\n"
+            '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
+            "    %% None\n"
+            "  end\n\n"
+            '  subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]\n'
+            "    %% None\n"
+            "  end\n\n"
+            '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n'
+            "    %% None\n"
+            "  end\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-old-slug.md) | Prior Stale Ticket | None | ✅ resolved | abc1234 |\n"
+        )
+        self.assertFalse(is_legacy_task_graph(clustered_stale_title))
+
+        tg_path = feat_dir / "task-graph.md"
+        for stale_variant in (legacy_stale_link, clustered_stale_title):
+            for entrypoint in (render_task_dashboard, recover_malformed_dashboard, upgrade_legacy_task_graph):
+                tg_path.write_text(stale_variant, encoding="utf-8")
+                res = entrypoint(feat_dir, root_dir=self.test_root)
+                artifact = res.artifact
+                self.assertNotIn("abc1234", artifact)
+                self.assertNotIn("✅ resolved", artifact)
+                self.assertNotIn("Prior Stale Ticket", artifact)
+                self.assertIn('subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', artifact)
+                self.assertIn('T01["01: Fresh Feature Ticket (Frontier)"]', artifact)
+                self.assertIn("ready-for-agent", artifact)
+
+
+class TestTicketIdentityMatches(unittest.TestCase):
+    """
+    [DAG-UPG-01] [ERR-DAG-STALE-01] [TYPE-01] Regression and safety tests for ticket_identity_matches.
+    Verifies ticket_identity_matches handles arbitrary objects (None, int, str, dict) safely
+    without unhandled exceptions and computes identity correctly.
+    """
+
+    def test_ticket_identity_matches_arbitrary_non_dict_ticket_objects(self):
+        """Verifies arbitrary non-dict on_disk_ticket inputs (None, int, str, list, object) return False safely."""
+        from scripts.internal.resolve_ticket import ticket_identity_matches
+
+        recorded = {"01": {"titles": ["core parser"], "links": ["issues/01-parser.md"]}}
+        for non_dict in (None, 123, 45.6, "01", ["list"], (1, 2), object()):
+            with self.subTest(on_disk_ticket=non_dict):
+                self.assertFalse(ticket_identity_matches(non_dict, recorded))
+
+    def test_ticket_identity_matches_arbitrary_recorded_identities_objects(self):
+        """Verifies arbitrary non-mapping recorded_identities inputs (None, int, str, list, object) return False safely."""
+        from scripts.internal.resolve_ticket import ticket_identity_matches
+
+        valid_ticket = {"id": "01", "title": "Core Parser", "path": "issues/01-parser.md"}
+        for non_mapping in (None, 123, 45.6, "string", ["list"], (1, 2), object()):
+            with self.subTest(recorded_identities=non_mapping):
+                self.assertFalse(ticket_identity_matches(valid_ticket, non_mapping))
+
+    def test_ticket_identity_matches_malformed_and_partial_dict_objects(self):
+        """Verifies dicts with missing, None, or unexpected fields are handled safely."""
+        from scripts.internal.resolve_ticket import ticket_identity_matches
+
+        recorded = {"01": {"titles": ["core parser"], "links": ["issues/01-parser.md"]}}
+
+        # Empty dict
+        self.assertFalse(ticket_identity_matches({}, recorded))
+        # Missing or None id
+        self.assertFalse(ticket_identity_matches({"id": None}, recorded))
+        self.assertFalse(ticket_identity_matches({"title": "Core Parser"}, recorded))
+        # Unrecorded id
+        self.assertFalse(ticket_identity_matches({"id": "99", "title": "Core Parser"}, recorded))
+        # Id exists, but title and path are None
+        self.assertFalse(ticket_identity_matches({"id": "01", "title": None, "path": None}, recorded))
+        # Malformed recorded entry (e.g. entry is None or non-mapping)
+        self.assertFalse(ticket_identity_matches({"id": "01", "title": "Core Parser"}, {"01": None}))
+        self.assertFalse(ticket_identity_matches({"id": "01", "title": "Core Parser"}, {"01": "not-a-dict"}))
+        self.assertFalse(ticket_identity_matches({"id": "01", "title": "Core Parser"}, {"01": {"titles": None, "links": None}}))
+
+    def test_ticket_identity_matches_successful_matching(self):
+        """Verifies positive matches on normalized titles and relative issue link paths."""
+        from scripts.internal.resolve_ticket import ticket_identity_matches
+
+        recorded = {
+            "01": {
+                "titles": ["core parser"],
+                "links": ["issues/01-core-parser.md"],
+            }
+        }
+
+        # 1. Title match (with formatting, status annotations, numeric prefixes)
+        ticket_title_match = {
+            "id": "01",
+            "title": "Ticket 01: Core Parser (Frontier)",
+            "path": "issues/different-name.md",
+        }
+        self.assertTrue(ticket_identity_matches(ticket_title_match, recorded))
+
+        # 2. Path match by filename
+        ticket_path_match = {
+            "id": "01",
+            "title": "Unrelated Title",
+            "path": ".scratch/feature-x/issues/01-core-parser.md",
+        }
+        self.assertTrue(ticket_identity_matches(ticket_path_match, recorded))
+
+        # 3. Mismatch on both title and path
+        ticket_mismatch = {
+            "id": "01",
+            "title": "Completely Different Title",
+            "path": ".scratch/feature-x/issues/01-different.md",
+        }
+        self.assertFalse(ticket_identity_matches(ticket_mismatch, recorded))
 
 
 if __name__ == "__main__":
