@@ -124,6 +124,7 @@ mkdir -p "${MOCK_BRANCH_DIR}/agy-matt-main"
 # Copy runtime assets into agy-matt-main
 cp -R "${PLUGIN_ROOT}/plugin.json" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/hooks.json" "${MOCK_BRANCH_DIR}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/icon.png" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/README.md" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/skills" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/agents" "${MOCK_BRANCH_DIR}/agy-matt-main/"
@@ -131,6 +132,7 @@ cp -R "${PLUGIN_ROOT}/rules" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/scripts" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/hooks" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/templates" "${MOCK_BRANCH_DIR}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/schemas" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 # Add dummy development files in branch archive to ensure installer filters them
 mkdir -p "${MOCK_BRANCH_DIR}/agy-matt-main/evals" "${MOCK_BRANCH_DIR}/agy-matt-main/docs"
 echo "evals content" > "${MOCK_BRANCH_DIR}/agy-matt-main/evals/case.json"
@@ -251,9 +253,15 @@ else
   pass "Branch fallback strictly filtered out development assets (evals, docs, PROJECT_STATE.md)"
 fi
 
+if [[ -f "${FALLBACK_PLUGIN_DIR}/icon.png" && -d "${FALLBACK_PLUGIN_DIR}/schemas" ]]; then
+  pass "Branch fallback deployed icon.png and schemas"
+else
+  fail "Branch fallback missing icon.png or schemas"
+fi
+
 # Test 9: Complete runtime asset structure & permissions
 echo "Test 9: Complete runtime asset structure and permissions"
-ASSETS_REQUIRED=("plugin.json" "hooks.json" "README.md" "skills" "agents" "rules" "scripts" "hooks" "templates")
+ASSETS_REQUIRED=("plugin.json" "hooks.json" "icon.png" "README.md" "skills" "agents" "rules" "scripts" "hooks" "templates" "schemas")
 MISSING_ASSETS=()
 for asset in "${ASSETS_REQUIRED[@]}"; do
   if [[ ! -e "${DEFAULT_PLUGIN_DIR}/${asset}" ]]; then
@@ -262,7 +270,7 @@ for asset in "${ASSETS_REQUIRED[@]}"; do
 done
 
 if [[ ${#MISSING_ASSETS[@]} -eq 0 ]]; then
-  pass "All required runtime assets (skills, agents, rules, scripts, hooks, templates) present"
+  pass "All required runtime assets (skills, agents, rules, scripts, hooks, templates, schemas, icon) present"
 else
   fail "Missing runtime assets: ${MISSING_ASSETS[*]}"
 fi

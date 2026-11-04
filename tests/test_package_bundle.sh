@@ -130,7 +130,7 @@ echo "Test 7: Strict archive contents inspection"
 TAR_LIST=$(tar -tzf "$TAR_FILE")
 
 # Check required runtime assets are present
-RUNTIME_REQUIRED=("plugin.json" "hooks.json" "README.md" "skills/" "agents/" "rules/" "scripts/" "hooks/" "templates/" "schemas/")
+RUNTIME_REQUIRED=("plugin.json" "hooks.json" "icon.png" "README.md" "skills/" "agents/" "rules/" "scripts/" "hooks/" "templates/" "schemas/")
 MISSING_ASSETS=()
 for asset in "${RUNTIME_REQUIRED[@]}"; do
   if ! echo "$TAR_LIST" | grep -q "^${asset}"; then
@@ -152,10 +152,14 @@ BLACKLIST_PATTERNS=(
   "^docs"
   "PROJECT_STATE\.md"
   "ARCHITECTURE\.md"
+  "CODING_STANDARDS\.md"
+  "GLOSSARY\.md"
   "^\.agents"
   "^\.scratch"
   "__pycache__"
   "\.DS_Store"
+  "Thumbs\.db"
+  "\.swp"
   "\.pyc"
   "dist"
 )
@@ -180,8 +184,8 @@ UNPACK_DIR="${TEST_TMP_DIR}/unpacked"
 mkdir -p "$UNPACK_DIR"
 tar -xzf "$TAR_FILE" -C "$UNPACK_DIR"
 
-if [[ -f "${UNPACK_DIR}/plugin.json" && -f "${UNPACK_DIR}/hooks.json" && -f "${UNPACK_DIR}/README.md" ]]; then
-  pass "Unpacked core manifest and metadata files exist"
+if [[ -f "${UNPACK_DIR}/plugin.json" && -f "${UNPACK_DIR}/hooks.json" && -f "${UNPACK_DIR}/README.md" && -f "${UNPACK_DIR}/icon.png" ]]; then
+  pass "Unpacked core manifest, logo icon, and metadata files exist"
 else
   fail "Unpacked core files missing"
 fi

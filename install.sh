@@ -117,16 +117,37 @@ if [[ "$MODE" == "symlink" ]]; then
   echo -e "${GREEN}✔ Successfully symlinked ${PLUGIN_NAME} to ${TARGET_DIR}${NC}"
 else
   mkdir -p "${TARGET_DIR}"
-  # Copy necessary plugin assets
-  cp -r "${SOURCE_DIR}/plugin.json" "${TARGET_DIR}/"
-  cp -r "${SOURCE_DIR}/rules" "${TARGET_DIR}/"
-  cp -r "${SOURCE_DIR}/skills" "${TARGET_DIR}/"
-  cp -r "${SOURCE_DIR}/agents" "${TARGET_DIR}/"
-  if [[ -f "${SOURCE_DIR}/hooks.json" ]]; then
-    cp "${SOURCE_DIR}/hooks.json" "${TARGET_DIR}/"
+  RUNTIME_ASSETS=(
+    "plugin.json"
+    "hooks.json"
+    "icon.png"
+    "README.md"
+    "skills"
+    "agents"
+    "rules"
+    "scripts"
+    "hooks"
+    "templates"
+    "schemas"
+  )
+  for asset in "${RUNTIME_ASSETS[@]}"; do
+    if [[ -e "${SOURCE_DIR}/${asset}" ]]; then
+      cp -R "${SOURCE_DIR}/${asset}" "${TARGET_DIR}/${asset}"
+    fi
+  done
+
+  rm -rf "${TARGET_DIR}/.git" "${TARGET_DIR}/evals" "${TARGET_DIR}/tests" "${TARGET_DIR}/docs" \
+         "${TARGET_DIR}/PROJECT_STATE.md" "${TARGET_DIR}/ARCHITECTURE.md" "${TARGET_DIR}/.agents" \
+         "${TARGET_DIR}/.scratch" "${TARGET_DIR}/CODING_STANDARDS.md" "${TARGET_DIR}/GLOSSARY.md"
+
+  find "${TARGET_DIR}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+  find "${TARGET_DIR}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
+
+  if [[ -d "${TARGET_DIR}/scripts" ]]; then
+    chmod -R +x "${TARGET_DIR}/scripts" 2>/dev/null || true
   fi
-  if [[ -f "${SOURCE_DIR}/README.md" ]]; then
-    cp "${SOURCE_DIR}/README.md" "${TARGET_DIR}/"
+  if [[ -d "${TARGET_DIR}/hooks" ]]; then
+    chmod -R +x "${TARGET_DIR}/hooks" 2>/dev/null || true
   fi
   echo -e "${GREEN}✔ Successfully copied ${PLUGIN_NAME} to ${TARGET_DIR}${NC}"
 fi

@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -329,6 +330,8 @@ PERMITTED_MANIFEST_KEYS: set[str] = {
     "suggestedPrompts",
     "disabled",
     "logo",
+    "icon",
+    "hooks",
 }
 
 
@@ -513,6 +516,210 @@ class ManifestValidator:
                                     f"Suggested prompt references non-existent skill '/{cmd}' (expected at skills/{cmd}/SKILL.md)",
                                 )
                             )
+
+        # Validate Dual-Compatibility Manifest requirements ([MANIFEST-01], [ERR-MANIFEST-01])
+        dual_manifest_targets: dict[str, Path] = {}
+        for req_field in ("logo", "icon", "hooks"):
+            if req_field not in data or data[req_field] is None:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "MISSING_FIELD",
+                        f"Missing or empty required field '{req_field}' in plugin.json",
+                    )
+                )
+                continue
+
+            field_val = data[req_field]
+            if not isinstance(field_val, str) or not field_val.strip():
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "MALFORMED_FIELD",
+                        f"Field '{req_field}' must be a non-empty string in plugin.json",
+                    )
+                )
+                continue
+
+            clean_val = field_val.strip()
+            path_parts = Path(clean_val).parts
+            is_traversal = ".." in path_parts or ".." in clean_val.replace("\\", "/").split("/")
+            is_absolute = (
+                Path(clean_val).is_absolute()
+                or clean_val.startswith("/")
+                or clean_val.startswith("\\")
+                or os.path.isabs(clean_val)
+            )
+
+            if is_traversal or is_absolute:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "PATH_CONFINEMENT_VIOLATION",
+                        f"Field '{req_field}' must be a relative workspace path without parent traversal (got '{field_val}')",
+                    )
+                )
+                continue
+
+            rel_token = clean_val[2:] if clean_val.startswith("./") else clean_val
+            target_path = manifest_path.parent / rel_token
+
+            if not target_path.exists() or not target_path.is_file():
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "FILE_NOT_FOUND",
+                        f"Target file for '{req_field}' does not exist (expected at {rel_token})",
+                    )
+                )
+                continue
+
+            dual_manifest_targets[req_field] = target_path
+
+        if "logo" in dual_manifest_targets and "icon" in dual_manifest_targets:
+            logo_path = dual_manifest_targets["logo"]
+            icon_path = dual_manifest_targets["icon"]
+            if logo_path != icon_path:
+                try:
+                    if logo_path.resolve() != icon_path.resolve():
+                        errors.append(
+                            ValidationError(
+                                manifest_path,
+                                "MANIFEST_PARITY_VIOLATION",
+                                f"Manifest fields 'logo' ('{data.get('logo')}') and 'icon' ('{data.get('icon')}') must resolve to the identical file within plugin root",
+                            )
+                        )
+                except OSError:
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "MANIFEST_PARITY_VIOLATION",
+                            f"Manifest fields 'logo' ('{data.get('logo')}') and 'icon' ('{data.get('icon')}') must resolve to the identical file within plugin root",
+                        )
+                    )
+
+        if "icon" in dual_manifest_targets:
+            icon_path = dual_manifest_targets["icon"]
+            icon_bytes: bytes | None = None
+            try:
+                icon_bytes = icon_path.read_bytes()
+            except OSError as exc:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "FILE_READ_ERROR",
+                        f"Could not read icon file '{icon_path.name}': {exc}",
+                    )
+                )
+
+            if icon_bytes is not None:
+                if len(icon_bytes) >= 15360:
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "INVALID_ICON_SIZE",
+                            f"Icon file size {len(icon_bytes)} bytes exceeds maximum permitted 15360 bytes (15 KB)",
+                        )
+                    )
+
+                if len(icon_bytes) < 26:
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "INVALID_ICON_FORMAT",
+                            f"Icon file truncated ({len(icon_bytes)} bytes); minimum 26 header bytes required",
+                        )
+                    )
+                elif not icon_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "INVALID_ICON_FORMAT",
+                            "Icon file does not declare valid 8-byte PNG signature",
+                        )
+                    )
+                else:
+                    first_chunk_type = icon_bytes[12:16]
+                    if first_chunk_type != b"IHDR":
+                        chunk_repr = first_chunk_type.decode("latin1", errors="replace")
+                        errors.append(
+                            ValidationError(
+                                manifest_path,
+                                "INVALID_ICON_FORMAT",
+                                f"First PNG chunk must be 'IHDR', got '{chunk_repr}'",
+                            )
+                        )
+                    else:
+                        try:
+                            width, height, bit_depth, color_type = struct.unpack(">IIBB", icon_bytes[16:26])
+                        except (struct.error, IndexError) as exc:
+                            errors.append(
+                                ValidationError(
+                                    manifest_path,
+                                    "INVALID_ICON_FORMAT",
+                                    f"Failed to unpack PNG IHDR header: {exc}",
+                                )
+                            )
+                        else:
+                            if width != 256 or height != 256:
+                                errors.append(
+                                    ValidationError(
+                                        manifest_path,
+                                        "INVALID_ICON_GEOMETRY",
+                                        f"Icon dimensions must be 256x256, got {width}x{height}",
+                                    )
+                                )
+                            if bit_depth != 8:
+                                errors.append(
+                                    ValidationError(
+                                        manifest_path,
+                                        "INVALID_ICON_BIT_DEPTH",
+                                        f"Icon bit depth must be 8, got {bit_depth}",
+                                    )
+                                )
+                            if color_type != 6:
+                                errors.append(
+                                    ValidationError(
+                                        manifest_path,
+                                        "INVALID_ICON_COLOR_TYPE",
+                                        f"Icon color type must be 6 (RGBA), got {color_type}",
+                                    )
+                                )
+
+        if "hooks" in dual_manifest_targets:
+            hooks_file_target = dual_manifest_targets["hooks"]
+            hooks_content: str | None = None
+            try:
+                hooks_content = hooks_file_target.read_text(encoding="utf-8")
+            except OSError as exc:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "FILE_READ_ERROR",
+                        f"Could not read hooks file '{hooks_file_target.name}': {exc}",
+                    )
+                )
+
+            if hooks_content is not None:
+                try:
+                    hooks_json_data = json.loads(hooks_content)
+                except Exception as exc:
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "HOOKS_MALFORMED",
+                            f"Invalid JSON in hooks file '{hooks_file_target.name}': {exc}",
+                        )
+                    )
+                else:
+                    if not isinstance(hooks_json_data, dict):
+                        errors.append(
+                            ValidationError(
+                                manifest_path,
+                                "HOOKS_MALFORMED",
+                                f"Root of hooks file '{hooks_file_target.name}' must be a JSON object",
+                            )
+                        )
 
         return errors
 

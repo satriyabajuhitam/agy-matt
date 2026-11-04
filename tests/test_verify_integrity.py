@@ -4,10 +4,12 @@ Zero third-party dependencies; uses Python standard library unittest.
 """
 
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 # Add repo root to sys.path so scripts.internal.verify_integrity can be imported
@@ -17,6 +19,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from scripts.internal.verify_integrity import (
     FrontmatterParseError,
     FrontmatterValidator,
+    PERMITTED_MANIFEST_KEYS,
     parse_frontmatter,
     run_integrity_check,
 )
@@ -286,6 +289,9 @@ class TestManifestValidator(unittest.TestCase):
             (skills_dir / "ask-matt").mkdir(parents=True)
             (skills_dir / "ask-matt" / "SKILL.md").write_text("---\nname: ask-matt\ndescription: Test\n---\n")
 
+            (tmppath / "icon.png").write_bytes(_create_test_png(256, 256, 8, 6))
+            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
+
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
@@ -293,6 +299,9 @@ class TestManifestValidator(unittest.TestCase):
                 '  "displayName": "Test Suite",\n'
                 '  "description": "Test description",\n'
                 '  "version": "1.0.0",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json",\n'
                 '  "suggestedPrompts": ["Help me (/ask-matt)"]\n'
                 '}\n',
                 encoding="utf-8",
@@ -373,10 +382,16 @@ class TestManifestValidator(unittest.TestCase):
             (skills_dir / "scenario").mkdir(parents=True)
             (skills_dir / "scenario" / "SKILL.md").write_text("---\nname: scenario\ndescription: Test\n---\n")
 
+            (tmppath / "icon.png").write_bytes(_create_test_png(256, 256, 8, 6))
+            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
+
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
                 '  "name": "agy-matt",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json",\n'
                 '  "skills": ["./skills/codemod", "./skills/scenario"]\n'
                 '}\n',
                 encoding="utf-8",
@@ -422,10 +437,16 @@ class TestManifestValidator(unittest.TestCase):
             agents_dir.mkdir(parents=True)
             (agents_dir / "security-auditor.md").write_text("---\nname: security-auditor\ndescription: Test\ntools:\n  - view_file\n---\n")
 
+            (tmppath / "icon.png").write_bytes(_create_test_png(256, 256, 8, 6))
+            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
+
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
                 '  "name": "agy-matt",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json",\n'
                 '  "agents": ["./agents/security-auditor.md"]\n'
                 '}\n',
                 encoding="utf-8",
@@ -503,6 +524,409 @@ class TestManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "MANIFEST_MISSING_AGENT" and "agent-b.md" in err.message for err in errors))
 
+
+
+def _create_test_png(
+    width: int = 256,
+    height: int = 256,
+    bit_depth: int = 8,
+    color_type: int = 6,
+    first_chunk: bytes = b"IHDR",
+    truncate_bytes: int | None = None,
+    pad_to_size: int | None = None,
+) -> bytes:
+    sig = b"\x89PNG\r\n\x1a\n"
+    ihdr_data = struct.pack(">IIBBBBB", width, height, bit_depth, color_type, 0, 0, 0)
+    ihdr_crc = struct.pack(">I", zlib.crc32(first_chunk + ihdr_data))
+    ihdr_chunk = struct.pack(">I", 13) + first_chunk + ihdr_data + ihdr_crc
+
+    raw_scanlines = (b"\x00" + b"\x00" * (width * 4)) * min(height, 2)
+    compressed = zlib.compress(raw_scanlines)
+    idat_crc = struct.pack(">I", zlib.crc32(b"IDAT" + compressed))
+    idat_chunk = struct.pack(">I", len(compressed)) + b"IDAT" + compressed + idat_crc
+
+    iend_crc = struct.pack(">I", zlib.crc32(b"IEND"))
+    iend_chunk = struct.pack(">I", 0) + b"IEND" + iend_crc
+
+    payload = sig + ihdr_chunk + idat_chunk + iend_chunk
+    if truncate_bytes is not None:
+        return payload[:truncate_bytes]
+    if pad_to_size is not None and len(payload) < pad_to_size:
+        payload += b"\x00" * (pad_to_size - len(payload))
+    return payload
+
+
+class TestDualManifestValidator(unittest.TestCase):
+    """
+    [MANIFEST-01] [ERR-MANIFEST-01] [ERR-MANIFEST-02]
+    Comprehensive tests for Dual-Compatibility plugin.json schema & binary PNG IHDR validation.
+    """
+
+    def setUp(self):
+        if ManifestValidator is None:
+            self.fail("ManifestValidator could not be imported (RED phase)")
+        self.validator = ManifestValidator()
+
+    def test_dual_manifest_permitted_keys_and_valid_clean(self):
+        """[MANIFEST-01] Valid manifest declaring logo, icon, and hooks conforms with zero errors."""
+        self.assertIn("logo", PERMITTED_MANIFEST_KEYS)
+        self.assertIn("icon", PERMITTED_MANIFEST_KEYS)
+        self.assertIn("hooks", PERMITTED_MANIFEST_KEYS)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            icon_file = tmppath / "icon.png"
+            icon_file.write_bytes(_create_test_png(256, 256, 8, 6))
+
+            hooks_file = tmppath / "hooks.json"
+            hooks_file.write_text('{"quality-gate": {"enabled": true}}\n', encoding="utf-8")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "displayName": "Dual Manifest Test",\n'
+                '  "description": "Valid dual-compatibility manifest",\n'
+                '  "version": "0.1.0",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertEqual(errors, [])
+
+    def test_dual_manifest_omitted_required_fields(self):
+        """[ERR-MANIFEST-01] Omission of logo, icon, or hooks raises MISSING_FIELD errors."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MISSING_FIELD" and "logo" in err.message for err in errors))
+            self.assertTrue(any(err.category == "MISSING_FIELD" and "icon" in err.message for err in errors))
+            self.assertTrue(any(err.category == "MISSING_FIELD" and "hooks" in err.message for err in errors))
+
+    def test_dual_manifest_non_string_types(self):
+        """[ERR-MANIFEST-01] Non-string types for logo, icon, or hooks raise MALFORMED_FIELD."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": 12345,\n'
+                '  "icon": ["./icon.png"],\n'
+                '  "hooks": {"path": "./hooks.json"}\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MALFORMED_FIELD" and "logo" in err.message for err in errors))
+            self.assertTrue(any(err.category == "MALFORMED_FIELD" and "icon" in err.message for err in errors))
+            self.assertTrue(any(err.category == "MALFORMED_FIELD" and "hooks" in err.message for err in errors))
+
+    def test_dual_manifest_path_traversal_and_absolute(self):
+        """[ERR-MANIFEST-01] Absolute paths or parent traversal '..' raise PATH_CONFINEMENT_VIOLATION."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "../secret/logo.png",\n'
+                '  "icon": "/etc/shadow/icon.png",\n'
+                '  "hooks": "./nested/../../hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" and "logo" in err.message for err in errors))
+            self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" and "icon" in err.message for err in errors))
+            self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" and "hooks" in err.message for err in errors))
+
+    def test_dual_manifest_parity_divergence(self):
+        """[ERR-MANIFEST-01] Divergent logo and icon file targets raise MANIFEST_PARITY_VIOLATION."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            png_data = _create_test_png(256, 256, 8, 6)
+            (tmppath / "logo.png").write_bytes(png_data)
+            (tmppath / "other_icon.png").write_bytes(png_data)
+            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "./logo.png",\n'
+                '  "icon": "./other_icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MANIFEST_PARITY_VIOLATION" for err in errors))
+
+    def test_dual_manifest_missing_target_file(self):
+        """[ERR-MANIFEST-01] Non-existent targets raise FILE_NOT_FOUND errors."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "./missing.png",\n'
+                '  "icon": "./missing.png",\n'
+                '  "hooks": "./missing_hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "FILE_NOT_FOUND" and "missing.png" in err.message for err in errors))
+            self.assertTrue(any(err.category == "FILE_NOT_FOUND" and "missing_hooks.json" in err.message for err in errors))
+
+    def test_dual_manifest_truncated_png_header(self):
+        """[ERR-MANIFEST-01] PNG payload < 26 bytes raises INVALID_ICON_FORMAT without struct.error or IndexError."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
+
+            for truncated_len in (0, 8, 12, 25):
+                icon_file = tmppath / f"icon_{truncated_len}.png"
+                icon_file.write_bytes(_create_test_png(256, 256, 8, 6, truncate_bytes=truncated_len))
+
+                manifest_file = tmppath / f"plugin_{truncated_len}.json"
+                manifest_file.write_text(
+                    '{\n'
+                    '  "name": "agy-matt",\n'
+                    f'  "logo": "./icon_{truncated_len}.png",\n'
+                    f'  "icon": "./icon_{truncated_len}.png",\n'
+                    '  "hooks": "./hooks.json"\n'
+                    '}\n',
+                    encoding="utf-8",
+                )
+                errors = self.validator.validate_manifest(manifest_file, skills_dir)
+                self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" for err in errors))
+
+    def test_dual_manifest_non_png_signature(self):
+        """[ERR-MANIFEST-01] Non-PNG signature bytes raise INVALID_ICON_FORMAT."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
+            icon_file = tmppath / "icon.png"
+            icon_file.write_bytes(b"GIF89a" + b"\x00" * 30)
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" for err in errors))
+
+    def test_dual_manifest_non_ihdr_first_chunk(self):
+        """[ERR-MANIFEST-01] First chunk other than IHDR raises INVALID_ICON_FORMAT."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
+            icon_file = tmppath / "icon.png"
+            icon_file.write_bytes(_create_test_png(256, 256, 8, 6, first_chunk=b"PLTE"))
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" and "IHDR" in err.message for err in errors))
+
+    def test_dual_manifest_invalid_dimensions(self):
+        """[ERR-MANIFEST-01] Icon dimensions other than 256x256 raise INVALID_ICON_GEOMETRY."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
+            icon_file = tmppath / "icon.png"
+            icon_file.write_bytes(_create_test_png(128, 256, 8, 6))
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "INVALID_ICON_GEOMETRY" and "128x256" in err.message for err in errors))
+
+    def test_dual_manifest_invalid_bit_depth_and_color_type(self):
+        """[ERR-MANIFEST-01] Bit depth other than 8 or color type other than 6 raise dedicated errors."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
+            icon_file = tmppath / "icon.png"
+            icon_file.write_bytes(_create_test_png(256, 256, bit_depth=16, color_type=2))
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "INVALID_ICON_BIT_DEPTH" for err in errors))
+            self.assertTrue(any(err.category == "INVALID_ICON_COLOR_TYPE" for err in errors))
+
+    def test_dual_manifest_file_size_exceeded(self):
+        """[ERR-MANIFEST-01] PNG size >= 15360 bytes (15 KB) raises INVALID_ICON_SIZE."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
+            icon_file = tmppath / "icon.png"
+            icon_file.write_bytes(_create_test_png(256, 256, 8, 6, pad_to_size=15360))
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "INVALID_ICON_SIZE" for err in errors))
+
+    def test_dual_manifest_hooks_malformed_json_or_non_object(self):
+        """[ERR-MANIFEST-01] Malformed JSON or non-object root in hooks raises HOOKS_MALFORMED."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            icon_file = tmppath / "icon.png"
+            icon_file.write_bytes(_create_test_png(256, 256, 8, 6))
+
+            # Non-object (array)
+            hooks_file = tmppath / "hooks.json"
+            hooks_file.write_text('[1, 2, 3]', encoding="utf-8")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "HOOKS_MALFORMED" for err in errors))
+
+            # Malformed JSON syntax
+            hooks_file.write_text('{"invalid_json": }', encoding="utf-8")
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "HOOKS_MALFORMED" for err in errors))
+
+    def test_dual_manifest_unreadable_file_oserror(self):
+        """[ERR-MANIFEST-02] OSError during file read safely returns FILE_READ_ERROR."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            icon_file = tmppath / "icon.png"
+            icon_file.write_bytes(_create_test_png(256, 256, 8, 6))
+            hooks_file = tmppath / "hooks.json"
+            hooks_file.write_text('{}', encoding="utf-8")
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": "./icon.png",\n'
+                '  "icon": "./icon.png",\n'
+                '  "hooks": "./hooks.json"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+
+            # Revoke read permissions on icon.png
+            try:
+                icon_file.chmod(0o000)
+                # Check if readable (some root/container environments ignore chmod 000)
+                try:
+                    icon_file.read_bytes()
+                    chmod_effective = False
+                except OSError:
+                    chmod_effective = True
+            except Exception:
+                chmod_effective = False
+
+            if chmod_effective:
+                errors = self.validator.validate_manifest(manifest_file, skills_dir)
+                self.assertTrue(any(err.category == "FILE_READ_ERROR" for err in errors))
+                icon_file.chmod(0o644)
 
 
 class TestHooksValidator(unittest.TestCase):

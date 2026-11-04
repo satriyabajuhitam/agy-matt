@@ -80,6 +80,43 @@ else
   fail ".agents/plugins/agy-matt is not a physical directory (or is still a symlink)"
 fi
 
+CANONICAL_11_ASSETS=(
+  "plugin.json"
+  "hooks.json"
+  "icon.png"
+  "README.md"
+  "skills"
+  "agents"
+  "rules"
+  "scripts"
+  "hooks"
+  "templates"
+  "schemas"
+)
+MISSING_CANONICAL=()
+for asset in "${CANONICAL_11_ASSETS[@]}"; do
+  if [[ ! -e "${PLUGIN_TARGET}/${asset}" ]]; then
+    MISSING_CANONICAL+=("${asset}")
+  fi
+done
+if [[ ${#MISSING_CANONICAL[@]} -eq 0 ]]; then
+  pass "All 11 canonical runtime assets present in enable-in-project copy"
+else
+  fail "Missing canonical runtime assets in enable-in-project copy: ${MISSING_CANONICAL[*]}"
+fi
+
+if [[ -e "${PLUGIN_TARGET}/tests" || -e "${PLUGIN_TARGET}/docs" || -e "${PLUGIN_TARGET}/GLOSSARY.md" ]]; then
+  fail "Authoring artifacts leaked into enable-in-project copy"
+else
+  pass "Zero authoring artifacts leaked into enable-in-project copy"
+fi
+
+if [[ -x "${PLUGIN_TARGET}/scripts/adaptive-gate.sh" && -x "${PLUGIN_TARGET}/hooks/research-cache.sh" ]]; then
+  pass "Executable permissions verified on scripts and hooks"
+else
+  fail "Executable permissions missing on enable-in-project scripts or hooks"
+fi
+
 # Test 5: Zero pollution in .gitignore for default clean copy (ADR 0012)
 echo "Test 5: Zero pollution in .gitignore for default clean copy (ADR 0012)"
 if [[ -f "${TARGET_PROJ}/.gitignore" ]] && grep -Fxq ".agents/plugins/agy-matt" "${TARGET_PROJ}/.gitignore"; then

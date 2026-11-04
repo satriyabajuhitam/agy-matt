@@ -356,7 +356,19 @@ with open(path, "w") as f:
   mkdir -p "${PLUGIN_TARGET}"
 
   # Strictly copy runtime assets per ADR 0012
-  RUNTIME_ASSETS=("plugin.json" "hooks.json" "skills" "agents" "rules" "scripts" "hooks" "templates" "README.md")
+  RUNTIME_ASSETS=(
+    "plugin.json"
+    "hooks.json"
+    "icon.png"
+    "README.md"
+    "skills"
+    "agents"
+    "rules"
+    "scripts"
+    "hooks"
+    "templates"
+    "schemas"
+  )
   echo "Copying clean runtime bundle into ${PLUGIN_TARGET}..."
   for asset in "${RUNTIME_ASSETS[@]}"; do
     if [[ -e "${RESOLVED_SOURCE}/${asset}" ]]; then
@@ -368,7 +380,10 @@ with open(path, "w") as f:
   # Strictly ensure developer/authoring artifacts are excluded
   rm -rf "${PLUGIN_TARGET}/.git" "${PLUGIN_TARGET}/evals" "${PLUGIN_TARGET}/tests" "${PLUGIN_TARGET}/docs" \
          "${PLUGIN_TARGET}/PROJECT_STATE.md" "${PLUGIN_TARGET}/ARCHITECTURE.md" "${PLUGIN_TARGET}/.agents" \
-         "${PLUGIN_TARGET}/.scratch" "${PLUGIN_TARGET}/CODING_STANDARDS.md"
+         "${PLUGIN_TARGET}/.scratch" "${PLUGIN_TARGET}/CODING_STANDARDS.md" "${PLUGIN_TARGET}/GLOSSARY.md"
+
+  find "${PLUGIN_TARGET}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+  find "${PLUGIN_TARGET}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
 
   # Ensure executable permissions on runtime scripts and hooks
   if [[ -d "${PLUGIN_TARGET}/scripts" ]]; then

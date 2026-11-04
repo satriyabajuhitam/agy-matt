@@ -216,6 +216,7 @@ else
     RUNTIME_ASSETS=(
       "plugin.json"
       "hooks.json"
+      "icon.png"
       "README.md"
       "skills"
       "agents"
@@ -223,6 +224,7 @@ else
       "scripts"
       "hooks"
       "templates"
+      "schemas"
     )
     for asset in "${RUNTIME_ASSETS[@]}"; do
       if [[ -e "${UNPACKED_ROOT}/${asset}" ]]; then
@@ -242,6 +244,9 @@ if [[ ! -f "${STAGING_DIR}/plugin.json" ]]; then
 fi
 
 # Clean out developer artifacts and caches from staging
+rm -rf "${STAGING_DIR}/.git" "${STAGING_DIR}/evals" "${STAGING_DIR}/tests" "${STAGING_DIR}/docs" \
+       "${STAGING_DIR}/PROJECT_STATE.md" "${STAGING_DIR}/ARCHITECTURE.md" "${STAGING_DIR}/.agents" \
+       "${STAGING_DIR}/.scratch" "${STAGING_DIR}/CODING_STANDARDS.md" "${STAGING_DIR}/GLOSSARY.md"
 find "${STAGING_DIR}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 find "${STAGING_DIR}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
 rm -rf "${STAGING_DIR}/scripts/internal/__pycache__" 2>/dev/null || true

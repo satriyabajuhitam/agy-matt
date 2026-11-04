@@ -29,7 +29,7 @@ Artifacts Generated:
   <OUTPUT_DIR>/agy-matt.tar.gz.sha256
 
 Included Runtime Assets:
-  - plugin.json, hooks.json, README.md
+  - plugin.json, hooks.json, icon.png, README.md
   - skills/ (25 standalone Matt Pocock engineering skills)
   - agents/ (8 dedicated subagent definitions)
   - rules/ (7 engineering standards rules: AGENTS.md, etc.)
@@ -40,7 +40,8 @@ Included Runtime Assets:
 
 Excluded Development Assets:
   - .git/, evals/, tests/, docs/, PROJECT_STATE.md, ARCHITECTURE.md,
-    .agents/, .scratch/, temporary caches (__pycache__, *.pyc, .DS_Store).
+    CODING_STANDARDS.md, GLOSSARY.md, .agents/, .scratch/, temporary caches
+    (__pycache__, *.pyc, .DS_Store, Thumbs.db, *.swp).
 EOF
 }
 
@@ -76,6 +77,7 @@ trap cleanup EXIT
 RUNTIME_ASSETS=(
   "plugin.json"
   "hooks.json"
+  "icon.png"
   "README.md"
   "skills"
   "agents"
