@@ -317,6 +317,13 @@ def report_phase_atomic(
         except (json.JSONDecodeError, OSError, ValueError):
             return PhaseReportResult(1, f"Error updating activePhase in session.json: {exc}")
 
+    # Synchronize canonical on-disk task graph if task-graph.md or issues/ exists
+    if resolved_feat_dir and ((resolved_feat_dir / "task-graph.md").is_file() or (resolved_feat_dir / "issues").is_dir()):
+        try:
+            validator.rescan_and_refresh_dashboard(resolved_feat_dir)
+        except (OSError, ValueError, RuntimeError, json.JSONDecodeError):
+            pass
+
     summary_clean = summary.strip()
     findings_clean = findings.strip()
 

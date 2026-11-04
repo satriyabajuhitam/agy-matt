@@ -256,14 +256,46 @@ Once every ticket in the DAG has been merged and committed into the integration 
    ```
    ````
 3. If the review surfaces any critical findings or smells, dispatch a single polish subagent to resolve them on the integration branch before merging.
+4. **Phase Routing State Machine Evaluation ([ROUTE-01], [BRIEF-02], [DUDO-01])**:
+   - Evaluate the integrated branch diff against the **Dual-Domain Attack Surface Matrix**:
+     - **Domain A (Web & Application Endpoints)**: `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or any file declaring `'use server'`.
+     - **Domain B (CLI, Tooling & Platform Infrastructure)**: Shell scripts (`scripts/**/*.sh`), internal helpers (`scripts/internal/**/*.py`), process execution helpers (`subprocess`, `os.system`), SQLite database queries (`sqlite3`), and lifecycle manifests/hooks (`hooks.json`, `hooks/**/*.sh`).
+   - If any attack surface files were modified, advance to Step 6 (`/security-audit`).
+   - If changes are strictly confined to non-attack surfaces (documentation, specs, ADRs, or pure unit tests), bypass Step 6 with the audit trail log (`> 🛡️ Security Gate: Bypassed...`) and advance directly to Step 7 (Living Spec Reconciliation) and Step 8 (PR Delivery).
 
-### Step 6: PR Delivery & Worktree Teardown
+### Step 6: Semantic Security Audit & Attack Surface Evaluation (Phase 6)
+
+When public attack surfaces (Domain A or Domain B) are modified, execute the dedicated Pre-PR Semantic Security Audit under Trigger H:
+1. **Target Diff Scoping**: Autonomously scope the diff against the base branch (`git merge-base main HEAD`).
+2. **Subagent Dispatch / On-Disk Report Harvesting**:
+   - Check for existing on-disk report at `.scratch/<feature-slug>/security-audit.md` (or fallback `.scratch/security/security-audit-<sha>.md`).
+   - If absent, dispatch the dedicated `security-auditor` subagent in read-only mode (`Workspace: "inherit"`) to evaluate the 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, boundary input validation, mass assignment, client secret exposure) and Domain B vectors.
+3. **Severity Gate Enforcement**:
+   - **Critical / High Findings (Blocking Gate)**: Immediately halt the pipeline (Circuit Breaker 3) and surface formatted remediation patch diffs. Blocking findings must be remediated before proceeding to PR generation.
+   - **Medium / Low Findings (Advisory Pass)**: Append advisory findings directly to the PR's `## Merge Danger (Blast Radius)` section.
+4. **Phase Reporting Cascade**:
+   Record phase outcome via the resilient reporting cascade:
+   ```bash
+   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings"
+   ```
+
+### Step 7: Pre-PR Living Spec Reconciliation Gate
+
+To ensure that living system specifications remain the evergreen source of truth (Tier 3 of the 3-Tier Knowledge Hierarchy):
+1. **Delta Specification Detection**: If `.scratch/<feature-slug>/spec.md` is present and contains delta markers (`spec_type: delta` or `## ADDED Requirements` / `## MODIFIED Requirements` / `## REMOVED Requirements`).
+2. **Additive Reconciliation Execution**: Run `./scripts/verify-spec.sh --reconcile .scratch/<feature-slug>/spec.md` to merge delta specifications into the target living specification (`docs/specs/<domain>/spec.md`) using Additive Scenario Merging.
+3. **Git Staging**: Stage the reconciled living specification:
+   ```bash
+   git add docs/specs/<domain>/spec.md
+   ```
+
+### Step 8: PR Delivery & Worktree Teardown
 
 1. If a draft PR exists, promote it to ready for review using the `/pr` skill:
    ```bash
    gh pr ready
    ```
-   Or generate the comprehensive evidence-based PR body following `skills/pr/SKILL.md`.
+   Or generate the comprehensive evidence-based PR body following `skills/pr/SKILL.md` (harvesting `.scratch/<feature-slug>/code-review.md` and `security-audit.md` directly from disk).
 2. Update the issue tracker: mark all tickets as resolved / closed.
 3. **Execute Swarm Hygiene Teardown (`scripts/prune-worktrees.sh`)**:
    Clean up temporary branches (`ticket/*`, `subagent-*`, `worktree-ticket-*`):
@@ -277,7 +309,7 @@ Once every ticket in the DAG has been merged and committed into the integration 
    The utility automatically prunes dead worktree registrations (`git worktree prune`) and purges fully-merged swarm branches (`git branch -d`) while strictly preserving unmerged branches to prevent accidental data loss.
 4. Present the final completion report to the user.
 
-### Step 7: End-to-End Guarded Pipeline Verification & Living Spec Reconciliation <a id="guarded_pipeline_e2e"></a>
+### Step 9: End-to-End Guarded Pipeline Verification & Living Spec Reconciliation <a id="guarded_pipeline_e2e"></a>
 
 The end-to-end integration of the Guarded Autonomous Swarm Pipeline coordinates:
 1. **Preflight Working Tree and Anchor Ingestion**: Validates clean working tree and task graph integrity before initializing `feat/spec-<feature-slug>` ([INGEST-01], [INGEST-02], [ERR-INGEST-01]).

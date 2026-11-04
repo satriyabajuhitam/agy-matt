@@ -41,10 +41,12 @@ flowchart TD
         MF2_B --> MF3
         MF3 -->|Single ticket| E_SINGLE["/implement<br/>(Two-Stage Micro-Swarm:<br/>Builder + Improvement Worker)"]
         MF3 -->|Multi-ticket graph| E_SWARM["/implement-spec<br/>(Git worktree swarm)"]
-        E_SINGLE --> MF4["/code-review<br/>(Standards & Spec subagents)"]
+        E_SINGLE --> MF4["/code-review<br/>(Two-Axis Standards & Spec)"]
         E_SWARM --> MF4
-        MF4 --> MF5["/pr<br/>(Evidence-based PR description)"]
-        MF5 --> MF6["/retro<br/>(Environment audit & hooks.json)"]
+        MF4 -->|Attack surfaces modified| MF5["/security-audit<br/>(Trigger H: 5 Vectors & Domain B)"]
+        MF4 -->|Bypassed| MF6["/pr<br/>(Evidence-based PR description)"]
+        MF5 --> MF6
+        MF6 --> MF7["/retro<br/>(Environment audit & hooks.json)"]
     end
 
     subgraph S_ENG["4. Engineering Operations"]
@@ -56,8 +58,8 @@ flowchart TD
         ROUTER -- "Relational test fixtures & seeds" --> ENG6["/scenario<br/>(Type-safe factories, memory/db)"]
         ROUTER -- "Attack surface / security audit" --> ENG7["/security-audit<br/>(5 threat vectors, AST audit)"]
         ENG1 --> MF1
-        ENG2 --> MF6
-        ENG7 --> MF5
+        ENG2 --> MF7
+        ENG7 --> MF6
     end
 
     subgraph S_REF["5. Reference Skills"]
@@ -126,11 +128,17 @@ The canonical highway for delivering verified features into production:
    - Audits the staged branch along two independent axes via parallel subagents (`agents/code-reviewer.md`):
      - *Standards Axis*: Enforces TypeScript rigor, anti-`any`, and checks against the 13 Fowler code smells.
      - *Spec Axis*: Verifies 100% conformance against user stories, testing seams, and tripartite delta specification requirements (`ADDED`, `MODIFIED`, `REMOVED`).
-6. **`/pr`**:
+   - Persists detailed findings exclusively to `.scratch/<feature-slug>/code-review.md` on disk with zero Brain UI card mirroring.
+6. **`/security-audit`**:
+   - Pre-PR Semantic Defense-in-Depth Gate (Trigger H): Evaluates the staged diff against 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, boundary input validation, mass assignment, client secret exposure) and Domain B tooling/platform surfaces (CLI scripts, subprocess execution, SQLite queries, hooks).
+   - If public attack surfaces were touched, execution blocks on Critical/High vulnerabilities with copy-paste remediation patch diffs; non-security diffs bypass Trigger H with zero latency.
+   - Persists detailed findings exclusively to `.scratch/<feature-slug>/security-audit.md` on disk.
+7. **`/pr`**:
    - Pre-PR Living Spec Reconciliation: runs `./scripts/verify-spec.sh --reconcile .scratch/<slug>/spec.md` to merge delta specifications into living specifications (`docs/specs/<domain>/spec.md`) and stages them alongside code.
+   - Autonomous Report Ingestion: harvests existing on-disk evaluation reports (`.scratch/<slug>/code-review.md` and `security-audit.md`) directly into `## Ship Decision` with zero subagent latency.
    - Synthesizes an evidence-driven PR body: injects the `## Specification Delta` audit section directly into the pull request description alongside visual summaries (pseudocode, call trees, diffs), empirical test verification, and merge danger assessments (Door & Blast Radius).
-7. **`/retro`**:
-   - Closes the development loop by auditing session friction and synthesizing deterministic Antigravity hooks (`hooks.json`).
+8. **`/retro`**:
+   - Closes the development loop by auditing session friction across 7 categories and synthesizing deterministic Antigravity hooks (`hooks.json`).
 
 ---
 

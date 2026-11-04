@@ -225,9 +225,9 @@ Every finding must be assigned one of four strict severity levels:
 For every **Critical** and **High** severity finding, you MUST generate an actionable, standard `git diff`-formatted remediation patch hunk showing the exact replacement code required to eliminate the vulnerability.
 
 ## 2. Output Artifact Path Convention
-When auditing a commit or staged changes, write the complete audit report to:
-`.scratch/security/audit-<sha>.md`
-*(where `<sha>` is the target commit hash or `head`, e.g. `.scratch/security/audit-head.md`)*.
+When auditing a feature branch or staged changes, write the complete audit report directly to:
+`.scratch/<feature-slug>/security-audit.md`
+*(or fallback `.scratch/security/audit-<sha>.md` / `.scratch/security/security-audit-<sha>.md` when outside an active feature branch)*.
 
 ## 3. Threat Report Structure
 The output report must adhere to this structured format:
