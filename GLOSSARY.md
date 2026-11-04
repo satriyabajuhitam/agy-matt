@@ -197,7 +197,7 @@ The canonical deployment standard where an Antigravity plugin is installed as an
 _Avoid_: Machine-local symlink distribution, dirty gitignore injection, git submodule coupling
 
 **Runtime Plugin Bundle**:
-The self-contained deployable unit of `agy-matt` (`plugin.json`, `hooks.json`, `skills/`, `agents/`, `rules/`, `scripts/`, `hooks/`, `templates/`, `README.md`) packaged for downstream consumer projects, strictly excluding developer metadata, authoring tests, routing evals, internal ADR documentation, and development state files.
+The self-contained deployable unit of `agy-matt` (`plugin.json`, `hooks.json`, `icon.png`, `README.md`, `skills/`, `agents/`, `rules/`, `scripts/`, `hooks/`, `templates/`, `schemas/`) packaged for downstream consumer projects, strictly excluding developer metadata, authoring tests, routing evals, internal ADR documentation, and development state files.
 _Avoid_: Full repository clone, monorepo copy-paste, internal test suite leaking
 
 **Living System Specification**:
@@ -647,4 +647,20 @@ _Avoid_: Late branch creation, dirty main drafting, deferred feature branching
 **Universal Feature Branch Naming**:
 The canonical git branch naming convention standardizing on `feat/<feature-slug>` across all Main Flow skills (deprecating divergent prefixes like `feat/spec-<slug>`), paired with semantically distinct prefixes for bug remediation (`fix/<bug-slug>`) and architectural refactoring (`refactor/<module-slug>`).
 _Avoid_: Divergent branch prefixes, spec-specific branch tags, inconsistent branch naming
+
+**Installer Asset Parity**:
+The distribution integrity invariant requiring every local and remote packaging or installation channel to deploy the exact same canonical set of runtime plugin assets, sanitized of bytecode caches and granted executable script/hook permissions.
+_Avoid_: Divergent copy lists, partial installer bundle, manual asset sync
+
+**Dual-Compatibility Plugin Manifest**:
+The manifest authoring contract declaring native Antigravity visual discovery metadata (`logo`) alongside cross-ecosystem schema fields (`icon`, `hooks`) within `plugin.json`, ensuring native UI badge rendering without sacrificing external plugin audit conformance.
+_Avoid_: Icon-only manifest, unverified logo path, undocumented manifest keys
+
+**Identity-Matched Legacy Upgrade**:
+The task graph migration rule preserving historical `resolved` statuses and verified commit hashes from pre-clustered flat task graphs if and only if the recorded ticket identity matches the current on-disk issue definition, preventing stale task graph collisions from overwriting newly scaffolded tickets.
+_Avoid_: Blind commit inheritance, unconditional frontmatter reset, stale graph carryover
+
+**Polyglot Verification Invariant**:
+The language-agnostic subagent quality rule binding zero-error static analysis and test execution dynamically to the active repository's verification contract rather than a hardcoded single-language compiler, while strictly prohibiting type-suppression escape hatches across all ecosystems.
+_Avoid_: Hardcoded `tsc`-only prompt, language-locked builder invariant, blind type suppression
 

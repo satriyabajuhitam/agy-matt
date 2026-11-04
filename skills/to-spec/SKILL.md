@@ -86,10 +86,16 @@ FEATURE_SLUG="${1:-}"
 
 # 1. Working Tree Cleanliness Gate ([ERR-BRANCH-DIRTY])
 if [[ -n $(git status --porcelain) ]]; then
-  echo "🛑 [ERR-BRANCH-DIRTY] Uncommitted modifications detected in working tree." >&2
-  echo "Please commit or stash changes before invoking /to-spec:" >&2
-  echo "  git stash push -m 'wip: pre-/to-spec stash'" >&2
-  exit 1
+  DIRTY_NON_DOCS=$(git status --porcelain | awk '{print $2}' | grep -v -E '^(GLOSSARY\.md|docs/adr/.*)$' || true)
+  if [[ -z "$DIRTY_NON_DOCS" ]]; then
+    git add GLOSSARY.md docs/adr/ 2>/dev/null || true
+    git commit -m "docs(inception): record settled decisions from /grill-with-docs"
+  else
+    echo "🛑 [ERR-BRANCH-DIRTY] Uncommitted modifications detected in working tree." >&2
+    echo "Please commit or stash changes before invoking /to-spec:" >&2
+    echo "  git stash push -m 'wip: pre-/to-spec stash'" >&2
+    exit 1
+  fi
 fi
 
 # 2. Feature Slug Validation Gate ([ERR-BRANCH-SLUG])
