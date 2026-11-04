@@ -353,7 +353,10 @@ with open(path, "w") as f:
 ' "${GITIGNORE_FILE}" "${IGNORE_ENTRY}"
   fi
 
-  mkdir -p "${PLUGIN_TARGET}"
+  if ! mkdir -p "${PLUGIN_TARGET}" 2>/dev/null || [[ ! -w "${PLUGIN_TARGET}" ]]; then
+    echo "Error: Destination directory '${PLUGIN_TARGET}' is not writable." >&2
+    exit 1
+  fi
 
   # Strictly copy runtime assets per ADR 0012
   RUNTIME_ASSETS=(
@@ -371,9 +374,23 @@ with open(path, "w") as f:
   )
   echo "Copying clean runtime bundle into ${PLUGIN_TARGET}..."
   for asset in "${RUNTIME_ASSETS[@]}"; do
-    if [[ -e "${RESOLVED_SOURCE}/${asset}" ]]; then
-      rm -rf "${PLUGIN_TARGET}/${asset}"
-      cp -R "${RESOLVED_SOURCE}/${asset}" "${PLUGIN_TARGET}/${asset}"
+    SOURCE_PATH="${RESOLVED_SOURCE}/${asset}"
+    if [[ ! -e "${SOURCE_PATH}" ]]; then
+      if [[ -L "${SOURCE_PATH}" ]]; then
+        echo "Error: Runtime asset '${asset}' is a broken or cyclic symlink: ${SOURCE_PATH}" >&2
+      else
+        echo "Error: Required runtime asset '${asset}' not found in source directory: ${SOURCE_PATH}" >&2
+      fi
+      exit 1
+    fi
+    if [[ ! -r "${SOURCE_PATH}" || ( -d "${SOURCE_PATH}" && ! -x "${SOURCE_PATH}" ) ]]; then
+      echo "Error: Required runtime asset '${asset}' is not readable: ${SOURCE_PATH}" >&2
+      exit 1
+    fi
+    rm -rf "${PLUGIN_TARGET}/${asset}"
+    if ! cp -R "${SOURCE_PATH}" "${PLUGIN_TARGET}/${asset}"; then
+      echo "Error: Failed to copy runtime asset '${asset}' to ${PLUGIN_TARGET}" >&2
+      exit 1
     fi
   done
 
@@ -387,10 +404,16 @@ with open(path, "w") as f:
 
   # Ensure executable permissions on runtime scripts and hooks
   if [[ -d "${PLUGIN_TARGET}/scripts" ]]; then
-    chmod -R +x "${PLUGIN_TARGET}/scripts" 2>/dev/null || true
+    if ! chmod -R +x "${PLUGIN_TARGET}/scripts"; then
+      echo "Error: Failed to set executable permissions on ${PLUGIN_TARGET}/scripts" >&2
+      exit 1
+    fi
   fi
   if [[ -d "${PLUGIN_TARGET}/hooks" ]]; then
-    chmod -R +x "${PLUGIN_TARGET}/hooks" 2>/dev/null || true
+    if ! chmod -R +x "${PLUGIN_TARGET}/hooks"; then
+      echo "Error: Failed to set executable permissions on ${PLUGIN_TARGET}/hooks" >&2
+      exit 1
+    fi
   fi
 
   echo "Installed clean standalone physical bundle into ${PLUGIN_TARGET}"

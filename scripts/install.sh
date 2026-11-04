@@ -227,8 +227,22 @@ else
       "schemas"
     )
     for asset in "${RUNTIME_ASSETS[@]}"; do
-      if [[ -e "${UNPACKED_ROOT}/${asset}" ]]; then
-        cp -R "${UNPACKED_ROOT}/${asset}" "${STAGING_DIR}/${asset}"
+      SOURCE_PATH="${UNPACKED_ROOT}/${asset}"
+      if [[ ! -e "${SOURCE_PATH}" ]]; then
+        if [[ -L "${SOURCE_PATH}" ]]; then
+          echo "Error: Branch archive asset '${asset}' is a broken or cyclic symlink: ${SOURCE_PATH}" >&2
+        else
+          echo "Error: Required runtime asset '${asset}' not found in branch archive: ${SOURCE_PATH}" >&2
+        fi
+        exit 1
+      fi
+      if [[ ! -r "${SOURCE_PATH}" || ( -d "${SOURCE_PATH}" && ! -x "${SOURCE_PATH}" ) ]]; then
+        echo "Error: Branch archive asset '${asset}' is not readable: ${SOURCE_PATH}" >&2
+        exit 1
+      fi
+      if ! cp -R "${SOURCE_PATH}" "${STAGING_DIR}/${asset}"; then
+        echo "Error: Failed to copy branch archive asset '${asset}' to staging" >&2
+        exit 1
       fi
     done
   else
@@ -253,10 +267,16 @@ rm -rf "${STAGING_DIR}/scripts/internal/__pycache__" 2>/dev/null || true
 
 # Ensure executable permissions on scripts and hooks
 if [[ -d "${STAGING_DIR}/scripts" ]]; then
-  chmod -R +x "${STAGING_DIR}/scripts" 2>/dev/null || true
+  if ! chmod -R +x "${STAGING_DIR}/scripts" 2>/dev/null; then
+    echo "Error: Failed to set executable permissions on ${STAGING_DIR}/scripts" >&2
+    exit 1
+  fi
 fi
 if [[ -d "${STAGING_DIR}/hooks" ]]; then
-  chmod -R +x "${STAGING_DIR}/hooks" 2>/dev/null || true
+  if ! chmod -R +x "${STAGING_DIR}/hooks" 2>/dev/null; then
+    echo "Error: Failed to set executable permissions on ${STAGING_DIR}/hooks" >&2
+    exit 1
+  fi
 fi
 
 # 1. Automatic cleanup of legacy symlink at .agents/plugins/agy-matt
@@ -321,13 +341,22 @@ if modified:
 fi
 
 # 4. Install physical runtime bundle into destination
-mkdir -p "${PLUGINS_DIR}"
-
-if [[ -d "${PLUGIN_TARGET}" ]]; then
-  rm -rf "${PLUGIN_TARGET}"
+if ! mkdir -p "${PLUGINS_DIR}" 2>/dev/null || [[ ! -w "${PLUGINS_DIR}" ]]; then
+  echo "Error: Target plugins directory '${PLUGINS_DIR}' is not writable." >&2
+  exit 1
 fi
 
-cp -R "${STAGING_DIR}" "${PLUGIN_TARGET}"
+if [[ -d "${PLUGIN_TARGET}" ]]; then
+  if ! rm -rf "${PLUGIN_TARGET}"; then
+    echo "Error: Failed to remove existing directory at ${PLUGIN_TARGET}" >&2
+    exit 1
+  fi
+fi
+
+if ! cp -R "${STAGING_DIR}" "${PLUGIN_TARGET}"; then
+  echo "Error: Failed to copy runtime bundle to destination '${PLUGIN_TARGET}'" >&2
+  exit 1
+fi
 
 SKILLS_COUNT=$(find "${PLUGIN_TARGET}/skills" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
 AGENTS_COUNT=$(find "${PLUGIN_TARGET}/agents" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l)

@@ -367,6 +367,80 @@ else
   fail "Repeated execution corrupted plugin installation"
 fi
 
+# Test 15: [ERR-PARITY-02] Branch fallback aborts on missing mandatory runtime asset
+echo "Test 15: [ERR-PARITY-02] Branch fallback aborts on missing mandatory runtime asset"
+MOCK_MISSING_BRANCH_DIR="${TEST_TMP_DIR}/mock_missing_branch"
+mkdir -p "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main"
+cp -R "${PLUGIN_ROOT}/plugin.json" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/hooks.json" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/README.md" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/skills" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/agents" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/rules" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/scripts" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/hooks" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/templates" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/schemas" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
+tar -czf "${MOCK_DIST}/missing_asset.tar.gz" -C "$MOCK_MISSING_BRANCH_DIR" agy-matt-main
+
+TARGET_FALLBACK_ERR="${TEST_TMP_DIR}/proj_fallback_err_15"
+mkdir -p "$TARGET_FALLBACK_ERR"
+
+set +e
+ERR_OUT_15=$("$INSTALL_SCRIPT" "$TARGET_FALLBACK_ERR" \
+  --release-url "${BASE_MOCK_URL}/non-existent-release.tar.gz" \
+  --branch-url "${BASE_MOCK_URL}/missing_asset.tar.gz" 2>&1)
+ERR_EXIT_15=$?
+set -e
+
+if [[ "$ERR_EXIT_15" -ne 0 && "$ERR_OUT_15" =~ (Error|missing|not found) && ! "$ERR_OUT_15" =~ "SUCCESS" ]]; then
+  pass "Branch fallback aborts with non-zero exit code on missing asset without completion banner"
+else
+  fail "Branch fallback did not fail as expected on missing asset (exit: $ERR_EXIT_15, out: $ERR_OUT_15)"
+fi
+
+# Test 16: [ERR-PARITY-02] Branch fallback aborts on dangling or cyclic symlink
+echo "Test 16: [ERR-PARITY-02] Branch fallback aborts on dangling or cyclic symlink"
+MOCK_DANGLING_BRANCH_DIR="${TEST_TMP_DIR}/mock_dangling_branch"
+mkdir -p "${MOCK_DANGLING_BRANCH_DIR}/agy-matt-main"
+cp -R "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"* "${MOCK_DANGLING_BRANCH_DIR}/agy-matt-main/"
+ln -s "nonexistent_file.png" "${MOCK_DANGLING_BRANCH_DIR}/agy-matt-main/icon.png"
+tar -czf "${MOCK_DIST}/dangling_asset.tar.gz" -C "$MOCK_DANGLING_BRANCH_DIR" agy-matt-main
+
+TARGET_FALLBACK_ERR_16="${TEST_TMP_DIR}/proj_fallback_err_16"
+mkdir -p "$TARGET_FALLBACK_ERR_16"
+
+set +e
+ERR_OUT_16=$("$INSTALL_SCRIPT" "$TARGET_FALLBACK_ERR_16" \
+  --release-url "${BASE_MOCK_URL}/non-existent-release.tar.gz" \
+  --branch-url "${BASE_MOCK_URL}/dangling_asset.tar.gz" 2>&1)
+ERR_EXIT_16=$?
+set -e
+
+if [[ "$ERR_EXIT_16" -ne 0 && "$ERR_OUT_16" =~ (Error|symlink|broken|cyclic|missing|not found) && ! "$ERR_OUT_16" =~ "SUCCESS" ]]; then
+  pass "Branch fallback aborts with non-zero exit code on dangling symlink without completion banner"
+else
+  fail "Branch fallback did not fail as expected on dangling symlink (exit: $ERR_EXIT_16, out: $ERR_OUT_16)"
+fi
+
+# Test 17: [ERR-PARITY-02] scripts/install.sh aborts on unwritable destination directory
+echo "Test 17: [ERR-PARITY-02] scripts/install.sh aborts on unwritable destination directory"
+UNWRITABLE_INSTALL_PROJ="${TEST_TMP_DIR}/unwritable_install_proj"
+mkdir -p "${UNWRITABLE_INSTALL_PROJ}/.agents/plugins"
+chmod 555 "${UNWRITABLE_INSTALL_PROJ}/.agents/plugins"
+
+set +e
+ERR_OUT_17=$("$INSTALL_SCRIPT" "$UNWRITABLE_INSTALL_PROJ" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz" 2>&1)
+ERR_EXIT_17=$?
+set -e
+chmod 777 "${UNWRITABLE_INSTALL_PROJ}/.agents/plugins"
+
+if [[ "$ERR_EXIT_17" -ne 0 && "$ERR_OUT_17" =~ (Error|writable|Permission|denied) && ! "$ERR_OUT_17" =~ "SUCCESS" ]]; then
+  pass "scripts/install.sh aborts with non-zero exit code on unwritable destination directory"
+else
+  fail "scripts/install.sh did not fail as expected on unwritable destination (exit: $ERR_EXIT_17, out: $ERR_OUT_17)"
+fi
+
 echo "============================================================"
 echo "Behavioral Test Summary: ${PASSED_COUNT} passed, ${FAILED_COUNT} failed"
 echo "============================================================"

@@ -397,6 +397,66 @@ else
   fail "--copy mode failed to execute successfully"
 fi
 
+# Test 16: [ERR-PARITY-02] enable-in-project.sh --copy aborts on missing mandatory runtime asset
+echo "Test 16: [ERR-PARITY-02] enable-in-project.sh --copy aborts on missing mandatory runtime asset"
+MOCK_SRC_ENABLE="${TEST_TMP_DIR}/mock_src_enable"
+mkdir -p "${MOCK_SRC_ENABLE}"
+echo '{"name": "agy-matt"}' > "${MOCK_SRC_ENABLE}/plugin.json"
+echo '{"hooks": []}' > "${MOCK_SRC_ENABLE}/hooks.json"
+echo "# agy-matt" > "${MOCK_SRC_ENABLE}/README.md"
+mkdir -p "${MOCK_SRC_ENABLE}/skills" "${MOCK_SRC_ENABLE}/agents" "${MOCK_SRC_ENABLE}/rules" "${MOCK_SRC_ENABLE}/scripts" "${MOCK_SRC_ENABLE}/hooks" "${MOCK_SRC_ENABLE}/templates" "${MOCK_SRC_ENABLE}/schemas"
+
+ENABLE_TARGET_ERR="${TEST_TMP_DIR}/enable_target_err_10"
+mkdir -p "$ENABLE_TARGET_ERR"
+
+set +e
+ERR_OUT_10=$("$ENABLE_SCRIPT" "$ENABLE_TARGET_ERR" --path "$MOCK_SRC_ENABLE" --copy 2>&1)
+ERR_EXIT_10=$?
+set -e
+
+if [[ "$ERR_EXIT_10" -ne 0 && "$ERR_OUT_10" =~ (Error|missing|not found) && ! "$ERR_OUT_10" =~ "successfully enabled" ]]; then
+  pass "enable-in-project.sh --copy aborts with non-zero exit code on missing asset without completion banner"
+else
+  fail "enable-in-project.sh --copy did not fail as expected on missing asset (exit: $ERR_EXIT_10, out: $ERR_OUT_10)"
+fi
+
+# Test 17: [ERR-PARITY-02] enable-in-project.sh --copy aborts on dangling or cyclic symlink
+echo "Test 17: [ERR-PARITY-02] enable-in-project.sh --copy aborts on dangling or cyclic symlink"
+ln -s "${MOCK_SRC_ENABLE}/nonexistent_target.png" "${MOCK_SRC_ENABLE}/icon.png"
+
+ENABLE_TARGET_ERR_11="${TEST_TMP_DIR}/enable_target_err_11"
+mkdir -p "$ENABLE_TARGET_ERR_11"
+
+set +e
+ERR_OUT_11=$("$ENABLE_SCRIPT" "$ENABLE_TARGET_ERR_11" --path "$MOCK_SRC_ENABLE" --copy 2>&1)
+ERR_EXIT_11=$?
+set -e
+rm -f "${MOCK_SRC_ENABLE}/icon.png"
+
+if [[ "$ERR_EXIT_11" -ne 0 && "$ERR_OUT_11" =~ (Error|symlink|broken|cyclic|missing|not found) && ! "$ERR_OUT_11" =~ "successfully enabled" ]]; then
+  pass "enable-in-project.sh --copy aborts with non-zero exit code on dangling symlink without completion banner"
+else
+  fail "enable-in-project.sh --copy did not fail as expected on dangling symlink (exit: $ERR_EXIT_11, out: $ERR_OUT_11)"
+fi
+
+# Test 18: [ERR-PARITY-02] enable-in-project.sh --copy aborts on unwritable destination directory
+echo "Test 18: [ERR-PARITY-02] enable-in-project.sh --copy aborts on unwritable destination directory"
+UNWRITABLE_ENABLE_PROJ="${TEST_TMP_DIR}/unwritable_enable_proj"
+mkdir -p "${UNWRITABLE_ENABLE_PROJ}/.agents/plugins"
+chmod 555 "${UNWRITABLE_ENABLE_PROJ}/.agents/plugins"
+
+set +e
+ERR_OUT_12=$("$ENABLE_SCRIPT" "$UNWRITABLE_ENABLE_PROJ" --path "$PLUGIN_ROOT" --copy 2>&1)
+ERR_EXIT_12=$?
+set -e
+chmod 777 "${UNWRITABLE_ENABLE_PROJ}/.agents/plugins"
+
+if [[ "$ERR_EXIT_12" -ne 0 && "$ERR_OUT_12" =~ (Error|writable|Permission|denied) && ! "$ERR_OUT_12" =~ "successfully enabled" ]]; then
+  pass "enable-in-project.sh --copy aborts with non-zero exit code on unwritable destination directory"
+else
+  fail "enable-in-project.sh --copy did not fail as expected on unwritable destination (exit: $ERR_EXIT_12, out: $ERR_OUT_12)"
+fi
+
 echo "============================================================"
 echo "Behavioral Test Summary: ${PASSED_COUNT} passed, ${FAILED_COUNT} failed"
 echo "============================================================"

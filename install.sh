@@ -101,22 +101,33 @@ if [[ ! -f "${SOURCE_DIR}/plugin.json" ]]; then
   exit 1
 fi
 
-# Ensure parent directory exists
-mkdir -p "${TARGET_PARENT}"
+if ! mkdir -p "${TARGET_PARENT}" 2>/dev/null || [[ ! -w "${TARGET_PARENT}" ]]; then
+  echo -e "${RED}Error: Target directory '${TARGET_PARENT}' is not writable.${NC}" >&2
+  exit 1
+fi
 
 # Handle existing installation
 if [[ -e "${TARGET_DIR}" || -L "${TARGET_DIR}" ]]; then
   echo -e "${YELLOW}Existing installation detected at ${TARGET_DIR}.${NC}"
   echo -e "Replacing with fresh ${MODE}..."
-  rm -rf "${TARGET_DIR}"
+  if ! rm -rf "${TARGET_DIR}"; then
+    echo -e "${RED}Error: Failed to remove existing installation at ${TARGET_DIR}.${NC}" >&2
+    exit 1
+  fi
 fi
 
 # Perform Installation
 if [[ "$MODE" == "symlink" ]]; then
-  ln -s "${SOURCE_DIR}" "${TARGET_DIR}"
+  if ! ln -s "${SOURCE_DIR}" "${TARGET_DIR}"; then
+    echo -e "${RED}Error: Failed to symlink ${SOURCE_DIR} to ${TARGET_DIR}.${NC}" >&2
+    exit 1
+  fi
   echo -e "${GREEN}✔ Successfully symlinked ${PLUGIN_NAME} to ${TARGET_DIR}${NC}"
 else
-  mkdir -p "${TARGET_DIR}"
+  if ! mkdir -p "${TARGET_DIR}" 2>/dev/null || [[ ! -w "${TARGET_DIR}" ]]; then
+    echo -e "${RED}Error: Destination directory '${TARGET_DIR}' is not writable.${NC}" >&2
+    exit 1
+  fi
   RUNTIME_ASSETS=(
     "plugin.json"
     "hooks.json"
@@ -131,8 +142,22 @@ else
     "schemas"
   )
   for asset in "${RUNTIME_ASSETS[@]}"; do
-    if [[ -e "${SOURCE_DIR}/${asset}" ]]; then
-      cp -R "${SOURCE_DIR}/${asset}" "${TARGET_DIR}/${asset}"
+    SOURCE_PATH="${SOURCE_DIR}/${asset}"
+    if [[ ! -e "${SOURCE_PATH}" ]]; then
+      if [[ -L "${SOURCE_PATH}" ]]; then
+        echo -e "${RED}Error: Runtime asset '${asset}' is a broken or cyclic symlink: ${SOURCE_PATH}${NC}" >&2
+      else
+        echo -e "${RED}Error: Required runtime asset '${asset}' not found in source directory: ${SOURCE_PATH}${NC}" >&2
+      fi
+      exit 1
+    fi
+    if [[ ! -r "${SOURCE_PATH}" || ( -d "${SOURCE_PATH}" && ! -x "${SOURCE_PATH}" ) ]]; then
+      echo -e "${RED}Error: Required runtime asset '${asset}' is not readable: ${SOURCE_PATH}${NC}" >&2
+      exit 1
+    fi
+    if ! cp -R "${SOURCE_PATH}" "${TARGET_DIR}/${asset}"; then
+      echo -e "${RED}Error: Failed to copy runtime asset '${asset}' to ${TARGET_DIR}${NC}" >&2
+      exit 1
     fi
   done
 
@@ -144,10 +169,16 @@ else
   find "${TARGET_DIR}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
 
   if [[ -d "${TARGET_DIR}/scripts" ]]; then
-    chmod -R +x "${TARGET_DIR}/scripts" 2>/dev/null || true
+    if ! chmod -R +x "${TARGET_DIR}/scripts"; then
+      echo -e "${RED}Error: Failed to set executable permissions on ${TARGET_DIR}/scripts${NC}" >&2
+      exit 1
+    fi
   fi
   if [[ -d "${TARGET_DIR}/hooks" ]]; then
-    chmod -R +x "${TARGET_DIR}/hooks" 2>/dev/null || true
+    if ! chmod -R +x "${TARGET_DIR}/hooks"; then
+      echo -e "${RED}Error: Failed to set executable permissions on ${TARGET_DIR}/hooks${NC}" >&2
+      exit 1
+    fi
   fi
   echo -e "${GREEN}✔ Successfully copied ${PLUGIN_NAME} to ${TARGET_DIR}${NC}"
 fi

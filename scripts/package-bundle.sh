@@ -66,7 +66,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-mkdir -p "${OUTPUT_DIR}"
+if ! mkdir -p "${OUTPUT_DIR}" 2>/dev/null || [[ ! -w "${OUTPUT_DIR}" ]]; then
+  echo "Error: Output directory '${OUTPUT_DIR}' is not writable." >&2
+  exit 1
+fi
 
 STAGING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/agy-matt-pkg-XXXXXX")
 cleanup() {
@@ -91,10 +94,21 @@ RUNTIME_ASSETS=(
 # Copy strictly runtime assets into staging directory
 for asset in "${RUNTIME_ASSETS[@]}"; do
   SOURCE_PATH="${REPO_ROOT}/${asset}"
-  if [[ -e "${SOURCE_PATH}" ]]; then
-    cp -R "${SOURCE_PATH}" "${STAGING_DIR}/${asset}"
-  else
-    echo "Warning: Expected runtime asset '${asset}' not found at ${SOURCE_PATH}" >&2
+  if [[ ! -e "${SOURCE_PATH}" ]]; then
+    if [[ -L "${SOURCE_PATH}" ]]; then
+      echo "Error: Runtime asset '${asset}' is a broken or cyclic symlink at ${SOURCE_PATH}" >&2
+    else
+      echo "Error: Required runtime asset '${asset}' not found at ${SOURCE_PATH}" >&2
+    fi
+    exit 1
+  fi
+  if [[ ! -r "${SOURCE_PATH}" || ( -d "${SOURCE_PATH}" && ! -x "${SOURCE_PATH}" ) ]]; then
+    echo "Error: Required runtime asset '${asset}' is not readable at ${SOURCE_PATH}" >&2
+    exit 1
+  fi
+  if ! cp -R "${SOURCE_PATH}" "${STAGING_DIR}/${asset}"; then
+    echo "Error: Failed to copy runtime asset '${asset}' to staging" >&2
+    exit 1
   fi
 done
 
@@ -105,10 +119,16 @@ rm -rf "${STAGING_DIR}/scripts/internal/__pycache__" 2>/dev/null || true
 
 # Ensure executable permissions on runtime scripts and hooks
 if [[ -d "${STAGING_DIR}/scripts" ]]; then
-  chmod -R +x "${STAGING_DIR}/scripts" 2>/dev/null || true
+  if ! chmod -R +x "${STAGING_DIR}/scripts" 2>/dev/null; then
+    echo "Error: Failed to set executable permissions on ${STAGING_DIR}/scripts" >&2
+    exit 1
+  fi
 fi
 if [[ -d "${STAGING_DIR}/hooks" ]]; then
-  chmod -R +x "${STAGING_DIR}/hooks" 2>/dev/null || true
+  if ! chmod -R +x "${STAGING_DIR}/hooks" 2>/dev/null; then
+    echo "Error: Failed to set executable permissions on ${STAGING_DIR}/hooks" >&2
+    exit 1
+  fi
 fi
 
 TAR_NAME="agy-matt.tar.gz"
@@ -116,7 +136,10 @@ SHA_NAME="agy-matt.tar.gz.sha256"
 TAR_FILE="${OUTPUT_DIR}/${TAR_NAME}"
 SHA_FILE="${OUTPUT_DIR}/${SHA_NAME}"
 
-tar -czf "${TAR_FILE}" -C "${STAGING_DIR}" "${RUNTIME_ASSETS[@]}"
+if ! tar -czf "${TAR_FILE}" -C "${STAGING_DIR}" "${RUNTIME_ASSETS[@]}"; then
+  echo "Error: Failed to create package archive at ${TAR_FILE}" >&2
+  exit 1
+fi
 
 # GNU sha256sum -> macOS shasum -> Python fallback ensures cross-platform integrity verification
 if command -v sha256sum >/dev/null 2>&1; then
