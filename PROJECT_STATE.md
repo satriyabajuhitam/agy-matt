@@ -799,6 +799,25 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`04-two-stage-ephemeral-spec-swarm-feature-branch-execution.md`**](./.scratch/track-45-preflight-branch-lifecycle/issues/04-two-stage-ephemeral-spec-swarm-feature-branch-execution.md) *(Completed & Verified)*: Bound Two-Stage Ephemeral Spec Swarm execution directly to verified `feat/<feature-slug>` branch in `rules/subagent-orchestration.md` Sub-Trigger A4 and `skills/to-spec/SKILL.md` ([SWARM-01]), with single-turn `--direct` escape hatch and failure circuit breaker reporting structured failure lineage ([SWARM-02]). Hardened by Stage 2 Active Improvement Worker with physical preflight script verification, circuit breaker trigger assertions, manifest validator invariant enforcement, and negative boundary tests. Verified with 6 dedicated unit and edge-case tests in `tests/test_spec_swarm.py` and 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`. Verified commit `51a043a`.
 - [x] [**`05-plugin-integrity-validation-and-end-to-end-verification.md`**](./.scratch/track-45-preflight-branch-lifecycle/issues/05-plugin-integrity-validation-and-end-to-end-verification.md) *(Completed & Verified)*: Implemented ManifestValidator enforcement for Pre-Flight Feature Branch Inception invariants in `scripts/internal/verify_integrity.py` and end-to-end spec swarm test cases in `tests/test_spec_swarm.py` ([EVAL-01], [EVAL-02]), verifying working tree hygiene checks, slug validation, lock contention handling, idempotent checkout, and feature branch swarm execution. Verified with 41 passing tests in `tests/test_spec_swarm.py` and 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`. Verified commit `c143145`.
 
+#### Track 46: Audit Quick Wins — Installer Asset Parity, Dual-Compatibility Manifest, Identity-Matched Legacy DAG Upgrade, and Polyglot Verification (ADR 0042) 🚀
+- **Status**: 🟡 Phase 4 Implementation Swarm In Progress (1/10 resolved)
+- **Issue Tracker**: [`.scratch/track-46-audit-quick-wins/issues/`](./.scratch/track-46-audit-quick-wins/issues/) (10 tickets total)
+- **Active Branch**: `feat/track-46-audit-quick-wins`
+- **Active Phase**: Phase 4 Implementation Swarm
+- **Active Frontier**: Tickets 02, 03 unblocked; Tickets 04, 06 unblocked by Ticket 01 resolution.
+- **Specification**: [`.scratch/track-46-audit-quick-wins/spec.md`](./.scratch/track-46-audit-quick-wins/spec.md) (15 scenarios)
+- **Architectural Decision Record**: [`docs/adr/0042-installer-asset-parity-and-dual-manifest-contract.md`](./docs/adr/0042-installer-asset-parity-and-dual-manifest-contract.md)
+- [x] [**`01-zero-dependency-icon-generator-and-asset.md`**](./.scratch/track-46-audit-quick-wins/issues/01-zero-dependency-icon-generator-and-asset.md) *(Completed & Verified)*: Implemented zero-dependency deterministic Python 3 stdlib 256x256 RGBA PNG badge generator (`scripts/internal/generate_icon.py`) and committed root visual badge `icon.png` (1,423 bytes, SHA-256 `9af7c595c43d0f8f62cc96df924788b398bba6b229afdf18e19ca001cd2475d0`) with atomic staging, >=26px safe-zone margin, and clean `OSError` error handling ([MANIFEST-02], [EDGE-MANIFEST-01], [ERR-MANIFEST-02]). Verified with 3 dedicated unit and behavioral tests in `tests/test_generate_icon.py` and 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`. Verified commit `cc577f6`.
+- [ ] [**`02-identity-matched-legacy-task-graph-upgrade.md`**](./.scratch/track-46-audit-quick-wins/issues/02-identity-matched-legacy-task-graph-upgrade.md) *(In Progress / Frontier)*
+- [ ] [**`03-polyglot-subagent-verification-prompts.md`**](./.scratch/track-46-audit-quick-wins/issues/03-polyglot-subagent-verification-prompts.md) *(In Progress / Frontier)*
+- [ ] [**`04-eleven-asset-installer-bundle-sync.md`**](./.scratch/track-46-audit-quick-wins/issues/04-eleven-asset-installer-bundle-sync.md) *(Ready for Agent)*
+- [ ] [**`05-installer-missing-asset-and-io-abort.md`**](./.scratch/track-46-audit-quick-wins/issues/05-installer-missing-asset-and-io-abort.md) *(Pending)*
+- [ ] [**`06-dual-compatibility-manifest-and-ihdr-gate.md`**](./.scratch/track-46-audit-quick-wins/issues/06-dual-compatibility-manifest-and-ihdr-gate.md) *(Ready for Agent)*
+- [ ] [**`07-icon-and-manifest-filesystem-io-resilience.md`**](./.scratch/track-46-audit-quick-wins/issues/07-icon-and-manifest-filesystem-io-resilience.md) *(Pending)*
+- [ ] [**`08-modern-dag-precedence-and-slug-blocker-validation.md`**](./.scratch/track-46-audit-quick-wins/issues/08-modern-dag-precedence-and-slug-blocker-validation.md) *(Pending)*
+- [ ] [**`09-mechanical-installer-asset-parity-gate.md`**](./.scratch/track-46-audit-quick-wins/issues/09-mechanical-installer-asset-parity-gate.md) *(Pending)*
+- [ ] [**`10-polyglot-subagent-regression-integrity-gate.md`**](./.scratch/track-46-audit-quick-wins/issues/10-polyglot-subagent-regression-integrity-gate.md) *(Pending)*
+
 
 
 
