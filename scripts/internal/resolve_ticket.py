@@ -5808,9 +5808,36 @@ def _validate_phase_prerequisites(
             if cand.is_file():
                 target_tg = cand
                 f_dir = fp
+            elif fp.name == "issues" and (fp.parent / "task-graph.md").is_file():
+                target_tg = fp.parent / "task-graph.md"
+                f_dir = fp.parent
             elif fp.parent.name == "issues" and (fp.parent.parent / "task-graph.md").is_file():
                 target_tg = fp.parent.parent / "task-graph.md"
                 f_dir = fp.parent.parent
+            elif (fp / ".scratch").is_dir():
+                scratch_dir = fp / ".scratch"
+                active_br = validator._detect_active_branch(fp) if validator else None
+                matched_dir = None
+                if active_br:
+                    clean_br = active_br.replace("feat/", "").replace("fix/", "").strip()
+                    if (scratch_dir / clean_br / "task-graph.md").is_file():
+                        matched_dir = scratch_dir / clean_br
+                    else:
+                        for d in scratch_dir.iterdir():
+                            if d.is_dir() and d.name in active_br and (d / "task-graph.md").is_file():
+                                matched_dir = d
+                                break
+                if not matched_dir:
+                    for d in scratch_dir.iterdir():
+                        if d.is_dir() and (d / "task-graph.md").is_file():
+                            matched_dir = d
+                            break
+                if matched_dir:
+                    target_tg = matched_dir / "task-graph.md"
+                    f_dir = matched_dir
+                else:
+                    target_tg = fp / "task-graph.md"
+                    f_dir = fp
             else:
                 target_tg = fp / "task-graph.md"
                 f_dir = fp
@@ -5905,7 +5932,11 @@ def _validate_phase_prerequisites(
                         has_unresolved_tickets = True
 
     p4_status = lifecycle_statuses.get(4, "").lower()
-    phase4_complete = ("completed" in p4_status or "✅" in p4_status) and not has_unresolved_tickets
+    if 4 in lifecycle_statuses:
+        phase4_complete = ("completed" in p4_status or "✅" in p4_status) and not has_unresolved_tickets
+    else:
+        has_stage_2 = "stage ii" in tg_text.lower() or "implementation swarm" in tg_text.lower()
+        phase4_complete = has_stage_2 and not has_unresolved_tickets
 
     p5_status = lifecycle_statuses.get(5, "").lower()
     cr_artifact = f_dir / "code-review.md" if f_dir else None
