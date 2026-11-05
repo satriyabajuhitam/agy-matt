@@ -1,5 +1,7 @@
 # Feedback Loop Construction & Tightening Guide
 
+[← Back to diagnosing-bugs SKILL.md](../SKILL.md)
+
 This reference outlines the 10 canonical feedback loop strategies for `diagnosing-bugs`, providing practical patterns, tightening heuristics, and escalation protocols for flaky or non-deterministic failures.
 
 ---
@@ -214,3 +216,8 @@ If after exhausting all 10 archetypes no pass/fail feedback loop can be construc
    - **Option A**: Temporary access to an environment or container where the issue reproduces.
    - **Option B**: A sanitized, redacted trace artifact (HAR file, network dump, detailed server log dump with timestamps).
    - **Option C**: Permission to inject temporary, non-blocking telemetry probes into the staging/dev environment.
+
+---
+
+[← Back to diagnosing-bugs SKILL.md](../SKILL.md)
+

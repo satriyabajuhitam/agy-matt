@@ -1,5 +1,6 @@
 # Diagnosing Bugs: Probe Catalogue and Falsification Reference
 
+<a id="navigation_anchors"></a>
 [← Back to diagnosing-bugs SKILL.md](../SKILL.md)
 
 This reference document details diagnostic probe registries, instrumentation tool hierarchies, and falsifiable prediction procedures for `/diagnosing-bugs`.

@@ -2339,6 +2339,101 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("BROKEN_INTERNAL_LINK", proc.stdout)
 
+    def test_link_anchors_edge_prog_disc_02_bidirectional_navigation_and_collision_avoidance(self):
+        """[EDGE-PROG-DISC-02] Assert bidirectional reference navigation and collision-free anchor integrity."""
+        manifest_validator = ManifestValidator()
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        diag_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
+
+        errs_implement = manifest_validator.validate_skill_reference_navigation(implement_path)
+        self.assertEqual(errs_implement, [], f"Implement reference navigation errors: {errs_implement}")
+
+        errs_diag = manifest_validator.validate_skill_reference_navigation(diag_path)
+        self.assertEqual(errs_diag, [], f"Diagnosing bugs reference navigation errors: {errs_diag}")
+
+        # Seam anchors assertion
+        err_recovery = REPO_ROOT / "skills" / "implement" / "references" / "error-handling-and-recovery.md"
+        probe_cat = REPO_ROOT / "skills" / "diagnosing-bugs" / "references" / "probe-catalogue-and-falsification.md"
+
+        self.assertIn("navigation_anchors", self.validator.extract_file_anchors(err_recovery))
+        self.assertIn("navigation_anchors", self.validator.extract_file_anchors(probe_cat))
+
+    def test_link_anchors_missing_backlink_rejection(self):
+        """[EDGE-PROG-DISC-02] Reference document lacking a verified backlink triggers MISSING_BACKLINK."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "test-skill"
+            skill_dir.mkdir(parents=True)
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir(parents=True)
+
+            (skill_dir / "SKILL.md").write_text(
+                "---\nname: test-skill\ndescription: Test skill. Use when testing.\n---\n# Test Skill\n\n## Section A\n",
+                encoding="utf-8",
+            )
+            (refs_dir / "ref-without-backlink.md").write_text(
+                "# Reference Doc\n\nNo link back to SKILL.md.\n",
+                encoding="utf-8",
+            )
+
+            manifest_validator = ManifestValidator()
+            errs = manifest_validator.validate_skill_reference_navigation(skill_dir / "SKILL.md")
+            missing = [e for e in errs if e.category == "MISSING_BACKLINK"]
+            self.assertEqual(len(missing), 1, f"Expected MISSING_BACKLINK, got: {errs}")
+            self.assertIn("ref-without-backlink.md", missing[0].message)
+
+    def test_link_anchors_heading_collision_rejection(self):
+        """[EDGE-PROG-DISC-02] Shared heading anchors between SKILL.md and reference trigger ANCHOR_COLLISION."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "test-skill"
+            skill_dir.mkdir(parents=True)
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir(parents=True)
+
+            (skill_dir / "SKILL.md").write_text(
+                "---\nname: test-skill\ndescription: Test skill. Use when testing.\n---\n# Test Skill\n\n## Common Rationalizations\nSome content\n",
+                encoding="utf-8",
+            )
+            (refs_dir / "ref-colliding.md").write_text(
+                "# Reference Doc\n\n[← Back to parent](../SKILL.md)\n\n## Common Rationalizations\nColliding section\n",
+                encoding="utf-8",
+            )
+
+            manifest_validator = ManifestValidator()
+            errs = manifest_validator.validate_skill_reference_navigation(skill_dir / "SKILL.md")
+            collisions = [e for e in errs if e.category == "ANCHOR_COLLISION"]
+            self.assertEqual(len(collisions), 1, f"Expected ANCHOR_COLLISION, got: {errs}")
+            self.assertIn("common-rationalizations", collisions[0].message.lower())
+
+    def test_link_anchors_intra_reference_collision_rejection(self):
+        """[EDGE-PROG-DISC-02] Shared heading anchors between two reference documents trigger ANCHOR_COLLISION."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "test-skill"
+            skill_dir.mkdir(parents=True)
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir(parents=True)
+
+            (skill_dir / "SKILL.md").write_text(
+                "---\nname: test-skill\ndescription: Test skill. Use when testing.\n---\n# Test Skill\n\n## Main Section\n",
+                encoding="utf-8",
+            )
+            (refs_dir / "ref-a.md").write_text(
+                "# Ref A\n\n[← Back to parent](../SKILL.md)\n\n## Shared Subtopic\nContent A\n",
+                encoding="utf-8",
+            )
+            (refs_dir / "ref-b.md").write_text(
+                "# Ref B\n\n[← Back to parent](../SKILL.md)\n\n## Shared Subtopic\nContent B\n",
+                encoding="utf-8",
+            )
+
+            manifest_validator = ManifestValidator()
+            errs = manifest_validator.validate_skill_reference_navigation(skill_dir / "SKILL.md")
+            collisions = [e for e in errs if e.category == "ANCHOR_COLLISION"]
+            self.assertEqual(len(collisions), 1, f"Expected ANCHOR_COLLISION, got: {errs}")
+            self.assertIn("shared-subtopic", collisions[0].message.lower())
+
 
 class TestHierarchicalWorkerIntegrityValidator(unittest.TestCase):
     """Verifies Hierarchical Subagent Orchestration & Context Hygiene invariants ([HIER-01], [DEPTH-01], [HYG-01], [HYG-02])."""

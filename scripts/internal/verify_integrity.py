@@ -272,7 +272,173 @@ class FrontmatterValidator:
                         )
                     )
 
+        # Validate bidirectional reference navigation & anchor integrity for primary skills
+        if skill_name in self.PRIMARY_SKILLS:
+            errors.extend(self.validate_skill_reference_navigation(skill_path))
+
         return errors
+
+    def validate_skill_reference_navigation(self, skill_path: Path) -> list[ValidationError]:
+        """
+        [EDGE-PROG-DISC-02] Validates bidirectional reference navigation and collision-free anchor integrity
+        between primary skill runbooks and their extracted reference documents.
+        """
+        errors: list[ValidationError] = []
+        if skill_path.is_dir():
+            skill_dir = skill_path
+            skill_file = skill_dir / "SKILL.md"
+        else:
+            skill_file = skill_path
+            skill_dir = skill_path.parent
+
+        if not skill_file.exists():
+            return [ValidationError(skill_file, "FILE_READ_ERROR", f"Skill file not found at '{skill_file}'")]
+
+        refs_dir = skill_dir / "references"
+        if not refs_dir.exists() or not refs_dir.is_dir():
+            return []
+
+        ref_files = sorted(p for p in refs_dir.glob("*.md") if p.is_file())
+        if not ref_files:
+            return []
+
+        # 1. Extract parent SKILL.md headings and slugs
+        parent_headings = self._extract_markdown_headings(skill_file)
+        parent_slugs: dict[str, tuple[int, str]] = {
+            slug: (line_no, raw_title) for line_no, raw_title, slug in parent_headings
+        }
+
+        # 2. Track reference document heading slugs across all reference files
+        seen_ref_slugs: dict[str, tuple[str, int, str]] = {}
+
+        link_pattern = re.compile(
+            r"[@!]?\[([^\]]*)\]\((<[^>]+>|[^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)"
+        )
+
+        for ref_file in ref_files:
+            try:
+                ref_content = ref_file.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(ValidationError(ref_file, "FILE_READ_ERROR", f"Could not read reference file: {exc}"))
+                continue
+
+            # Check 1: Verified backlink to canonical parent SKILL.md
+            has_backlink = False
+            in_fence = False
+            for line in ref_content.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("```") or stripped.startswith("~~~"):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+
+                for m in link_pattern.finditer(line):
+                    start_pos, end_pos = m.start(), m.end()
+                    is_code = False
+                    for span in re.finditer(r"(`+)(.+?)\1", line):
+                        if span.start() <= start_pos and end_pos <= span.end():
+                            is_code = True
+                            break
+                    if is_code:
+                        continue
+
+                    raw_target = m.group(2).strip()
+                    if raw_target.startswith("<") and raw_target.endswith(">"):
+                        raw_target = raw_target[1:-1]
+                    url_part = raw_target.split("#", 1)[0].strip()
+                    clean_url = unquote(url_part)
+
+                    if clean_url in ("../SKILL.md", "SKILL.md"):
+                        has_backlink = True
+                        break
+                    elif clean_url.endswith("SKILL.md"):
+                        try:
+                            resolved_p = (ref_file.parent / clean_url).resolve()
+                            if resolved_p == skill_file.resolve():
+                                has_backlink = True
+                                break
+                        except Exception:
+                            pass
+                if has_backlink:
+                    break
+
+            if not has_backlink:
+                errors.append(
+                    ValidationError(
+                        ref_file,
+                        "MISSING_BACKLINK",
+                        f"Extracted reference document '{ref_file.name}' lacks a verified backlink navigating back to canonical parent SKILL.md",
+                    )
+                )
+
+            # Check 2: Heading anchor collisions with parent SKILL.md and other reference files
+            ref_headings = self._extract_markdown_headings(ref_file)
+            for line_no, raw_title, slug in ref_headings:
+                if slug in parent_slugs:
+                    parent_line, parent_title = parent_slugs[slug]
+                    errors.append(
+                        ValidationError(
+                            ref_file,
+                            "ANCHOR_COLLISION",
+                            f"Heading anchor '#{slug}' in '{ref_file.name}' (line {line_no}: '{raw_title}') collides with parent SKILL.md heading '{parent_title}' (line {parent_line})",
+                            line=line_no,
+                        )
+                    )
+                elif slug in seen_ref_slugs:
+                    prev_file, prev_line, prev_title = seen_ref_slugs[slug]
+                    if prev_file != ref_file.name:
+                        errors.append(
+                            ValidationError(
+                                ref_file,
+                                "ANCHOR_COLLISION",
+                                f"Heading anchor '#{slug}' in '{ref_file.name}' (line {line_no}: '{raw_title}') collides with reference document '{prev_file}' heading '{prev_title}' (line {prev_line})",
+                                line=line_no,
+                            )
+                        )
+                else:
+                    seen_ref_slugs[slug] = (ref_file.name, line_no, raw_title)
+
+        return errors
+
+    @staticmethod
+    def _extract_markdown_headings(file_path: Path) -> list[tuple[int, str, str]]:
+        try:
+            content = file_path.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            return []
+
+        headings: list[tuple[int, str, str]] = []
+        in_fence = False
+        for line_no, line in enumerate(content.splitlines(), start=1):
+            stripped = line.strip()
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+
+            m = re.match(r"^#{1,6}\s+(.*)", stripped)
+            if m:
+                raw_title = m.group(1).strip()
+                custom_id_match = re.search(r"\{#([^}]+)\}\s*$", raw_title)
+                if custom_id_match:
+                    slug = custom_id_match.group(1).strip()
+                else:
+                    slug = FrontmatterValidator._slugify_heading(raw_title)
+                if slug:
+                    headings.append((line_no, raw_title, slug))
+        return headings
+
+    @staticmethod
+    def _slugify_heading(text: str) -> str:
+        cleaned = re.sub(r"`([^`]+)`", r"\1", text)
+        cleaned = re.sub(r"[*_~]", "", cleaned)
+        cleaned = re.sub(r"<[^>]+>", "", cleaned)
+        cleaned = cleaned.lower().strip()
+        cleaned = re.sub(r"[^\w\s-]", "", cleaned, flags=re.UNICODE)
+        slug = re.sub(r"[\s_]+", "-", cleaned).strip("-")
+        return slug
 
     def validate_agent(self, agent_path: Path) -> list[ValidationError]:
         errors: list[ValidationError] = []
@@ -410,8 +576,15 @@ class ManifestValidator:
         self._preceding_ticket_cache: dict[str, dict[str, Any]] = {}
 
     def validate_skill(self, skill_path: Path, max_lines: int | None = None) -> list[ValidationError]:
-        """Validates a single skill runbook (frontmatter, naming, sections, line ceiling)."""
+        """Validates a single skill runbook (frontmatter, naming, sections, line ceiling, reference navigation)."""
         return FrontmatterValidator().validate_skill(skill_path, max_lines=max_lines)
+
+    def validate_skill_reference_navigation(self, skill_path: Path) -> list[ValidationError]:
+        """
+        [EDGE-PROG-DISC-02] Validates bidirectional reference navigation and collision-free anchor integrity
+        between primary skill runbooks and their extracted reference documents.
+        """
+        return FrontmatterValidator().validate_skill_reference_navigation(skill_path)
 
     def validate_manifest(self, manifest_path: Path, skills_dir: Path) -> list[ValidationError]:
         errors: list[ValidationError] = []
@@ -12137,6 +12310,13 @@ class LinkIntegrityValidator:
 
     def __init__(self):
         self._anchor_cache: dict[Path, set[str]] = {}
+
+    def validate_skill_reference_navigation(self, skill_path: Path) -> list[ValidationError]:
+        """
+        [EDGE-PROG-DISC-02] Validates bidirectional reference navigation and collision-free anchor integrity
+        between primary skill runbooks and their extracted reference documents.
+        """
+        return FrontmatterValidator().validate_skill_reference_navigation(skill_path)
 
     def extract_file_anchors(self, file_path: Path) -> set[str]:
         if file_path in self._anchor_cache:

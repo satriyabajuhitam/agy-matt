@@ -1,5 +1,6 @@
 # Implement: Error Handling and Recovery Reference
 
+<a id="navigation_anchors"></a>
 [← Back to implement SKILL.md](../SKILL.md)
 
 This reference document details complex error recovery cascades, retry matrices, and fallback procedures for `/implement` orchestration.
