@@ -8061,6 +8061,24 @@ class TestBifurcatedRecommendAndStop(unittest.TestCase):
         self.assertIn("without subsequent phase prompts", guard_content)
 
 
+class TestDeliveryPhasePromptMandateRepeal(unittest.TestCase):
+    def setUp(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        self.rule = (root / "rules" / "gemini-behavior-guardrails.md").read_text(encoding="utf-8")
+
+    def test_repeal_line_44_delivery_phase_prompt(self) -> None:
+        """[ERR-BIFUR-01] Evaluation PASS must not compel a /pr instruction."""
+        self.assertNotIn("New Session Mandate for Delivery Phases", self.rule)
+        self.assertNotIn("instruct operator to execute `/pr`", self.rule)
+        self.assertIn("Session-Scoped Termination Invariant", self.rule)
+        self.assertRegex(self.rule, r"(?is)`/pr` starter instructions.{0,80}violation")
+
+    def test_repeal_line_44_delivery_phase_prompt_coaxing_rejection(self) -> None:
+        """[ERR-BIFUR-02] Worker tab declines next-phase coaxing."""
+        self.assertIn("Worker Tab Coaxing Rejection", self.rule)
+        self.assertRegex(self.rule, r"(?is)what's next\?.{0,400}Command Center")
+
+
 if __name__ == "__main__":
     unittest.main()
 
