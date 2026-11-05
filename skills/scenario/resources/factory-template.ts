@@ -1,5 +1,5 @@
 /**
- * templates/scenario/factory-template.ts
+ * skills/scenario/resources/factory-template.ts
  * Dual-Mode Type-Safe Scenario Fixture Blueprint (Antigravity Edition)
  *
  * Implements Matt Pocock Total TypeScript standards:

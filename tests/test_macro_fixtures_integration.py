@@ -276,8 +276,8 @@ class TestMacroFixturesIntegration(unittest.TestCase):
         self.assertIn("--dry-run", codemod_content)
 
         # Story 4: ts-morph and native-ts templates exist
-        ts_morph = REPO_ROOT / "templates" / "codemod" / "ts-morph-transformer.ts"
-        native_ts = REPO_ROOT / "templates" / "codemod" / "native-ts-transformer.ts"
+        ts_morph = REPO_ROOT / "skills" / "codemod" / "resources" / "ts-morph-transformer.ts"
+        native_ts = REPO_ROOT / "skills" / "codemod" / "resources" / "native-ts-transformer.ts"
         self.assertTrue(ts_morph.exists())
         self.assertTrue(native_ts.exists())
 
@@ -288,7 +288,7 @@ class TestMacroFixturesIntegration(unittest.TestCase):
         self.assertIn("--memory", scenario_content)
         self.assertIn("--db", scenario_content)
 
-        factory_template = REPO_ROOT / "templates" / "scenario" / "factory-template.ts"
+        factory_template = REPO_ROOT / "skills" / "scenario" / "resources" / "factory-template.ts"
         self.assertTrue(factory_template.exists())
         factory_content = factory_template.read_text(encoding="utf-8")
         self.assertIn("sequence", factory_content)

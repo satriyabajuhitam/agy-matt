@@ -4,6 +4,7 @@ Zero third-party dependencies; uses Python standard library unittest.
 """
 
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from scripts.internal.verify_integrity import (
     FrontmatterParseError,
     FrontmatterValidator,
     PERMITTED_MANIFEST_KEYS,
+    ValidationError,
     parse_frontmatter,
     run_integrity_check,
 )
@@ -1465,6 +1467,90 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertTrue(any("as unknown as" in err.message for err in banned_errors))
             self.assertTrue(any("any" in err.message for err in banned_errors))
             self.assertTrue(any("compiler suppression" in err.message for err in banned_errors))
+
+    def test_template_duplicate_asset_detection(self):
+        """[ERR-SELF-CONT-02] Detects duplicate template assets in deprecated root and local skill resources."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            templates_dir = tmppath / "templates"
+            skills_dir = tmppath / "skills"
+            (templates_dir / "codemod").mkdir(parents=True)
+            (skills_dir / "codemod" / "resources").mkdir(parents=True)
+
+            root_file = templates_dir / "codemod" / "native-ts-transformer.ts"
+            root_file.write_text("// root copy\nexport const x = 1;\n", encoding="utf-8")
+            local_file = skills_dir / "codemod" / "resources" / "native-ts-transformer.ts"
+            local_file.write_text("// local copy\nexport const x = 1;\n", encoding="utf-8")
+
+            count, errors = self.validator.validate_templates(templates_dir, root_dir=tmppath)
+            dup_errors = [err for err in errors if err.category == "DUPLICATE_TEMPLATE_ASSET"]
+            self.assertTrue(len(dup_errors) >= 1, "Must detect DUPLICATE_TEMPLATE_ASSET when template exists in both root and local resources")
+            self.assertIn("native-ts-transformer.ts", dup_errors[0].message)
+
+    def test_template_deprecated_root_path_detection(self):
+        """[ERR-SELF-CONT-02] Emits DEPRECATED_TEMPLATE_PATH for residual deprecated root template directories."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            templates_dir = tmppath / "templates"
+            (templates_dir / "scenario").mkdir(parents=True)
+            residual_file = templates_dir / "scenario" / "factory-template.ts"
+            residual_file.write_text("// residual\nexport const y = 2;\n", encoding="utf-8")
+
+            count, errors = self.validator.validate_templates(templates_dir, root_dir=tmppath)
+            dep_errors = [err for err in errors if err.category == "DEPRECATED_TEMPLATE_PATH"]
+            self.assertTrue(len(dep_errors) >= 1, "Must emit DEPRECATED_TEMPLATE_PATH when residual root templates exist")
+            self.assertIn("scenario", dep_errors[0].message)
+
+    def test_template_relocation_idempotent(self):
+        """[SELF-CONT-01][ERR-SELF-CONT-02] Relocates domain templates to skill resources and prunes root idempotently."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            templates_dir = tmppath / "templates"
+            skills_dir = tmppath / "skills"
+            (templates_dir / "codemod").mkdir(parents=True)
+            (templates_dir / "scenario").mkdir(parents=True)
+            (skills_dir / "codemod").mkdir(parents=True)
+            (skills_dir / "scenario").mkdir(parents=True)
+
+            (templates_dir / "codemod" / "native-ts-transformer.ts").write_text("export const a = 1;\n", encoding="utf-8")
+            (templates_dir / "codemod" / "ts-morph-transformer.ts").write_text("export const b = 2;\n", encoding="utf-8")
+            (templates_dir / "scenario" / "factory-template.ts").write_text("export const c = 3;\n", encoding="utf-8")
+
+            # First execution
+            relocated = self.validator.relocate_skill_templates(tmppath)
+            self.assertIn("native-ts-transformer.ts", [Path(p).name for p in relocated])
+            self.assertTrue((skills_dir / "codemod" / "resources" / "native-ts-transformer.ts").exists())
+            self.assertTrue((skills_dir / "codemod" / "resources" / "ts-morph-transformer.ts").exists())
+            self.assertTrue((skills_dir / "scenario" / "resources" / "factory-template.ts").exists())
+            self.assertFalse((templates_dir / "codemod").exists())
+            self.assertFalse((templates_dir / "scenario").exists())
+
+            # Second execution (must be idempotent and not corrupt or fail)
+            relocated_again = self.validator.relocate_skill_templates(tmppath)
+            self.assertEqual(len(relocated_again), 0)
+            self.assertEqual((skills_dir / "codemod" / "resources" / "native-ts-transformer.ts").read_text(encoding="utf-8"), "export const a = 1;\n")
+
+    def test_template_skill_self_containment_live_repo(self):
+        """[SELF-CONT-01] Asserts live repository has relocated templates, pruned root, and updated runbooks."""
+        codemod_res = REPO_ROOT / "skills" / "codemod" / "resources"
+        scenario_res = REPO_ROOT / "skills" / "scenario" / "resources"
+
+        self.assertTrue((codemod_res / "native-ts-transformer.ts").exists(), "Missing skills/codemod/resources/native-ts-transformer.ts")
+        self.assertTrue((codemod_res / "ts-morph-transformer.ts").exists(), "Missing skills/codemod/resources/ts-morph-transformer.ts")
+        self.assertTrue((scenario_res / "factory-template.ts").exists(), "Missing skills/scenario/resources/factory-template.ts")
+
+        # Root templates directory must NOT have codemod or scenario
+        self.assertFalse((REPO_ROOT / "templates" / "codemod").exists(), "Deprecated templates/codemod/ must be pruned")
+        self.assertFalse((REPO_ROOT / "templates" / "scenario").exists(), "Deprecated templates/scenario/ must be pruned")
+
+        # Runbook links check
+        codemod_skill_md = (REPO_ROOT / "skills" / "codemod" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("../../templates/codemod", codemod_skill_md, "skills/codemod/SKILL.md must not reference ../../templates/codemod")
+        self.assertNotIn("templates/codemod/", codemod_skill_md, "skills/codemod/SKILL.md must not reference templates/codemod/")
+
+        scenario_skill_md = (REPO_ROOT / "skills" / "scenario" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("templates/scenario/", scenario_skill_md, "skills/scenario/SKILL.md must not reference templates/scenario/")
+
 
 
 class TestScriptValidator(unittest.TestCase):

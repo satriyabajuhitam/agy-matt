@@ -38,8 +38,8 @@ class TestCodemodScriptIntegrity(unittest.TestCase):
         self.assertEqual(first_line.strip(), "#!/usr/bin/env bash")
 
     def test_templates_exist_and_non_empty(self):
-        ts_morph_template = REPO_ROOT / "templates" / "codemod" / "ts-morph-transformer.ts"
-        native_ts_template = REPO_ROOT / "templates" / "codemod" / "native-ts-transformer.ts"
+        ts_morph_template = REPO_ROOT / "skills" / "codemod" / "resources" / "ts-morph-transformer.ts"
+        native_ts_template = REPO_ROOT / "skills" / "codemod" / "resources" / "native-ts-transformer.ts"
 
         self.assertTrue(ts_morph_template.exists(), f"Template missing: {ts_morph_template}")
         self.assertTrue(native_ts_template.exists(), f"Template missing: {native_ts_template}")

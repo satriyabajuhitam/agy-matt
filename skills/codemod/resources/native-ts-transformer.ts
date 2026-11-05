@@ -1,11 +1,11 @@
 /**
- * templates/codemod/native-ts-transformer.ts
+ * skills/codemod/resources/native-ts-transformer.ts
  *
  * Zero-Dependency Native TypeScript Compiler API Codemod Transformer Template.
  * Uses official `typescript` compiler AST visitors without third-party wrapper dependencies.
  *
  * Usage:
- *   npx tsx templates/codemod/native-ts-transformer.ts --target "src/**\/*.ts"
+ *   npx tsx skills/codemod/resources/native-ts-transformer.ts --target "src/**/*.ts"
  */
 
 import * as ts from 'typescript';

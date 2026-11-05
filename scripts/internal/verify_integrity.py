@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import stat
 import struct
 import subprocess
@@ -347,6 +348,11 @@ class ManifestValidator:
         "prototype-switcher.html",
         "CONSTRAINTS.md",
         "definition-of-done.md",
+    )
+
+    DEPRECATED_TEMPLATE_SUBDIRS: tuple[str, ...] = (
+        "codemod",
+        "scenario",
     )
 
     TRICAMERAL_RULES: tuple[str, ...] = (
@@ -1116,6 +1122,81 @@ class ManifestValidator:
 
         return scanned, errors
 
+    def read_rule_content(self, rule_path: Path) -> str:
+        """
+        Reads a rule file and recursively expands Antigravity include directives (@[label](target))
+        if present, enabling invariant validators to evaluate modular trigger rules seamlessly.
+        """
+        if not rule_path.is_file():
+            return ""
+        try:
+            content = rule_path.read_text(encoding="utf-8")
+        except Exception:
+            return ""
+
+        rules_dir = rule_path.parent if rule_path.parent.name == "rules" else rule_path.parent
+
+        def _get_inactive_spans(text: str) -> list[tuple[int, int]]:
+            spans: list[tuple[int, int]] = []
+            for m in re.finditer(r"<!--.*?-->", text, flags=re.DOTALL):
+                spans.append(m.span())
+            for m in re.finditer(r"(?:`{3,}|~{3,}).*?(?:`{3,}|~{3,})", text, flags=re.DOTALL):
+                spans.append(m.span())
+            return spans
+
+        def _is_inside_spans(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
+            for s_start, s_end in spans:
+                if not (end <= s_start or start >= s_end):
+                    return True
+            return False
+
+        def _resolve_target(current_file: Path, raw_target: str) -> Path | None:
+            clean = raw_target.strip().strip("<> ")
+            if "#" in clean:
+                clean = clean.split("#", 1)[0]
+            if "?" in clean:
+                clean = clean.split("?", 1)[0]
+            clean = unquote(clean).strip().replace("\\", "/").lstrip("/")
+            if clean.startswith("./"):
+                clean = clean[2:]
+            clean = clean.lstrip("/")
+            candidates = [
+                current_file.parent / clean,
+                rules_dir / clean,
+                rules_dir.parent / clean,
+            ]
+            if clean.startswith("rules/"):
+                candidates.append(rules_dir / clean[6:])
+            elif clean.startswith(f"{rules_dir.name}/"):
+                candidates.append(rules_dir / clean[len(rules_dir.name) + 1:])
+            for cand in candidates:
+                if cand.is_file():
+                    return cand
+            return None
+
+        def _expand(fpath: Path, visited: set[Path]) -> str:
+            resolved = fpath.resolve()
+            if resolved in visited:
+                return ""
+            try:
+                txt = fpath.read_text(encoding="utf-8")
+            except Exception:
+                return ""
+            spans = _get_inactive_spans(txt)
+            matches: list[re.Match[str]] = []
+            for m in re.finditer(r"(?m)^[ \t]*@\[([^\]]*)\]\(([^)]+)\)[ \t]*\r?$", txt):
+                if not _is_inside_spans(m.start(), m.end(), spans):
+                    matches.append(m)
+            new_visited = visited | {resolved}
+            res = txt
+            for m in reversed(matches):
+                target = _resolve_target(fpath, m.group(2).strip())
+                repl = _expand(target, new_visited) if target else ""
+                res = res[: m.start()] + repl + res[m.end() :]
+            return res
+
+        return _expand(rule_path, set())
+
     def validate_rules(self, rules_dir: Path) -> tuple[int, list[ValidationError]]:
         """
         Validates tricameral rules architecture and Master Composer inclusion:
@@ -1222,6 +1303,56 @@ class ManifestValidator:
                     )
                 )
 
+        # Validate referential integrity for Antigravity include directives across all rule files
+        for rule_file in sorted(rules_dir.glob("**/*.md")):
+            if rule_file == master_composer:
+                continue
+            try:
+                r_content = rule_file.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(ValidationError(rule_file, "FILE_READ_ERROR", f"Could not read {rule_file.name}: {exc}"))
+                continue
+
+            r_active = re.sub(r"<!--.*?-->", "", r_content, flags=re.DOTALL)
+            r_active = re.sub(r"(?:`{3,}|~{3,}).*?(?:`{3,}|~{3,})", "", r_active, flags=re.DOTALL)
+
+            for line in r_active.splitlines():
+                line_stripped = line.strip()
+                m = re.match(r"^@\[([^\]]*)\]\(([^)]+)\)", line_stripped)
+                if not m:
+                    continue
+
+                label = m.group(1).strip()
+                raw_target = m.group(2).strip()
+
+                clean_target = raw_target.lstrip("/")
+                if clean_target.startswith("./"):
+                    clean_target = clean_target[2:]
+                clean_target = clean_target.lstrip("/")
+                if clean_target.startswith("rules/"):
+                    clean_target = clean_target[6:]
+                elif clean_target.startswith(f"{rules_dir.name}/"):
+                    clean_target = clean_target[len(rules_dir.name) + 1:]
+
+                candidates = [
+                    rule_file.parent / clean_target,
+                    rules_dir / clean_target,
+                ]
+                target_path = None
+                for cand in candidates:
+                    if cand.is_file():
+                        target_path = cand
+                        break
+
+                if not target_path:
+                    errors.append(
+                        ValidationError(
+                            rule_file,
+                            "RULE_INCLUDE_TARGET_NOT_FOUND",
+                            f"Rule include target '{raw_target}' (@[{label}]) does not exist in {rules_dir.name}/",
+                        )
+                    )
+
         rule_files = sorted(rules_dir.glob("*.md"))
         return len(rule_files), errors
 
@@ -1234,9 +1365,11 @@ class ManifestValidator:
         errors: list[ValidationError] = []
 
         rules_dir_or_root = Path(rules_dir_or_root)
-        if rules_dir_or_root.is_file() and rules_dir_or_root.name == "AGENTS.md":
+        if rules_dir_or_root.is_file():
             composer_path = rules_dir_or_root
             rules_dir = rules_dir_or_root.parent
+            if rules_dir.name != "rules" and (rules_dir / "rules").is_dir():
+                rules_dir = rules_dir / "rules"
         elif (rules_dir_or_root / "rules" / "AGENTS.md").is_file():
             composer_path = rules_dir_or_root / "rules" / "AGENTS.md"
             rules_dir = rules_dir_or_root / "rules"
@@ -1518,14 +1651,66 @@ class ManifestValidator:
 
         return errors
 
-    def validate_templates(self, templates_dir: Path, check_core_assets: bool = False) -> tuple[int, list[ValidationError]]:
+    def validate_templates(
+        self,
+        templates_dir: Path,
+        check_core_assets: bool = False,
+        root_dir: Path | None = None,
+    ) -> tuple[int, list[ValidationError]]:
         """
         Validates all JSON, HTML, CSS, TS, and Markdown template files in templates/ (including templates/hooks/*.json).
         Ensures valid JSON syntax, readable non-empty assets, and executes specific schema validators where applicable.
+        Audits deprecated template subdirectories and detects duplicate template assets ([ERR-SELF-CONT-02]).
         """
         errors: list[ValidationError] = []
         if not templates_dir.exists():
             return 0, errors
+
+        workspace_root = root_dir if root_dir is not None else templates_dir.parent
+        skills_dir = workspace_root / "skills"
+
+        # Check for deprecated template subdirectories and duplicate asset collisions ([ERR-SELF-CONT-02])
+        for dep_name in self.DEPRECATED_TEMPLATE_SUBDIRS:
+            dep_path = templates_dir / dep_name
+            if dep_path.exists():
+                local_resource_dir = skills_dir / dep_name / "resources"
+                if dep_path.is_file():
+                    errors.append(
+                        ValidationError(
+                            dep_path,
+                            "DEPRECATED_TEMPLATE_PATH",
+                            f"Deprecated template file 'templates/{dep_name}' must be pruned; relocate to skills/{dep_name}/resources/",
+                        )
+                    )
+                else:
+                    dep_files = [p for p in dep_path.rglob("*") if p.is_file()]
+                    if not dep_files:
+                        errors.append(
+                            ValidationError(
+                                dep_path,
+                                "DEPRECATED_TEMPLATE_PATH",
+                                f"Deprecated template directory 'templates/{dep_name}' must be pruned; relocate assets to skills/{dep_name}/resources/",
+                            )
+                        )
+                    for f in dep_files:
+                        rel_file = f.relative_to(dep_path)
+                        local_f = local_resource_dir / rel_file
+                        if local_f.exists():
+                            errors.append(
+                                ValidationError(
+                                    f,
+                                    "DUPLICATE_TEMPLATE_ASSET",
+                                    f"Duplicate template asset detected at deprecated root path '{f}'. Single source of truth must reside in '{local_f}'",
+                                )
+                            )
+                        else:
+                            errors.append(
+                                ValidationError(
+                                    f,
+                                    "DEPRECATED_TEMPLATE_PATH",
+                                    f"Template asset residing in deprecated root directory '{f}'; must be relocated to '{local_resource_dir / rel_file}'",
+                                )
+                            )
 
         if check_core_assets:
             errors.extend(self.validate_template_assets(templates_dir))
@@ -1639,6 +1824,45 @@ class ManifestValidator:
 
         total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files) + len(md_files)
         return total_scanned, errors
+
+    def relocate_skill_templates(self, root_dir: Path) -> list[str]:
+        """
+        [SELF-CONT-01][ERR-SELF-CONT-02] Relocates domain-specific templates from templates/ to skills/*/resources/.
+        Strictly idempotent: safely migrates files, prunes deprecated root subdirectories, and avoids corrupting existing local resources.
+        Returns list of relocated relative file paths.
+        """
+        templates_dir = root_dir / "templates"
+        skills_dir = root_dir / "skills"
+        relocated_files: list[str] = []
+
+        if not templates_dir.exists():
+            return relocated_files
+
+        for dep_name in self.DEPRECATED_TEMPLATE_SUBDIRS:
+            dep_path = templates_dir / dep_name
+            if not dep_path.exists():
+                continue
+
+            target_res_dir = skills_dir / dep_name / "resources"
+            target_res_dir.mkdir(parents=True, exist_ok=True)
+
+            if dep_path.is_file():
+                dest = target_res_dir / dep_path.name
+                shutil.copy2(dep_path, dest)
+                dep_path.unlink()
+                relocated_files.append(str(dest.relative_to(root_dir)))
+            elif dep_path.is_dir():
+                for f in sorted(dep_path.rglob("*")):
+                    if f.is_file():
+                        rel = f.relative_to(dep_path)
+                        dest = target_res_dir / rel
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(f, dest)
+                        relocated_files.append(str(dest.relative_to(root_dir)))
+                # Clean up deprecated directory tree
+                shutil.rmtree(dep_path, ignore_errors=True)
+
+        return relocated_files
 
     def validate_shell_network_safety(self, script_path: Path, content: str) -> list[ValidationError]:
         """
@@ -2006,7 +2230,7 @@ class ManifestValidator:
         orch_rule = root_dir / "rules" / "subagent-orchestration.md"
         if orch_rule.is_file():
             try:
-                orch_content = orch_rule.read_text(encoding="utf-8")
+                orch_content = self.read_rule_content(orch_rule)
                 if "Attack the Premise" not in orch_content:
                     errors.append(ValidationError(orch_rule, "TRACK10_CIRCUIT_BREAKER_VIOLATION", "rules/subagent-orchestration.md Trigger C must reference Attack the Premise"))
             except Exception as exc:
@@ -2086,7 +2310,7 @@ class ManifestValidator:
         # --- Invariant 5: Adversarial Interrogation Protocol in Design Swarms ---
         if orch_rule.is_file():
             try:
-                orch_content = orch_rule.read_text(encoding="utf-8")
+                orch_content = self.read_rule_content(orch_rule)
                 if not ("Pass 1" in orch_content and "Pass 2" in orch_content):
                     errors.append(ValidationError(orch_rule, "TRACK10_ADVERSARIAL_INTERROGATION_VIOLATION", "rules/subagent-orchestration.md Trigger E must define Pass 1 and Pass 2"))
                 if "<role_and_objective>" not in orch_content or "<context_pointers>" not in orch_content:
@@ -2393,7 +2617,7 @@ class ManifestValidator:
             errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
         else:
             try:
-                o_content = orch_rule.read_text(encoding="utf-8")
+                o_content = self.read_rule_content(orch_rule)
                 if not re.search(r"(?m)^#{2,4}\s+Sub-Trigger A2:\s+Single-Ticket Two-Stage Micro-Swarm", o_content):
                     errors.append(ValidationError(orch_rule, "TRACK13_TRIGGER_A2_VIOLATION", "rules/subagent-orchestration.md missing Sub-Trigger A2: Single-Ticket Two-Stage Micro-Swarm"))
                 if "Pipeline Coordinator" not in o_content:
@@ -7652,7 +7876,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(orch_rule, "TRACK14_TRIGGER_A2_INGESTION_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
         else:
             try:
-                o_content = orch_rule.read_text(encoding="utf-8")
+                o_content = self.read_rule_content(orch_rule)
                 if "/implement <NN>" not in o_content:
                     errors.append(ValidationError(orch_rule, "TRACK14_TRIGGER_A2_INGESTION_VIOLATION", "rules/subagent-orchestration.md Sub-Trigger A2 must document shorthand syntax /implement <NN>"))
                 if "Ticket Ingestion & Metadata Extraction Protocol" not in o_content:
@@ -7970,7 +8194,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             return invariants_scanned, errors
 
         try:
-            orch_content = orch_rules.read_text(encoding="utf-8")
+            orch_content = self.read_rule_content(orch_rules)
         except Exception as exc:
             errors.append(ValidationError(orch_rules, "FILE_READ_ERROR", f"Could not read {orch_rules.name}: {exc}"))
             return invariants_scanned, errors
@@ -8211,7 +8435,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         else:
             invariants_scanned += 1
             try:
-                orch_content = orch_file.read_text(encoding="utf-8")
+                orch_content = self.read_rule_content(orch_file)
                 if "[PRE-01]" not in orch_content or "[PRE-02]" not in orch_content:
                     errors.append(ValidationError(orch_file, "ZERO_PRE_EXECUTION_VIOLATION", "rules/subagent-orchestration.md must reference [PRE-01] and [PRE-02] under Sub-Trigger A2"))
                 if "Zero Primary Session Pre-Execution" not in orch_content:
@@ -8957,7 +9181,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             return invariants_scanned, errors
 
         try:
-            orch_content = orch_rule.read_text(encoding="utf-8")
+            orch_content = self.read_rule_content(orch_rule)
         except Exception as exc:
             errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
             return invariants_scanned, errors
@@ -9113,7 +9337,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             return invariants_scanned, errors
 
         try:
-            orch_content = orch_rule.read_text(encoding="utf-8")
+            orch_content = self.read_rule_content(orch_rule)
         except Exception as exc:
             errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
             return invariants_scanned, errors
@@ -9218,7 +9442,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             return invariants_scanned, errors
 
         try:
-            orch_content = orch_rule.read_text(encoding="utf-8")
+            orch_content = self.read_rule_content(orch_rule)
         except Exception as exc:
             errors.append(ValidationError(orch_rule, "FILE_READ_ERROR", f"Could not read {orch_rule.name}: {exc}"))
             return invariants_scanned, errors
@@ -9490,7 +9714,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(orch_rule, "EPHEMERAL_WORKER_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
         else:
             try:
-                orch_content = orch_rule.read_text(encoding="utf-8")
+                orch_content = self.read_rule_content(orch_rule)
                 if "[EPHM-01]" not in orch_content:
                     errors.append(ValidationError(orch_rule, "EPHEMERAL_WORKER_VIOLATION", "rules/subagent-orchestration.md must reference scenario [EPHM-01]"))
                 if "[EPHM-02]" not in orch_content:
@@ -9580,7 +9804,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(orch_rule, "WORKER_HANDOFF_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
         else:
             try:
-                orch_content = orch_rule.read_text(encoding="utf-8")
+                orch_content = self.read_rule_content(orch_rule)
                 if "[TAG-01]" not in orch_content:
                     errors.append(ValidationError(orch_rule, "WORKER_HANDOFF_VIOLATION", "rules/subagent-orchestration.md must reference scenario [TAG-01]"))
                 if "[TAG-02]" not in orch_content:
@@ -9681,7 +9905,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(orch_rule, "ACTIVE_IMPROVER_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
         else:
             try:
-                orch_content = orch_rule.read_text(encoding="utf-8")
+                orch_content = self.read_rule_content(orch_rule)
                 if "[IMPR-01]" not in orch_content:
                     errors.append(ValidationError(orch_rule, "ACTIVE_IMPROVER_VIOLATION", "rules/subagent-orchestration.md must reference scenario [IMPR-01]"))
                 if "[IMPR-02]" not in orch_content:
@@ -9761,7 +9985,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
         else:
             try:
-                orch_content = orch_rule.read_text(encoding="utf-8")
+                orch_content = self.read_rule_content(orch_rule)
                 if "[BND-01]" not in orch_content:
                     errors.append(ValidationError(orch_rule, "BOUNDED_VERIFICATION_VIOLATION", "rules/subagent-orchestration.md must reference scenario [BND-01]"))
                 if "[BND-02]" not in orch_content:
@@ -10516,7 +10740,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
         else:
             try:
-                orch_content = orch_rule.read_text(encoding="utf-8")
+                orch_content = self.read_rule_content(orch_rule)
                 if not re.search(r"Sub-Trigger\s+A4:\s+Two-Stage Ephemeral Spec Swarm", orch_content):
                     errors.append(ValidationError(orch_rule, "SPEC_SWARM_VIOLATION", "rules/subagent-orchestration.md must declare Sub-Trigger A4: Two-Stage Ephemeral Spec Swarm"))
                 if "/to-spec" not in orch_content:
@@ -10675,7 +10899,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(orch_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
         else:
             try:
-                orch_content = orch_rule.read_text(encoding="utf-8")
+                orch_content = self.read_rule_content(orch_rule)
                 match = re.search(r"###\s+Trigger\s+C:.*?(?=###\s+Trigger|\Z)", orch_content, re.DOTALL)
                 if not match:
                     errors.append(ValidationError(orch_rule, "TRACK34_SWARM_ORCHESTRATION_VIOLATION", "rules/subagent-orchestration.md must declare Trigger C"))
@@ -10772,7 +10996,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(orch_rule, "TRACK35_ARCHITECTURE_SWARM_VIOLATION", "Missing required rule 'rules/subagent-orchestration.md'"))
         else:
             try:
-                orch_content = orch_rule.read_text(encoding="utf-8")
+                orch_content = self.read_rule_content(orch_rule)
                 match = re.search(r"###\s+Trigger\s+E:.*?(?=###\s+Trigger|\Z)", orch_content, re.DOTALL)
                 if not match:
                     errors.append(ValidationError(orch_rule, "TRACK35_ARCHITECTURE_SWARM_VIOLATION", "rules/subagent-orchestration.md must declare Trigger E"))
@@ -11882,7 +12106,7 @@ def run_integrity_check(
     templates_dir = root_dir / "templates"
     templates_scanned = 0
     if templates_dir.exists():
-        templates_scanned, t_errors = manifest_validator.validate_templates(templates_dir, check_core_assets=True)
+        templates_scanned, t_errors = manifest_validator.validate_templates(templates_dir, check_core_assets=True, root_dir=root_dir)
         all_errors.extend(t_errors)
         if verbose or not t_errors:
             reporter.report_success("templates declarative configurations, UI assets & presets", templates_scanned)
@@ -12204,9 +12428,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI color output")
     parser.add_argument("--check-collisions", action="store_true", help="Execute pairwise skill collision gate check")
     parser.add_argument("--validate-template", action="store_true", help="Validate canonical task graph template contract schema integrity")
+    parser.add_argument("--relocate-templates", action="store_true", help="Relocate domain-specific template assets to local skill resource directories idempotently")
 
     args = parser.parse_args(argv)
     root_dir = args.root.resolve()
+
+    if getattr(args, "relocate_templates", False):
+        v = ManifestValidator()
+        relocated = v.relocate_skill_templates(root_dir=root_dir)
+        print(f"✅ [SELF-CONT-01] Relocated {len(relocated)} template asset(s) to local skill resources.")
+        return 0
 
     if getattr(args, "validate_template", False):
         v = ManifestValidator()
