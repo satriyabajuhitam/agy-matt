@@ -5304,6 +5304,89 @@ class TestFormatEvaluationBrief(unittest.TestCase):
         )
         self.assertIn("Recommend-and-Stop", brief)
 
+    def test_format_evaluation_brief_code_review_cc(self):
+        """
+        [EVAL-01] [EVAL-02] Validates that Command Center emits contextual starter briefs:
+        - When all tickets are resolved, CC emits /code-review brief embedding living spec,
+          delta spec, git diff range, and instructions to run /code-review --fix until PASS,
+          update task-graph.md, and return to CC without emitting subsequent phase prompts.
+        - When code review achieves PASS, CC evaluates threat vectors and emits /security-audit
+          brief embedding attack surface seams, and instructions to run /security-audit --fix until PASS,
+          update task-graph.md, and return to CC without advancing to /pr.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief, render_task_dashboard
+
+        self._create_sample_feature_tree(all_resolved=True)
+
+        # 1. Direct format_evaluation_brief check for code review [EVAL-01]
+        cr_brief = format_evaluation_brief(
+            "code-review",
+            self.feature_dir,
+            root_dir=self.test_root,
+        )
+        self.assertIn("docs/specs/agy-matt/spec.md", cr_brief)
+        self.assertIn(f".scratch/{self.feature_slug}/spec.md", cr_brief)
+        self.assertIn("main...HEAD", cr_brief)
+        self.assertIn("/code-review --fix", cr_brief)
+        self.assertIn("task-graph.md", cr_brief)
+        self.assertIn("PASS", cr_brief)
+        self.assertTrue(
+            "without emitting subsequent phase prompts" in cr_brief.lower()
+            or "dilarang mengeluarkan prompt fase berikutnya" in cr_brief.lower(),
+            "Code review brief must instruct session not to emit subsequent phase prompts",
+        )
+
+        # 2. Command Center dashboard emission when 100% resolved (before code review PASS)
+        cc_dash = render_task_dashboard(self.feature_dir, root_dir=self.test_root)
+        self.assertTrue(cc_dash.all_resolved)
+        self.assertIn("/code-review", cc_dash.chat_stream)
+        self.assertIn("Phase 5", cc_dash.chat_stream)
+        self.assertIn("docs/specs/agy-matt/spec.md", cc_dash.chat_stream)
+
+        # 3. Direct format_evaluation_brief check for security audit [EVAL-02]
+        sec_brief = format_evaluation_brief(
+            "security-audit",
+            self.feature_dir,
+            root_dir=self.test_root,
+        )
+        self.assertIn("docs/specs/agy-matt/spec.md", sec_brief)
+        self.assertIn(f".scratch/{self.feature_slug}/spec.md", sec_brief)
+        self.assertIn("main...HEAD", sec_brief)
+        self.assertIn("/security-audit --fix", sec_brief)
+        self.assertIn("task-graph.md", sec_brief)
+        self.assertIn("PASS", sec_brief)
+        self.assertTrue(
+            any(
+                seam in sec_brief.lower()
+                for seam in [
+                    "api routes",
+                    "authentication handlers",
+                    "db schemas",
+                    "server actions",
+                    "attack surface",
+                ]
+            ),
+            "Security audit brief must identify changed attack surface seams",
+        )
+        self.assertTrue(
+            "without advancing to /pr" in sec_brief.lower()
+            or "tanpa melanjutkan ke /pr" in sec_brief.lower()
+            or "dilarang melanjutkan ke /pr" in sec_brief.lower(),
+            "Security audit brief must instruct session not to advance to /pr",
+        )
+
+        # 4. Command Center dashboard emission when Code Review has PASS verdict
+        cr_report = self.feature_dir / "code-review.md"
+        cr_report.write_text(
+            "# Code Review Report\n\n## Verdict\nverdict: PASS\n\nAll standards and spec requirements met.",
+            encoding="utf-8",
+        )
+        cc_dash_post_cr = render_task_dashboard(self.feature_dir, root_dir=self.test_root)
+        self.assertTrue(cc_dash_post_cr.all_resolved)
+        self.assertIn("/security-audit", cc_dash_post_cr.chat_stream)
+        self.assertIn("Phase 6", cc_dash_post_cr.chat_stream)
+        self.assertIn("Attack Surfaces:", cc_dash_post_cr.chat_stream)
+
     def test_format_evaluation_brief_security_audit_eval_02(self):
         """
         [EVAL-02] GIVEN a code review phase has achieved verdict: PASS and the operator reports review completion to CC,
@@ -7078,7 +7161,7 @@ class TestCodeReviewRemediationStandardsAndSmells(unittest.TestCase):
                 "seam": "scripts/ui.py",
             },
         ]
-        dashboard = render_task_dashboard(ticket_dicts, feature_slug="test-feature")
+        dashboard = render_task_dashboard(ticket_dicts, feature_slug="test-feature", include_mermaid=True)
         self.assertIn("```mermaid", dashboard.artifact)
         self.assertIn("01: Core Architecture", dashboard.artifact)
         self.assertIn("02: UI Client", dashboard.artifact)

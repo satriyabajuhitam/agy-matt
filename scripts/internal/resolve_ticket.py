@@ -3073,18 +3073,76 @@ def recover_malformed_dashboard(
         _atomic_write_file(tg_file, healed_dashboard, raise_on_error=False)
 
     if all_resolved:
-        eval_brief = format_evaluation_brief(
-            "code-review",
-            feature_dir_or_target=issues_dir,
-            root_dir=base_root,
-            validator=v,
-            include_heading=True,
+        target_f_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+        p5_status = str(phase_overrides.get(5, "")).lower() if phase_overrides else ""
+        cr_artifact = target_f_dir / "code-review.md" if target_f_dir else None
+        cr_has_pass = False
+        if cr_artifact and cr_artifact.is_file():
+            try:
+                cr_txt = cr_artifact.read_text(encoding="utf-8").upper()
+                if "PASS" in cr_txt and "FAIL" not in cr_txt:
+                    cr_has_pass = True
+            except Exception:
+                pass
+        phase5_passed = (
+            any(k in p5_status for k in ("completed", "✅", "bypassed", "⏭️"))
+            or cr_has_pass
         )
-        chat_stream = (
-            "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
-            "Phase 4 Implementation is complete. Proceed to Phase 5: Code Review.\n\n"
-            f"{eval_brief}"
+
+        p6_status = str(phase_overrides.get(6, "")).lower() if phase_overrides else ""
+        sa_artifact = target_f_dir / "security-audit.md" if target_f_dir else None
+        sa_has_pass = False
+        if sa_artifact and sa_artifact.is_file():
+            try:
+                sa_txt = sa_artifact.read_text(encoding="utf-8").upper()
+                if "PASS" in sa_txt and "FAIL" not in sa_txt:
+                    sa_has_pass = True
+            except Exception:
+                pass
+        phase6_passed = (
+            any(k in p6_status for k in ("completed", "✅", "bypassed", "⏭️"))
+            or sa_has_pass
         )
+
+        if phase5_passed and not phase6_passed:
+            eval_brief = format_evaluation_brief(
+                "security-audit",
+                feature_dir_or_target=issues_dir,
+                root_dir=base_root,
+                validator=v,
+                include_heading=True,
+            )
+            chat_stream = (
+                "🎉 Phase 5: Code Review is complete (verdict: PASS)!\n\n"
+                "Proceed to Phase 6: Semantic Security Audit.\n\n"
+                f"{eval_brief}"
+            )
+        elif phase5_passed and phase6_passed:
+            eval_brief = format_evaluation_brief(
+                "pr",
+                feature_dir_or_target=issues_dir,
+                root_dir=base_root,
+                validator=v,
+                include_heading=True,
+            )
+            chat_stream = (
+                "🎉 Phase 6: Semantic Security Audit is complete (verdict: PASS)!\n\n"
+                "Proceed to Phase 7: Pull Request.\n\n"
+                f"{eval_brief}"
+            )
+        else:
+            eval_brief = format_evaluation_brief(
+                "code-review",
+                feature_dir_or_target=issues_dir,
+                root_dir=base_root,
+                validator=v,
+                include_heading=True,
+            )
+            chat_stream = (
+                "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
+                "Phase 4 Implementation is complete. Proceed to Phase 5: Code Review.\n\n"
+                f"{eval_brief}"
+            )
     elif not frontier_ids:
         has_in_progress = any(v._is_status_in_progress(str(t.get("status", ""))) for t in scanned_tickets)
         if has_in_progress:
