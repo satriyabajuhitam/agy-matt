@@ -1874,51 +1874,279 @@ class ManifestValidator:
                     errors.append(ValidationError(md_file, "FILE_READ_ERROR", f"Could not read {md_file.name}: {exc}"))
 
         for ts_file in ts_files:
-            try:
-                content = ts_file.read_text(encoding="utf-8")
-                if not content.strip():
-                    errors.append(
-                        ValidationError(
-                            ts_file,
-                            "TEMPLATE_EMPTY",
-                            f"Template asset '{ts_file.name}' is empty",
-                        )
-                    )
-                    continue
-
-                for line_idx, line in enumerate(content.splitlines(), start=1):
-                    if "as unknown as" in line:
-                        errors.append(
-                            ValidationError(
-                                ts_file,
-                                "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
-                                f"Banned TypeScript pattern 'as unknown as' found in {ts_file.name}:{line_idx}",
-                                line=line_idx,
-                            )
-                        )
-                    if ": any" in line or "as any" in line:
-                        errors.append(
-                            ValidationError(
-                                ts_file,
-                                "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
-                                f"Banned TypeScript pattern 'any' found in {ts_file.name}:{line_idx}",
-                                line=line_idx,
-                            )
-                        )
-                    if "@ts-ignore" in line or "@ts-nocheck" in line:
-                        errors.append(
-                            ValidationError(
-                                ts_file,
-                                "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
-                                f"Banned TypeScript compiler suppression found in {ts_file.name}:{line_idx}",
-                                line=line_idx,
-                            )
-                        )
-            except Exception as exc:
-                errors.append(ValidationError(ts_file, "FILE_READ_ERROR", f"Could not read {ts_file.name}: {exc}"))
+            errors.extend(self.validate_typescript_template(ts_file, check_contracts=check_core_assets))
 
         total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files) + len(md_files)
         return total_scanned, errors
+
+    def _check_ts_delimiters_and_syntax(self, content: str) -> str | None:
+        """
+        Scans TypeScript content to verify balanced delimiters ({}, (), [])
+        and properly closed string literals and block comments.
+        """
+        stack: list[tuple[str, int]] = []
+        pairs = {"}": "{", ")": "(", "]": "["}
+        i = 0
+        n = len(content)
+        line = 1
+
+        while i < n:
+            c = content[i]
+
+            if c == "\n":
+                line += 1
+                i += 1
+                continue
+
+            if c == "/" and i + 1 < n and content[i + 1] == "/":
+                i += 2
+                while i < n and content[i] != "\n":
+                    i += 1
+                continue
+
+            if c == "/" and i + 1 < n and content[i + 1] == "*":
+                comment_start_line = line
+                i += 2
+                closed = False
+                while i + 1 < n:
+                    if content[i] == "\n":
+                        line += 1
+                    if content[i] == "*" and content[i + 1] == "/":
+                        i += 2
+                        closed = True
+                        break
+                    i += 1
+                if not closed:
+                    return f"Unclosed block comment '/*' starting at line {comment_start_line}"
+                continue
+
+            if c in ("'", '"'):
+                quote = c
+                quote_start_line = line
+                i += 1
+                closed = False
+                while i < n:
+                    if content[i] == "\n":
+                        return f"Unclosed string literal starting at line {quote_start_line}"
+                    if content[i] == "\\":
+                        i += 2
+                        continue
+                    if content[i] == quote:
+                        closed = True
+                        i += 1
+                        break
+                    i += 1
+                if not closed:
+                    return f"Unclosed string literal starting at line {quote_start_line}"
+                continue
+
+            if c == "`":
+                template_start_line = line
+                i += 1
+                closed = False
+                while i < n:
+                    if content[i] == "\n":
+                        line += 1
+                    elif content[i] == "\\":
+                        i += 2
+                        continue
+                    elif content[i] == "$" and i + 1 < n and content[i + 1] == "{":
+                        stack.append(("${", line))
+                        i += 2
+                        break
+                    elif content[i] == "`":
+                        closed = True
+                        i += 1
+                        break
+                    i += 1
+                if not closed and (not stack or stack[-1][0] != "${"):
+                    return f"Unclosed template literal '`' starting at line {template_start_line}"
+                continue
+
+            if c in ("{", "(", "["):
+                stack.append((c, line))
+                i += 1
+                continue
+
+            if c in ("}", ")", "]"):
+                if not stack:
+                    return f"Unexpected closing delimiter '{c}' at line {line}"
+                top, top_line = stack.pop()
+                if top == "${" and c == "}":
+                    template_start_line = line
+                    closed = False
+                    i += 1
+                    while i < n:
+                        if content[i] == "\n":
+                            line += 1
+                        elif content[i] == "\\":
+                            i += 2
+                            continue
+                        elif content[i] == "$" and i + 1 < n and content[i + 1] == "{":
+                            stack.append(("${", line))
+                            i += 2
+                            break
+                        elif content[i] == "`":
+                            closed = True
+                            i += 1
+                            break
+                        i += 1
+                    if not closed and (not stack or stack[-1][0] != "${"):
+                        return f"Unclosed template literal '`' starting at line {template_start_line}"
+                    continue
+                expected = pairs[c]
+                if top != expected:
+                    return f"Mismatched delimiter: expected closing for '{top}' (from line {top_line}), but found '{c}' at line {line}"
+                i += 1
+                continue
+
+            i += 1
+
+        if stack:
+            unclosed, u_line = stack[-1]
+            return f"Unclosed delimiter '{unclosed}' opened at line {u_line}"
+
+        return None
+
+    def validate_typescript_template(self, ts_file: Path, check_contracts: bool = True) -> list[ValidationError]:
+        """
+        [EDGE-SELF-CONT-02] Validates TypeScript and TSX template assets in local skill resources and templates.
+        Enforces Total TypeScript rigor: zero double-casting assertions, zero unconstrained any annotations,
+        zero blind compiler suppressions, valid syntax (balanced delimiters, closed comments),
+        and verified execution contract seams.
+        """
+        errors: list[ValidationError] = []
+        try:
+            content = ts_file.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [ValidationError(ts_file, "FILE_READ_ERROR", f"Could not read {ts_file.name}: {exc}")]
+
+        if not content.strip():
+            return [
+                ValidationError(
+                    ts_file,
+                    "TEMPLATE_EMPTY",
+                    f"Template asset '{ts_file.name}' is empty",
+                )
+            ]
+
+        for line_idx, line in enumerate(content.splitlines(), start=1):
+            if "as unknown as" in line:
+                errors.append(
+                    ValidationError(
+                        ts_file,
+                        "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
+                        f"Banned TypeScript pattern 'as unknown as' found in {ts_file.name}:{line_idx}",
+                        line=line_idx,
+                    )
+                )
+            if "as any as" in line:
+                errors.append(
+                    ValidationError(
+                        ts_file,
+                        "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
+                        f"Banned TypeScript pattern 'as any as' found in {ts_file.name}:{line_idx}",
+                        line=line_idx,
+                    )
+                )
+
+            if re.search(r"(:\s*any\b|as\s+any\b|<any>|any\[\]|Array<any>)", line):
+                errors.append(
+                    ValidationError(
+                        ts_file,
+                        "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
+                        f"Banned TypeScript pattern 'any' found in {ts_file.name}:{line_idx}",
+                        line=line_idx,
+                    )
+                )
+
+            if "@ts-ignore" in line or "@ts-nocheck" in line:
+                errors.append(
+                    ValidationError(
+                        ts_file,
+                        "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
+                        f"Banned TypeScript compiler suppression found in {ts_file.name}:{line_idx}",
+                        line=line_idx,
+                    )
+                )
+
+        syntax_error = self._check_ts_delimiters_and_syntax(content)
+        if syntax_error:
+            errors.append(
+                ValidationError(
+                    ts_file,
+                    "TEMPLATE_MALFORMED_SYNTAX",
+                    f"TypeScript syntax error in {ts_file.name}: {syntax_error}",
+                )
+            )
+
+        if check_contracts:
+            if ts_file.name == "native-ts-transformer.ts":
+                required_symbols = [
+                    "runNativeTransform",
+                    "NativeTransformOptions",
+                    "NativeTransformResult",
+                ]
+                for sym in required_symbols:
+                    if sym not in content:
+                        errors.append(
+                            ValidationError(
+                                ts_file,
+                                "TEMPLATE_MISSING_CONTRACT",
+                                f"Native TypeScript transformer template missing required export contract '{sym}' in {ts_file.name}",
+                            )
+                        )
+            elif ts_file.name == "ts-morph-transformer.ts":
+                required_symbols = [
+                    "runTransform",
+                    "TransformOptions",
+                    "TransformResult",
+                ]
+                for sym in required_symbols:
+                    if sym not in content:
+                        errors.append(
+                            ValidationError(
+                                ts_file,
+                                "TEMPLATE_MISSING_CONTRACT",
+                                f"ts-morph transformer template missing required export contract '{sym}' in {ts_file.name}",
+                            )
+                        )
+            elif ts_file.name == "factory-template.ts":
+                required_symbols = [
+                    "defineFactory",
+                    "createScenario",
+                    "sequence",
+                    "resetSequences",
+                    "Factory",
+                    "FactoryConfig",
+                ]
+                for sym in required_symbols:
+                    if sym not in content:
+                        errors.append(
+                            ValidationError(
+                                ts_file,
+                                "TEMPLATE_MISSING_CONTRACT",
+                                f"Scenario factory template missing required export contract '{sym}' in {ts_file.name}",
+                            )
+                        )
+
+        return errors
+
+    @staticmethod
+    def _read_skill_with_references(skill_path: Path) -> str:
+        """
+        Reads a skill runbook (SKILL.md) along with any markdown reference files in its local references/ directory.
+        Supports progressive disclosure architecture by combining extracted reference catalogs into semantic audits.
+        """
+        content = skill_path.read_text(encoding="utf-8")
+        ref_dir = skill_path.parent / "references"
+        if ref_dir.is_dir():
+            for ref_file in sorted(ref_dir.glob("*.md")):
+                try:
+                    content += "\n\n" + ref_file.read_text(encoding="utf-8")
+                except Exception:
+                    pass
+        return content
 
 
     def relocate_skill_templates(self, root_dir: Path) -> list[str]:
@@ -2290,7 +2518,7 @@ class ManifestValidator:
         implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
         if implement_skill.is_file():
             try:
-                imp_content = implement_skill.read_text(encoding="utf-8")
+                imp_content = self._read_skill_with_references(implement_skill)
                 if "runnable proof" not in imp_content.lower() and "empirical" not in imp_content.lower():
                     errors.append(ValidationError(implement_skill, "TRACK10_EMPIRICAL_GATE_VIOLATION", "skills/implement/SKILL.md missing pre-flight check for empirical verification / runnable proof"))
             except Exception as exc:
@@ -2388,7 +2616,7 @@ class ManifestValidator:
 
         if implement_skill.is_file():
             try:
-                imp_content = implement_skill.read_text(encoding="utf-8")
+                imp_content = self._read_skill_with_references(implement_skill)
                 if "[PRUNE]" not in imp_content and "[SUBTRACT]" not in imp_content and "PRUNE" not in imp_content:
                     errors.append(ValidationError(implement_skill, "TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION", "skills/implement/SKILL.md Step 1 must explicitly document [PRUNE] ticket verification"))
             except Exception as exc:
@@ -2669,7 +2897,7 @@ class ManifestValidator:
         implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
         if implement_skill.is_file():
             try:
-                imp_content = implement_skill.read_text(encoding="utf-8")
+                imp_content = self._read_skill_with_references(implement_skill)
                 if "Given/When/Then Scenario Binding" not in imp_content:
                     errors.append(ValidationError(implement_skill, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "skills/implement/SKILL.md missing Given/When/Then Scenario Binding"))
             except Exception as exc:
@@ -2751,7 +2979,7 @@ class ManifestValidator:
             errors.append(ValidationError(implement_skill, "TRACK13_DOUBLE_VERIFICATION_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
         else:
             try:
-                imp_content = implement_skill.read_text(encoding="utf-8")
+                imp_content = self._read_skill_with_references(implement_skill)
 
                 # Invariant 2: Runbook & Pipeline
                 if "Pipeline Coordinator" not in imp_content:
@@ -7953,7 +8181,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(implement_skill, "TRACK14_IMPLEMENT_INGESTION_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
         else:
             try:
-                imp_content = implement_skill.read_text(encoding="utf-8")
+                imp_content = self._read_skill_with_references(implement_skill)
                 if "/implement <NN>" not in imp_content:
                     errors.append(ValidationError(implement_skill, "TRACK14_IMPLEMENT_INGESTION_VIOLATION", "skills/implement/SKILL.md must document /implement <NN> shorthand syntax"))
                 if ".scratch/<feature-slug>/issues/<NN>-*.md" not in imp_content and ".scratch/<feature-slug>/issues/<NN>" not in imp_content:
@@ -8442,7 +8670,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         invariants_scanned += 1
         try:
-            content = implement_skill.read_text(encoding="utf-8")
+            content = self._read_skill_with_references(implement_skill)
             if "[REJ-01]" not in content:
                 errors.append(ValidationError(implement_skill, "PREFLIGHT_GATE_VIOLATION", "skills/implement/SKILL.md must reference scenario [REJ-01]"))
             if "[REJ-02]" not in content:
@@ -8507,7 +8735,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         else:
             invariants_scanned += 1
             try:
-                content = implement_skill.read_text(encoding="utf-8")
+                content = self._read_skill_with_references(implement_skill)
                 if "[PRE-01]" not in content:
                     errors.append(ValidationError(implement_skill, "ZERO_PRE_EXECUTION_VIOLATION", "skills/implement/SKILL.md must reference scenario [PRE-01]"))
                 if "[PRE-02]" not in content:
@@ -8601,7 +8829,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         invariants_scanned += 1
         try:
-            content = implement_skill.read_text(encoding="utf-8")
+            content = self._read_skill_with_references(implement_skill)
             if "[LIFE-01]" not in content:
                 errors.append(ValidationError(implement_skill, "TICKET_LIFECYCLE_VIOLATION", "skills/implement/SKILL.md must reference scenario [LIFE-01]"))
             if "[LIFE-02]" not in content:
@@ -8665,7 +8893,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         else:
             invariants_scanned += 1
             try:
-                content = implement_skill.read_text(encoding="utf-8")
+                content = self._read_skill_with_references(implement_skill)
                 if "[TERM-01]" not in content:
                     errors.append(ValidationError(implement_skill, "TERMINATION_INVARIANT_VIOLATION", "skills/implement/SKILL.md must reference scenario [TERM-01]"))
                 if "[TERM-02]" not in content:
@@ -8919,7 +9147,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         else:
             invariants_scanned += 1
             try:
-                content = implement_skill.read_text(encoding="utf-8")
+                content = self._read_skill_with_references(implement_skill)
                 step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
                 if not step5_match:
                     errors.append(ValidationError(implement_skill, "SIGNAL_DISPATCH_VIOLATION", "skills/implement/SKILL.md must contain '### Step 5:' section"))
@@ -9271,7 +9499,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             return invariants_scanned, errors
 
         try:
-            imp_content = implement_skill.read_text(encoding="utf-8")
+            imp_content = self._read_skill_with_references(implement_skill)
         except Exception as exc:
             errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
             return invariants_scanned, errors
@@ -9427,7 +9655,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             return invariants_scanned, errors
 
         try:
-            imp_content = implement_skill.read_text(encoding="utf-8")
+            imp_content = self._read_skill_with_references(implement_skill)
         except Exception as exc:
             errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
             return invariants_scanned, errors
@@ -9826,7 +10054,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(implement_skill, "EPHEMERAL_WORKER_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
         else:
             try:
-                imp_content = implement_skill.read_text(encoding="utf-8")
+                imp_content = self._read_skill_with_references(implement_skill)
                 if "[EPHM-01]" not in imp_content:
                     errors.append(ValidationError(implement_skill, "EPHEMERAL_WORKER_VIOLATION", "skills/implement/SKILL.md must reference scenario [EPHM-01]"))
                 if "[EPHM-02]" not in imp_content:
@@ -9884,7 +10112,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(implement_skill, "WORKER_HANDOFF_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
         else:
             try:
-                imp_content = implement_skill.read_text(encoding="utf-8")
+                imp_content = self._read_skill_with_references(implement_skill)
                 if "[TAG-01]" not in imp_content:
                     errors.append(ValidationError(implement_skill, "WORKER_HANDOFF_VIOLATION", "skills/implement/SKILL.md must reference scenario [TAG-01]"))
                 if "[TAG-02]" not in imp_content:
@@ -9974,7 +10202,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(implement_skill, "ACTIVE_IMPROVER_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
         else:
             try:
-                imp_content = implement_skill.read_text(encoding="utf-8")
+                imp_content = self._read_skill_with_references(implement_skill)
                 if "[IMPR-01]" not in imp_content:
                     errors.append(ValidationError(implement_skill, "ACTIVE_IMPROVER_VIOLATION", "skills/implement/SKILL.md must reference scenario [IMPR-01]"))
                 if "[IMPR-02]" not in imp_content:
@@ -10099,7 +10327,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
         else:
             try:
-                skill_content = implement_skill.read_text(encoding="utf-8")
+                skill_content = self._read_skill_with_references(implement_skill)
                 if "[BND-01]" not in skill_content:
                     errors.append(ValidationError(implement_skill, "BOUNDED_VERIFICATION_VIOLATION", "skills/implement/SKILL.md must reference scenario [BND-01]"))
                 if "[BND-02]" not in skill_content:
@@ -10686,7 +10914,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
         if implement_skill.is_file():
             try:
-                imp_content = implement_skill.read_text(encoding="utf-8")
+                imp_content = self._read_skill_with_references(implement_skill)
                 if "task-graph.md" not in imp_content:
                     errors.append(ValidationError(implement_skill, "REFRESH_INVARIANT_VIOLATION", "skills/implement/SKILL.md must document on-disk update of task-graph.md"))
                 if self._has_active_brain_mirroring(imp_content):
@@ -10924,7 +11152,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         implement_skill = root_dir / "skills" / "implement" / "SKILL.md"
         if implement_skill.is_file():
             try:
-                impl_content = implement_skill.read_text(encoding="utf-8")
+                impl_content = self._read_skill_with_references(implement_skill)
                 if "feat/<feature-slug>" not in impl_content:
                     errors.append(ValidationError(implement_skill, "SPEC_SWARM_VIOLATION", "skills/implement/SKILL.md must assert active git branch matches feat/<feature-slug>"))
                 if "git branch --show-current" not in impl_content:

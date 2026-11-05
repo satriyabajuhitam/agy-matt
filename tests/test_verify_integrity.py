@@ -1652,6 +1652,105 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertIn("TEMPLATE_MALFORMED_JSON", categories)
             self.assertIn("TEMPLATE_BANNED_TYPESCRIPT_PATTERN", categories)
 
+    def test_ts_templates_type_safety_and_execution_edge_self_cont_02(self):
+        """[EDGE-SELF-CONT-02] Verifies Total TypeScript type safety, zero any, zero double-casting, and execution contracts on live relocated templates."""
+        codemod_res = REPO_ROOT / "skills" / "codemod" / "resources"
+        scenario_res = REPO_ROOT / "skills" / "scenario" / "resources"
+
+        target_templates = [
+            codemod_res / "native-ts-transformer.ts",
+            codemod_res / "ts-morph-transformer.ts",
+            scenario_res / "factory-template.ts",
+        ]
+
+        for tmpl in target_templates:
+            self.assertTrue(tmpl.exists(), f"Target template missing: {tmpl}")
+            errors = self.validator.validate_typescript_template(tmpl)
+            self.assertEqual(errors, [], f"Expected zero validation errors for {tmpl.name}, got: {errors}")
+
+        # Assert no double-casting, unchecked any, or compiler suppressions across files
+        for tmpl in target_templates:
+            content = tmpl.read_text(encoding="utf-8")
+            self.assertNotIn("as unknown as", content, f"Double-casting found in {tmpl.name}")
+            self.assertNotIn("as any as", content, f"Double-casting found in {tmpl.name}")
+            self.assertNotIn(": any", content, f"Unchecked any found in {tmpl.name}")
+            self.assertNotIn("as any", content, f"Unchecked any found in {tmpl.name}")
+            self.assertNotIn("<any>", content, f"Unchecked any found in {tmpl.name}")
+            self.assertNotIn("any[]", content, f"Unchecked any found in {tmpl.name}")
+            self.assertNotIn("@ts-ignore", content, f"Banned compiler suppression found in {tmpl.name}")
+            self.assertNotIn("@ts-nocheck", content, f"Banned compiler suppression found in {tmpl.name}")
+
+        # Seam exports verification
+        native_ts_content = (codemod_res / "native-ts-transformer.ts").read_text(encoding="utf-8")
+        self.assertIn("export function runNativeTransform", native_ts_content)
+        self.assertIn("export interface NativeTransformOptions", native_ts_content)
+        self.assertIn("export interface NativeTransformResult", native_ts_content)
+
+        ts_morph_content = (codemod_res / "ts-morph-transformer.ts").read_text(encoding="utf-8")
+        self.assertIn("export function runTransform", ts_morph_content)
+        self.assertIn("export interface TransformOptions", ts_morph_content)
+        self.assertIn("export interface TransformResult", ts_morph_content)
+
+        factory_content = (scenario_res / "factory-template.ts").read_text(encoding="utf-8")
+        self.assertIn("export function defineFactory", factory_content)
+        self.assertIn("export function sequence", factory_content)
+        self.assertIn("export function resetSequences", factory_content)
+        self.assertIn("export async function createScenario", factory_content)
+        self.assertIn("export interface Factory", factory_content)
+        self.assertIn("export interface FactoryConfig", factory_content)
+
+        # Parent skill relative path integrity
+        codemod_skill_md = (REPO_ROOT / "skills" / "codemod" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("resources/native-ts-transformer.ts", codemod_skill_md)
+        self.assertIn("resources/ts-morph-transformer.ts", codemod_skill_md)
+
+        scenario_skill_md = (REPO_ROOT / "skills" / "scenario" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("resources/factory-template.ts", scenario_skill_md)
+
+    def test_ts_templates_syntax_validation_and_malformed_rejection(self):
+        """[EDGE-SELF-CONT-02] Verifies validate_typescript_template catches unbalanced delimiters, unclosed comments, and missing contracts."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+
+            # Unbalanced braces
+            bad_syntax = tmppath / "unbalanced.ts"
+            bad_syntax.write_text("export function test() {\n  if (true) {\n    return 1;\n}\n", encoding="utf-8")
+            errors = self.validator.validate_typescript_template(bad_syntax)
+            self.assertTrue(any(e.category == "TEMPLATE_MALFORMED_SYNTAX" for e in errors), f"Expected TEMPLATE_MALFORMED_SYNTAX, got: {errors}")
+
+            # Unclosed block comment
+            unclosed_comment = tmppath / "unclosed_comment.ts"
+            unclosed_comment.write_text("/* Unclosed comment\nexport const a = 1;\n", encoding="utf-8")
+            errors_c = self.validator.validate_typescript_template(unclosed_comment)
+            self.assertTrue(any(e.category == "TEMPLATE_MALFORMED_SYNTAX" for e in errors_c), f"Expected TEMPLATE_MALFORMED_SYNTAX, got: {errors_c}")
+
+            # Missing contract on named template
+            fake_factory = tmppath / "factory-template.ts"
+            fake_factory.write_text("export const x = 1;\n", encoding="utf-8")
+            errors_f = self.validator.validate_typescript_template(fake_factory)
+            self.assertTrue(any(e.category == "TEMPLATE_MISSING_CONTRACT" for e in errors_f), f"Expected TEMPLATE_MISSING_CONTRACT, got: {errors_f}")
+
+            # Missing contract on ts-morph template
+            fake_morph = tmppath / "ts-morph-transformer.ts"
+            fake_morph.write_text("export const y = 2;\n", encoding="utf-8")
+            errors_m = self.validator.validate_typescript_template(fake_morph)
+            self.assertTrue(any(e.category == "TEMPLATE_MISSING_CONTRACT" for e in errors_m), f"Expected TEMPLATE_MISSING_CONTRACT, got: {errors_m}")
+
+    def test_ts_templates_execution_contract_parity(self):
+        """[EDGE-SELF-CONT-02] Verifies execution contracts work in Node.js and codemod runner CLI."""
+        codemod_sh = REPO_ROOT / "scripts" / "codemod.sh"
+        self.assertTrue(codemod_sh.exists())
+
+        ts_morph_template = REPO_ROOT / "skills" / "codemod" / "resources" / "ts-morph-transformer.ts"
+        native_ts_template = REPO_ROOT / "skills" / "codemod" / "resources" / "native-ts-transformer.ts"
+
+        res1 = subprocess.run([str(codemod_sh), "--script", str(ts_morph_template), "--help"], capture_output=True, text=True)
+        self.assertEqual(res1.returncode, 0)
+
+        res2 = subprocess.run([str(codemod_sh), "--script", str(native_ts_template), "--help"], capture_output=True, text=True)
+        self.assertEqual(res2.returncode, 0)
+
+
 
 
 class TestScriptValidator(unittest.TestCase):
@@ -1996,6 +2095,91 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             self.assertEqual(errors[0].category, "BROKEN_INTERNAL_LINK")
             self.assertEqual(errors[0].line, 4)
             self.assertIn("NONEXISTENT.md", errors[0].message)
+
+    def test_links_prog_disc_01_skill_line_ceiling_and_references(self):
+        """[PROG-DISC-01] Soft ceiling <= 250 lines for primary skills with extraction to references."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        diag_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
+
+        self.assertTrue(implement_path.exists(), f"Missing {implement_path}")
+        self.assertTrue(diag_path.exists(), f"Missing {diag_path}")
+
+        implement_lines = len(implement_path.read_text(encoding="utf-8").splitlines())
+        diag_lines = len(diag_path.read_text(encoding="utf-8").splitlines())
+
+        self.assertLessEqual(
+            implement_lines,
+            250,
+            f"skills/implement/SKILL.md has {implement_lines} lines; must be <= 250",
+        )
+        self.assertLessEqual(
+            diag_lines,
+            250,
+            f"skills/diagnosing-bugs/SKILL.md has {diag_lines} lines; must be <= 250",
+        )
+
+        # Check extracted reference files exist and are non-empty
+        err_recovery = REPO_ROOT / "skills" / "implement" / "references" / "error-handling-and-recovery.md"
+        rat_red_flags = REPO_ROOT / "skills" / "implement" / "references" / "rationalizations-and-red-flags.md"
+        probe_cat = REPO_ROOT / "skills" / "diagnosing-bugs" / "references" / "probe-catalogue-and-falsification.md"
+
+        self.assertTrue(err_recovery.exists(), f"Missing {err_recovery}")
+        self.assertTrue(rat_red_flags.exists(), f"Missing {rat_red_flags}")
+        self.assertTrue(probe_cat.exists(), f"Missing {probe_cat}")
+
+        self.assertGreater(len(err_recovery.read_text(encoding="utf-8").strip()), 0)
+        self.assertGreater(len(rat_red_flags.read_text(encoding="utf-8").strip()), 0)
+        self.assertGreater(len(probe_cat.read_text(encoding="utf-8").strip()), 0)
+
+        # Check relative reference links exist in parent skills
+        implement_content = implement_path.read_text(encoding="utf-8")
+        diag_content = diag_path.read_text(encoding="utf-8")
+
+        self.assertIn("references/error-handling-and-recovery.md", implement_content)
+        self.assertIn("references/rationalizations-and-red-flags.md", implement_content)
+        self.assertIn("references/probe-catalogue-and-falsification.md", diag_content)
+
+        # Validate that all internal links in the skills and extracted reference docs resolve cleanly
+        for path in (implement_path, diag_path, err_recovery, rat_red_flags, probe_cat):
+            _, errs = self.validator.validate_file(path, REPO_ROOT)
+            self.assertEqual(len(errs), 0, f"Link errors in {path.name}: {errs}")
+
+    def test_links_err_prog_disc_01_broken_reference_link_rejection(self):
+        """[ERR-PROG-DISC-01] Broken relative reference link or missing extracted reference file rejection."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            manifest = tmppath / "plugin.json"
+            manifest.write_text('{"name": "agy-matt"}', encoding="utf-8")
+            skills_dir = tmppath / "skills"
+            skill_dir = skills_dir / "implement"
+            skill_dir.mkdir(parents=True)
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir(parents=True)
+
+            skill_file = skill_dir / "SKILL.md"
+            skill_file.write_text(
+                "---\nname: implement\ndescription: Use when implementing.\n---\n"
+                "# Implement\n\n"
+                "See [Missing Recovery](references/missing-recovery.md) for details.\n",
+                encoding="utf-8",
+            )
+
+            link_cnt, errors = self.validator.validate_file(skill_file, tmppath)
+            broken_errs = [e for e in errors if e.category == "BROKEN_INTERNAL_LINK"]
+            self.assertEqual(len(broken_errs), 1, f"Expected BROKEN_INTERNAL_LINK, got {errors}")
+            self.assertIn("references/missing-recovery.md", broken_errs[0].message)
+
+            # Test CLI failure
+            cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+            proc = subprocess.run(
+                [str(cli_path), "--root", tmpdir, "--no-color"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAILED", proc.stdout)
+            self.assertIn("BROKEN_INTERNAL_LINK", proc.stdout)
 
 
 class TestHierarchicalWorkerIntegrityValidator(unittest.TestCase):
@@ -2525,6 +2709,14 @@ class TestRuleSizeCeilingAndCircularIncludeProtection(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    filtered_args = []
+    for arg in sys.argv:
+        if arg.startswith("--maxfail"):
+            if "-f" not in filtered_args:
+                filtered_args.append("-f")
+        else:
+            filtered_args.append(arg)
+    sys.argv = filtered_args
     unittest.main()
 
 

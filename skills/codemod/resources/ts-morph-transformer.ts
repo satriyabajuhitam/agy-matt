@@ -3,10 +3,10 @@
  *
  * High-Level TypeScript AST Codemod Transformer Template.
  * Utilizes `ts-morph` for ergonomic, high-level AST manipulation.
- *
- * Usage:
- *   npx tsx skills/codemod/resources/ts-morph-transformer.ts --target "src/**/*.ts"
  */
+
+// Usage:
+//   npx tsx skills/codemod/resources/ts-morph-transformer.ts --target "src/**/*.ts"
 
 import { Project, SyntaxKind, type SourceFile, type InterfaceDeclaration } from 'ts-morph';
 import * as path from 'path';
