@@ -54,6 +54,8 @@ Options:
   --stream, --lean-stream     Format handoff under Lean 2-Line Progress Stream Protocol ([LEAN-01])
   --claim                     Claim a ticket atomically (mark in-progress on disk)
   --reconcile                 Reconcile ticket status against Git commit evidence on HEAD ([RECON-01])
+  --batch                     Batch reconciliation of tickets in Command Center mode ([EDGE-RECON-01], [EDGE-SNTZ-01])
+  --emit-briefs               Emit downstream frontier starter briefs (Command Center mode)
   --brief                     Generate self-contained worker starter brief(s) ([BRIEF-01], [BRIEF-02], [EDGE-BRIEF-01])
   --final-frontier-brief      Generate starter brief for final frontier ticket with completion reminders ([EDGE-BRIEF-01])
   --final-frontier-worker-brief Generate starter brief for final frontier ticket with completion reminders ([EDGE-BRIEF-01])
@@ -112,7 +114,7 @@ main() {
                 check_dag_completion "${FORWARD_ARGS[@]}"
                 exit $?
                 ;;
-            --claim | --reconcile | --brief | --final-frontier-brief | --final-frontier-worker-brief | \
+            --claim | --reconcile | --batch | --batch=* | --emit-briefs | --brief | --final-frontier-brief | --final-frontier-worker-brief | \
             --eval-brief | --eval-brief=* | \
             --reject-eval-pr-prompt | --eval-completion-report | --eval-completion-report=* | \
             --circuit-breaker | --circuit-breaker=* | --eval-circuit-breaker | --eval-circuit-breaker=* | \

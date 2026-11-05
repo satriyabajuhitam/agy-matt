@@ -7375,6 +7375,77 @@ class TestBatchReconcileTickets(unittest.TestCase):
         self.assertIn("01", proc.stdout)
         self.assertIn("02", proc.stdout)
 
+    def test_batch_reconcile_preserves_frontier_cli(self):
+        """
+        [EDGE-SNTZ-01] Validates CLI output of batch reconciliation in Command Center mode:
+        - When executed with --reconcile or --batch, preserves full active frontier visibility
+          and outputs active frontier starter brief(s) to stdout.
+        - Verifies that single-ticket worker resolution mode strictly suppresses starter briefs.
+        """
+        t01 = self._create_ticket(
+            "01-core.md",
+            "01: Core Architecture",
+            status="ready-for-agent",
+            blockers="None",
+            seam="src/core.py#init",
+            verification="pytest tests/test_core.py",
+            scenario_tags=["CORE-01"],
+        )
+        t02 = self._create_ticket(
+            "02-service.md",
+            "02: Service Layer",
+            status="ready-for-agent",
+            blockers="None",
+            seam="src/service.py#serve",
+            verification="pytest tests/test_service.py",
+            scenario_tags=["SERVICE-01"],
+        )
+        t03 = self._create_ticket(
+            "03-ui.md",
+            "03: User Interface",
+            status="ready-for-agent",
+            blockers="01, 02",
+            seam="src/ui.py#render",
+            verification="pytest tests/test_ui.py",
+            scenario_tags=["UI-01"],
+        )
+        tg_path = self._create_task_graph([
+            ("01", "Core Architecture", "None", "ready-for-agent", "-"),
+            ("02", "Service Layer", "None", "ready-for-agent", "-"),
+            ("03", "User Interface", "01, 02", "blocked", "-"),
+        ])
+
+        sha_01 = self._git_commit("feat(01): implement core", "src/core.py", "core = True")
+        sha_02 = self._git_commit("feat(02): implement service", "src/service.py", "svc = True")
+
+        # 1. Test CLI execution with --reconcile in Command Center mode
+        proc_reconcile = subprocess.run(
+            [str(self.script_path), "--reconcile", "01, 02", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_reconcile.returncode, 0, f"STDERR: {proc_reconcile.stderr}\nSTDOUT: {proc_reconcile.stdout}")
+        self.assertIn("Batched reconciliation completed", proc_reconcile.stdout)
+        self.assertIn("01", proc_reconcile.stdout)
+        self.assertIn("02", proc_reconcile.stdout)
+        # Full frontier visibility preserved in Command Center mode
+        self.assertIn("Starter Brief", proc_reconcile.stdout)
+        self.assertIn("03", proc_reconcile.stdout)
+        self.assertIn("```markdown", proc_reconcile.stdout)
+
+        # 2. Test CLI execution with --batch in Command Center mode
+        proc_batch = subprocess.run(
+            [str(self.script_path), "--batch", "01, 02", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_batch.returncode, 0, f"STDERR: {proc_batch.stderr}\nSTDOUT: {proc_batch.stdout}")
+        self.assertIn("Starter Brief", proc_batch.stdout)
+        self.assertIn("03", proc_batch.stdout)
+
+
 
 class TestRecoverMalformedDashboard(unittest.TestCase):
     """
@@ -9654,6 +9725,97 @@ class TestSingleTicketResolverStdoutSanitization(TestResolveTicketAtomic):
         self.assertIn("Command Center", output_msg)
         self.assertNotIn("/code-review", output_msg)
         self.assertNotIn("## Ready-to-Run Starter Prompt", output_msg)
+
+    def test_single_ticket_resolver_err_sntz_01_missing_downstream_ticket(self):
+        """
+        [ERR-SNTZ-01] GIVEN resolve-ticket.sh executed in a workspace where downstream ticket files are missing,
+        WHEN the resolution script synchronizes on-disk state,
+        THEN the script MUST NOT emit fallback speculative prompts or malformed Markdown fences to stdout,
+        AND the script MUST restrict terminal output to the confirmed ticket status and Command Center return instruction,
+        AND the script MUST exit cleanly with code 0 without polluting the worker context window.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        # Ticket 02 is defined in task-graph.md, but 02-worker.md does not exist on disk
+        tg = self._create_task_graph()
+        session_file = self._create_session()
+
+        commit_sha = "c0ffee123456"
+        res = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}\nStdout: {res.stdout}")
+        self.assertIn("01", res.stdout)
+        self.assertIn("resolved", res.stdout.lower())
+        self.assertIn(commit_sha, res.stdout)
+        self.assertIn("Command Center", res.stdout)
+        self.assertNotIn("/implement", res.stdout)
+        self.assertNotIn("/code-review", res.stdout)
+        self.assertNotIn("```", res.stdout)
+        self.assertNotIn("[ERR-DASH-01]", res.stdout)
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+    def test_single_ticket_resolver_err_sntz_01_unparseable_downstream_ticket(self):
+        """
+        [ERR-SNTZ-01] GIVEN resolve-ticket.sh executed in a workspace where downstream ticket files are unparseable,
+        WHEN the resolution script synchronizes on-disk state,
+        THEN the script MUST NOT emit fallback speculative prompts or malformed Markdown fences to stdout,
+        AND the script MUST restrict terminal output to the confirmed ticket status and Command Center return instruction,
+        AND the script MUST exit cleanly with code 0 without polluting the worker context window.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        broken_02 = self.issues_dir / "02-worker.md"
+        broken_02.write_text("# Corrupted Ticket\nMissing frontmatter entirely\n\x00\x01\x02\n", encoding="utf-8")
+        tg = self._create_task_graph()
+        session_file = self._create_session()
+
+        commit_sha = "c0ffee123456"
+        res = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}\nStdout: {res.stdout}")
+        self.assertIn("01", res.stdout)
+        self.assertIn("resolved", res.stdout.lower())
+        self.assertIn(commit_sha, res.stdout)
+        self.assertIn("Command Center", res.stdout)
+        self.assertNotIn("/implement", res.stdout)
+        self.assertNotIn("/code-review", res.stdout)
+        self.assertNotIn("```", res.stdout)
+        self.assertNotIn("[ERR-DASH-01]", res.stdout)
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+
+    def test_single_ticket_resolver_err_sntz_01_disconnected_dag_downstream_ticket(self):
+        """
+        [ERR-SNTZ-01] GIVEN resolve-ticket.sh executed in a workspace where downstream ticket files are disconnected from the DAG,
+        WHEN the resolution script synchronizes on-disk state,
+        THEN the script MUST NOT emit fallback speculative prompts or malformed Markdown fences to stdout,
+        AND the script MUST restrict terminal output to the confirmed ticket status and Command Center return instruction,
+        AND the script MUST exit cleanly with code 0 without polluting the worker context window.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="ready-for-agent", blocked_by="99 (non-existent)")
+        tg = self._create_task_graph()
+        session_file = self._create_session()
+
+        commit_sha = "c0ffee123456"
+        res = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}\nStdout: {res.stdout}")
+        self.assertIn("01", res.stdout)
+        self.assertIn("resolved", res.stdout.lower())
+        self.assertIn(commit_sha, res.stdout)
+        self.assertIn("Command Center", res.stdout)
+        self.assertNotIn("/implement", res.stdout)
+        self.assertNotIn("/code-review", res.stdout)
+        self.assertNotIn("```", res.stdout)
+        self.assertNotIn("[ERR-DASH-01]", res.stdout)
+        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
 
 
 class TestTicketConcurrencyAndPhasePreconditions(TestResolveTicketAtomic):

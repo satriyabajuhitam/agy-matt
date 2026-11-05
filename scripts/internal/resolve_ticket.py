@@ -390,9 +390,42 @@ def is_dag_completed(
     else:
         tickets = v.scan_tickets_from_tracker(base_path)
 
-    return len(tickets) > 0 and all(
-        v._is_status_resolved(t.get("status", "")) for t in tickets
-    )
+    if not tickets or not all(v._is_status_resolved(t.get("status", "")) for t in tickets):
+        return False
+
+    # [ERR-SNTZ-01] Validate against task-graph.md if present to prevent premature completion on missing tickets
+    tg_candidates = [
+        base_path if base_path.is_file() and base_path.name.lower() in ("task-graph.md", "task-graph.markdown") else None,
+        base_path / "task-graph.md" if base_path.is_dir() else None,
+        base_path.parent / "task-graph.md" if base_path.parent.is_dir() else None,
+    ]
+    if scratch_dir and scratch_dir.is_dir():
+        for feat in sorted(scratch_dir.iterdir()):
+            if feat.is_dir() and (feat / "task-graph.md").is_file():
+                tg_candidates.append(feat / "task-graph.md")
+
+    tg_file = next((c for c in tg_candidates if c and c.is_file()), None)
+    if tg_file:
+        try:
+            tg_ticks = parse_task_graph_tickets(tg_file)
+            if tg_ticks:
+                resolved_disk_ids = {
+                    str(t.get("id", "")).strip().lstrip("#").zfill(2)
+                    for t in tickets
+                    if v._is_status_resolved(t.get("status", ""))
+                }
+                for t in tg_ticks:
+                    tid = str(t.get("id", "")).strip().lstrip("#").zfill(2)
+                    is_resolved_in_tg = v._is_status_resolved(t.get("status", ""))
+                    is_resolved_on_disk = tid in resolved_disk_ids
+                    if not is_resolved_in_tg and not is_resolved_on_disk:
+                        return False
+                if len(tickets) < len(tg_ticks):
+                    return False
+        except Exception:
+            pass
+
+    return True
 
 
 def _resolve_session_anchor_file(validator: ManifestValidator, feature_dir: Path) -> Path | None:
@@ -7153,9 +7186,6 @@ def claim_ticket(
                         tg_raw = resolved_tg.read_text(encoding="utf-8")
                         is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
                         if not is_valid:
-                            if not lean_stream:
-                                sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
-                                sys.stdout.flush()
                             recover_malformed_dashboard(
                                 resolved_tg,
                                 root_dir=search_dir,
@@ -7355,7 +7385,7 @@ def resolve_ticket_atomic(
                             tg_raw = resolved_tg.read_text(encoding="utf-8")
                             is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
                             if not is_valid:
-                                if not lean_stream:
+                                if not lean_stream and emit_briefs:
                                     sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
                                     sys.stdout.flush()
                                 recover_malformed_dashboard(
@@ -7460,7 +7490,7 @@ def resolve_ticket_atomic(
                         tg_raw = resolved_tg.read_text(encoding="utf-8")
                         is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
                         if not is_valid:
-                            if not lean_stream:
+                            if not lean_stream and emit_briefs:
                                 sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
                                 sys.stdout.flush()
                             recover_malformed_dashboard(
@@ -8379,6 +8409,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--auto", action="store_true", help="Autonomous advancement mode ([CHECK-02])")
     parser.add_argument("--step", action="store_true", help="Single-step ticket execution mode ([CHECK-03])")
     parser.add_argument("--reconcile", action="store_true", help="Reconcile ticket status against Git commit evidence on HEAD ([RECON-01])")
+    parser.add_argument("--batch", dest="batch_mode", action="store_true", help="Batch reconciliation of tickets in Command Center mode ([EDGE-RECON-01], [EDGE-SNTZ-01])")
     parser.add_argument("--brief", action="store_true", help="Generate self-contained worker starter brief(s) for active frontier tickets ([BRIEF-01], [BRIEF-02], [EDGE-BRIEF-01])")
     parser.add_argument("--emit-briefs", dest="emit_briefs", action="store_true", help="Emit downstream frontier starter briefs (Command Center mode)")
     parser.add_argument("--final-frontier-brief", "--final-frontier-worker-brief", dest="final_frontier_brief", action="store_true", help="Generate starter brief for final frontier ticket with completion reminders ([EDGE-BRIEF-01])")
@@ -8606,10 +8637,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write(res.message + "\n")
         return res.exit_code
 
-    if args.reconcile:
+    is_batch_or_reconcile = args.reconcile or getattr(args, "batch_mode", False)
+    if is_batch_or_reconcile:
+        cmd_name = "--batch" if getattr(args, "batch_mode", False) else "--reconcile"
         if not args.ticket_id:
             parser.print_usage(sys.stderr)
-            sys.stderr.write("Error: <ticket-id> is required for --reconcile.\n")
+            sys.stderr.write(f"Error: <ticket-id> is required for {cmd_name}.\n")
             return 1
 
         raw_candidates = [args.ticket_id]
@@ -8628,18 +8661,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         for cand in raw_candidates:
             parsed_tickets.extend(_parse_batch_ticket_refs(cand))
 
-        if len(parsed_tickets) > 1:
+        # [EDGE-SNTZ-01] Command Center mode (--batch, or --reconcile multi-ticket, or --emit-briefs):
+        # Preserve full frontier visibility and downstream starter brief emission
+        is_batch_mode = getattr(args, "batch_mode", False) or len(parsed_tickets) > 1
+        if is_batch_mode:
             batch_res = batch_reconcile_tickets(
                 ticket_refs=parsed_tickets,
                 root_dir=root_arg,
                 tracker_dir=tracker_arg,
+                commit_shas={parsed_tickets[0]: explicit_sha} if (explicit_sha and len(parsed_tickets) == 1) else None,
                 branch=args.branch,
                 lean_summary=args.lean_summary,
                 app_data_dir=args.app_data_dir,
                 lean_stream=getattr(args, "lean_stream", False),
+                emit_briefs=True,
             )
             if batch_res.exit_code == 0:
-                sys.stdout.write(batch_res.message + "\n")
+                if batch_res.briefs and not getattr(args, "lean_stream", False):
+                    out_msg = f"{batch_res.message}\n\n{batch_res.briefs}"
+                else:
+                    out_msg = batch_res.message
+                sys.stdout.write(out_msg + "\n")
             else:
                 sys.stderr.write(batch_res.message + "\n")
             return batch_res.exit_code
@@ -8656,7 +8698,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 lean_stream=getattr(args, "lean_stream", False),
             )
             if recon_res.exit_code == 0:
-                sys.stdout.write(recon_res.message + "\n")
+                recon_out = recon_res.message
+                if getattr(args, "emit_briefs", False) and not getattr(args, "lean_stream", False):
+                    target_issues = tracker_arg or root_arg or REPO_ROOT
+                    dag_done = is_dag_completed(target_issues, validator=validator)
+                    if dag_done:
+                        recon_briefs = format_operator_handoff(target_issues, validator=validator, dag_complete=True)
+                    elif recon_res.unblocked_frontier:
+                        recon_briefs = format_worker_brief(target_issues, root_dir=root_arg, validator=validator)
+                    else:
+                        recon_briefs = "> ⏳ Standby: All active frontier tickets are currently in-progress or no unblocked tickets remain."
+                    if recon_briefs:
+                        recon_out = f"{recon_out}\n\n{recon_briefs}"
+                sys.stdout.write(recon_out + "\n")
             else:
                 sys.stderr.write(recon_res.message + "\n")
             return recon_res.exit_code
