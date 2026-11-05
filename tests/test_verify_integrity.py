@@ -2143,6 +2143,142 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             self.assertTrue(any(e.category == "INSTALLER_NOT_FOUND" and "install.sh" in e.message for e in errors))
 
 
+class TestModularSubagentOrchestrationRules(unittest.TestCase):
+    """
+    Test suite for Ticket 04: Modular Subagent Orchestration Architecture and Include Composition.
+    Verifies scenarios [ORCH-MOD-01] and [ERR-ORCH-MOD-01].
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator() if ManifestValidator is not None else None
+        self.assertTrue(self.validator is not None, "ManifestValidator must be importable")
+
+    def test_rules_orch_mod_01_modular_decomposition_and_include_composition(self):
+        """[ORCH-MOD-01] Modular decomposition into rules/orchestration/ and composition via native include directives."""
+        orch_master = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(orch_master.is_file(), "rules/subagent-orchestration.md must exist")
+        content = orch_master.read_text(encoding="utf-8")
+
+        # Must retain canonical preamble contracts
+        self.assertIn("## 1. The Anti-Monolithic Invariant", content)
+        self.assertIn("## 2. The 8 Automatic Delegation Triggers", content)
+        self.assertIn("## 3. Context Pointer Discipline & The Structured Subagent Brief", content)
+        self.assertIn("## 4. Swarm Orchestration & Concurrency Lifecycle", content)
+
+        # Must retain 6-field brief schema tags
+        for tag in (
+            "<role_and_objective>",
+            "<context_pointers>",
+            "<architectural_seam>",
+            "<verification_gate>",
+            "<strict_guardrails>",
+            "<completion_protocol>",
+        ):
+            self.assertIn(tag, content, f"subagent-orchestration.md must retain brief tag '{tag}'")
+
+        # Must compose modular triggers via native Antigravity include directives
+        required_directives = [
+            ("trigger-a", "orchestration/trigger-a-spec-and-implementation.md"),
+            ("trigger-b", "orchestration/trigger-b-code-review.md"),
+            ("trigger-c", "orchestration/trigger-c-bug-diagnosis.md"),
+            ("trigger-d-f", "orchestration/trigger-d-f-research-and-spikes.md"),
+            ("trigger-e", "orchestration/trigger-e-design-swarm.md"),
+            ("trigger-g-h", "orchestration/trigger-g-h-triage-and-security.md"),
+        ]
+        for label, rel_path in required_directives:
+            pattern = rf"@\[{re.escape(label)}\]\({re.escape(rel_path)}\)"
+            self.assertRegex(
+                content,
+                pattern,
+                f"rules/subagent-orchestration.md must include '{rel_path}' with label '{label}'",
+            )
+
+        # Decomposed trigger modules directory and files
+        orch_dir = REPO_ROOT / "rules" / "orchestration"
+        self.assertTrue(orch_dir.is_dir(), "rules/orchestration/ directory must exist")
+
+        for label, rel_path in required_directives:
+            trigger_file = REPO_ROOT / "rules" / rel_path
+            self.assertTrue(trigger_file.is_file(), f"Modular trigger file '{trigger_file}' must exist")
+            trigger_text = trigger_file.read_text(encoding="utf-8")
+            self.assertTrue(trigger_text.strip(), f"Modular trigger file '{trigger_file}' must not be empty")
+
+        # Check self-contained trigger content preservation
+        trigger_a_text = (orch_dir / "trigger-a-spec-and-implementation.md").read_text(encoding="utf-8")
+        self.assertIn("Trigger A", trigger_a_text)
+        self.assertIn("Sub-Trigger A1", trigger_a_text)
+        self.assertIn("Sub-Trigger A2", trigger_a_text)
+        self.assertIn("Sub-Trigger A3", trigger_a_text)
+        self.assertIn("Sub-Trigger A4", trigger_a_text)
+        self.assertIn("spec-implementer", trigger_a_text)
+
+        trigger_b_text = (orch_dir / "trigger-b-code-review.md").read_text(encoding="utf-8")
+        self.assertIn("Trigger B", trigger_b_text)
+        self.assertIn("code-reviewer", trigger_b_text)
+
+        trigger_c_text = (orch_dir / "trigger-c-bug-diagnosis.md").read_text(encoding="utf-8")
+        self.assertIn("Trigger C", trigger_c_text)
+        self.assertIn("bug-diagnoser", trigger_c_text)
+        self.assertIn("Attack the Premise", trigger_c_text)
+
+        trigger_df_text = (orch_dir / "trigger-d-f-research-and-spikes.md").read_text(encoding="utf-8")
+        self.assertIn("Trigger D", trigger_df_text)
+        self.assertIn("primary-researcher", trigger_df_text)
+        self.assertIn("Trigger F", trigger_df_text)
+        self.assertIn("prototype-builder", trigger_df_text)
+
+        trigger_e_text = (orch_dir / "trigger-e-design-swarm.md").read_text(encoding="utf-8")
+        self.assertIn("Trigger E", trigger_e_text)
+        self.assertIn("design-explorer", trigger_e_text)
+
+        trigger_gh_text = (orch_dir / "trigger-g-h-triage-and-security.md").read_text(encoding="utf-8")
+        self.assertIn("Trigger G", trigger_gh_text)
+        self.assertIn("issue-triager", trigger_gh_text)
+        self.assertIn("Trigger H", trigger_gh_text)
+        self.assertIn("security-auditor", trigger_gh_text)
+
+    def test_rules_err_orch_mod_01_missing_trigger_include_target_rejection(self):
+        """[ERR-ORCH-MOD-01] Missing or malformed trigger include target error rejection."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+
+            # Master composer AGENTS.md
+            (rules_dir / "AGENTS.md").write_text(
+                "# Standards\n@[behavior](gemini-behavior-guardrails.md)\n@[ops](operational-invariants.md)\n@[code](code-quality-invariants.md)\n",
+                encoding="utf-8",
+            )
+            for tricameral in ("gemini-behavior-guardrails.md", "operational-invariants.md", "code-quality-invariants.md"):
+                (rules_dir / tricameral).write_text(f"# {tricameral}\nContent\n", encoding="utf-8")
+
+            # Orchestration master entrypoint with a broken include target
+            broken_orch = (
+                "# Autonomous Subagent Orchestration & Delegation Rules\n\n"
+                "@[broken-trigger](orchestration/missing-trigger.md)\n"
+            )
+            orch_path = rules_dir / "subagent-orchestration.md"
+            orch_path.write_text(broken_orch, encoding="utf-8")
+
+            # validate_rules must detect broken include directive in rules directory
+            scanned, errors = self.validator.validate_rules(rules_dir)
+            target_errors = [e for e in errors if e.category == "RULE_INCLUDE_TARGET_NOT_FOUND"]
+            self.assertTrue(len(target_errors) >= 1, f"Expected RULE_INCLUDE_TARGET_NOT_FOUND, got: {[e.message for e in errors]}")
+            err = target_errors[0]
+            self.assertEqual(err.file_path, orch_path)
+            self.assertIn("broken-trigger", err.message)
+            self.assertIn("orchestration/missing-trigger.md", err.message)
+
+            # validate_rule_size_limit directly on the file must also detect the broken include
+            size, size_errors = self.validator.validate_rule_size_limit(orch_path)
+            size_target_errors = [e for e in size_errors if e.category == "RULE_INCLUDE_TARGET_NOT_FOUND"]
+            self.assertTrue(len(size_target_errors) >= 1, f"Expected size limit validator to report broken target, got: {size_errors}")
+            err_size = size_target_errors[0]
+            self.assertEqual(err_size.file_path, orch_path)
+            self.assertIn("broken-trigger", err_size.message)
+            self.assertIn("orchestration/missing-trigger.md", err_size.message)
+
+
 if __name__ == "__main__":
     unittest.main()
 
