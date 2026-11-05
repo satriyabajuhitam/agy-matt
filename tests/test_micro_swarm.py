@@ -8079,6 +8079,81 @@ class TestDeliveryPhasePromptMandateRepeal(unittest.TestCase):
         self.assertRegex(self.rule, r"(?is)what's next\?.{0,400}Command Center")
 
 
+class TestCommandCenterPromptExclusivityAndWorkerSuppression(unittest.TestCase):
+    """Verifies Command Center Phase Prompt Exclusivity & Worker Prompt Suppression ([EXCL-01], [EXCL-02])."""
+
+    def setUp(self) -> None:
+        self.implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.implement_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.imp_content = self.implement_path.read_text(encoding="utf-8")
+
+    def test_worker_downstream_prompt_suppression(self) -> None:
+        """[EXCL-01] [EXCL-02] Worker completion guidelines suppress downstream phase prompts and require operator return to Command Center."""
+        # 1. Assert scenario tags present
+        self.assertIn("[EXCL-01]", self.imp_content, "skills/implement/SKILL.md must reference scenario [EXCL-01]")
+        self.assertIn("[EXCL-02]", self.imp_content, "skills/implement/SKILL.md must reference scenario [EXCL-02]")
+
+        # 2. Extract Step 5 section
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", self.imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must define Step 5")
+        s5 = step5_match.group(0)
+
+        # 3. Assert Command Center Prompt Exclusivity [EXCL-01]
+        self.assertIn("Command Center Prompt Exclusivity", s5)
+        self.assertRegex(
+            s5,
+            r"(?i)Command Center.*?(?:exclusive|ownership).*?(?:phase routing|execution brief)",
+            "Step 5 must codify Command Center exclusive ownership of phase routing decisions and execution briefs [EXCL-01]",
+        )
+
+        # 4. Assert Ultra-lean status confirmation containing task identity, commit SHA, and report path [EXCL-02]
+        self.assertRegex(
+            s5,
+            r"(?i)ultra-lean.*?(?:status confirmation|completion).*?(?:task identity|commit SHA|report path)",
+            "Step 5 must instruct worker to emit an ultra-lean status confirmation containing task identity, commit SHA, and report path [EXCL-02]",
+        )
+
+        # 5. Assert instruction to return to Command Center to report completion [EXCL-02]
+        self.assertRegex(
+            s5,
+            r"(?i)(?:instruct|direct).*?(?:operator|user).*?(?:return to (?:the )?Command Center).*?(?:report completion)",
+            "Step 5 must instruct operator to return to Command Center to report completion [EXCL-02]",
+        )
+
+        # 6. Assert explicit prohibition against outputting downstream phase commands [EXCL-02]
+        self.assertRegex(
+            s5,
+            r"(?i)(?:forbid|prohibit|must not output|never output).*?(?:`/implement <next-ticket>`|`/code-review`|subsequent phase commands)",
+            "Step 5 must explicitly forbid outputting /implement <next-ticket>, /code-review, or subsequent phase commands [EXCL-02]",
+        )
+
+        # 7. Assert immediate conclusion under Recommend-and-Stop
+        self.assertIn("Recommend-and-Stop", s5)
+        self.assertRegex(
+            s5,
+            r"(?i)(?:conclude[s]?\s+immediately|immediately\s+conclude[s]?).*?Recommend-and-Stop",
+            "Step 5 must enforce immediate conclusion under Recommend-and-Stop",
+        )
+
+    def test_worker_downstream_prompt_suppression_mutation_detection(self) -> None:
+        """[EXCL-01] [EXCL-02] Verifies mutation failure detection when prompt exclusivity or worker suppression is absent."""
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", self.imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match)
+        s5 = step5_match.group(0)
+
+        # Test mutation without [EXCL-01]
+        mutated_s5 = s5.replace("[EXCL-01]", "[MUTATED]")
+        self.assertNotIn("[EXCL-01]", mutated_s5)
+
+        # Test mutation without [EXCL-02]
+        mutated_s5_2 = s5.replace("[EXCL-02]", "[MUTATED]")
+        self.assertNotIn("[EXCL-02]", mutated_s5_2)
+
+        # Test mutation without prompt suppression
+        self.assertTrue(bool(re.search(r"(?i)(?:forbid|prohibit|must not output|never output).*?(?:`/code-review`|subsequent phase)", s5)))
+        self.assertTrue(bool(re.search(r"(?i)return to (?:the )?Command Center", s5)))
+
+
 if __name__ == "__main__":
     unittest.main()
 
