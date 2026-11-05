@@ -565,8 +565,92 @@ class TestCodeReviewRemediationWindowAndSealing(unittest.TestCase):
         )
 
 
+
+class TestPrTerminationDirectiveAndMultiTurnHygiene(unittest.TestCase):
+    """
+    [EDGE-BIFUR-01] [EDGE-BIFUR-02] Verification of Multi-Turn Worker Termination Hygiene
+    and PR Post-Publish Directive.
+    """
+
+    def setUp(self):
+        self.pr_skill_path = REPO_ROOT / "skills" / "pr" / "SKILL.md"
+        self.implement_skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.guardrails_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.prompt_discipline_path = REPO_ROOT / "rules" / "prompt-engineering-discipline.md"
+
+    def test_pr_termination_directive_and_multi_turn_hygiene(self):
+        """
+        [EDGE-BIFUR-01] [EDGE-BIFUR-02] Verifies that:
+        - Multi-turn worker termination hygiene ([EDGE-BIFUR-01]) is codified in skills/implement/SKILL.md,
+          rules/gemini-behavior-guardrails.md, and rules/prompt-engineering-discipline.md:
+          worker sessions undergoing multiple turns must not synthesize retroactive or predictive summaries
+          of subsequent tickets, concluding strictly with the 2-line status confirmation and Command Center return instruction.
+        - Post-publish completion directive in skills/pr/SKILL.md ([EDGE-BIFUR-02]) and rules/gemini-behavior-guardrails.md:
+          post-publish outputs PR URL and branch name, instructs operator to return to Command Center session to report
+          PR publication or proceed with workflow archival, strictly forbids autonomously evaluating or recommending
+          Phase 8 (/retro) starter prompts, and concludes immediately with Recommend-and-Stop.
+        """
+        # 1. Verify skills/pr/SKILL.md [EDGE-BIFUR-02]
+        self.assertTrue(self.pr_skill_path.is_file(), "skills/pr/SKILL.md must exist")
+        pr_content = self.pr_skill_path.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-BIFUR-02]", pr_content, "skills/pr/SKILL.md must reference scenario [EDGE-BIFUR-02]")
+        self.assertTrue(
+            "url" in pr_content.lower() and "branch" in pr_content.lower(),
+            "skills/pr/SKILL.md post-publish must output published PR URL and branch",
+        )
+        self.assertTrue(
+            "command center" in pr_content.lower(),
+            "skills/pr/SKILL.md post-publish must direct return to Command Center",
+        )
+        self.assertTrue(
+            "archival" in pr_content.lower() or "workflow archival" in pr_content.lower(),
+            "skills/pr/SKILL.md post-publish must reference workflow archival",
+        )
+        self.assertTrue(
+            "/retro" in pr_content,
+            "skills/pr/SKILL.md post-publish must explicitly prohibit evaluating or recommending /retro prompts",
+        )
+        self.assertTrue(
+            "recommend-and-stop" in pr_content.lower(),
+            "skills/pr/SKILL.md post-publish must mandate concluding with Recommend-and-Stop",
+        )
+
+        # 2. Verify skills/implement/SKILL.md [EDGE-BIFUR-01]
+        self.assertTrue(self.implement_skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        imp_content = self.implement_skill_path.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-BIFUR-01]", imp_content, "skills/implement/SKILL.md must reference scenario [EDGE-BIFUR-01]")
+        self.assertTrue(
+            "subsequent tickets" in imp_content.lower(),
+            "skills/implement/SKILL.md must forbid synthesizing summaries of subsequent tickets",
+        )
+        self.assertTrue(
+            "multi-turn" in imp_content.lower(),
+            "skills/implement/SKILL.md must document multi-turn worker termination hygiene",
+        )
+
+        # 3. Verify rules/gemini-behavior-guardrails.md [EDGE-BIFUR-01] and [EDGE-BIFUR-02]
+        self.assertTrue(self.guardrails_path.is_file(), "rules/gemini-behavior-guardrails.md must exist")
+        guard_content = self.guardrails_path.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-BIFUR-01]", guard_content, "rules/gemini-behavior-guardrails.md must reference [EDGE-BIFUR-01]")
+        self.assertIn("[EDGE-BIFUR-02]", guard_content, "rules/gemini-behavior-guardrails.md must reference [EDGE-BIFUR-02]")
+        self.assertTrue(
+            "/retro" in guard_content,
+            "rules/gemini-behavior-guardrails.md must prohibit Phase 8 /retro recommendation from PR session",
+        )
+
+        # 4. Verify rules/prompt-engineering-discipline.md [EDGE-BIFUR-01]
+        self.assertTrue(self.prompt_discipline_path.is_file(), "rules/prompt-engineering-discipline.md must exist")
+        prompt_content = self.prompt_discipline_path.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-BIFUR-01]", prompt_content, "rules/prompt-engineering-discipline.md must reference [EDGE-BIFUR-01]")
+        self.assertTrue(
+            "subsequent tickets" in prompt_content.lower(),
+            "rules/prompt-engineering-discipline.md must forbid summaries of subsequent tickets",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

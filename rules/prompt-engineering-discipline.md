@@ -67,3 +67,4 @@ These standards govern prompt authoring across the `agy-matt` ecosystem, includi
   - Ingests first-class execution metadata directly from ticket files autonomously without operator prompting.
   - Concludes cleanly with verified test and compiler output, git commit, and report-back instructions to the Command Center.
   - **Strict Ban on Downstream Drift**: Worker sessions must NEVER generate downstream prompts or review handoffs; all follow-on prompts originate from the Command Center holding global context.
+  - **Multi-Turn Worker Termination Hygiene ([EDGE-BIFUR-01])**: Even when a worker session spans multiple conversational or diagnostic turns, upon successful verification and slice commit, the agent must never synthesize retroactive or predictive summaries of subsequent tickets, and must conclude strictly with the 2-line status confirmation and Command Center return instruction.
