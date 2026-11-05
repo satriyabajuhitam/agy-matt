@@ -10762,6 +10762,191 @@ class TestEvaluationBriefDetachedHeadProtection(unittest.TestCase):
         self.assertNotIn("Phase: /code-review", proc.stdout)
 
 
+class TestLeanEvaluationStarterCommands(unittest.TestCase):
+    """
+    [LEAN-EVAL-01] Validates ultra-lean evaluation starter command generation:
+    - format_evaluation_brief(..., lean=True) emits direct concise slash command blocks
+    - CLI --eval-brief --lean emits concise slash command blocks without 20-line boilerplate
+    - render_task_dashboard(..., lean=True) emits ultra-lean slash command blocks
+    - Detailed contextual brief generation remains accessible when lean=False
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.feature_slug = "lean-eval-test"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo()
+        self._setup_sample_feature()
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _init_git_repo(self):
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test Runner"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), capture_output=True, check=True)
+        init_file = self.test_root / "init.txt"
+        init_file.write_text("initial commit\n", encoding="utf-8")
+        subprocess.run(["git", "add", "init.txt"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "chore: initial commit"], cwd=str(self.test_root), capture_output=True, check=True)
+
+    def _setup_sample_feature(self):
+        spec_content = (
+            "# Spec Delta: Lean Evaluation Commands\n\n"
+            "Target Domain: agy-matt\n"
+            "Target Spec: docs/specs/agy-matt/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[LEAN-EVAL-01]**: Ultra-lean evaluation starter command generation\n"
+        )
+        (self.feature_dir / "spec.md").write_text(spec_content, encoding="utf-8")
+
+        ticket_01 = (
+            "# 01: Lean Evaluation\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/lean-eval-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#format_evaluation_brief\n"
+            "**Verification:** pytest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "01-lean-eval.md").write_text(ticket_01, encoding="utf-8")
+
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-lean-eval.md) | Lean Evaluation | None | ✅ resolved | abc1234 |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+    def test_lean_evaluation_starter_command_direct_api(self):
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        # 1. /code-review
+        cr_lean = format_evaluation_brief("code-review", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(cr_lean.strip(), "````bash\n/code-review\n````".strip())
+        self.assertNotIn("Instruksi Pengerjaan", cr_lean)
+        self.assertNotIn("circuit breaker", cr_lean.lower())
+        self.assertNotIn("Recommend-and-Stop", cr_lean)
+
+        # 2. /security-audit
+        sec_lean = format_evaluation_brief("security-audit", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(sec_lean.strip(), "````bash\n/security-audit\n````".strip())
+        self.assertNotIn("Instruksi Pengerjaan", sec_lean)
+        self.assertNotIn("Attack Surfaces:", sec_lean)
+
+        # 3. /pr
+        pr_lean = format_evaluation_brief("pr", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(pr_lean.strip(), "````bash\n/pr\n````".strip())
+        self.assertNotIn("Instruksi Pengerjaan", pr_lean)
+
+    def test_lean_evaluation_starter_command_backward_compatibility(self):
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        # Default or explicit lean=False retains detailed 20-line boilerplate
+        cr_detailed = format_evaluation_brief("code-review", self.feature_dir, root_dir=self.test_root, lean=False)
+        self.assertIn("docs/specs/agy-matt/spec.md", cr_detailed)
+        self.assertIn("Instruksi Pengerjaan", cr_detailed)
+        self.assertIn("/code-review --fix", cr_detailed)
+
+        cr_default = format_evaluation_brief("code-review", self.feature_dir, root_dir=self.test_root)
+        self.assertIn("docs/specs/agy-matt/spec.md", cr_default)
+        self.assertIn("Instruksi Pengerjaan", cr_default)
+
+    def test_lean_evaluation_starter_command_cli_flag(self):
+        # 1. CLI --eval-brief --lean
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "--eval-brief",
+                "--lean",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}")
+        self.assertIn("````bash\n/code-review\n````", proc.stdout)
+        self.assertNotIn("Instruksi Pengerjaan", proc.stdout)
+        self.assertNotIn("### 🔍 Starter Brief", proc.stdout)
+
+        # 2. CLI --eval-brief=security-audit --lean
+        proc_sec = subprocess.run(
+            [
+                str(self.script_path),
+                "--eval-brief=security-audit",
+                "--lean",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_sec.returncode, 0, f"STDERR: {proc_sec.stderr}")
+        self.assertIn("````bash\n/security-audit\n````", proc_sec.stdout)
+        self.assertNotIn("Instruksi Pengerjaan", proc_sec.stdout)
+
+        # 3. CLI --eval-brief=pr --lean
+        proc_pr = subprocess.run(
+            [
+                str(self.script_path),
+                "--eval-brief=pr",
+                "--lean",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_pr.returncode, 0, f"STDERR: {proc_pr.stderr}")
+        self.assertIn("````bash\n/pr\n````", proc_pr.stdout)
+        self.assertNotIn("Instruksi Pengerjaan", proc_pr.stdout)
+
+    def test_lean_evaluation_starter_command_render_task_dashboard(self):
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        # When lean=True, render_task_dashboard emits ultra-lean slash command
+        dash_lean = render_task_dashboard(
+            self.feature_dir,
+            root_dir=self.test_root,
+            lean=True,
+        )
+        self.assertTrue(dash_lean.all_resolved)
+        self.assertIn("````bash\n/code-review\n````", dash_lean.chat_stream)
+        self.assertNotIn("Instruksi Pengerjaan", dash_lean.chat_stream)
+        self.assertNotIn("circuit breaker", dash_lean.chat_stream.lower())
+
+        # When Code Review PASS, emits /security-audit
+        cr_report = self.feature_dir / "code-review.md"
+        cr_report.write_text("# Report\nverdict: PASS\n", encoding="utf-8")
+        dash_sec_lean = render_task_dashboard(
+            self.feature_dir,
+            root_dir=self.test_root,
+            lean=True,
+        )
+        self.assertIn("````bash\n/security-audit\n````", dash_sec_lean.chat_stream)
+        self.assertNotIn("Instruksi Pengerjaan", dash_sec_lean.chat_stream)
+
+        # When Security Audit PASS, emits /pr
+        sa_report = self.feature_dir / "security-audit.md"
+        sa_report.write_text("# Report\nverdict: PASS\n", encoding="utf-8")
+        dash_pr_lean = render_task_dashboard(
+            self.feature_dir,
+            root_dir=self.test_root,
+            lean=True,
+        )
+        self.assertIn("````bash\n/pr\n````", dash_pr_lean.chat_stream)
+        self.assertNotIn("Instruksi Pengerjaan", dash_pr_lean.chat_stream)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -1378,6 +1378,7 @@ def format_operator_handoff(
                 task_graph_path=tg_file,
                 root_dir=getattr(v, "repo_root", None),
                 validator=v,
+                lean=lean_summary,
             )
             return f"{notice}\n\n{eval_brief}"
         except Exception:
@@ -3042,6 +3043,7 @@ def recover_malformed_dashboard(
     validator: ManifestValidator | None = None,
     force_heal: bool = False,
     write_back: bool = True,
+    lean: bool = False,
 ) -> DashboardRecoveryResult:
     """
     [ERR-DASH-01] Self-heals corrupted task-graph.md files by detecting schema/syntax corruptions
@@ -3288,6 +3290,7 @@ def recover_malformed_dashboard(
                 root_dir=base_root,
                 validator=v,
                 include_heading=True,
+                lean=lean,
             )
             if "[ERR-EVAL-03]" in eval_brief:
                 chat_stream = (
@@ -3307,6 +3310,7 @@ def recover_malformed_dashboard(
                 root_dir=base_root,
                 validator=v,
                 include_heading=True,
+                lean=lean,
             )
             if "[ERR-EVAL-03]" in eval_brief:
                 chat_stream = (
@@ -3326,6 +3330,7 @@ def recover_malformed_dashboard(
                 root_dir=base_root,
                 validator=v,
                 include_heading=True,
+                lean=lean,
             )
             if "[ERR-EVAL-03]" in eval_brief:
                 chat_stream = (
@@ -3965,6 +3970,7 @@ def render_task_dashboard(
     feature_title: str | None = None,
     mission: str | None = None,
     include_mermaid: bool = False,
+    lean: bool = False,
 ) -> TaskDashboardResult:
     """
     [DASH-01] [DASH-02] [DASH-03] [ERR-DASH-01] [EDGE-DASH-01] [LINK-COCKPIT-02] Command Center visual task dashboard renderer and contextual chat handoff stream.
@@ -4291,6 +4297,7 @@ def render_task_dashboard(
                 root_dir=base_root,
                 validator=v,
                 include_heading=True,
+                lean=lean,
             )
             if "[ERR-EVAL-03]" in eval_brief:
                 chat_stream = (
@@ -4310,6 +4317,7 @@ def render_task_dashboard(
                 root_dir=base_root,
                 validator=v,
                 include_heading=True,
+                lean=lean,
             )
             if "[ERR-EVAL-03]" in eval_brief:
                 chat_stream = (
@@ -4329,6 +4337,7 @@ def render_task_dashboard(
                 root_dir=base_root,
                 validator=v,
                 include_heading=True,
+                lean=lean,
             )
             if "[ERR-EVAL-03]" in eval_brief:
                 chat_stream = (
@@ -4962,6 +4971,7 @@ def format_evaluation_brief(
     verdict: str | None = None,
     raise_on_rejection: bool = False,
     raise_on_error: bool = False,
+    lean: bool = False,
 ) -> str:
     """
     [EVAL-01] [EVAL-02] [EDGE-EVAL-01] [ERR-EVAL-01] [ERR-EVAL-02] Generates copy-pasteable contextual evaluation starter brief(s)
@@ -5120,6 +5130,14 @@ def format_evaluation_brief(
         if raise_on_error or raise_on_rejection:
             raise EvaluationBriefGitError(diff_state.diagnostic)
         return diff_state.diagnostic
+
+    if lean:
+        cmd_name = "code-review"
+        if clean_type in ("security-audit", "security", "audit", "securityaudit"):
+            cmd_name = "security-audit"
+        elif clean_type in ("pr", "pull-request", "ship"):
+            cmd_name = "pr"
+        return f"````bash\n/{cmd_name}\n````"
 
     doc_res = evaluate_documentation_diff(
         changed_files if changed_files is not None else None,
@@ -8476,7 +8494,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if getattr(args, "render_dashboard", False):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
         try:
-            dash_res = render_task_dashboard(search_target, root_dir=root_arg, validator=validator)
+            dash_res = render_task_dashboard(
+                search_target,
+                root_dir=root_arg,
+                validator=validator,
+                lean=bool(getattr(args, "lean_summary", False)),
+            )
             sys.stdout.write(dash_res.artifact + "\n\n" + dash_res.chat_stream + "\n")
             return 0
         except DagCycleError as exc:
@@ -8539,6 +8562,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             root_dir=root_arg,
             validator=validator,
             caller_phase=getattr(args, "caller_phase", None),
+            lean=bool(getattr(args, "lean_summary", False)),
         )
         sys.stdout.write(brief_output + "\n")
         return 0
