@@ -883,7 +883,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - **Issue Tracker**: [`.scratch/command-center-prompt-exclusivity/issues/`](./.scratch/command-center-prompt-exclusivity/issues/) (20 tracer-bullet tickets decomposed)
 - **Active Branch**: `feat/command-center-prompt-exclusivity`
 - **Active Phase**: Phase 4 Implementation Swarm (`/implement 02`)
-- **Active Frontier**: Ticket 02 (`.scratch/command-center-prompt-exclusivity/issues/02-phase-reporter-conspicuous-stop-turn-banner.md`)
+- **Active Frontier**: Ticket 02 (`.scratch/command-center-prompt-exclusivity/issues/02-phase-reporter-conspicuous-stop-turn-banner.md`) & Ticket 20 (`.scratch/command-center-prompt-exclusivity/issues/20-clustered-subgraph-empty-state-collision-resiliency.md`)
 - **Specification**: [`.scratch/command-center-prompt-exclusivity/spec.md`](./.scratch/command-center-prompt-exclusivity/spec.md) (38 scenarios: 12 Happy, 17 `[ERR-xx]`, 9 `[EDGE-xx]`)
 - **Task Graph Cockpit**: [`.scratch/command-center-prompt-exclusivity/task-graph.md`](./.scratch/command-center-prompt-exclusivity/task-graph.md)
 - **Architectural Decision Record**: [`docs/adr/0044-command-center-prompt-exclusivity-and-worker-termination-protocol.md`](./docs/adr/0044-command-center-prompt-exclusivity-and-worker-termination-protocol.md)
