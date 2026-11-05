@@ -172,14 +172,14 @@ Upon synthesizing the on-disk review report and rendering verdicts across both a
 
 5. **Lean Delivery Handoff & Recommend-and-Stop ([REMED-01], [REMED-02], [ERR-REMED-01], [EDGE-REMED-01], [EXCL-01], [EXCL-02], [BIFUR-02])**:
    - If either axis yields `FAIL`:
-     Advise the operator to invoke in-session auto-remediation (`/code-review --fix`) within the same session tab, remaining within the remediation loop until clean verification is attained or the circuit breaker triggers ([REMED-01]). Conclude the turn immediately with **Recommend-and-Stop**.
+     Advise the operator to invoke in-session auto-remediation (`/code-review --fix`) within the same session tab, remaining within the remediation loop until clean verification is attained or the circuit breaker triggers ([REMED-01], [ERR-EVAL-01]). If evaluation findings persist after two successive remediation attempts (`fixLoopCount >= 2`), the session MUST activate the remediation circuit breaker ([ERR-EVAL-01]), halt automated remediation, log `ESCALATION_CIRCUIT_BREAKER_TRIGGERED`, mark status as `⚠️ escalated-to-human` in `task-graph.md`, and direct the operator to resolve the defect manually in the Command Center. Conclude the turn immediately with **Recommend-and-Stop**.
    - If both axes yield `PASS` / `CONFORMANT`:
      The evaluation remediation window is immediately sealed directly, completely bypassing the remediation loop without executing `--fix` ([EDGE-REMED-01]). The agent outputs a concise 2-line confirmation displaying the phase verdict and report path:
      ```markdown
      ✅ Code review complete: verdict PASS
      📁 Report: .scratch/<feature-slug>/code-review.md
      ```
-     Under Command Center Prompt Exclusivity ([EXCL-01], [EXCL-02], [BIFUR-02]), the review session chat output MUST be strictly restricted to the Command Center return instruction. The agent MUST NOT output execution handoff commands advancing to `/security-audit` or `/pr`, and any attempt to autonomously evaluate Domain A/B attack surfaces or draft PR descriptions in the review tab MUST be strictly rejected ([ERR-REMED-01]). The agent MUST emit the conspicuous STOP TURN banner, explicitly direct the operator to return to the Command Center, and conclude immediately with **Recommend-and-Stop** ([EDGE-REMED-01]).
+     Under Command Center Prompt Exclusivity ([EXCL-01], [EXCL-02], [BIFUR-02], [ERR-EVAL-02]), the review session chat output MUST be strictly restricted to the Command Center return instruction. The agent MUST NOT draft or emit the contextual `/pr` starter brief, and any attempt to autonomously evaluate Domain A/B attack surfaces or draft PR descriptions in the review tab MUST be strictly rejected ([ERR-REMED-01], [ERR-EVAL-02]). The agent MUST instruct the operator to return to the Command Center so that CC can evaluate release readiness and synthesize the `/pr` starter brief ([ERR-EVAL-02]). The agent MUST emit the conspicuous STOP TURN banner, explicitly direct the operator to return to the Command Center, and conclude immediately with **Recommend-and-Stop** ([EDGE-REMED-01]).
 
 6. **STOP YOUR TURN IMMEDIATELY**:
    Conclude turn immediately with **Recommend-and-Stop** upon observing the conspicuous STOP TURN banner emitted by the phase reporter. Do NOT proceed with unprompted code modifications, patch application, or PR drafting.

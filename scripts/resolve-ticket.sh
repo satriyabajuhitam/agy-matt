@@ -113,6 +113,7 @@ main() {
                 ;;
             --claim | --reconcile | --brief | --final-frontier-brief | \
             --eval-brief | --eval-brief=* | \
+            --reject-eval-pr-prompt | --eval-completion-report | --eval-completion-report=* | \
             --circuit-breaker | --circuit-breaker=* | --eval-circuit-breaker | --eval-circuit-breaker=* | \
             --doc-diff | --doc-diff=* | --eval-doc-diff | --eval-doc-diff=* | \
             --dashboard | --render-dashboard | --recover-dashboard | --heal-dashboard | \

@@ -234,13 +234,13 @@ Example Lean Chat Summary:
 | **PASSED** | 0 | 0 | 0 | 0 | 0 |
 
 📁 **Audit Report**: [`.scratch/<feature-slug>/security-audit.md`](file:///path/to/.scratch/<feature-slug>/security-audit.md)
-🎯 **Next Phase**: `/pr`
+🎯 **Next Phase**: Return to Command Center (CC) for release readiness evaluation ([ERR-EVAL-02])
 ```
 
-### Step 5: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01])
+### Step 5: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01], [ERR-EVAL-01], [ERR-EVAL-02])
 After presenting the audit report and remediation diffs:
 
-1. **Opt-In Active Remediation Mode (`--fix`) ([REMD-01], [REMD-02])**:
+1. **Opt-In Active Remediation Mode (`--fix`) & Remediation Circuit Breaker ([REMD-01], [REMD-02], [ERR-EVAL-01])**:
    - By default, `/security-audit` operates in **pure read-only mode** with Recommend-and-Stop.
    - When invoked with the explicit `--fix` flag (e.g. `/security-audit --fix`) and blocking violations (Critical or High vulnerabilities) are detected:
      1. **Ephemeral Remediation Worker Dispatch ([REMD-01])**:
@@ -259,7 +259,9 @@ After presenting the audit report and remediation diffs:
         [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)"
         ```
         This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
-     4. **Recommend-and-Stop Protocol ([AIRGAP-01], [AIRGAP-02])**:
+     4. **Remediation Circuit Breaker Activation on Persistent Findings ([ERR-EVAL-01])**:
+        If security audit findings persist after two successive remediation attempts (`fixLoopCount >= 2`), activate the remediation circuit breaker ([ERR-EVAL-01]): halt automated fixes, log `ESCALATION_CIRCUIT_BREAKER_TRIGGERED`, mark status as `⚠️ escalated-to-human` in `task-graph.md`, and direct the operator to resolve the defect manually in the Command Center.
+     5. **Recommend-and-Stop Protocol ([AIRGAP-01], [AIRGAP-02])**:
         The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]).
 
 2. **Default Resilient Phase Reporting Cascade ([REPT-01], [CASC-01])**:
@@ -272,17 +274,19 @@ After presenting the audit report and remediation diffs:
    [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected"
    ```
 
-3. **Strict PR Airgap Invariant ([AIRGAP-01], [AIRGAP-02])**:
+3. **Strict PR Airgap Invariant & Prompt Emission Rejection ([AIRGAP-01], [AIRGAP-02], [ERR-EVAL-02])**:
    - The `/security-audit` session is an evaluation gate and is **strictly barred from drafting PR bodies** or outputting pull request descriptions.
-   - Even when executing with `--fix`, the agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`** and **strictly prohibited from executing `gh pr create`** ([AIRGAP-02]). Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session or autonomous Command Center delivery.
+   - Even when executing with `--fix`, the agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`** and **strictly prohibited from executing `gh pr create`** ([AIRGAP-02]).
+   - **Evaluation Tab Prompt Emission Rejection ([ERR-EVAL-02])**: When completing with `verdict: PASS`, the agent MUST NOT draft or emit the contextual `/pr` starter brief, and any attempt to do so in the evaluation tab MUST be strictly rejected. The agent MUST instruct the operator to return to the Command Center so that CC can evaluate release readiness and synthesize the `/pr` starter brief ([ERR-EVAL-02]).
 
 4. **Recommend-and-Stop Protocol**:
    - Clearly state the recommended action:
      - If blocked: *"Critical/High vulnerabilities detected. Recommended action: apply the remediation patch diffs below, then re-run `/security-audit` (or `/security-audit --staged` or `/security-audit --fix`)."*
-     - If clean/advisory: *"Security audit passed. Phase reported to Command Center via the resilient phase reporter."*
+     - If clean/advisory: *"Security audit passed. Phase reported to Command Center via the resilient phase reporter. Return to Command Center for release readiness evaluation."*
 
 5. **STOP YOUR TURN IMMEDIATELY**:
    - Conclude turn with **Recommend-and-Stop** upon observing the conspicuous STOP TURN banner emitted by the phase reporting command.
+   - Do not unilaterally modify files, apply patches, draft PR bodies, or proceed to other workflow phases without developer authorization.
    - Do not unilaterally modify files, apply patches, draft PR bodies, or proceed to other workflow phases without developer authorization.
 
 ---

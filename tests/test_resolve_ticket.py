@@ -9450,8 +9450,232 @@ class TestEvaluationCircuitBreakerAndGitLock(unittest.TestCase):
         self.assertIn("resolve the Git lock or IO condition manually", res.directive)
 
 
+class TestEvaluationTabPrPromptRejectionAndCircuitBreaker(unittest.TestCase):
+    """
+    [ERR-EVAL-01] [ERR-EVAL-02] Test suite for Evaluation Tab PR Prompt Emission Rejection
+    and Remediation Circuit Breaker Reflection in Command Center.
+    """
+
+    def setUp(self):
+        from scripts.internal.verify_integrity import ManifestValidator
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "operator-command-center-flow"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.validator = ManifestValidator()
+
+        # Seed sample tickets
+        t1 = (
+            "# 01: First Ticket\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** spec.md#L1\n"
+            "**Seam:** seam.py\n"
+            "**Verification:** pytest tests/\n"
+        )
+        (self.issues_dir / "01-first.md").write_text(t1, encoding="utf-8")
+
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "## Stage I: Inception & Architecture\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception | ✅ completed | `/grill` | `GLOSSARY.md` |\n"
+            "| 2 | Spec | ✅ completed | `/to-spec` | `spec.md` |\n"
+            "| 3 | Decomposition | ✅ completed | `/to-tickets` | `issues/` |\n\n"
+            "## Stage II: Implementation Swarm\n"
+            "### Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| **01** | First Ticket | None | ✅ resolved | abc1234 |\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `code-review.md` |\n"
+            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | PR Draft |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_evaluation_tab_pr_prompt_rejection_from_code_review_err_eval_02(self):
+        """
+        [ERR-EVAL-02] GIVEN an evaluation session in /code-review completing with verdict: PASS,
+        WHEN format_evaluation_brief is invoked to draft or emit the /pr starter brief from code-review context,
+        THEN the agent MUST NOT draft or emit the contextual /pr starter brief,
+        AND the output MUST instruct the operator to return to the Command Center so CC can evaluate release readiness.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        rejection_output = format_evaluation_brief(
+            "pr",
+            self.feature_dir,
+            root_dir=self.test_root,
+            caller_phase="code-review",
+        )
+
+        # 1. Absolute ban on drafting /pr starter prompt block
+        self.assertNotIn("Phase: /pr", rejection_output)
+        self.assertNotIn("Saya ingin membuat pull request", rejection_output)
+
+        # 2. Rejection notice tags and diagnostic
+        self.assertIn("[ERR-EVAL-02]", rejection_output)
+        self.assertIn("rejected", rejection_output.lower())
+
+        # 3. Directs return to Command Center
+        self.assertTrue(
+            "command center" in rejection_output.lower() or "cc" in rejection_output.lower(),
+            "Output must direct operator back to Command Center",
+        )
+
+        # 4. Release readiness instruction
+        self.assertIn("release readiness", rejection_output.lower())
+
+    def test_evaluation_tab_pr_prompt_rejection_from_security_audit_err_eval_02(self):
+        """
+        [ERR-EVAL-02] GIVEN an evaluation session in /security-audit completing with verdict: PASS,
+        WHEN format_evaluation_brief is invoked to draft or emit the /pr starter brief from security-audit context,
+        THEN prompt emission is rejected, suppressing /pr starter brief and directing return to Command Center.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        rejection_output = format_evaluation_brief(
+            "pr",
+            self.feature_dir,
+            root_dir=self.test_root,
+            caller_phase="security-audit",
+        )
+
+        self.assertNotIn("Phase: /pr", rejection_output)
+        self.assertIn("[ERR-EVAL-02]", rejection_output)
+        self.assertIn("release readiness", rejection_output.lower())
+        self.assertTrue(
+            "command center" in rejection_output.lower() or "cc" in rejection_output.lower()
+        )
+
+    def test_evaluation_tab_pr_prompt_rejection_completion_report_helper(self):
+        """
+        [ERR-EVAL-02] Validates format_evaluation_completion_report:
+        - Reports phase verdict PASS and report path
+        - Strictly suppresses /pr starter brief emission
+        - Directs operator return to Command Center for release readiness evaluation
+        - If attempt_pr_brief=True, includes explicit [ERR-EVAL-02] rejection notice
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_completion_report
+
+        report = format_evaluation_completion_report(
+            "code-review",
+            verdict="PASS",
+            feature_dir_or_target=self.feature_dir,
+            root_dir=self.test_root,
+            attempt_pr_brief=True,
+        )
+
+        self.assertIn("PASS", report)
+        self.assertIn("code-review", report.lower())
+        self.assertNotIn("Phase: /pr", report)
+        self.assertIn("[ERR-EVAL-02]", report)
+        self.assertIn("release readiness", report.lower())
+        self.assertIn("Command Center", report)
+
+    def test_evaluation_tab_pr_prompt_rejection_reject_helper(self):
+        """
+        [ERR-EVAL-02] Validates reject_evaluation_tab_pr_prompt structured result object.
+        """
+        from scripts.internal.resolve_ticket import reject_evaluation_tab_pr_prompt
+
+        res = reject_evaluation_tab_pr_prompt(
+            caller_phase="code-review",
+            verdict="PASS",
+            feature_dir=self.feature_dir,
+            root_dir=self.test_root,
+        )
+
+        self.assertTrue(res.rejected)
+        self.assertTrue(res.is_rejected)
+        self.assertEqual(res.phase, "code-review")
+        self.assertEqual(res.target_phase, "pr")
+        self.assertIn("[ERR-EVAL-02]", res.diagnostic)
+        self.assertIn("release readiness", res.directive.lower())
+        self.assertIn("command center", res.directive.lower())
+
+    def test_evaluation_tab_pr_prompt_rejection_circuit_breaker_reflection_in_dashboard(self):
+        """
+        [ERR-EVAL-01] GIVEN an evaluation session that attempted automated remediation via --fix,
+        WHEN evaluation findings persist after two attempts (fixLoopCount >= 2),
+        THEN evaluate_circuit_breaker marks status as '⚠️ escalated-to-human' in task-graph.md,
+        AND when Command Center renders the dashboard, CC reflects the circuit breaker:
+        halting automated fixes, displaying the escalation warning, and directing manual resolution in CC.
+        """
+        from scripts.internal.resolve_ticket import evaluate_circuit_breaker, render_task_dashboard
+
+        tg_path = self.feature_dir / "task-graph.md"
+
+        # 1. Trigger circuit breaker for Phase 5 (Two-Axis Code Review)
+        cb_res = evaluate_circuit_breaker(
+            "code-review",
+            fix_loop_count=2,
+            task_graph_path=tg_path,
+            root_dir=self.test_root,
+        )
+        self.assertTrue(cb_res.triggered)
+        self.assertEqual(cb_res.status, "⚠️ escalated-to-human")
+        self.assertIn("ESCALATION_CIRCUIT_BREAKER_TRIGGERED", cb_res.log_message)
+
+        # Verify task-graph.md has escalated status
+        tg_text = tg_path.read_text(encoding="utf-8")
+        self.assertIn("⚠️ escalated-to-human", tg_text)
+
+        # 2. Command Center renders dashboard
+        tickets = [{"id": "01", "title": "First Ticket", "status": "resolved"}]
+        dashboard = render_task_dashboard(
+            tickets,
+            [],
+            feature_slug=self.feature_slug,
+            feature_dir=self.feature_dir,
+            root_dir=self.test_root,
+        )
+
+        # 3. Assert Circuit Breaker Reflection in Command Center chat stream
+        self.assertIn("Circuit Breaker", dashboard.chat_stream)
+        self.assertIn("⚠️ escalated-to-human", dashboard.chat_stream)
+        self.assertIn("[ERR-EVAL-01]", dashboard.chat_stream)
+        self.assertIn("Command Center", dashboard.chat_stream)
+        # MUST NOT emit ordinary Phase 5 or Phase 6 brief
+        self.assertNotIn("Proceed to Phase 5: Code Review", dashboard.chat_stream)
+        self.assertNotIn("Proceed to Phase 6: Semantic Security Audit", dashboard.chat_stream)
+
+    def test_evaluation_tab_pr_prompt_rejection_cli_interface(self):
+        """
+        [ERR-EVAL-02] Validates CLI execution of resolve-ticket.sh with --caller-phase=code-review and --eval-brief=pr.
+        """
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "--eval-brief=pr",
+                "--caller-phase=code-review",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}")
+        self.assertNotIn("Phase: /pr", proc.stdout)
+        self.assertIn("[ERR-EVAL-02]", proc.stdout)
+        self.assertIn("release readiness", proc.stdout.lower())
+        self.assertTrue("command center" in proc.stdout.lower() or "cc" in proc.stdout.lower())
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

@@ -2598,7 +2598,17 @@ def extract_task_graph_evidence(
     for raw_line in content.splitlines():
         line_s = raw_line.strip()
         lower_l = line_s.lower()
-        if "main flow lifecycle" in lower_l or "lifecycle tracker" in lower_l:
+        if (
+            "main flow lifecycle" in lower_l
+            or "lifecycle tracker" in lower_l
+            or "stage i:" in lower_l
+            or "stage iii:" in lower_l
+            or "stage iv:" in lower_l
+            or "stage 1" in lower_l
+            or "stage 3" in lower_l
+            or "stage 4" in lower_l
+            or "evaluation pipeline" in lower_l
+        ):
             in_lifecycle_table = True
             in_status_table = False
             continue
@@ -3104,7 +3114,22 @@ def recover_malformed_dashboard(
             or sa_has_pass
         )
 
-        if phase5_passed and not phase6_passed:
+        is_p5_escalated = any(k in p5_status for k in ("escalated", "⚠️ escalated-to-human"))
+        is_p6_escalated = any(k in p6_status for k in ("escalated", "⚠️ escalated-to-human"))
+
+        if is_p5_escalated:
+            chat_stream = (
+                "⚠️ [ERR-EVAL-01] Circuit Breaker Active: Phase 5 (Two-Axis Code Review) has escalated to human "
+                "(status: '⚠️ escalated-to-human'). Automated remediation halted due to persistent findings across successive attempts.\n\n"
+                "Please resolve the defect manually in the Command Center (CC) before proceeding."
+            )
+        elif is_p6_escalated:
+            chat_stream = (
+                "⚠️ [ERR-EVAL-01] Circuit Breaker Active: Phase 6 (Semantic Security Audit) has escalated to human "
+                "(status: '⚠️ escalated-to-human'). Automated remediation halted due to persistent vulnerabilities across successive attempts.\n\n"
+                "Please resolve the defect manually in the Command Center (CC) before proceeding."
+            )
+        elif phase5_passed and not phase6_passed:
             eval_brief = format_evaluation_brief(
                 "security-audit",
                 feature_dir_or_target=issues_dir,
@@ -3610,6 +3635,7 @@ def render_task_dashboard(
     active_frontier: Sequence[str | int] | None = None,
     *,
     feature_slug: str | None = None,
+    feature_dir: Path | str | None = None,
     phase_overrides: dict[int | str, str] | None = None,
     session_anchor: dict[str, Any] | Path | str | None = None,
     remediation_subrow: dict[str, Any] | None = None,
@@ -3639,6 +3665,15 @@ def render_task_dashboard(
     detected_slug = feature_slug
     tg_disk_file: Path | None = None
     recovery_diagnostic = ""
+
+    if feature_dir:
+        fd_p = Path(feature_dir)
+        if not fd_p.is_absolute() and base_root:
+            fd_p = base_root / fd_p
+        if not detected_slug:
+            detected_slug = fd_p.name
+        tracker_dir = fd_p / "issues" if (fd_p / "issues").is_dir() else fd_p
+        tg_disk_file = fd_p / "task-graph.md" if fd_p.is_dir() else fd_p
 
     if isinstance(tickets_or_tracker, (str, Path)):
         p = Path(tickets_or_tracker)
@@ -3916,7 +3951,22 @@ def render_task_dashboard(
             or sa_has_pass
         )
 
-        if phase5_passed and not phase6_passed:
+        is_p5_escalated = any(k in p5_status for k in ("escalated", "⚠️ escalated-to-human"))
+        is_p6_escalated = any(k in p6_status for k in ("escalated", "⚠️ escalated-to-human"))
+
+        if is_p5_escalated:
+            chat_stream = (
+                "⚠️ [ERR-EVAL-01] Circuit Breaker Active: Phase 5 (Two-Axis Code Review) has escalated to human "
+                "(status: '⚠️ escalated-to-human'). Automated remediation halted due to persistent findings across successive attempts.\n\n"
+                "Please resolve the defect manually in the Command Center (CC) before proceeding."
+            )
+        elif is_p6_escalated:
+            chat_stream = (
+                "⚠️ [ERR-EVAL-01] Circuit Breaker Active: Phase 6 (Semantic Security Audit) has escalated to human "
+                "(status: '⚠️ escalated-to-human'). Automated remediation halted due to persistent vulnerabilities across successive attempts.\n\n"
+                "Please resolve the defect manually in the Command Center (CC) before proceeding."
+            )
+        elif phase5_passed and not phase6_passed:
             eval_brief = format_evaluation_brief(
                 "security-audit",
                 feature_dir_or_target=eval_target,
@@ -4137,6 +4187,180 @@ def evaluate_documentation_diff(
     return DocDiffEvaluationResult(is_docs_only, all_files, non_docs, diagnostic=diag)
 
 
+class EvaluationPromptRejectionResult:
+    """
+    [ERR-EVAL-02] Structured outcome of evaluation tab prompt emission validation.
+    Enforces that evaluation sessions (/code-review and /security-audit) do NOT emit /pr starter briefs
+    and direct the operator to return to Command Center for release readiness evaluation.
+    """
+    rejected: bool
+    phase: str
+    target_phase: str
+    verdict: str
+    directive: str
+    diagnostic: str
+
+    def __init__(
+        self,
+        rejected: bool,
+        phase: str,
+        target_phase: str,
+        verdict: str,
+        directive: str,
+        diagnostic: str,
+    ) -> None:
+        self.rejected = rejected
+        self.phase = phase
+        self.target_phase = target_phase
+        self.verdict = verdict
+        self.directive = directive
+        self.diagnostic = diagnostic
+
+    @property
+    def is_rejected(self) -> bool:
+        return self.rejected
+
+    def format_notice(self) -> str:
+        return self.diagnostic
+
+    def __str__(self) -> str:
+        return self.diagnostic
+
+
+class EvaluationTabPromptRejectionError(ValueError):
+    """[ERR-EVAL-02] Raised when an evaluation session attempts to draft or emit a /pr starter brief."""
+    pass
+
+
+def reject_evaluation_tab_pr_prompt(
+    caller_phase: str = "code-review",
+    verdict: str = "PASS",
+    target_phase: str = "pr",
+    *,
+    feature_dir: Path | str | None = None,
+    task_graph_path: Path | str | None = None,
+    root_dir: Path | str | None = None,
+) -> EvaluationPromptRejectionResult:
+    """
+    [ERR-EVAL-02] Evaluates and rejects attempts by evaluation sessions (/code-review or /security-audit)
+    to draft or emit the contextual /pr starter brief. Directs operator to return to Command Center
+    so CC can evaluate release readiness and synthesize the /pr starter brief.
+    """
+    clean_caller = str(caller_phase or "code-review").strip().lower().lstrip("/")
+    clean_target = str(target_phase or "pr").strip().lower().lstrip("/")
+    clean_verdict = str(verdict or "PASS").strip().upper()
+
+    directive = (
+        "Evaluation sessions must seal upon completion and conclude immediately with Recommend-and-Stop. "
+        "Operator MUST return to the Command Center (CC) so CC can evaluate release readiness and synthesize the /pr starter brief."
+    )
+    diagnostic = (
+        f"❌ [ERR-EVAL-02] Evaluation Tab Prompt Emission Rejected: "
+        f"Drafting or emitting the contextual '/{clean_target}' starter brief from an evaluation session ('/{clean_caller}') is strictly prohibited. "
+        f"{directive}"
+    )
+
+    return EvaluationPromptRejectionResult(
+        rejected=True,
+        phase=clean_caller,
+        target_phase=clean_target,
+        verdict=clean_verdict,
+        directive=directive,
+        diagnostic=diagnostic,
+    )
+
+
+def format_evaluation_completion_report(
+    phase: str,
+    verdict: str = "PASS",
+    feature_dir_or_target: Path | str | None = None,
+    *,
+    report_path: Path | str | None = None,
+    feature_dir: Path | str | None = None,
+    task_graph_path: Path | str | None = None,
+    root_dir: Path | str | None = None,
+    summary: str = "",
+    findings: str = "",
+    attempt_pr_brief: bool = False,
+    remediated: bool = False,
+    commit_sha: str = "",
+) -> str:
+    """
+    [ERR-EVAL-02] Generates completion report for evaluation sessions (/code-review or /security-audit).
+    When completing with verdict PASS, strictly suppresses /pr starter brief emission and directs
+    the operator to return to the Command Center so CC can evaluate release readiness and synthesize the /pr brief.
+    """
+    clean_phase = str(phase or "code-review").strip().lower().lstrip("/")
+    clean_verdict = str(verdict or "PASS").strip().upper()
+    base_root = Path(root_dir).resolve() if root_dir else None
+
+    f_dir = None
+    target_raw = feature_dir_or_target or feature_dir
+    if target_raw:
+        fp = Path(target_raw)
+        if not fp.is_absolute() and base_root and (base_root / fp).exists():
+            fp = base_root / fp
+        if fp.is_dir():
+            f_dir = fp.parent if fp.name == "issues" else fp
+        elif fp.is_file():
+            f_dir = fp.parent if fp.parent.name != "issues" else fp.parent.parent
+
+    if not f_dir:
+        if base_root and (base_root / ".scratch").is_dir():
+            candidates = [d for d in (base_root / ".scratch").iterdir() if d.is_dir() and not d.name.startswith(".")]
+            f_dir = candidates[0] if candidates else base_root / ".scratch" / "feature"
+        else:
+            f_dir = Path(".scratch/feature")
+
+    slug = f_dir.name
+    is_sec = any(k in clean_phase for k in ("security", "audit"))
+    phase_name = "Semantic Security Audit" if is_sec else "Two-Axis Code Review"
+    doc_name = "security-audit.md" if is_sec else "code-review.md"
+
+    if report_path:
+        rep_p = Path(report_path)
+        if not rep_p.is_absolute() and base_root and (base_root / rep_p).exists():
+            rep_p = base_root / rep_p
+        rep_display = _normalize_ticket_display_path(rep_p, root_dir=base_root)
+    else:
+        rep_file = f_dir / doc_name
+        rep_display = _normalize_ticket_display_path(rep_file, root_dir=base_root) if rep_file.is_file() else f".scratch/{slug}/{doc_name}"
+
+    summary_clean = str(summary or "").strip()
+    findings_clean = str(findings or "").strip()
+
+    details: list[str] = []
+    if summary_clean:
+        details.append(f"Summary: {summary_clean}")
+    if findings_clean:
+        details.append(f"Findings: {findings_clean}")
+    elif clean_verdict == "PASS":
+        details.append("Findings: Zero blocking violations detected.")
+    if remediated:
+        rem_str = "Remediation: Completed (remediated: true)"
+        if commit_sha:
+            rem_str += f" (commit: {commit_sha})"
+        details.append(rem_str)
+
+    details_block = "\n".join(details) + "\n" if details else ""
+
+    rejection_block = ""
+    if attempt_pr_brief:
+        rej = reject_evaluation_tab_pr_prompt(caller_phase=clean_phase, verdict=clean_verdict)
+        rejection_block = f"\n{rej.diagnostic}\n"
+
+    report = (
+        f"✅ Phase '{phase_name}' completed with verdict '{clean_verdict}'.\n"
+        f"📁 Report: {rep_display}\n"
+        f"{details_block}"
+        f"{rejection_block}\n"
+        "Return to the Command Center (CC) session to report this result.\n"
+        "The Command Center will evaluate release readiness and synthesize the /pr starter brief.\n"
+        "Conclude your turn immediately with Recommend-and-Stop."
+    )
+    return report
+
+
 def format_evaluation_brief(
     eval_type: str,
     feature_dir_or_target: Path | str | None = None,
@@ -4155,15 +4379,42 @@ def format_evaluation_brief(
     root_dir: Path | str | None = None,
     validator: ManifestValidator | None = None,
     include_heading: bool = True,
+    caller_phase: str | None = None,
+    session_type: str | None = None,
+    from_evaluation_tab: bool = False,
+    is_evaluation_tab: bool = False,
+    verdict: str | None = None,
+    raise_on_rejection: bool = False,
 ) -> str:
     """
-    [EVAL-01] [EVAL-02] [EDGE-EVAL-01] [ERR-EVAL-01] Generates copy-pasteable contextual evaluation starter brief(s)
+    [EVAL-01] [EVAL-02] [EDGE-EVAL-01] [ERR-EVAL-01] [ERR-EVAL-02] Generates copy-pasteable contextual evaluation starter brief(s)
     for downstream phases (/code-review and /security-audit) in fresh tabs.
     Embeds target living specification path, delta spec path, exact git diff range,
     attack surface pointers, circuit breaker instructions, and in-session '--fix' remediation instructions.
+    Rejects direct /pr starter brief drafting when requested from an evaluation session tab [ERR-EVAL-02].
     """
     clean_type = str(eval_type or "").strip().lstrip("/").lower().replace("_", "-")
     base_root = Path(root_dir).resolve() if root_dir else None
+
+    norm_caller = str(caller_phase or session_type or "").strip().lower().lstrip("/")
+    is_eval_caller = (
+        from_evaluation_tab
+        or is_evaluation_tab
+        or any(k in norm_caller for k in ("code-review", "code_review", "security-audit", "security_audit", "evaluation"))
+    )
+
+    if is_eval_caller and clean_type in ("pr", "pull-request", "ship"):
+        rejection_res = reject_evaluation_tab_pr_prompt(
+            caller_phase=norm_caller or "code-review",
+            verdict=verdict or "PASS",
+            target_phase=clean_type,
+            feature_dir=feature_dir,
+            task_graph_path=task_graph_path,
+            root_dir=base_root,
+        )
+        if raise_on_rejection:
+            raise EvaluationTabPromptRejectionError(rejection_res.diagnostic)
+        return rejection_res.diagnostic
 
     raw_target = feature_dir_or_target if feature_dir_or_target is not None else (tracker_dir_or_feature_dir if tracker_dir_or_feature_dir is not None else feature_dir)
 
@@ -7584,6 +7835,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--validate-flags-only", action="store_true", help="Validate CLI flags mutual exclusion and exit")
     parser.add_argument("--validate-phase-prerequisites", "--check-phase", dest="validate_phase", nargs="?", const="security-audit", default=None, help="Validate phase boundary preconditions ([ERR-EXCL-02])")
     parser.add_argument("--validate-concurrency", "--check-concurrency", dest="validate_concurrency", nargs="?", const="", default=None, help="Validate ticket concurrency protection ([ERR-EXCL-03])")
+    parser.add_argument("--caller-phase", dest="caller_phase", default=None, help="Calling evaluation phase for brief context ([ERR-EVAL-02])")
+    parser.add_argument("--reject-eval-pr-prompt", dest="reject_eval_pr_prompt", action="store_true", help="Reject evaluation tab PR prompt emission ([ERR-EVAL-02])")
+    parser.add_argument("--eval-completion-report", dest="eval_completion_report", default=None, help="Format evaluation phase completion report ([ERR-EVAL-02])")
     parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
     parser.add_argument("--claim", action="store_true", help="Claim a ticket atomically (mark in-progress on disk)")
@@ -7668,6 +7922,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write(brief_output + "\n")
         return 0
 
+    if getattr(args, "reject_eval_pr_prompt", False):
+        search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
+        caller_p = getattr(args, "caller_phase", None) or "code-review"
+        rej_res = reject_evaluation_tab_pr_prompt(
+            caller_phase=caller_p,
+            feature_dir=search_target,
+            root_dir=root_arg,
+        )
+        sys.stdout.write(rej_res.diagnostic + "\n")
+        return 0
+
+    if getattr(args, "eval_completion_report", None):
+        search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
+        rep_output = format_evaluation_completion_report(
+            args.eval_completion_report,
+            verdict=getattr(args, "verdict", "PASS") or "PASS",
+            feature_dir_or_target=search_target,
+            root_dir=root_arg,
+        )
+        sys.stdout.write(rep_output + "\n")
+        return 0
+
     if getattr(args, "eval_brief", None):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
         brief_output = format_evaluation_brief(
@@ -7675,6 +7951,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             search_target,
             root_dir=root_arg,
             validator=validator,
+            caller_phase=getattr(args, "caller_phase", None),
         )
         sys.stdout.write(brief_output + "\n")
         return 0
