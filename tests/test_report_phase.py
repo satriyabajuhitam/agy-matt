@@ -276,9 +276,381 @@ class TestResilientPhaseReportingCascade(unittest.TestCase):
         tg_file = self.scratch_dir / "task-graph.md"
         self.assertTrue(tg_file.is_file(), "task-graph.md must exist on disk after report_phase")
         content = tg_file.read_text(encoding="utf-8")
-        self.assertIn("Main Flow Lifecycle", content)
+        self.assertIn("Stage I: Inception & Architecture", content)
         self.assertIn("Feature Ticket", content)
+
+
+class TestStopTurnBannerAndValidation(unittest.TestCase):
+    """
+    [SNTZ-02] [ERR-SNTZ-02] Behavioral verification for Phase Reporter Conspicuous STOP TURN Banner
+    and parameter validation rejecting corrupted inputs with non-zero exit codes.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        subprocess.run(["git", "init", "-q"], cwd=str(self.test_root), check=True)
+
+        self.feature_slug = "banner-test-feature"
+        self.scratch_dir = self.test_root / ".scratch" / self.feature_slug
+        self.scratch_dir.mkdir(parents=True, exist_ok=True)
+
+        session_data = {
+            "feature": self.feature_slug,
+            "createdAt": "2026-10-26T10:00:00Z",
+            "activePhase": "implementation",
+            "reviewedCommits": ["abcdef123456"],
+        }
+        (self.scratch_dir / "session.json").write_text(
+            json.dumps(session_data, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        self.script_path = REPO_ROOT / "scripts" / "report-phase.sh"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_stop_turn_banner_directs_cc_unit(self):
+        """
+        [SNTZ-02] format_stop_turn_banner formats conspicuous STOP TURN banner directing
+        return to Command Center and prohibiting prompt generation in evaluation tab.
+        """
+        from scripts.internal.report_phase import format_stop_turn_banner, report_phase_atomic
+
+        for phase, verdict in [("code-review", "PASS"), ("security-audit", "FAIL")]:
+            banner = format_stop_turn_banner(phase, verdict)
+            self.assertIn("🛑 STOP TURN: Phase evaluation complete.", banner)
+            self.assertIn(f"Verdict: {verdict}", banner)
+            self.assertIn("Return to the Command Center (CC) session to report this result.", banner)
+            self.assertIn("Do NOT generate prompts or commands for the next phase in this tab.", banner)
+            self.assertIn("Conclude your turn immediately with Recommend-and-Stop.", banner)
+            self.assertNotIn("Do NOT proceed with code modifications or author pull requests.", banner)
+
+            # Also verify integration through report_phase_atomic
+            res = report_phase_atomic(
+                phase=phase,
+                verdict=verdict,
+                feature_dir=self.scratch_dir,
+                summary="Audit completed",
+            )
+            self.assertEqual(res.exit_code, 0)
+            self.assertIn("🛑 STOP TURN: Phase evaluation complete.", res.message)
+            self.assertIn(f"Verdict: {verdict}", res.message)
+            self.assertIn("Return to the Command Center (CC) session to report this result.", res.message)
+            self.assertIn("Do NOT generate prompts or commands for the next phase in this tab.", res.message)
+            self.assertIn("Conclude your turn immediately with Recommend-and-Stop.", res.message)
+
+    def test_stop_turn_banner_directs_cc_cli_invocation(self):
+        """
+        [SNTZ-02] CLI invocation of report-phase.sh prints the conspicuous STOP TURN banner with CC directive.
+        """
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "PASS",
+                "--summary",
+                "All standards and specs met",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.scratch_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"CLI command failed: {proc.stderr}")
+        self.assertIn("🛑 STOP TURN: Phase evaluation complete.", proc.stdout)
+        self.assertIn("Verdict: PASS", proc.stdout)
+        self.assertIn("Return to the Command Center (CC) session to report this result.", proc.stdout)
+        self.assertIn("Do NOT generate prompts or commands for the next phase in this tab.", proc.stdout)
+        self.assertIn("Conclude your turn immediately with Recommend-and-Stop.", proc.stdout)
+
+    def test_stop_turn_banner_directs_cc_invalid_phase_rejected(self):
+        """
+        [ERR-SNTZ-02] report-phase.sh rejects invalid phase identifier with actionable error on stderr,
+        omits STOP TURN banner, and exits with non-zero code.
+        """
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "invalid-phase",
+                "PASS",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.scratch_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertNotEqual(proc.returncode, 0, "CLI must exit with non-zero code on invalid phase")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Error: Invalid phase 'invalid-phase'", proc.stderr)
+        self.assertIn("Permitted phases: 'code-review', 'security-audit'", proc.stderr)
+        self.assertNotIn("🛑 STOP TURN", proc.stdout)
+        self.assertNotIn("🛑 STOP TURN", proc.stderr)
+
+    def test_stop_turn_banner_directs_cc_corrupted_verdict_rejected(self):
+        """
+        [ERR-SNTZ-02] report-phase.sh rejects corrupted verdict argument with actionable error on stderr,
+        omits STOP TURN banner, and exits with non-zero code.
+        """
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "CORRUPTED_VERDICT",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.scratch_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertNotEqual(proc.returncode, 0, "CLI must exit with non-zero code on corrupted verdict")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Error: Invalid verdict 'CORRUPTED_VERDICT'", proc.stderr)
+        self.assertIn("Permitted verdicts: 'PASS', 'FAIL'", proc.stderr)
+        self.assertNotIn("🛑 STOP TURN", proc.stdout)
+        self.assertNotIn("🛑 STOP TURN", proc.stderr)
+
+    def test_stop_turn_banner_directs_cc_missing_args_rejected(self):
+        """
+        [ERR-SNTZ-02] report-phase.sh rejects missing positional arguments with usage error on stderr,
+        omits STOP TURN banner, and exits with non-zero code.
+        """
+        proc = subprocess.run(
+            [str(self.script_path)],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertNotEqual(proc.returncode, 0, "CLI must exit with non-zero code on missing arguments")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Error: Both <phase> and <verdict> are required positional arguments.", proc.stderr)
+        self.assertNotIn("🛑 STOP TURN", proc.stdout)
+        self.assertNotIn("🛑 STOP TURN", proc.stderr)
+
+
+
+class TestCodeReviewRemediationWindowAndSealing(unittest.TestCase):
+    """
+    [REMED-01] [REMED-02] Verification of the Evaluation In-Session Remediation Window
+    and PASS Sealing Protocol in skills/code-review/SKILL.md Step 6.
+    """
+
+    def setUp(self):
+        self.code_review_skill = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+
+    def test_code_review_remediation_window_sealing(self):
+        """
+        [REMED-01] [REMED-02] Verifies that skills/code-review/SKILL.md formalizes:
+        - In-session remediation window activation on FAIL advising operator to invoke /code-review --fix
+          in the same session tab and remain within the remediation loop until clean verification is attained or circuit breaker triggers.
+        - Immediate remediation window sealing on PASS verdict with concise 2-line confirmation (verdict and report path),
+          explicit return directive to Command Center, strict suppression of subsequent attack surface evaluations
+          or commands for /security-audit, /pr, or /retro, and immediate conclusion with Recommend-and-Stop.
+        """
+        self.assertTrue(self.code_review_skill.is_file(), "skills/code-review/SKILL.md must exist")
+        content = self.code_review_skill.read_text(encoding="utf-8")
+
+        # Must cite [REMED-01] and [REMED-02]
+        self.assertIn("[REMED-01]", content, "skills/code-review/SKILL.md must reference scenario [REMED-01]")
+        self.assertIn("[REMED-02]", content, "skills/code-review/SKILL.md must reference scenario [REMED-02]")
+
+        # [REMED-01] In-session remediation window activation on FAIL
+        self.assertIn("/code-review --fix", content, "skills/code-review/SKILL.md must reference /code-review --fix")
+        self.assertTrue(
+            "same session tab" in content.lower() or "same session" in content.lower(),
+            "skills/code-review/SKILL.md must mandate running --fix in the same session tab",
+        )
+        self.assertTrue(
+            "remediation loop" in content.lower(),
+            "skills/code-review/SKILL.md must specify remaining within remediation loop",
+        )
+        self.assertTrue(
+            "circuit breaker" in content.lower(),
+            "skills/code-review/SKILL.md must specify circuit breaker exit condition for remediation loop",
+        )
+
+        # [REMED-02] Immediate remediation window sealing on PASS
+        self.assertTrue(
+            "seal" in content.lower(),
+            "skills/code-review/SKILL.md must mandate sealing the remediation window upon PASS",
+        )
+        self.assertTrue(
+            "2-line" in content.lower() or "two-line" in content.lower(),
+            "skills/code-review/SKILL.md must mandate a concise 2-line confirmation displaying verdict and report path",
+        )
+        self.assertTrue(
+            "command center" in content.lower(),
+            "skills/code-review/SKILL.md must direct operator to return to Command Center",
+        )
+        self.assertTrue(
+            "recommend-and-stop" in content.lower(),
+            "skills/code-review/SKILL.md must mandate concluding turn under Recommend-and-Stop",
+        )
+
+        # [REMED-02] Strict suppression of phase advancement commands on PASS
+        self.assertTrue(
+            "/retro" in content,
+            "skills/code-review/SKILL.md must explicitly prohibit emitting commands for /retro",
+        )
+        self.assertTrue(
+            "without evaluating subsequent attack surfaces" in content.lower()
+            or "must not evaluate subsequent attack surfaces" in content.lower(),
+            "skills/code-review/SKILL.md must prohibit evaluating subsequent attack surfaces on PASS",
+        )
+
+    def test_code_review_excision_of_attack_surface_handoff(self):
+        """
+        [ERR-REMED-01] [EDGE-REMED-01] Verifies that skills/code-review/SKILL.md Step 6:
+        - References scenarios [ERR-REMED-01] and [EDGE-REMED-01].
+        - Completely excises Domain A/B attack surface matrix evaluation and 1-line execution
+          handoff commands advancing to /security-audit or /pr.
+        - Mandates that any attempt to autonomously evaluate Domain A/B attack surfaces or draft
+          PR descriptions in the review tab must be rejected ([ERR-REMED-01]).
+        - Restricts review session chat output strictly to the Command Center return instruction under
+          Command Center Prompt Exclusivity ([EXCL-01], [EXCL-02], [BIFUR-02]).
+        - Directly marks remediation window as sealed on initial clean PASS (zero findings), completely
+          bypassing the remediation loop without executing --fix, emitting STOP TURN banner, and directing
+          return to Command Center ([EDGE-REMED-01]).
+        """
+        self.assertTrue(self.code_review_skill.is_file(), "skills/code-review/SKILL.md must exist")
+        content = self.code_review_skill.read_text(encoding="utf-8")
+
+        # Must cite [ERR-REMED-01] and [EDGE-REMED-01]
+        self.assertIn("[ERR-REMED-01]", content, "skills/code-review/SKILL.md must reference scenario [ERR-REMED-01]")
+        self.assertIn("[EDGE-REMED-01]", content, "skills/code-review/SKILL.md must reference scenario [EDGE-REMED-01]")
+
+        # [ERR-REMED-01] Excision of attack surface handoff commands
+        self.assertNotIn("Advancing to /security-audit", content, "skills/code-review/SKILL.md must excise 'Advancing to /security-audit'")
+        self.assertNotIn("Advancing directly to /pr", content, "skills/code-review/SKILL.md must excise 'Advancing directly to /pr'")
+        self.assertNotIn("Dual-Domain Attack Surface Matrix", content, "skills/code-review/SKILL.md must excise Dual-Domain Attack Surface Matrix evaluation")
+
+        # [ERR-REMED-01] Prohibition of execution handoff commands advancing to /security-audit or /pr
+        self.assertTrue(
+            "must not output execution handoff commands advancing to `/security-audit` or `/pr`" in content.lower()
+            or "must not output execution handoff commands advancing to /security-audit or /pr" in content.lower(),
+            "skills/code-review/SKILL.md must mandate agent must not output execution handoff commands advancing to /security-audit or /pr",
+        )
+
+        # [ERR-REMED-01] Rejection of autonomous attack surface evaluation or PR drafting in review tab
+        self.assertTrue(
+            "domain a/b attack surfaces" in content.lower() and "rejected" in content.lower(),
+            "skills/code-review/SKILL.md must mandate that any attempt to evaluate Domain A/B attack surfaces in review tab is rejected",
+        )
+
+        # [ERR-REMED-01] Restrict chat output strictly to Command Center return instruction
+        self.assertTrue(
+            "restricted to the command center return instruction" in content.lower()
+            or "restricted to command center return" in content.lower(),
+            "skills/code-review/SKILL.md must restrict chat output to Command Center return instruction",
+        )
+
+        # [EDGE-REMED-01] Clean initial evaluation bypassing remediation loop directly to sealed state
+        self.assertTrue(
+            "bypassing the remediation loop completely" in content.lower()
+            or "completely bypassing the remediation loop" in content.lower(),
+            "skills/code-review/SKILL.md must specify bypassing the remediation loop on initial clean PASS",
+        )
+        self.assertTrue(
+            "without executing `--fix`" in content or "without executing --fix" in content,
+            "skills/code-review/SKILL.md must specify sealing without executing --fix on initial clean PASS",
+        )
+
+
+
+class TestPrTerminationDirectiveAndMultiTurnHygiene(unittest.TestCase):
+    """
+    [EDGE-BIFUR-01] [EDGE-BIFUR-02] Verification of Multi-Turn Worker Termination Hygiene
+    and PR Post-Publish Directive.
+    """
+
+    def setUp(self):
+        self.pr_skill_path = REPO_ROOT / "skills" / "pr" / "SKILL.md"
+        self.implement_skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.guardrails_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.prompt_discipline_path = REPO_ROOT / "rules" / "prompt-engineering-discipline.md"
+
+    def test_pr_termination_directive_and_multi_turn_hygiene(self):
+        """
+        [EDGE-BIFUR-01] [EDGE-BIFUR-02] Verifies that:
+        - Multi-turn worker termination hygiene ([EDGE-BIFUR-01]) is codified in skills/implement/SKILL.md,
+          rules/gemini-behavior-guardrails.md, and rules/prompt-engineering-discipline.md:
+          worker sessions undergoing multiple turns must not synthesize retroactive or predictive summaries
+          of subsequent tickets, concluding strictly with the 2-line status confirmation and Command Center return instruction.
+        - Post-publish completion directive in skills/pr/SKILL.md ([EDGE-BIFUR-02]) and rules/gemini-behavior-guardrails.md:
+          post-publish outputs PR URL and branch name, instructs operator to return to Command Center session to report
+          PR publication or proceed with workflow archival, strictly forbids autonomously evaluating or recommending
+          Phase 8 (/retro) starter prompts, and concludes immediately with Recommend-and-Stop.
+        """
+        # 1. Verify skills/pr/SKILL.md [EDGE-BIFUR-02]
+        self.assertTrue(self.pr_skill_path.is_file(), "skills/pr/SKILL.md must exist")
+        pr_content = self.pr_skill_path.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-BIFUR-02]", pr_content, "skills/pr/SKILL.md must reference scenario [EDGE-BIFUR-02]")
+        self.assertTrue(
+            "url" in pr_content.lower() and "branch" in pr_content.lower(),
+            "skills/pr/SKILL.md post-publish must output published PR URL and branch",
+        )
+        self.assertTrue(
+            "command center" in pr_content.lower(),
+            "skills/pr/SKILL.md post-publish must direct return to Command Center",
+        )
+        self.assertTrue(
+            "archival" in pr_content.lower() or "workflow archival" in pr_content.lower(),
+            "skills/pr/SKILL.md post-publish must reference workflow archival",
+        )
+        self.assertTrue(
+            "/retro" in pr_content,
+            "skills/pr/SKILL.md post-publish must explicitly prohibit evaluating or recommending /retro prompts",
+        )
+        self.assertTrue(
+            "recommend-and-stop" in pr_content.lower(),
+            "skills/pr/SKILL.md post-publish must mandate concluding with Recommend-and-Stop",
+        )
+
+        # 2. Verify skills/implement/SKILL.md [EDGE-BIFUR-01]
+        self.assertTrue(self.implement_skill_path.is_file(), "skills/implement/SKILL.md must exist")
+        imp_content = self.implement_skill_path.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-BIFUR-01]", imp_content, "skills/implement/SKILL.md must reference scenario [EDGE-BIFUR-01]")
+        self.assertTrue(
+            "subsequent tickets" in imp_content.lower(),
+            "skills/implement/SKILL.md must forbid synthesizing summaries of subsequent tickets",
+        )
+        self.assertTrue(
+            "multi-turn" in imp_content.lower(),
+            "skills/implement/SKILL.md must document multi-turn worker termination hygiene",
+        )
+
+        # 3. Verify rules/gemini-behavior-guardrails.md [EDGE-BIFUR-01] and [EDGE-BIFUR-02]
+        self.assertTrue(self.guardrails_path.is_file(), "rules/gemini-behavior-guardrails.md must exist")
+        guard_content = self.guardrails_path.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-BIFUR-01]", guard_content, "rules/gemini-behavior-guardrails.md must reference [EDGE-BIFUR-01]")
+        self.assertIn("[EDGE-BIFUR-02]", guard_content, "rules/gemini-behavior-guardrails.md must reference [EDGE-BIFUR-02]")
+        self.assertTrue(
+            "/retro" in guard_content,
+            "rules/gemini-behavior-guardrails.md must prohibit Phase 8 /retro recommendation from PR session",
+        )
+
+        # 4. Verify rules/prompt-engineering-discipline.md [EDGE-BIFUR-01]
+        self.assertTrue(self.prompt_discipline_path.is_file(), "rules/prompt-engineering-discipline.md must exist")
+        prompt_content = self.prompt_discipline_path.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-BIFUR-01]", prompt_content, "rules/prompt-engineering-discipline.md must reference [EDGE-BIFUR-01]")
+        self.assertTrue(
+            "subsequent tickets" in prompt_content.lower(),
+            "rules/prompt-engineering-discipline.md must forbid summaries of subsequent tickets",
+        )
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+

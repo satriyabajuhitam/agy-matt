@@ -120,10 +120,21 @@ Example Lean Chat Summary:
 📁 **Review Report**: [`.scratch/<feature-slug>/code-review.md`](file:///path/to/.scratch/<feature-slug>/code-review.md)
 ```
 
-### Step 6: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01], [CASC-02])
+### Step 6: Phase Reporting, In-Session Remediation Window & PASS Sealing Protocol ([REMED-01], [REMED-02], [ERR-REMED-01], [EDGE-REMED-01], [REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01], [CASC-02])
 Upon synthesizing the on-disk review report and rendering verdicts across both axes:
 
-1. **Opt-In Active Remediation Mode (`--fix`) ([REMD-01], [REMD-02])**:
+1. **Evaluation In-Session Remediation Window and PASS Sealing Protocol ([REMED-01], [REMED-02], [EDGE-REMED-01])**:
+   - **In-Session Remediation Window Activation on FAIL ([REMED-01])**:
+     When the evaluation report detects blocking findings on either axis (`verdict: FAIL`), the agent MUST advise the operator to invoke in-session auto-remediation (`/code-review --fix`) within the same session tab. The session MUST remain within the remediation loop until clean verification is attained or the circuit breaker triggers.
+   - **Immediate Remediation Window Sealing on PASS ([REMED-02], [EDGE-REMED-01])**:
+     When the evaluation session achieves a clean `verdict: PASS` on its initial audit (zero findings detected in diff), the remediation loop is completely bypassed without executing `--fix` ([EDGE-REMED-01]). The evaluation remediation window MUST immediately seal directly. The agent MUST output a concise 2-line confirmation displaying the phase verdict and report path:
+     ```markdown
+     ✅ Code review complete: verdict PASS
+     📁 Report: .scratch/<feature-slug>/code-review.md
+     ```
+     The agent MUST emit the conspicuous STOP TURN banner, direct the operator to return to the Command Center to report the `PASS` result, and conclude immediately with Recommend-and-Stop. The agent MUST NOT evaluate subsequent attack surfaces or emit commands for `/security-audit`, `/pr`, or `/retro` from the review session.
+
+2. **Opt-In Active Remediation Mode (`--fix`) ([REMD-01], [REMD-02])**:
    - By default, `/code-review` is a pure read-only evaluation gate concluding with Recommend-and-Stop.
    - When invoked with the explicit `--fix` flag (e.g. `/code-review --fix`) and blocking violations are detected on either axis (Standards violations or Spec non-conformance):
      1. **Ephemeral Remediation Worker Dispatch ([REMD-01])**:
@@ -142,10 +153,10 @@ Upon synthesizing the on-disk review report and rendering verdicts across both a
         [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)"
         ```
         This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
-     4. **Recommend-and-Stop Protocol ([AIRGAP-01], [AIRGAP-02])**:
-        The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]).
+     4. **Recommend-and-Stop Protocol ([AIRGAP-01], [AIRGAP-02], [REMED-02])**:
+        The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]). The remediation window immediately seals; the agent outputs the concise 2-line confirmation displaying the verdict and report path, directs the operator to return to the Command Center, and MUST NOT evaluate subsequent attack surfaces or emit commands for `/security-audit`, `/pr`, or `/retro` ([REMED-02]).
 
-2. **Default Resilient Phase Reporting Cascade ([CASC-01], [CASC-02])**:
+3. **Default Resilient Phase Reporting Cascade ([CASC-01], [CASC-02])**:
    When `--fix` is not passed, execute the two-stage resilient CLI cascade to update `.scratch/<feature-slug>/session.json` (`activePhase: "code-review"`) and output the conspicuous STOP TURN banner, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
    ```bash
    # If both axes yield PASS / CONFORMANT:
@@ -155,27 +166,22 @@ Upon synthesizing the on-disk review report and rendering verdicts across both a
    [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review FAIL --summary "Violations detected on <Standards/Spec> axis" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review FAIL --summary "Violations detected on <Standards/Spec> axis"
    ```
 
-3. **Strict PR Airgap Invariant ([AIRGAP-01], [AIRGAP-02])**:
+4. **Strict PR Airgap Invariant ([AIRGAP-01], [AIRGAP-02])**:
    - The `/code-review` session is an evaluation gate and is **strictly barred from drafting PR bodies** or outputting pull request descriptions.
    - Even when executing with `--fix`, the agent is **strictly prohibited from creating or modifying `.scratch/pr-body.md`** and **strictly prohibited from executing `gh pr create`** ([AIRGAP-02]). Pull request authoring and submission are reserved exclusively for the dedicated `/pr` skill session.
 
-4. **Lean Delivery Handoff & Recommend-and-Stop**:
+5. **Lean Delivery Handoff & Recommend-and-Stop ([REMED-01], [REMED-02], [ERR-REMED-01], [EDGE-REMED-01], [EXCL-01], [EXCL-02], [BIFUR-02])**:
    - If either axis yields `FAIL`:
-     Instruct the user to address violations in an active ticket or revision session before re-reviewing (or invoke `/code-review --fix`). Conclude the turn immediately with **Recommend-and-Stop**.
+     Advise the operator to invoke in-session auto-remediation (`/code-review --fix`) within the same session tab, remaining within the remediation loop until clean verification is attained or the circuit breaker triggers ([REMED-01], [ERR-EVAL-01]). If evaluation findings persist after two successive remediation attempts (`fixLoopCount >= 2`), the session MUST activate the remediation circuit breaker ([ERR-EVAL-01]), halt automated remediation, log `ESCALATION_CIRCUIT_BREAKER_TRIGGERED`, mark status as `⚠️ escalated-to-human` in `task-graph.md`, and direct the operator to resolve the defect manually in the Command Center. Conclude the turn immediately with **Recommend-and-Stop**.
    - If both axes yield `PASS` / `CONFORMANT`:
-     Evaluate the diff against the **Dual-Domain Attack Surface Matrix** ([ROUTE-01], [BRIEF-02], [DUDO-01]):
-     - **Domain A (Web & Application Endpoints)**: `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or any file declaring `'use server'`.
-     - **Domain B (CLI, Tooling & Platform Infrastructure)**: Shell scripts (`scripts/**/*.sh`), internal helpers (`scripts/internal/**/*.py`), process execution helpers (`subprocess`, `os.system`), SQLite database queries (`sqlite3`), and lifecycle manifests/hooks (`hooks.json`, `hooks/**/*.sh`).
+     The evaluation remediation window is immediately sealed directly, completely bypassing the remediation loop without executing `--fix` ([EDGE-REMED-01]). The agent outputs a concise 2-line confirmation displaying the phase verdict and report path:
+     ```markdown
+     ✅ Code review complete: verdict PASS
+     📁 Report: .scratch/<feature-slug>/code-review.md
+     ```
+     Under Command Center Prompt Exclusivity ([EXCL-01], [EXCL-02], [BIFUR-02], [ERR-EVAL-02]), the review session chat output MUST be strictly restricted to the Command Center return instruction. The agent MUST NOT output execution handoff commands advancing to `/security-audit` or `/pr`, MUST NOT draft or emit the contextual `/pr` starter brief, and any attempt to autonomously evaluate Domain A/B attack surfaces or draft PR descriptions in the review tab MUST be strictly rejected ([ERR-REMED-01], [ERR-EVAL-02]). The agent MUST instruct the operator to return to the Command Center so that CC can evaluate release readiness and synthesize the `/pr` starter brief ([ERR-EVAL-02]). The agent MUST emit the conspicuous STOP TURN banner, explicitly direct the operator to return to the Command Center, and conclude immediately with **Recommend-and-Stop** ([EDGE-REMED-01]).
 
-     Automatically output minimal, 1-line execution handoff commands directly in chat (prohibiting multi-line starter prompt blocks):
-     1. **Pre-PR Security Gate (Trigger H Activated)**: If any modified files match Domain A or Domain B attack surfaces:
-        `> 🛡️ Security Gate: Trigger H Activated (Attack surfaces detected). Advancing to /security-audit.`
-        `/security-audit`
-     2. **Direct Pull Request Handoff (Trigger H Bypassed)**: If changes are strictly confined to non-attack surfaces (documentation, living specs, ADRs, glossary, or pure unit tests):
-        `> 🛡️ Security Gate: Bypassed (0 attack surface files detected in diff). Advancing directly to /pr.`
-        `/pr`
-
-5. **STOP YOUR TURN IMMEDIATELY**:
+6. **STOP YOUR TURN IMMEDIATELY**:
    Conclude turn immediately with **Recommend-and-Stop** upon observing the conspicuous STOP TURN banner emitted by the phase reporter. Do NOT proceed with unprompted code modifications, patch application, or PR drafting.
 
 

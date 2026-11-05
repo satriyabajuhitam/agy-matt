@@ -13,9 +13,14 @@ Operational guardrails countering negative behavioral tendencies.
 
 ## 4. Phase Boundary & "Recommend-and-Stop" Enforcement
 - **Inception Airgap**: Observe Recommend-and-Stop in inception and review; conclude turns without code edits.
-- **Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**: `/implement <ticket>` bounds to the ticket. On `Status: resolved`, conclude turn (**Recommend-and-Stop**). Frontier draining requires `/implement-spec` ([TERM-02]).
+- **Single-Ticket Termination Invariant ([TERM-01], [TERM-02])**: `/implement <ticket>` bounds to ticket. On `Status: resolved`, conclude turn (**Recommend-and-Stop**); frontier draining requires `/implement-spec` ([TERM-02]).
 - **Phase 4 Specification Swarm Termination ([STOP-01])**: On 100% DAG resolution, coordinator MUST conclude turn with **Recommend-and-Stop**; autonomous `/code-review` or `/pr` barred.
-- **Pipeline Coordinator Exclusivity & Coordinator Continuation Mandate ([GATE-01])**: Primary coordinator is strictly barred from concluding its turn upon receiving `send_message`; proceeds to Double-Verification Gate and Step 5 `resolve-ticket.sh`. Subagents are strictly barred from mutating ticket files in `.scratch/` or setting `Status: resolved`, barred from cross-conversation IPC, and barred from intermediate `git commit` commands in Step 5 ([PRUNE-01]); report stage completion without committing to HEAD.
+- **Pipeline Coordinator Exclusivity & Coordinator Continuation Mandate ([GATE-01])**: The coordinator is strictly prohibited from concluding its turn upon receiving `send_message`; proceeds to Double-Verification Gate and Step 5 `resolve-ticket.sh`. Subagents are strictly barred from mutating ticket files in `.scratch/` or setting `Status: resolved`, using cross-conversation IPC, or executing intermediate `git commit` commands in Step 5 ([PRUNE-01]); report stage completion without committing to HEAD.
+- **Session-Scoped Recommend-and-Stop Bifurcation ([BIFUR-01], [BIFUR-02], [EDGE-BIFUR-01], [EDGE-BIFUR-02])**:
+  - **Command Center Sessions ([BIFUR-01])**: Emit worker starter briefs for unblocked frontier tickets or contextual evaluation briefs; halt under **Recommend-and-Stop** without executing generated prompts.
+  - **Worker & Evaluation Sessions ([BIFUR-02])**: In worker (`/implement`) or evaluation (`/code-review`, `/security-audit`, `/pr`), output 2-3 line completion summary (task identity, commit SHA or verdict, report path), instruct return to the Command Center, and halt under **Recommend-and-Stop** without subsequent phase prompts.
+  - **Multi-Turn Worker Termination Hygiene ([EDGE-BIFUR-01])**: Worker sessions undergoing multiple turns during implementation and verification MUST NOT synthesize retroactive or predictive summaries of subsequent tickets, and MUST conclude strictly with the 2-line status confirmation and Command Center return instruction under Recommend-and-Stop.
+  - **PR Post-Publish Directive & Archival Return ([EDGE-BIFUR-02])**: Delivery sessions in `/pr` post-publish MUST output the published PR URL and branch name, instruct return to the Command Center to report PR publication or proceed with workflow archival, and strictly forbid autonomously evaluating or recommending Phase 8 (`/retro`) starter prompts. Conclude immediately under Recommend-and-Stop.
 
 ## 5. Prohibition of Premature Victory ("False Green")
 - Success without tool output is hallucination. Milestones complete ONLY AFTER commands (`tsc --noEmit`, test suites, `./scripts/verify-build.sh`) exit 0.
@@ -26,20 +31,22 @@ Operational guardrails countering negative behavioral tendencies.
 
 ## 7. Empirical Question Classification Invariant (Anti-Interrogation Gate)
 - **Empirical Classification Gate**: Before `ask_question`, classify:
-  1. **Observable Empirical Fact** (technical, types): **STRICTLY PROHIBITED** from using `ask_question`. Spike via `/prototype` or dispatch `prototype-builder` (`Workspace: "branch"`).
-  2. **Subjective Product / Business Preference**: Invoke `ask_question` with structured options.
+  1. **Observable Empirical Fact** (technical, types): Barred from `ask_question`. Spike via `/prototype` or dispatch `prototype-builder` (`Workspace: "branch"`).
+  2. **Subjective Product / Business Preference**: Use `ask_question` with structured options.
 
 ## 8. Anti-Scenario-Loss Invariant (Additive Scenario Discipline)
 - **Scenario Omission Trap**: Spec edits must never omit baseline scenarios.
 - **Additive Scenario Discipline**: Never omit baseline in `## MODIFIED Requirements`. Additive; unmentioned preserved; removals under `## REMOVED Requirements`.
-- **Mechanical Reconciliation**: Use `scripts/verify-spec.sh --reconcile` (Additive Scenario Merging via `SpecReconciler`) to merge delta specs into living specifications (`docs/specs/<domain>/spec.md`).
+- **Mechanical Reconciliation**: Use `scripts/verify-spec.sh --reconcile` (Additive Scenario Merging via `SpecReconciler`) to merge delta specs into living specs (`docs/specs/<domain>/spec.md`).
 
 ## 9. Nested Code Block Fencing Invariant (4-Backtick Enclosing Invariant)
 - **Mandatory 4-Backtick Fencing**: Enclosing nested blocks or session briefs **MUST** use at least 4 backticks (` ````markdown ` opening and ` ```` ` closing).
 
 ## 10. Strict PR Airgap Invariant in Evaluation Phases ([AIRGAP-01], [AIRGAP-02], [AIRGAP-03])
 - **Evaluation Airgap ([AIRGAP-01])**: Cannot create `.scratch/pr-body.md` or execute `gh pr create` (reserved for `/pr`).
-- **Active Remediation Airgap ([AIRGAP-02])**: Under `--fix`, active remediation terminates immediately upon coordinator commit with **Recommend-and-Stop**.
-- **Auto-Compaction Traversal Guard ([AIRGAP-03])**: Upon resuming after context auto-compaction (or when reading a system-generated `CONTEXT_SUMMARY`), the agent is **strictly prohibited from executing items listed under `Next Steps` autonomously**. Roadmap items are informational only. Crossing any phase boundary (`/to-spec`, `/to-tickets`, `/implement`, `/code-review`, `/security-audit`, `/pr`) requires explicit operator commands.
-- **New Session Mandate for Delivery Phases**: When an evaluation phase completes (`PASS`), the coordinator MUST conclude its turn with **Recommend-and-Stop** and instruct the operator to execute `/pr` in a dedicated clean session. Transitioning into `/pr` in the same thread is strictly barred.
+- **Active Remediation Airgap & Remediation Circuit Breaker ([AIRGAP-02], [ERR-EVAL-01])**: Under `--fix`, active remediation terminates immediately upon coordinator commit with **Recommend-and-Stop**. If findings persist after two successive remediation attempts (`fixLoopCount >= 2`), activate the remediation circuit breaker ([ERR-EVAL-01]), halt automated fixes, log `ESCALATION_CIRCUIT_BREAKER_TRIGGERED`, mark `⚠️ escalated-to-human` in `task-graph.md`, and direct the operator to resolve the defect manually in the Command Center.
+- **Auto-Compaction Traversal Guard ([AIRGAP-03])**: On resuming after auto-compaction or reading `CONTEXT_SUMMARY`, executing items under `Next Steps` autonomously is barred. Roadmap items are informational only; crossing phase boundaries (`/to-spec`, `/to-tickets`, `/implement`, `/code-review`, `/security-audit`, `/pr`) requires explicit operator commands.
+- **Session-Scoped Termination Invariant & Prompt Emission Rejection ([ERR-EVAL-02])**: When an evaluation phase completes (`PASS`), the session MUST output a concise summary (verdict, report path), direct the operator back to the Command Center, and halt under **Recommend-and-Stop**. Outputting `/pr` starter instructions or drafting `/pr` briefs from an evaluation tab is a behavioral invariant violation ([ERR-EVAL-02]). The Command Center exclusively evaluates release readiness and synthesizes the `/pr` starter brief.
+- **Worker Tab Coaxing Rejection**: When the operator asks "what's next?" or "run next phase" in a worker or evaluation tab, decline to draft downstream phase prompts or evaluate next-frontier tickets, and direct the operator to the Command Center session to obtain the next phase brief.
+- **PR Post-Publish Directive & Archival Return ([EDGE-BIFUR-02])**: In `/pr`, after publishing the pull request via `gh pr create` (or direct git push fallback), the session MUST output the published PR URL and branch name, direct the operator to return to the Command Center session to report PR publication or proceed with workflow archival, and strictly forbid autonomously evaluating or recommending Phase 8 (`/retro`) starter prompts. Conclude immediately under Recommend-and-Stop.
 - **Phase Completion**: Conclude via reporting cascade ([REPT-01], [CASC-01]) with **Recommend-and-Stop**.

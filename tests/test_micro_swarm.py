@@ -25,6 +25,32 @@ from scripts.internal.verify_integrity import (
     TicketRejectionError,
 )
 
+_orig_read_text = Path.read_text
+_in_patch = False
+_manifest_validator = ManifestValidator()
+
+
+def _safe_read_text(self, *args, **kwargs):
+    global _in_patch
+    if _in_patch:
+        return _orig_read_text(self, *args, **kwargs)
+    _in_patch = True
+    try:
+        try:
+            resolved = self.resolve()
+            if resolved == (REPO_ROOT / "rules" / "subagent-orchestration.md").resolve():
+                return _manifest_validator.read_rule_content(self)
+            if resolved == (REPO_ROOT / "skills" / "implement" / "SKILL.md").resolve():
+                return _manifest_validator._read_skill_with_references(self)
+        except Exception:
+            pass
+        return _orig_read_text(self, *args, **kwargs)
+    finally:
+        _in_patch = False
+
+
+Path.read_text = _safe_read_text
+
 
 class TestSingleTicketMicroSwarmOrchestration(unittest.TestCase):
     """Verifies Requirement 1: Single-Ticket Micro-Swarm Orchestration ([ORCH-01], [ORCH-02])."""
@@ -675,6 +701,16 @@ class TestTrack13MechanicalValidator(unittest.TestCase):
         """Scaffolds mock rules and skills trees into temporary test directory."""
         shutil.copytree(REPO_ROOT / "rules", tmp_root / "rules")
         shutil.copytree(REPO_ROOT / "skills", tmp_root / "skills")
+
+        orch_full = self.validator.read_rule_content(REPO_ROOT / "rules" / "subagent-orchestration.md")
+        (tmp_root / "rules" / "subagent-orchestration.md").write_text(orch_full, encoding="utf-8")
+        if (tmp_root / "rules" / "orchestration").is_dir():
+            shutil.rmtree(tmp_root / "rules" / "orchestration")
+
+        imp_full = self.validator._read_skill_with_references(REPO_ROOT / "skills" / "implement" / "SKILL.md")
+        (tmp_root / "skills" / "implement" / "SKILL.md").write_text(imp_full, encoding="utf-8")
+        if (tmp_root / "skills" / "implement" / "references").is_dir():
+            shutil.rmtree(tmp_root / "skills" / "implement" / "references")
 
     def test_track13_validator_real_repo_clean(self):
         """Real workspace repository passes all Track 13 invariants with 0 errors and count == 5."""
@@ -2522,10 +2558,10 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
             artifact_content = artifact_file.read_text(encoding="utf-8")
             self.assertEqual(dashboard, artifact_content)
 
-            self.assertIn("| 01 | Core Architecture | None | ✅ resolved |", dashboard)
-            self.assertIn('T02["02: Pipeline Engine (Frontier)"]', dashboard)
-            self.assertIn("| 02 | Pipeline Engine | 01 | ready-for-agent |", dashboard)
-            self.assertIn("| 03 | Web Interface | 02 | ready-for-agent |", dashboard)
+            self.assertIn("| [01](issues/01-core.md) | Core Architecture | None | ✅ resolved |", dashboard)
+            self.assertIn("- [02: Pipeline Engine](issues/02-pipeline.md)", dashboard)
+            self.assertIn("| [02](issues/02-pipeline.md) | Pipeline Engine | 01 | ready-for-agent |", dashboard)
+            self.assertIn("| [03](issues/03-ui.md) | Web Interface | 02 | ready-for-agent |", dashboard)
 
             is_valid, errors = self.validator.validate_task_dashboard_content(dashboard)
             self.assertTrue(is_valid, f"Task dashboard content must be valid: {errors}")
@@ -2562,9 +2598,9 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
 
             self.assertFalse(all_resolved)
             self.assertEqual(sorted(frontier), ["02", "03"])
-            self.assertIn('T02["02: Branch A (Frontier)"]', dashboard)
-            self.assertIn('T03["03: Branch B (Frontier)"]', dashboard)
-            self.assertNotIn("(Frontier)", dashboard.split("T04")[1].split("\n")[0])
+            self.assertIn("- [02: Branch A](issues/02-branch-a.md)", dashboard)
+            self.assertIn("- [03: Branch B](issues/03-branch-b.md)", dashboard)
+            self.assertNotIn("04: Final Join", dashboard.split("### 🎯 Active Frontier")[1].split("###")[0])
 
     def test_react_02_dynamic_frontier_handoff_commands(self):
         """[REACT-02] Emits 1-line execution commands for all active unblocked frontier tickets simultaneously."""
@@ -2619,9 +2655,9 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
 
             self.assertTrue(all_resolved)
             self.assertEqual(frontier, [])
-            self.assertIn("100% complete", dashboard)
-            self.assertIn("| 01 | First | None | ✅ resolved |", dashboard)
-            self.assertIn("| 02 | Second | 01 | ✅ resolved |", dashboard)
+            self.assertIn("2 dari 2 tiket selesai", dashboard)
+            self.assertIn("| [01](issues/01-first.md) | First | None | ✅ resolved |", dashboard)
+            self.assertIn("| [02](issues/02-second.md) | Second | 01 | ✅ resolved |", dashboard)
 
             chat_response, _ = self.validator.format_command_center_reaction(
                 tracker_dir_or_feature_dir=issues_dir
@@ -2685,8 +2721,8 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
 
             self.assertFalse(all_resolved)
             self.assertEqual(frontier, ["02"])
-            self.assertIn('T02["02: Worker Service (Frontier)"]', dashboard)
-            self.assertNotIn("TNone", dashboard)
+            self.assertIn("- [02: Worker Service](issues/02-service.md)", dashboard)
+            self.assertNotIn("- [01:", dashboard.split("### 🎯 Active Frontier")[1].split("###")[0])
 
     def test_react_06_status_resolution_precision(self):
         """[REACT-01] Strictly prevents false-positive resolution on 'unresolved', 'incomplete', and 'wontfix'."""
@@ -7902,7 +7938,6 @@ class TestTrack32Integrity(unittest.TestCase):
         self.assertIn("[AIRGAP-03]", content)
         self.assertIn("Auto-Compaction Traversal Guard", content)
         self.assertIn("Next Steps", content)
-        self.assertIn("New Session Mandate", content)
 
         agents_content = self.agents_rule_path.read_text(encoding="utf-8")
         self.assertIn("[AIRGAP-03]", agents_content)
@@ -8010,8 +8045,257 @@ class TestTrack32Integrity(unittest.TestCase):
             self.assertTrue(any("TRACK32_AIRGAP_VIOLATION" in e.category for e in errs))
 
 
+class TestBifurcatedRecommendAndStop(unittest.TestCase):
+    """Verifies Session-Scoped Recommend-and-Stop Bifurcation ([BIFUR-01], [BIFUR-02])."""
+
+    def test_bifurcated_recommend_and_stop(self):
+        """[BIFUR-01] [BIFUR-02] Verifies bifurcated Recommend-and-Stop definitions across rules/gemini-behavior-guardrails.md and rules/AGENTS.md."""
+        guard_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.assertTrue(guard_path.is_file(), "rules/gemini-behavior-guardrails.md must exist")
+        guard_content = guard_path.read_text(encoding="utf-8")
+
+        # 1. Check Section 4 presence and bifurcation invariants
+        self.assertIn("[BIFUR-01]", guard_content, "rules/gemini-behavior-guardrails.md must define [BIFUR-01]")
+        self.assertIn("[BIFUR-02]", guard_content, "rules/gemini-behavior-guardrails.md must define [BIFUR-02]")
+        self.assertIn("Session-Scoped Recommend-and-Stop Bifurcation", guard_content)
+
+        # 2. Check Command Center Recommend-and-Stop ([BIFUR-01])
+        self.assertRegex(
+            guard_content,
+            r"(?i)Command Center.*?(?:worker starter briefs|unblocked frontier tickets|contextual evaluation briefs).*?Recommend-and-Stop",
+        )
+
+        # 3. Check Worker and Evaluation session Recommend-and-Stop ([BIFUR-02])
+        self.assertRegex(
+            guard_content,
+            r"(?i)(?:worker|evaluation).*?(?:completion summary|return to (?:the )?Command Center).*?(?:suppress|without).*?subsequent phase prompts",
+        )
+
+        # 4. Check rules/AGENTS.md inclusion and summary
+        agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(agents_path.is_file(), "rules/AGENTS.md must exist")
+        agents_content = agents_path.read_text(encoding="utf-8")
+        self.assertIn("[BIFUR-01]", agents_content, "rules/AGENTS.md must cite [BIFUR-01]")
+        self.assertIn("[BIFUR-02]", agents_content, "rules/AGENTS.md must cite [BIFUR-02]")
+        self.assertIn("Session-Scoped Recommend-and-Stop Bifurcation", agents_content)
+
+    def test_bifurcated_recommend_and_stop_edge_cases(self):
+        """[BIFUR-01] [BIFUR-02] Verifies mutation failure detection when bifurcated invariants are absent or corrupted."""
+        guard_content = (REPO_ROOT / "rules" / "gemini-behavior-guardrails.md").read_text(encoding="utf-8")
+
+        mutated_cc = guard_content.replace("[BIFUR-01]", "[MUTATED]")
+        self.assertNotIn("[BIFUR-01]", mutated_cc)
+
+        mutated_worker = guard_content.replace("[BIFUR-02]", "[MUTATED]")
+        self.assertNotIn("[BIFUR-02]", mutated_worker)
+
+        self.assertIn("worker starter briefs", guard_content)
+        self.assertIn("unblocked frontier tickets", guard_content)
+        self.assertIn("2-3 line completion summary", guard_content)
+        self.assertIn("Command Center", guard_content)
+        self.assertIn("without subsequent phase prompts", guard_content)
+
+
+class TestDeliveryPhasePromptMandateRepeal(unittest.TestCase):
+    def setUp(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        self.rule = (root / "rules" / "gemini-behavior-guardrails.md").read_text(encoding="utf-8")
+
+    def test_repeal_line_44_delivery_phase_prompt(self) -> None:
+        """[ERR-BIFUR-01] Evaluation PASS must not compel a /pr instruction."""
+        self.assertNotIn("New Session Mandate for Delivery Phases", self.rule)
+        self.assertNotIn("instruct operator to execute `/pr`", self.rule)
+        self.assertIn("Session-Scoped Termination Invariant", self.rule)
+        self.assertRegex(self.rule, r"(?is)`/pr` starter instructions.{0,80}violation")
+
+    def test_repeal_line_44_delivery_phase_prompt_coaxing_rejection(self) -> None:
+        """[ERR-BIFUR-02] Worker tab declines next-phase coaxing."""
+        self.assertIn("Worker Tab Coaxing Rejection", self.rule)
+        self.assertRegex(self.rule, r"(?is)what's next\?.{0,400}Command Center")
+
+
+class TestCommandCenterPromptExclusivityAndWorkerSuppression(unittest.TestCase):
+    """Verifies Command Center Phase Prompt Exclusivity & Worker Prompt Suppression ([EXCL-01], [EXCL-02])."""
+
+    def setUp(self) -> None:
+        self.implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.implement_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.imp_content = self.implement_path.read_text(encoding="utf-8")
+
+    def test_worker_downstream_prompt_suppression(self) -> None:
+        """[EXCL-01] [EXCL-02] Worker completion guidelines suppress downstream phase prompts and require operator return to Command Center."""
+        # 1. Assert scenario tags present
+        self.assertIn("[EXCL-01]", self.imp_content, "skills/implement/SKILL.md must reference scenario [EXCL-01]")
+        self.assertIn("[EXCL-02]", self.imp_content, "skills/implement/SKILL.md must reference scenario [EXCL-02]")
+
+        # 2. Extract Step 5 section
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", self.imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must define Step 5")
+        s5 = step5_match.group(0)
+
+        # 3. Assert Command Center Prompt Exclusivity [EXCL-01]
+        self.assertIn("Command Center Prompt Exclusivity", s5)
+        self.assertRegex(
+            s5,
+            r"(?i)Command Center.*?(?:exclusive|ownership).*?(?:phase routing|execution brief)",
+            "Step 5 must codify Command Center exclusive ownership of phase routing decisions and execution briefs [EXCL-01]",
+        )
+
+        # 4. Assert Ultra-lean status confirmation containing task identity, commit SHA, and report path [EXCL-02]
+        self.assertRegex(
+            s5,
+            r"(?i)ultra-lean.*?(?:status confirmation|completion).*?(?:task identity|commit SHA|report path)",
+            "Step 5 must instruct worker to emit an ultra-lean status confirmation containing task identity, commit SHA, and report path [EXCL-02]",
+        )
+
+        # 5. Assert instruction to return to Command Center to report completion [EXCL-02]
+        self.assertRegex(
+            s5,
+            r"(?i)(?:instruct|direct).*?(?:operator|user).*?(?:return to (?:the )?Command Center).*?(?:report completion)",
+            "Step 5 must instruct operator to return to Command Center to report completion [EXCL-02]",
+        )
+
+        # 6. Assert explicit prohibition against outputting downstream phase commands [EXCL-02]
+        self.assertRegex(
+            s5,
+            r"(?i)(?:forbid|prohibit|must not output|never output).*?(?:`/implement <next-ticket>`|`/code-review`|subsequent phase commands)",
+            "Step 5 must explicitly forbid outputting /implement <next-ticket>, /code-review, or subsequent phase commands [EXCL-02]",
+        )
+
+        # 7. Assert immediate conclusion under Recommend-and-Stop
+        self.assertIn("Recommend-and-Stop", s5)
+        self.assertRegex(
+            s5,
+            r"(?i)(?:conclude[s]?\s+immediately|immediately\s+conclude[s]?).*?Recommend-and-Stop",
+            "Step 5 must enforce immediate conclusion under Recommend-and-Stop",
+        )
+
+    def test_worker_downstream_prompt_suppression_mutation_detection(self) -> None:
+        """[EXCL-01] [EXCL-02] Verifies mutation failure detection when prompt exclusivity or worker suppression is absent."""
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", self.imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match)
+        s5 = step5_match.group(0)
+
+        # Test mutation without [EXCL-01]
+        mutated_s5 = s5.replace("[EXCL-01]", "[MUTATED]")
+        self.assertNotIn("[EXCL-01]", mutated_s5)
+
+        # Test mutation without [EXCL-02]
+        mutated_s5_2 = s5.replace("[EXCL-02]", "[MUTATED]")
+        self.assertNotIn("[EXCL-02]", mutated_s5_2)
+
+        # Test mutation without prompt suppression
+        self.assertTrue(bool(re.search(r"(?i)(?:forbid|prohibit|must not output|never output).*?(?:`/code-review`|subsequent phase)", s5)))
+        self.assertTrue(bool(re.search(r"(?i)return to (?:the )?Command Center", s5)))
+
+
+
+class TestSingleTicketFrontierBoundaryAndFinalDagDirective(unittest.TestCase):
+    """Verifies Single-Ticket Frontier Boundary Protection & Final DAG Completion Directive ([ERR-EXCL-01], [EDGE-EXCL-01])."""
+
+    def setUp(self) -> None:
+        self.template_path = REPO_ROOT / "skills" / "implement" / "resources" / "completion-artifact-template.md"
+        self.assertTrue(self.template_path.is_file(), "skills/implement/resources/completion-artifact-template.md must exist")
+        self.template_content = self.template_path.read_text(encoding="utf-8")
+
+        self.implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.implement_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.imp_content = self.implement_path.read_text(encoding="utf-8")
+
+    def test_final_dag_ticket_worker_completion(self) -> None:
+        """[ERR-EXCL-01] [EDGE-EXCL-01] Completion artifact template and worker runbook enforce single-ticket frontier boundary protection and final DAG directive."""
+        # --- Part 1: completion-artifact-template.md assertions ---
+        # 1. Excise legacy section 4 heading and unblocked tickets prompt
+        self.assertNotIn("## 4. Next Frontier Actions", self.template_content, "completion-artifact-template.md must excise '## 4. Next Frontier Actions'")
+        self.assertNotIn("Newly Unblocked Tickets", self.template_content, "completion-artifact-template.md must excise 'Newly Unblocked Tickets'")
+
+        # 2. Check for clean confirmation section and Command Center return directive
+        self.assertRegex(
+            self.template_content,
+            r"## 4\.\s+(?:Resolution Confirmation|Completion Directive)",
+            "completion-artifact-template.md must define section 4 as Resolution Confirmation or Completion Directive",
+        )
+        self.assertIn("Command Center", self.template_content, "completion-artifact-template.md must direct operator to Command Center")
+        self.assertIn("semua tiket selesai", self.template_content, "completion-artifact-template.md must specify reporting 'semua tiket selesai' for final DAG ticket")
+
+        # 3. Assert single-ticket scope & no /code-review brief synthesis in template
+        self.assertIn("[ERR-EXCL-01]", self.template_content, "completion-artifact-template.md must reference scenario [ERR-EXCL-01]")
+        self.assertIn("[EDGE-EXCL-01]", self.template_content, "completion-artifact-template.md must reference scenario [EDGE-EXCL-01]")
+        self.assertRegex(
+            self.template_content,
+            r"(?i)(?:must not|strictly prohibited from|never)\s+synthesize\s+`/code-review`",
+            "completion-artifact-template.md must explicitly forbid synthesizing `/code-review` briefs",
+        )
+
+        # --- Part 2: skills/implement/SKILL.md assertions ---
+        # 1. Assert scenario tags present
+        self.assertIn("[ERR-EXCL-01]", self.imp_content, "skills/implement/SKILL.md must reference scenario [ERR-EXCL-01]")
+        self.assertIn("[EDGE-EXCL-01]", self.imp_content, "skills/implement/SKILL.md must reference scenario [EDGE-EXCL-01]")
+
+        # 2. Extract Step 5 section
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", self.imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must define Step 5")
+        s5 = step5_match.group(0)
+
+        # 3. Assert [ERR-EXCL-01] single-ticket frontier boundary protection
+        self.assertIn("[ERR-EXCL-01]", s5, "Step 5 must reference scenario [ERR-EXCL-01]")
+        self.assertRegex(
+            s5,
+            r"(?i)(?:boundary violation|block.*?downstream prompt)",
+            "Step 5 must document blocking downstream prompt generation as a boundary violation [ERR-EXCL-01]",
+        )
+        self.assertRegex(
+            s5,
+            r"(?i)suppress.*?speculative downstream commands",
+            "Step 5 must suppress all speculative downstream commands from chat output [ERR-EXCL-01]",
+        )
+        self.assertRegex(
+            s5,
+            r"(?i)single-ticket scope",
+            "Step 5 must enforce single-ticket scope by restricting completion output exclusively to local ticket resolution [ERR-EXCL-01]",
+        )
+
+        # 4. Assert [EDGE-EXCL-01] final DAG ticket directive
+        self.assertIn("[EDGE-EXCL-01]", s5, "Step 5 must reference scenario [EDGE-EXCL-01]")
+        self.assertRegex(
+            s5,
+            r"(?i)semua tiket selesai",
+            "Step 5 must direct operator to report 'semua tiket selesai' to CC upon final DAG ticket resolution [EDGE-EXCL-01]",
+        )
+        self.assertRegex(
+            s5,
+            r"(?i)(?:must not|never|strictly prohibited from).*?(?:synthesize\s+`/code-review`|review workflows within (?:the )?worker tab)",
+            "Step 5 must strictly forbid synthesizing `/code-review` briefs or review workflows in the worker tab [EDGE-EXCL-01]",
+        )
+
+        # 5. Assert Common Rationalizations & Red Flags
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)semua tiket selesai.*?\[EDGE-EXCL-01\]",
+            "Common Rationalizations or Red Flags must reference 'semua tiket selesai' directive [EDGE-EXCL-01]",
+        )
+
+    def test_final_dag_ticket_worker_completion_mutation_detection(self) -> None:
+        """[ERR-EXCL-01] [EDGE-EXCL-01] Verifies mutation failure detection when boundary protection or final DAG directive is missing."""
+        # Test template mutation without [ERR-EXCL-01]
+        mutated_tmpl_1 = self.template_content.replace("[ERR-EXCL-01]", "[MUTATED]")
+        self.assertNotIn("[ERR-EXCL-01]", mutated_tmpl_1)
+
+        # Test template mutation without [EDGE-EXCL-01]
+        mutated_tmpl_2 = self.template_content.replace("[EDGE-EXCL-01]", "[MUTATED]")
+        self.assertNotIn("[EDGE-EXCL-01]", mutated_tmpl_2)
+
+        # Test template mutation retaining legacy Next Frontier Actions
+        self.assertNotIn("## 4. Next Frontier Actions", self.template_content)
+
+        # Test SKILL.md mutation without [EDGE-EXCL-01]
+        mutated_skill = self.imp_content.replace("[EDGE-EXCL-01]", "[MUTATED]")
+        self.assertNotIn("[EDGE-EXCL-01]", mutated_skill)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

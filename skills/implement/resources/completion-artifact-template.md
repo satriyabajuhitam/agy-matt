@@ -33,8 +33,9 @@ Render this artifact to the user upon completing a ticket in `/implement`.
 
 ---
 
-## 4. Next Frontier Actions
+## 4. Resolution Confirmation & Command Center Return Directive
 - Resolved on disk via `resolve-ticket.sh` (Dual-Layer Cockpit updated: Layer 1 Phase 4 counter incremented and commit `{commit_sha}` verified).
-- **Newly Unblocked Tickets**: `{List tickets in DAG now unblocked}`
-- **Phase Transition**: Conclude turn with Recommend-and-Stop. Return to Command Center session, or execute the next unblocked ticket.
+- **Command Center Report Directive**: Return to the Command Center (CC) session to report ticket completion (`"tiket {ticket_id} selesai"` or `"semua tiket selesai"` if this is the final DAG ticket).
+- **Single-Ticket Frontier Boundary Protection [ERR-EXCL-01] [EDGE-EXCL-01]**: Worker sessions must restrict completion output exclusively to local ticket resolution and suppress all downstream phase commands (`/implement <next-ticket>`, `/code-review`). Even when completing the final remaining ticket in the DAG, the worker tab MUST NOT synthesize `/code-review` briefs or initiate review workflows. Conclude turn immediately under Recommend-and-Stop.
 ```
+

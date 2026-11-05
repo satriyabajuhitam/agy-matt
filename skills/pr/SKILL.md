@@ -94,6 +94,9 @@ flowchart TD
 
 Conforming to the **"If on Disk or in Git, Never Ask"** invariant:
 When `/pr` is invoked without arguments, the agent MUST autonomously synthesize the pull request description without requesting manual prose input from the operator:
+0. **Phase Boundary Precondition Validation ([ERR-EXCL-02])**:
+   - When `/pr` is invoked in a fresh session tab without prior phase completion recorded in the task graph, the skill MUST inspect on-disk state (`task-graph.md` and prerequisite phase artifacts) via `./scripts/resolve-ticket.sh --validate-phase-prerequisites pr`.
+   - If prerequisite phase clearance (prior completion of Implementation Swarm Phase 4, Two-Axis Code Review Phase 5, and Semantic Security Audit Phase 6) is absent, the skill MUST halt execution immediately with an actionable diagnostic notice directing the operator to return to the Command Center to obtain a contextual evaluation brief.
 1. **Gather Completed Tickets**: Extract ticket titles, status, and acceptance criteria directly from `.scratch/<feature-slug>/issues/` (or the configured issue tracker).
 2. **Extract Specification Delta**: Read the active specification (`.scratch/<feature-slug>/spec.md` or `docs/specs/<domain>/spec.md`) and extract the ADDED, MODIFIED, and REMOVED deltas.
 3. **Compile Canonical PR Body**: Harvest empirical evidence from test and build verification runs, import review and security verdicts directly from on-disk reports (`.scratch/<feature-slug>/code-review.md` and `.scratch/<feature-slug>/security-audit.md` or `.scratch/<feature-slug>/session.json`), select the smallest visual diagram, and assemble `.scratch/pr-body.md` without requesting manual prose input from the operator.
@@ -292,9 +295,12 @@ Accompany the blast radius with 1–2 sentences outlining potential ramification
          --base main
      fi
      ```
-6. **Post-publish Cleanup**:
-   - Archive or remove `.scratch/pr-body.md`.
-   - Output the published PR URL for the developer.
+6. **Post-publish Directive & Command Center Return ([EDGE-BIFUR-02], [BIFUR-02])**:
+   - Archive or remove temporary `.scratch/pr-body.md`.
+   - Output the published PR URL and branch name for the developer.
+   - **Command Center Report Directive**: Instruct the operator to return to the Command Center session to report PR publication or proceed with workflow archival.
+   - **Strict Prohibition of Autonomous Phase 8 (`/retro`) Prompts**: Under Command Center Prompt Exclusivity, the delivery session is strictly forbidden from autonomously evaluating, synthesizing, or recommending Phase 8 (`/retro`) starter prompts or downstream commands in the PR tab.
+   - Conclude turn immediately under **Recommend-and-Stop**.
 
 ---
 

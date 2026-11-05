@@ -10,7 +10,7 @@ This reference document details complex error recovery cascades, retry matrices,
 ## 1. Pre-Flight Ticket Rejection Recovery
 
 When a ticket fails the Deterministic Pre-Flight Ticket Rejection Gate ([REJ-01], [REJ-02]):
-- **Missing Line Anchors**: The `**Context:**` key lacks `#Lxx-Lyy`. Halt immediately and direct the user to regenerate the ticket via `/to-tickets`.
+- **Missing line range anchors**: The `**Context:**` key lacks `#Lxx-Lyy`. Halt immediately and direct the user to regenerate the ticket via `/to-tickets`.
 - **Ambiguous Seam**: The `**Seam:**` key does not point to an exact file and symbol (`path/to/file.ts#symbol_or_handler`). Halt immediately without exploring codebase.
 - **Untargeted Verification**: Broad test suites without scenario or file scoping are rejected. Require targeted flags (`-k`, `-t`).
 - **Missing BDD Scenarios**: Rejects tickets lacking Given/When/Then scenarios.
@@ -20,7 +20,7 @@ Diagnostic response format:
 ```markdown
 🛑 HALT: Pre-Flight Ticket Rejection Gate Failed
 Violations:
-- [ERR-REJ-01] Missing line anchor in Context pointer
+- [ERR-REJ-01] Missing line range anchors (#Lxx-Lyy) in Context pointer
 Action: Run /to-tickets to regenerate ticket with valid pre-flight contracts.
 ```
 
@@ -46,7 +46,7 @@ When Stage 2 Active Review subagent dispatch encounters an IPC timeout, rate lim
 2. **Explicit Risk Advisory**: Append an explicit risk advisory to the ticket completion record and summary:
    > ⚠️ **Risk Advisory**: Stage 2 adversarial review was bypassed due to dispatch timeout / quota exhaustion (`ESCALATION_BYPASSED_TIMEOUT`). Implementation relies exclusively on Stage 1 builder verification and primary terminal double-verification.
 3. **Direct Advancement**: Advance directly to Stage 3 Double-Verification Gate in the primary terminal without deadlocking the pipeline.
-4. **Anti-Thrash & Model Invariants**: The coordinator operates without looping retries and strictly avoids downgrading to low-reasoning models (`flash`).
+4. **Anti-Thrash & Model Invariants**: The coordinator operates without looping retries and without downgrading to low-reasoning models (`flash`).
 
 ---
 

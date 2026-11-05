@@ -5,8 +5,8 @@
 # ==============================================================================
 # Formats phase evaluation findings, updates activePhase in session.json,
 # and prints a conspicuous STOP TURN banner directing the agent
-# to conclude its turn immediately with Recommend-and-Stop.
-# Implements [REPT-01], [AIRGAP-01], and [PRUNE-01].
+# to conclude its turn immediately with Recommend-and-Stop and report back to Command Center.
+# Implements [REPT-01], [AIRGAP-01], [PRUNE-01], [SNTZ-02], and [ERR-SNTZ-02].
 # ==============================================================================
 
 set -euo pipefail
