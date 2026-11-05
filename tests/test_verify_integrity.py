@@ -3,7 +3,9 @@ Unit and integration tests for verify-plugin-integrity.
 Zero third-party dependencies; uses Python standard library unittest.
 """
 
+import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -20,6 +22,7 @@ from scripts.internal.verify_integrity import (
     FrontmatterParseError,
     FrontmatterValidator,
     PERMITTED_MANIFEST_KEYS,
+    ValidationError,
     parse_frontmatter,
     run_integrity_check,
 )
@@ -216,6 +219,118 @@ class TestFrontmatterValidator(unittest.TestCase):
             errors = self.validator.validate_skill(non_core_file)
             section_errors = [e for e in errors if e.category == "MISSING_SECTION"]
             self.assertEqual(section_errors, [])
+
+    def test_skill_edge_prog_disc_01_runbook_sequence_and_milestones(self):
+        """[EDGE-PROG-DISC-01] Runbook sequence and milestone contract preservation across progressive disclosure."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        diag_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
+
+        self.assertTrue(implement_path.exists(), f"Missing {implement_path}")
+        self.assertTrue(diag_path.exists(), f"Missing {diag_path}")
+
+        implement_text = implement_path.read_text(encoding="utf-8")
+        diag_text = diag_path.read_text(encoding="utf-8")
+
+        # Line ceiling checks
+        self.assertLessEqual(len(implement_text.splitlines()), 250)
+        self.assertLessEqual(len(diag_text.splitlines()), 250)
+
+        # implement/SKILL.md sequential steps
+        self.assertIn("### Step 1: Intelligent Ticket Ingestion, Shorthand Resolution & Pre-Flight", implement_text)
+        self.assertIn("### Step 2: Milestone 1 Notification & Stage 1 Builder Subagent Dispatch", implement_text)
+        self.assertIn("### Step 3: Adaptive Review Gate & Milestone 2 Notification", implement_text)
+        self.assertIn("### Step 4: Milestone 3 Notification & Double-Verification Gate", implement_text)
+        self.assertIn("### Step 5: Completion Artifact & Branch Commit", implement_text)
+
+        # implement/SKILL.md milestone notifications
+        self.assertIn("> 🚀 **Stage 1 (Builder)**:", implement_text)
+        self.assertIn("> 🔍 **Stage 2 (Improvement)**:", implement_text)
+        self.assertIn("> 🛡️ **Stage 3 (Verification Gate)**:", implement_text)
+
+        # implement/SKILL.md escape hatch
+        self.assertIn("--direct", implement_text)
+
+        # diagnosing-bugs/SKILL.md 3-stage ephemeral swarm sequential steps
+        self.assertIn("### Step 1: Transition to Pipeline Coordinator Persona", diag_text)
+        self.assertIn("### Step 2: Stage 1 — Ephemeral Isolator Worker Dispatch", diag_text)
+        self.assertIn("### Step 3: Stage 2 — Adversarial Hypothesis & Falsification Worker Dispatch", diag_text)
+        self.assertIn("### Step 4: Stage 3 — Opt-in Regression & Fix Worker Dispatch", diag_text)
+        self.assertIn("### Step 5: Double-Verification Gate & Bounded Summary", diag_text)
+
+        # diagnosing-bugs/SKILL.md execution scopes
+        self.assertIn("--diagnose-only", diag_text)
+        self.assertIn("--direct", diag_text)
+
+    def test_skill_err_prog_disc_02_line_count_ceiling_exceeded(self):
+        """[ERR-PROG-DISC-02] Primary skill line count ceiling overflow triggers SKILL_LINE_COUNT_EXCEEDED."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+
+            for primary in ["implement", "diagnosing-bugs"]:
+                skill_dir = skills_dir / primary
+                skill_dir.mkdir(parents=True, exist_ok=True)
+                skill_file = skill_dir / "SKILL.md"
+
+                # Generate 251 lines
+                header = f"---\nname: {primary}\ndescription: Primary skill. Use when executing {primary}.\n---\n# Title\n\n## Common Rationalizations\nSome content\n\n## Red Flags\nSome content\n"
+                extra_lines = "\n".join(f"- extra line {i}" for i in range(251 - len(header.splitlines())))
+                skill_file.write_text(header + extra_lines + "\n", encoding="utf-8")
+
+                self.assertGreater(len(skill_file.read_text(encoding="utf-8").splitlines()), 250)
+
+                errors = self.validator.validate_skill(skill_file)
+                line_errors = [e for e in errors if e.category == "SKILL_LINE_COUNT_EXCEEDED"]
+                self.assertEqual(len(line_errors), 1, f"Expected SKILL_LINE_COUNT_EXCEEDED for {primary}, got: {errors}")
+                self.assertIn("ceiling", line_errors[0].message.lower())
+                self.assertIn("250", line_errors[0].message)
+
+            # Test ManifestValidator.validate_skill parity
+            manifest_validator = ManifestValidator()
+            mv_errors = manifest_validator.validate_skill(skill_file)
+            mv_line_errors = [e for e in mv_errors if e.category == "SKILL_LINE_COUNT_EXCEEDED"]
+            self.assertEqual(len(mv_line_errors), 1)
+
+    def test_skill_err_prog_disc_02_frontmatter_validation_failure(self):
+        """[ERR-PROG-DISC-02] Primary skill frontmatter violation triggers SKILL_FRONTMATTER_INVALID."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "implement"
+            skill_dir.mkdir(parents=True)
+            skill_file = skill_dir / "SKILL.md"
+
+            # 1. Missing required 'name' attribute
+            skill_file.write_text(
+                "---\ndescription: Primary skill. Use when executing implement.\n---\n# Title\n## Common Rationalizations\n## Red Flags\n",
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_skill(skill_file)
+            fm_errors = [e for e in errors if e.category == "SKILL_FRONTMATTER_INVALID"]
+            self.assertTrue(any("name" in e.message.lower() for e in fm_errors), f"Expected missing name error in {errors}")
+
+            # 2. Missing required 'description' attribute
+            skill_file.write_text(
+                "---\nname: implement\n---\n# Title\n## Common Rationalizations\n## Red Flags\n",
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_skill(skill_file)
+            fm_errors = [e for e in errors if e.category == "SKILL_FRONTMATTER_INVALID"]
+            self.assertTrue(any("description" in e.message.lower() for e in fm_errors), f"Expected missing description error in {errors}")
+
+            # 3. Malformed YAML syntax (unclosed delimiter or missing mapping delimiter)
+            skill_file.write_text(
+                "---\nname: implement\ndescription unclosed mapping\n---\n# Title\n",
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_skill(skill_file)
+            fm_errors = [e for e in errors if e.category in ("SKILL_FRONTMATTER_INVALID", "FRONTMATTER_MALFORMED")]
+            self.assertTrue(len(fm_errors) > 0, f"Expected YAML syntax error in {errors}")
+
+            # 4. ManifestValidator parity
+            manifest_validator = ManifestValidator()
+            mv_errors = manifest_validator.validate_skill(skill_file)
+            mv_fm_errors = [e for e in mv_errors if e.category in ("SKILL_FRONTMATTER_INVALID", "FRONTMATTER_MALFORMED")]
+            self.assertTrue(len(mv_fm_errors) > 0)
 
 
     def test_validate_agent_clean(self):
@@ -1466,6 +1581,289 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertTrue(any("any" in err.message for err in banned_errors))
             self.assertTrue(any("compiler suppression" in err.message for err in banned_errors))
 
+    def test_template_duplicate_asset_detection(self):
+        """[ERR-SELF-CONT-02] Detects duplicate template assets in deprecated root and local skill resources."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            templates_dir = tmppath / "templates"
+            skills_dir = tmppath / "skills"
+            (templates_dir / "codemod").mkdir(parents=True)
+            (skills_dir / "codemod" / "resources").mkdir(parents=True)
+
+            root_file = templates_dir / "codemod" / "native-ts-transformer.ts"
+            root_file.write_text("// root copy\nexport const x = 1;\n", encoding="utf-8")
+            local_file = skills_dir / "codemod" / "resources" / "native-ts-transformer.ts"
+            local_file.write_text("// local copy\nexport const x = 1;\n", encoding="utf-8")
+
+            count, errors = self.validator.validate_templates(templates_dir, root_dir=tmppath)
+            dup_errors = [err for err in errors if err.category == "DUPLICATE_TEMPLATE_ASSET"]
+            self.assertTrue(len(dup_errors) >= 1, "Must detect DUPLICATE_TEMPLATE_ASSET when template exists in both root and local resources")
+            self.assertIn("native-ts-transformer.ts", dup_errors[0].message)
+
+    def test_template_deprecated_root_path_detection(self):
+        """[ERR-SELF-CONT-02] Emits DEPRECATED_TEMPLATE_PATH for residual deprecated root template directories."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            templates_dir = tmppath / "templates"
+            (templates_dir / "scenario").mkdir(parents=True)
+            residual_file = templates_dir / "scenario" / "factory-template.ts"
+            residual_file.write_text("// residual\nexport const y = 2;\n", encoding="utf-8")
+
+            count, errors = self.validator.validate_templates(templates_dir, root_dir=tmppath)
+            dep_errors = [err for err in errors if err.category == "DEPRECATED_TEMPLATE_PATH"]
+            self.assertTrue(len(dep_errors) >= 1, "Must emit DEPRECATED_TEMPLATE_PATH when residual root templates exist")
+            self.assertIn("scenario", dep_errors[0].message)
+
+    def test_template_relocation_idempotent(self):
+        """[SELF-CONT-01][ERR-SELF-CONT-02] Relocates domain templates to skill resources and prunes root idempotently."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            templates_dir = tmppath / "templates"
+            skills_dir = tmppath / "skills"
+            (templates_dir / "codemod").mkdir(parents=True)
+            (templates_dir / "scenario").mkdir(parents=True)
+            (skills_dir / "codemod").mkdir(parents=True)
+            (skills_dir / "scenario").mkdir(parents=True)
+
+            (templates_dir / "codemod" / "native-ts-transformer.ts").write_text("export const a = 1;\n", encoding="utf-8")
+            (templates_dir / "codemod" / "ts-morph-transformer.ts").write_text("export const b = 2;\n", encoding="utf-8")
+            (templates_dir / "scenario" / "factory-template.ts").write_text("export const c = 3;\n", encoding="utf-8")
+
+            # First execution
+            relocated = self.validator.relocate_skill_templates(tmppath)
+            self.assertIn("native-ts-transformer.ts", [Path(p).name for p in relocated])
+            self.assertTrue((skills_dir / "codemod" / "resources" / "native-ts-transformer.ts").exists())
+            self.assertTrue((skills_dir / "codemod" / "resources" / "ts-morph-transformer.ts").exists())
+            self.assertTrue((skills_dir / "scenario" / "resources" / "factory-template.ts").exists())
+            self.assertFalse((templates_dir / "codemod").exists())
+            self.assertFalse((templates_dir / "scenario").exists())
+
+            # Second execution (must be idempotent and not corrupt or fail)
+            relocated_again = self.validator.relocate_skill_templates(tmppath)
+            self.assertEqual(len(relocated_again), 0)
+            self.assertEqual((skills_dir / "codemod" / "resources" / "native-ts-transformer.ts").read_text(encoding="utf-8"), "export const a = 1;\n")
+
+    def test_template_skill_self_containment_live_repo(self):
+        """[SELF-CONT-01] Asserts live repository has relocated templates, pruned root, and updated runbooks."""
+        codemod_res = REPO_ROOT / "skills" / "codemod" / "resources"
+        scenario_res = REPO_ROOT / "skills" / "scenario" / "resources"
+
+        self.assertTrue((codemod_res / "native-ts-transformer.ts").exists(), "Missing skills/codemod/resources/native-ts-transformer.ts")
+        self.assertTrue((codemod_res / "ts-morph-transformer.ts").exists(), "Missing skills/codemod/resources/ts-morph-transformer.ts")
+        self.assertTrue((scenario_res / "factory-template.ts").exists(), "Missing skills/scenario/resources/factory-template.ts")
+
+        # Root templates directory must NOT have codemod or scenario
+        self.assertFalse((REPO_ROOT / "templates" / "codemod").exists(), "Deprecated templates/codemod/ must be pruned")
+        self.assertFalse((REPO_ROOT / "templates" / "scenario").exists(), "Deprecated templates/scenario/ must be pruned")
+
+        # Runbook links check
+        codemod_skill_md = (REPO_ROOT / "skills" / "codemod" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("../../templates/codemod", codemod_skill_md, "skills/codemod/SKILL.md must not reference ../../templates/codemod")
+        self.assertNotIn("templates/codemod/", codemod_skill_md, "skills/codemod/SKILL.md must not reference templates/codemod/")
+
+        scenario_skill_md = (REPO_ROOT / "skills" / "scenario" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("templates/scenario/", scenario_skill_md, "skills/scenario/SKILL.md must not reference templates/scenario/")
+
+    def test_templates_parity_discovery_edge_self_cont_01(self):
+        """[EDGE-SELF-CONT-01] Validates template discovery parity across root templates/ and skills/*/resources/."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            templates_dir = tmppath / "templates"
+            templates_dir.mkdir(parents=True)
+            skills_dir = tmppath / "skills"
+
+            (templates_dir / "report-template.html").write_text("<html></html>\n", encoding="utf-8")
+            (templates_dir / "report-tokens.css").write_text(":root { --primary: #000; }\n", encoding="utf-8")
+            (templates_dir / "prototype-switcher.html").write_text("<aside></aside>\n", encoding="utf-8")
+            (templates_dir / "matt-gate.json").write_text(
+                json.dumps({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "title": "Matt Quality Gate Configuration",
+                    "description": "Project-level declarative override",
+                    "enabled": True,
+                    "command": "./scripts/custom-verify.sh",
+                    "timeout": 60,
+                }),
+                encoding="utf-8",
+            )
+
+            codemod_res = skills_dir / "codemod" / "resources"
+            codemod_res.mkdir(parents=True)
+            (codemod_res / "native-ts-transformer.ts").write_text(
+                "export function transform<T>(val: T): T { return val; }\n",
+                encoding="utf-8",
+            )
+
+            scenario_res = skills_dir / "scenario" / "resources"
+            scenario_res.mkdir(parents=True)
+            (scenario_res / "factory-template.ts").write_text(
+                "export const createFixture = <T>(val: T): T => val;\n",
+                encoding="utf-8",
+            )
+
+            to_tickets_res = skills_dir / "to-tickets" / "resources"
+            to_tickets_res.mkdir(parents=True)
+            (to_tickets_res / "ticket-template-local.md").write_text(
+                "# Template\n\nContent\n",
+                encoding="utf-8",
+            )
+
+            count, errors = self.validator.validate_templates(templates_dir, root_dir=tmppath)
+            self.assertEqual(errors, [], f"Expected zero errors across discovered templates, got: {errors}")
+            self.assertEqual(count, 7, f"Expected exactly 7 templates discovered across root and local skills, got: {count}")
+
+        # Assert parity on live repository
+        live_count, live_errors = self.validator.validate_templates(REPO_ROOT / "templates", root_dir=REPO_ROOT)
+        self.assertEqual(live_errors, [], f"Expected zero false-positive errors on live repository, got: {live_errors}")
+        self.assertGreaterEqual(live_count, 40, f"Expected discovery of at least 40 templates across root and skills, got: {live_count}")
+
+    def test_templates_stale_path_and_syntax_rejection_err_self_cont_01(self):
+        """[ERR-SELF-CONT-01] Rejects stale relative template references and malformed template syntax."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            templates_dir = tmppath / "templates"
+            templates_dir.mkdir(parents=True)
+            skills_dir = tmppath / "skills"
+
+            # Case A: Stale relative link to deprecated root template path in a skill runbook
+            codemod_skill_dir = skills_dir / "codemod"
+            codemod_skill_dir.mkdir(parents=True)
+            stale_runbook = codemod_skill_dir / "SKILL.md"
+            stale_runbook.write_text(
+                "# Codemod Skill\n\nSee [Transformer](../../templates/codemod/native-ts-transformer.ts)\n",
+                encoding="utf-8",
+            )
+
+            count, errors = self.validator.validate_templates(templates_dir, root_dir=tmppath)
+            dead_link_errors = [err for err in errors if err.category == "DEAD_LINK_ERROR"]
+            self.assertEqual(len(dead_link_errors), 1, "Must detect stale template path reference in skill runbook")
+            self.assertEqual(dead_link_errors[0].file_path, stale_runbook)
+            self.assertIn("templates/codemod", dead_link_errors[0].message)
+
+            # Case B: Relocated template with empty contents
+            res_dir = codemod_skill_dir / "resources"
+            res_dir.mkdir(parents=True)
+            empty_ts = res_dir / "empty-transformer.ts"
+            empty_ts.write_text("   \n\t\n", encoding="utf-8")
+
+            # Case C: Relocated template with invalid JSON syntax
+            retro_res = skills_dir / "retro" / "resources"
+            retro_res.mkdir(parents=True)
+            bad_json = retro_res / "malformed.json"
+            bad_json.write_text("{ unquoted_key: invalid json", encoding="utf-8")
+
+            # Case D: Relocated template with banned TypeScript pattern
+            scenario_res = skills_dir / "scenario" / "resources"
+            scenario_res.mkdir(parents=True)
+            bad_ts = scenario_res / "banned.ts"
+            bad_ts.write_text("export const x = ({ foo: 1 } as unknown as Target);\n", encoding="utf-8")
+
+            count, all_errors = self.validator.validate_templates(templates_dir, root_dir=tmppath)
+            categories = {err.category for err in all_errors}
+            self.assertIn("TEMPLATE_EMPTY", categories)
+            self.assertIn("TEMPLATE_MALFORMED_JSON", categories)
+            self.assertIn("TEMPLATE_BANNED_TYPESCRIPT_PATTERN", categories)
+
+    def test_ts_templates_type_safety_and_execution_edge_self_cont_02(self):
+        """[EDGE-SELF-CONT-02] Verifies Total TypeScript type safety, zero any, zero double-casting, and execution contracts on live relocated templates."""
+        codemod_res = REPO_ROOT / "skills" / "codemod" / "resources"
+        scenario_res = REPO_ROOT / "skills" / "scenario" / "resources"
+
+        target_templates = [
+            codemod_res / "native-ts-transformer.ts",
+            codemod_res / "ts-morph-transformer.ts",
+            scenario_res / "factory-template.ts",
+        ]
+
+        for tmpl in target_templates:
+            self.assertTrue(tmpl.exists(), f"Target template missing: {tmpl}")
+            errors = self.validator.validate_typescript_template(tmpl)
+            self.assertEqual(errors, [], f"Expected zero validation errors for {tmpl.name}, got: {errors}")
+
+        # Assert no double-casting, unchecked any, or compiler suppressions across files
+        for tmpl in target_templates:
+            content = tmpl.read_text(encoding="utf-8")
+            self.assertNotIn("as unknown as", content, f"Double-casting found in {tmpl.name}")
+            self.assertNotIn("as any as", content, f"Double-casting found in {tmpl.name}")
+            self.assertNotIn(": any", content, f"Unchecked any found in {tmpl.name}")
+            self.assertNotIn("as any", content, f"Unchecked any found in {tmpl.name}")
+            self.assertNotIn("<any>", content, f"Unchecked any found in {tmpl.name}")
+            self.assertNotIn("any[]", content, f"Unchecked any found in {tmpl.name}")
+            self.assertNotIn("@ts-ignore", content, f"Banned compiler suppression found in {tmpl.name}")
+            self.assertNotIn("@ts-nocheck", content, f"Banned compiler suppression found in {tmpl.name}")
+
+        # Seam exports verification
+        native_ts_content = (codemod_res / "native-ts-transformer.ts").read_text(encoding="utf-8")
+        self.assertIn("export function runNativeTransform", native_ts_content)
+        self.assertIn("export interface NativeTransformOptions", native_ts_content)
+        self.assertIn("export interface NativeTransformResult", native_ts_content)
+
+        ts_morph_content = (codemod_res / "ts-morph-transformer.ts").read_text(encoding="utf-8")
+        self.assertIn("export function runTransform", ts_morph_content)
+        self.assertIn("export interface TransformOptions", ts_morph_content)
+        self.assertIn("export interface TransformResult", ts_morph_content)
+
+        factory_content = (scenario_res / "factory-template.ts").read_text(encoding="utf-8")
+        self.assertIn("export function defineFactory", factory_content)
+        self.assertIn("export function sequence", factory_content)
+        self.assertIn("export function resetSequences", factory_content)
+        self.assertIn("export async function createScenario", factory_content)
+        self.assertIn("export interface Factory", factory_content)
+        self.assertIn("export interface FactoryConfig", factory_content)
+
+        # Parent skill relative path integrity
+        codemod_skill_md = (REPO_ROOT / "skills" / "codemod" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("resources/native-ts-transformer.ts", codemod_skill_md)
+        self.assertIn("resources/ts-morph-transformer.ts", codemod_skill_md)
+
+        scenario_skill_md = (REPO_ROOT / "skills" / "scenario" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("resources/factory-template.ts", scenario_skill_md)
+
+    def test_ts_templates_syntax_validation_and_malformed_rejection(self):
+        """[EDGE-SELF-CONT-02] Verifies validate_typescript_template catches unbalanced delimiters, unclosed comments, and missing contracts."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+
+            # Unbalanced braces
+            bad_syntax = tmppath / "unbalanced.ts"
+            bad_syntax.write_text("export function test() {\n  if (true) {\n    return 1;\n}\n", encoding="utf-8")
+            errors = self.validator.validate_typescript_template(bad_syntax)
+            self.assertTrue(any(e.category == "TEMPLATE_MALFORMED_SYNTAX" for e in errors), f"Expected TEMPLATE_MALFORMED_SYNTAX, got: {errors}")
+
+            # Unclosed block comment
+            unclosed_comment = tmppath / "unclosed_comment.ts"
+            unclosed_comment.write_text("/* Unclosed comment\nexport const a = 1;\n", encoding="utf-8")
+            errors_c = self.validator.validate_typescript_template(unclosed_comment)
+            self.assertTrue(any(e.category == "TEMPLATE_MALFORMED_SYNTAX" for e in errors_c), f"Expected TEMPLATE_MALFORMED_SYNTAX, got: {errors_c}")
+
+            # Missing contract on named template
+            fake_factory = tmppath / "factory-template.ts"
+            fake_factory.write_text("export const x = 1;\n", encoding="utf-8")
+            errors_f = self.validator.validate_typescript_template(fake_factory)
+            self.assertTrue(any(e.category == "TEMPLATE_MISSING_CONTRACT" for e in errors_f), f"Expected TEMPLATE_MISSING_CONTRACT, got: {errors_f}")
+
+            # Missing contract on ts-morph template
+            fake_morph = tmppath / "ts-morph-transformer.ts"
+            fake_morph.write_text("export const y = 2;\n", encoding="utf-8")
+            errors_m = self.validator.validate_typescript_template(fake_morph)
+            self.assertTrue(any(e.category == "TEMPLATE_MISSING_CONTRACT" for e in errors_m), f"Expected TEMPLATE_MISSING_CONTRACT, got: {errors_m}")
+
+    def test_ts_templates_execution_contract_parity(self):
+        """[EDGE-SELF-CONT-02] Verifies execution contracts work in Node.js and codemod runner CLI."""
+        codemod_sh = REPO_ROOT / "scripts" / "codemod.sh"
+        self.assertTrue(codemod_sh.exists())
+
+        ts_morph_template = REPO_ROOT / "skills" / "codemod" / "resources" / "ts-morph-transformer.ts"
+        native_ts_template = REPO_ROOT / "skills" / "codemod" / "resources" / "native-ts-transformer.ts"
+
+        res1 = subprocess.run([str(codemod_sh), "--script", str(ts_morph_template), "--help"], capture_output=True, text=True)
+        self.assertEqual(res1.returncode, 0)
+
+        res2 = subprocess.run([str(codemod_sh), "--script", str(native_ts_template), "--help"], capture_output=True, text=True)
+        self.assertEqual(res2.returncode, 0)
+
+
+
 
 class TestScriptValidator(unittest.TestCase):
     def setUp(self):
@@ -1670,6 +2068,52 @@ class TestCLIExecution(unittest.TestCase):
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("ILLEGAL_MANIFEST_FIELD", proc.stdout)
 
+    def test_cli_fails_on_primary_skill_line_ceiling_overflow(self):
+        """[ERR-PROG-DISC-02] verify-plugin-integrity.sh exits 1 when a primary skill exceeds 250 lines."""
+        cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "plugin.json").write_text('{"name": "agy-matt"}', encoding="utf-8")
+            skill_dir = tmppath / "skills" / "implement"
+            skill_dir.mkdir(parents=True)
+            skill_file = skill_dir / "SKILL.md"
+            header = "---\nname: implement\ndescription: Use when executing implementation.\n---\n# Implement\n\n## Common Rationalizations\n...\n\n## Red Flags\n...\n"
+            extra = "\n".join(f"- line {i}" for i in range(251 - len(header.splitlines())))
+            skill_file.write_text(header + extra + "\n", encoding="utf-8")
+
+            proc = subprocess.run(
+                [str(cli_path), "--root", tmpdir, "--no-color"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAILED", proc.stdout)
+            self.assertIn("SKILL_LINE_COUNT_EXCEEDED", proc.stdout)
+
+    def test_cli_fails_on_skill_missing_name_or_description(self):
+        """[ERR-PROG-DISC-02] verify-plugin-integrity.sh exits 1 when skill frontmatter is missing required attributes."""
+        cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "plugin.json").write_text('{"name": "agy-matt"}', encoding="utf-8")
+            skill_dir = tmppath / "skills" / "implement"
+            skill_dir.mkdir(parents=True)
+            skill_file = skill_dir / "SKILL.md"
+            skill_file.write_text(
+                "---\ndescription: Use when executing implementation.\n---\n# Implement\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [str(cli_path), "--root", tmpdir, "--no-color"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAILED", proc.stdout)
+            self.assertIn("SKILL_FRONTMATTER_INVALID", proc.stdout)
+
     def test_cli_fails_on_orphaned_suggested_prompt(self):
         cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1809,6 +2253,186 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             self.assertEqual(errors[0].category, "BROKEN_INTERNAL_LINK")
             self.assertEqual(errors[0].line, 4)
             self.assertIn("NONEXISTENT.md", errors[0].message)
+
+    def test_links_prog_disc_01_skill_line_ceiling_and_references(self):
+        """[PROG-DISC-01] Soft ceiling <= 250 lines for primary skills with extraction to references."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        diag_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
+
+        self.assertTrue(implement_path.exists(), f"Missing {implement_path}")
+        self.assertTrue(diag_path.exists(), f"Missing {diag_path}")
+
+        implement_lines = len(implement_path.read_text(encoding="utf-8").splitlines())
+        diag_lines = len(diag_path.read_text(encoding="utf-8").splitlines())
+
+        self.assertLessEqual(
+            implement_lines,
+            250,
+            f"skills/implement/SKILL.md has {implement_lines} lines; must be <= 250",
+        )
+        self.assertLessEqual(
+            diag_lines,
+            250,
+            f"skills/diagnosing-bugs/SKILL.md has {diag_lines} lines; must be <= 250",
+        )
+
+        # Check extracted reference files exist and are non-empty
+        err_recovery = REPO_ROOT / "skills" / "implement" / "references" / "error-handling-and-recovery.md"
+        rat_red_flags = REPO_ROOT / "skills" / "implement" / "references" / "rationalizations-and-red-flags.md"
+        probe_cat = REPO_ROOT / "skills" / "diagnosing-bugs" / "references" / "probe-catalogue-and-falsification.md"
+
+        self.assertTrue(err_recovery.exists(), f"Missing {err_recovery}")
+        self.assertTrue(rat_red_flags.exists(), f"Missing {rat_red_flags}")
+        self.assertTrue(probe_cat.exists(), f"Missing {probe_cat}")
+
+        self.assertGreater(len(err_recovery.read_text(encoding="utf-8").strip()), 0)
+        self.assertGreater(len(rat_red_flags.read_text(encoding="utf-8").strip()), 0)
+        self.assertGreater(len(probe_cat.read_text(encoding="utf-8").strip()), 0)
+
+        # Check relative reference links exist in parent skills
+        implement_content = implement_path.read_text(encoding="utf-8")
+        diag_content = diag_path.read_text(encoding="utf-8")
+
+        self.assertIn("references/error-handling-and-recovery.md", implement_content)
+        self.assertIn("references/rationalizations-and-red-flags.md", implement_content)
+        self.assertIn("references/probe-catalogue-and-falsification.md", diag_content)
+
+        # Validate that all internal links in the skills and extracted reference docs resolve cleanly
+        for path in (implement_path, diag_path, err_recovery, rat_red_flags, probe_cat):
+            _, errs = self.validator.validate_file(path, REPO_ROOT)
+            self.assertEqual(len(errs), 0, f"Link errors in {path.name}: {errs}")
+
+    def test_links_err_prog_disc_01_broken_reference_link_rejection(self):
+        """[ERR-PROG-DISC-01] Broken relative reference link or missing extracted reference file rejection."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            manifest = tmppath / "plugin.json"
+            manifest.write_text('{"name": "agy-matt"}', encoding="utf-8")
+            skills_dir = tmppath / "skills"
+            skill_dir = skills_dir / "implement"
+            skill_dir.mkdir(parents=True)
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir(parents=True)
+
+            skill_file = skill_dir / "SKILL.md"
+            skill_file.write_text(
+                "---\nname: implement\ndescription: Use when implementing.\n---\n"
+                "# Implement\n\n"
+                "See [Missing Recovery](references/missing-recovery.md) for details.\n",
+                encoding="utf-8",
+            )
+
+            link_cnt, errors = self.validator.validate_file(skill_file, tmppath)
+            broken_errs = [e for e in errors if e.category == "BROKEN_INTERNAL_LINK"]
+            self.assertEqual(len(broken_errs), 1, f"Expected BROKEN_INTERNAL_LINK, got {errors}")
+            self.assertIn("references/missing-recovery.md", broken_errs[0].message)
+
+            # Test CLI failure
+            cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+            proc = subprocess.run(
+                [str(cli_path), "--root", tmpdir, "--no-color"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAILED", proc.stdout)
+            self.assertIn("BROKEN_INTERNAL_LINK", proc.stdout)
+
+    def test_link_anchors_edge_prog_disc_02_bidirectional_navigation_and_collision_avoidance(self):
+        """[EDGE-PROG-DISC-02] Assert bidirectional reference navigation and collision-free anchor integrity."""
+        manifest_validator = ManifestValidator()
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        diag_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
+
+        errs_implement = manifest_validator.validate_skill_reference_navigation(implement_path)
+        self.assertEqual(errs_implement, [], f"Implement reference navigation errors: {errs_implement}")
+
+        errs_diag = manifest_validator.validate_skill_reference_navigation(diag_path)
+        self.assertEqual(errs_diag, [], f"Diagnosing bugs reference navigation errors: {errs_diag}")
+
+        # Seam anchors assertion
+        err_recovery = REPO_ROOT / "skills" / "implement" / "references" / "error-handling-and-recovery.md"
+        probe_cat = REPO_ROOT / "skills" / "diagnosing-bugs" / "references" / "probe-catalogue-and-falsification.md"
+
+        self.assertIn("navigation_anchors", self.validator.extract_file_anchors(err_recovery))
+        self.assertIn("navigation_anchors", self.validator.extract_file_anchors(probe_cat))
+
+    def test_link_anchors_missing_backlink_rejection(self):
+        """[EDGE-PROG-DISC-02] Reference document lacking a verified backlink triggers MISSING_BACKLINK."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "test-skill"
+            skill_dir.mkdir(parents=True)
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir(parents=True)
+
+            (skill_dir / "SKILL.md").write_text(
+                "---\nname: test-skill\ndescription: Test skill. Use when testing.\n---\n# Test Skill\n\n## Section A\n",
+                encoding="utf-8",
+            )
+            (refs_dir / "ref-without-backlink.md").write_text(
+                "# Reference Doc\n\nNo link back to SKILL.md.\n",
+                encoding="utf-8",
+            )
+
+            manifest_validator = ManifestValidator()
+            errs = manifest_validator.validate_skill_reference_navigation(skill_dir / "SKILL.md")
+            missing = [e for e in errs if e.category == "MISSING_BACKLINK"]
+            self.assertEqual(len(missing), 1, f"Expected MISSING_BACKLINK, got: {errs}")
+            self.assertIn("ref-without-backlink.md", missing[0].message)
+
+    def test_link_anchors_heading_collision_rejection(self):
+        """[EDGE-PROG-DISC-02] Shared heading anchors between SKILL.md and reference trigger ANCHOR_COLLISION."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "test-skill"
+            skill_dir.mkdir(parents=True)
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir(parents=True)
+
+            (skill_dir / "SKILL.md").write_text(
+                "---\nname: test-skill\ndescription: Test skill. Use when testing.\n---\n# Test Skill\n\n## Common Rationalizations\nSome content\n",
+                encoding="utf-8",
+            )
+            (refs_dir / "ref-colliding.md").write_text(
+                "# Reference Doc\n\n[← Back to parent](../SKILL.md)\n\n## Common Rationalizations\nColliding section\n",
+                encoding="utf-8",
+            )
+
+            manifest_validator = ManifestValidator()
+            errs = manifest_validator.validate_skill_reference_navigation(skill_dir / "SKILL.md")
+            collisions = [e for e in errs if e.category == "ANCHOR_COLLISION"]
+            self.assertEqual(len(collisions), 1, f"Expected ANCHOR_COLLISION, got: {errs}")
+            self.assertIn("common-rationalizations", collisions[0].message.lower())
+
+    def test_link_anchors_intra_reference_collision_rejection(self):
+        """[EDGE-PROG-DISC-02] Shared heading anchors between two reference documents trigger ANCHOR_COLLISION."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "test-skill"
+            skill_dir.mkdir(parents=True)
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir(parents=True)
+
+            (skill_dir / "SKILL.md").write_text(
+                "---\nname: test-skill\ndescription: Test skill. Use when testing.\n---\n# Test Skill\n\n## Main Section\n",
+                encoding="utf-8",
+            )
+            (refs_dir / "ref-a.md").write_text(
+                "# Ref A\n\n[← Back to parent](../SKILL.md)\n\n## Shared Subtopic\nContent A\n",
+                encoding="utf-8",
+            )
+            (refs_dir / "ref-b.md").write_text(
+                "# Ref B\n\n[← Back to parent](../SKILL.md)\n\n## Shared Subtopic\nContent B\n",
+                encoding="utf-8",
+            )
+
+            manifest_validator = ManifestValidator()
+            errs = manifest_validator.validate_skill_reference_navigation(skill_dir / "SKILL.md")
+            collisions = [e for e in errs if e.category == "ANCHOR_COLLISION"]
+            self.assertEqual(len(collisions), 1, f"Expected ANCHOR_COLLISION, got: {errs}")
+            self.assertIn("shared-subtopic", collisions[0].message.lower())
 
 
 class TestHierarchicalWorkerIntegrityValidator(unittest.TestCase):
@@ -2057,7 +2681,295 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             self.assertTrue(any(e.category == "INSTALLER_NOT_FOUND" and "install.sh" in e.message for e in errors))
 
 
+class TestModularSubagentOrchestrationRules(unittest.TestCase):
+    """
+    Test suite for Ticket 04: Modular Subagent Orchestration Architecture and Include Composition.
+    Verifies scenarios [ORCH-MOD-01] and [ERR-ORCH-MOD-01].
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator() if ManifestValidator is not None else None
+        self.assertTrue(self.validator is not None, "ManifestValidator must be importable")
+
+    def test_rules_orch_mod_01_modular_decomposition_and_include_composition(self):
+        """[ORCH-MOD-01] Modular decomposition into rules/orchestration/ and composition via native include directives."""
+        orch_master = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.assertTrue(orch_master.is_file(), "rules/subagent-orchestration.md must exist")
+        content = orch_master.read_text(encoding="utf-8")
+
+        # Must retain canonical preamble contracts
+        self.assertIn("## 1. The Anti-Monolithic Invariant", content)
+        self.assertIn("## 2. The 8 Automatic Delegation Triggers", content)
+        self.assertIn("## 3. Context Pointer Discipline & The Structured Subagent Brief", content)
+        self.assertIn("## 4. Swarm Orchestration & Concurrency Lifecycle", content)
+
+        # Must retain 6-field brief schema tags
+        for tag in (
+            "<role_and_objective>",
+            "<context_pointers>",
+            "<architectural_seam>",
+            "<verification_gate>",
+            "<strict_guardrails>",
+            "<completion_protocol>",
+        ):
+            self.assertIn(tag, content, f"subagent-orchestration.md must retain brief tag '{tag}'")
+
+        # Must compose modular triggers via native Antigravity include directives
+        required_directives = [
+            ("trigger-a", "orchestration/trigger-a-spec-and-implementation.md"),
+            ("trigger-b", "orchestration/trigger-b-code-review.md"),
+            ("trigger-c", "orchestration/trigger-c-bug-diagnosis.md"),
+            ("trigger-d-f", "orchestration/trigger-d-f-research-and-spikes.md"),
+            ("trigger-e", "orchestration/trigger-e-design-swarm.md"),
+            ("trigger-g-h", "orchestration/trigger-g-h-triage-and-security.md"),
+        ]
+        for label, rel_path in required_directives:
+            pattern = rf"@\[{re.escape(label)}\]\({re.escape(rel_path)}\)"
+            self.assertRegex(
+                content,
+                pattern,
+                f"rules/subagent-orchestration.md must include '{rel_path}' with label '{label}'",
+            )
+
+        # Decomposed trigger modules directory and files
+        orch_dir = REPO_ROOT / "rules" / "orchestration"
+        self.assertTrue(orch_dir.is_dir(), "rules/orchestration/ directory must exist")
+
+        for label, rel_path in required_directives:
+            trigger_file = REPO_ROOT / "rules" / rel_path
+            self.assertTrue(trigger_file.is_file(), f"Modular trigger file '{trigger_file}' must exist")
+            trigger_text = trigger_file.read_text(encoding="utf-8")
+            self.assertTrue(trigger_text.strip(), f"Modular trigger file '{trigger_file}' must not be empty")
+
+        # Check self-contained trigger content preservation
+        trigger_a_text = (orch_dir / "trigger-a-spec-and-implementation.md").read_text(encoding="utf-8")
+        self.assertIn("Trigger A", trigger_a_text)
+        self.assertIn("Sub-Trigger A1", trigger_a_text)
+        self.assertIn("Sub-Trigger A2", trigger_a_text)
+        self.assertIn("Sub-Trigger A3", trigger_a_text)
+        self.assertIn("Sub-Trigger A4", trigger_a_text)
+        self.assertIn("spec-implementer", trigger_a_text)
+
+        trigger_b_text = (orch_dir / "trigger-b-code-review.md").read_text(encoding="utf-8")
+        self.assertIn("Trigger B", trigger_b_text)
+        self.assertIn("code-reviewer", trigger_b_text)
+
+        trigger_c_text = (orch_dir / "trigger-c-bug-diagnosis.md").read_text(encoding="utf-8")
+        self.assertIn("Trigger C", trigger_c_text)
+        self.assertIn("bug-diagnoser", trigger_c_text)
+        self.assertIn("Attack the Premise", trigger_c_text)
+
+        trigger_df_text = (orch_dir / "trigger-d-f-research-and-spikes.md").read_text(encoding="utf-8")
+        self.assertIn("Trigger D", trigger_df_text)
+        self.assertIn("primary-researcher", trigger_df_text)
+        self.assertIn("Trigger F", trigger_df_text)
+        self.assertIn("prototype-builder", trigger_df_text)
+
+        trigger_e_text = (orch_dir / "trigger-e-design-swarm.md").read_text(encoding="utf-8")
+        self.assertIn("Trigger E", trigger_e_text)
+        self.assertIn("design-explorer", trigger_e_text)
+
+        trigger_gh_text = (orch_dir / "trigger-g-h-triage-and-security.md").read_text(encoding="utf-8")
+        self.assertIn("Trigger G", trigger_gh_text)
+        self.assertIn("issue-triager", trigger_gh_text)
+        self.assertIn("Trigger H", trigger_gh_text)
+        self.assertIn("security-auditor", trigger_gh_text)
+
+    def test_rules_err_orch_mod_01_missing_trigger_include_target_rejection(self):
+        """[ERR-ORCH-MOD-01] Missing or malformed trigger include target error rejection."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+
+            # Master composer AGENTS.md
+            (rules_dir / "AGENTS.md").write_text(
+                "# Standards\n@[behavior](gemini-behavior-guardrails.md)\n@[ops](operational-invariants.md)\n@[code](code-quality-invariants.md)\n",
+                encoding="utf-8",
+            )
+            for tricameral in ("gemini-behavior-guardrails.md", "operational-invariants.md", "code-quality-invariants.md"):
+                (rules_dir / tricameral).write_text(f"# {tricameral}\nContent\n", encoding="utf-8")
+
+            # Orchestration master entrypoint with a broken include target
+            broken_orch = (
+                "# Autonomous Subagent Orchestration & Delegation Rules\n\n"
+                "@[broken-trigger](orchestration/missing-trigger.md)\n"
+            )
+            orch_path = rules_dir / "subagent-orchestration.md"
+            orch_path.write_text(broken_orch, encoding="utf-8")
+
+            # validate_rules must detect broken include directive in rules directory
+            scanned, errors = self.validator.validate_rules(rules_dir)
+            target_errors = [e for e in errors if e.category == "RULE_INCLUDE_TARGET_NOT_FOUND"]
+            self.assertTrue(len(target_errors) >= 1, f"Expected RULE_INCLUDE_TARGET_NOT_FOUND, got: {[e.message for e in errors]}")
+            err = target_errors[0]
+            self.assertEqual(err.file_path, orch_path)
+            self.assertIn("broken-trigger", err.message)
+            self.assertIn("orchestration/missing-trigger.md", err.message)
+
+            # validate_rule_size_limit directly on the file must also detect the broken include
+            size, size_errors = self.validator.validate_rule_size_limit(orch_path)
+            size_target_errors = [e for e in size_errors if e.category == "RULE_INCLUDE_TARGET_NOT_FOUND"]
+            self.assertTrue(len(size_target_errors) >= 1, f"Expected size limit validator to report broken target, got: {size_errors}")
+            err_size = size_target_errors[0]
+            self.assertEqual(err_size.file_path, orch_path)
+            self.assertIn("broken-trigger", err_size.message)
+            self.assertIn("orchestration/missing-trigger.md", err_size.message)
+
+
+class TestRuleSizeCeilingAndCircularIncludeProtection(unittest.TestCase):
+    """
+    Test suite for Ticket 05: Rule Size Ceiling Boundary and Circular Reference Protection.
+    Verifies scenarios [EDGE-ORCH-MOD-01] and [ERR-ORCH-MOD-02].
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator() if ManifestValidator is not None else None
+        self.assertTrue(self.validator is not None, "ManifestValidator must be importable")
+
+    def test_rule_size_edge_orch_mod_01_composed_rule_ceiling_boundary(self):
+        """[EDGE-ORCH-MOD-01] Composed rule size ceiling boundary compliance under 20,000 bytes."""
+        # 1. Real repo Master Composer rules/AGENTS.md and included rules must be <= 20,000 bytes
+        real_size, real_errors = self.validator.validate_rule_size_limit(REPO_ROOT / "rules")
+        self.assertEqual(real_errors, [], f"Real rules must have 0 size errors, got: {real_errors}")
+        self.assertLessEqual(real_size, 20_000, f"Real rules footprint ({real_size} bytes) must be <= 20,000 bytes")
+        self.assertGreater(real_size, 0)
+
+        # 2. Mock modular rule hierarchy under 20,000 bytes passes cleanly
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            orch_dir = rules_dir / "orchestration"
+            orch_dir.mkdir(parents=True)
+
+            (rules_dir / "AGENTS.md").write_text(
+                "# Standards\n@[behavior](behavior.md)\n@[ops](operational.md)\n",
+                encoding="utf-8",
+            )
+            (rules_dir / "behavior.md").write_text("Behavior rules\n", encoding="utf-8")
+            (rules_dir / "operational.md").write_text("Operational rules\n@[orch](orchestration/trigger-a.md)\n", encoding="utf-8")
+            (orch_dir / "trigger-a.md").write_text("Trigger A modular content\n", encoding="utf-8")
+
+            size, errors = self.validator.validate_rule_size_limit(rules_dir)
+            self.assertEqual(errors, [])
+            self.assertLessEqual(size, 20_000)
+            self.assertGreater(size, 0)
+
+        # 3. Mock document exceeding 20,000 bytes is rejected with RULE_SIZE_LIMIT_EXCEEDED detailing byte count and overflow
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            orch_dir = rules_dir / "orchestration"
+            orch_dir.mkdir(parents=True)
+
+            (rules_dir / "AGENTS.md").write_text(
+                "# Standards\n@[bloat](orchestration/bloat-trigger.md)\n",
+                encoding="utf-8",
+            )
+            (orch_dir / "bloat-trigger.md").write_text("X" * 21_500, encoding="utf-8")
+
+            size, errors = self.validator.validate_rule_size_limit(rules_dir)
+            self.assertGreater(size, 20_000)
+            size_errors = [e for e in errors if e.category == "RULE_SIZE_LIMIT_EXCEEDED"]
+            self.assertTrue(len(size_errors) >= 1, f"Expected RULE_SIZE_LIMIT_EXCEEDED, got: {errors}")
+            err = size_errors[0]
+            self.assertIn(str(size), err.message)
+            overflow = size - 20_000
+            self.assertIn(str(overflow), err.message)
+
+    def test_rule_size_err_orch_mod_02_circular_include_recursion_rejection(self):
+        """[ERR-ORCH-MOD-02] Circular include recursion detection and cycle path identification."""
+        # Scenario A: trigger-a referencing ../subagent-orchestration.md
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            orch_dir = rules_dir / "orchestration"
+            orch_dir.mkdir(parents=True)
+
+            orch_master = rules_dir / "subagent-orchestration.md"
+            trigger_a = orch_dir / "trigger-a-spec-and-implementation.md"
+
+            orch_master.write_text(
+                "# Orchestration\n@[trigger-a](orchestration/trigger-a-spec-and-implementation.md)\n",
+                encoding="utf-8",
+            )
+            trigger_a.write_text(
+                "# Trigger A\n@[circular-orch](../subagent-orchestration.md)\n",
+                encoding="utf-8",
+            )
+
+            size, errors = self.validator.validate_rule_size_limit(orch_master)
+            circ_errors = [e for e in errors if e.category == "RULE_CIRCULAR_INCLUDE"]
+            self.assertTrue(len(circ_errors) >= 1, f"Expected RULE_CIRCULAR_INCLUDE, got: {errors}")
+            err = circ_errors[0]
+            self.assertIn("subagent-orchestration.md", err.message)
+            self.assertIn("trigger-a-spec-and-implementation.md", err.message)
+            self.assertIn("->", err.message)
+
+        # Scenario B: cyclic dependency between trigger files (trigger-a <-> trigger-b)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            orch_dir = rules_dir / "orchestration"
+            orch_dir.mkdir(parents=True)
+
+            trigger_a = orch_dir / "trigger-a.md"
+            trigger_b = orch_dir / "trigger-b.md"
+
+            trigger_a.write_text("# Trigger A\n@[to-b](trigger-b.md)\n", encoding="utf-8")
+            trigger_b.write_text("# Trigger B\n@[to-a](trigger-a.md)\n", encoding="utf-8")
+
+            size, errors = self.validator.validate_rule_size_limit(trigger_a)
+            circ_errors = [e for e in errors if e.category == "RULE_CIRCULAR_INCLUDE"]
+            self.assertTrue(len(circ_errors) >= 1, f"Expected RULE_CIRCULAR_INCLUDE, got: {errors}")
+            err = circ_errors[0]
+            self.assertIn("trigger-a.md", err.message)
+            self.assertIn("trigger-b.md", err.message)
+            self.assertIn("->", err.message)
+
+    def test_rule_size_err_orch_mod_02_unreadable_rule_permission_failure_rejection(self):
+        """[ERR-ORCH-MOD-02] Unreadable rule file permission failure rejection with code FILE_READ_ERROR."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            orch_dir = rules_dir / "orchestration"
+            orch_dir.mkdir(parents=True)
+
+            orch_master = rules_dir / "subagent-orchestration.md"
+            trigger_unreadable = orch_dir / "trigger-unreadable.md"
+
+            orch_master.write_text(
+                "# Orchestration\n@[unreadable](orchestration/trigger-unreadable.md)\n",
+                encoding="utf-8",
+            )
+            trigger_unreadable.write_text("# Unreadable content\n", encoding="utf-8")
+            trigger_unreadable.chmod(0)
+
+            try:
+                size, errors = self.validator.validate_rule_size_limit(orch_master)
+                read_errors = [e for e in errors if e.category == "FILE_READ_ERROR"]
+                self.assertTrue(len(read_errors) >= 1, f"Expected FILE_READ_ERROR, got: {errors}")
+                err = read_errors[0]
+                self.assertEqual(err.file_path, trigger_unreadable)
+                self.assertIn("Could not read rule file", err.message)
+            finally:
+                trigger_unreadable.chmod(0o644)
+
+
 if __name__ == "__main__":
+    filtered_args = []
+    for arg in sys.argv:
+        if arg.startswith("--maxfail"):
+            if "-f" not in filtered_args:
+                filtered_args.append("-f")
+        else:
+            filtered_args.append(arg)
+    sys.argv = filtered_args
     unittest.main()
 
 

@@ -1,0 +1,89 @@
+# Implement: Error Handling and Recovery Reference
+
+<a id="navigation_anchors"></a>
+[← Back to implement SKILL.md](../SKILL.md)
+
+This reference document details complex error recovery cascades, retry matrices, and fallback procedures for `/implement` orchestration.
+
+---
+
+## 1. Pre-Flight Ticket Rejection Recovery
+
+When a ticket fails the Deterministic Pre-Flight Ticket Rejection Gate ([REJ-01], [REJ-02]):
+- **Missing Line Anchors**: The `**Context:**` key lacks `#Lxx-Lyy`. Halt immediately and direct the user to regenerate the ticket via `/to-tickets`.
+- **Ambiguous Seam**: The `**Seam:**` key does not point to an exact file and symbol (`path/to/file.ts#symbol_or_handler`). Halt immediately without exploring codebase.
+- **Untargeted Verification**: Broad test suites without scenario or file scoping are rejected. Require targeted flags (`-k`, `-t`).
+- **Missing BDD Scenarios**: Rejects tickets lacking Given/When/Then scenarios.
+- **Missing Completion Protocol**: Rejects tickets lacking the `## Completion Protocol` section.
+
+Diagnostic response format:
+```markdown
+🛑 HALT: Pre-Flight Ticket Rejection Gate Failed
+Violations:
+- [ERR-REJ-01] Missing line anchor in Context pointer
+Action: Run /to-tickets to regenerate ticket with valid pre-flight contracts.
+```
+
+---
+
+## 2. Adaptive Review Escalation Matrix
+
+The Pipeline Coordinator autonomously routes intermediate builder results based on empirical risk signals:
+
+| Risk Signal | Fast Path (~80% Leaf Tickets) | Escalation Path (Stage 2 Improvement) |
+| :--- | :--- | :--- |
+| **Deep Verification** | 100% Deep Verification reported | Any Unverified warnings or mock boundaries |
+| **Retry Count** | <= 2 test iterations | >= 3 retry cycles / test iterations |
+| **Attack Surface** | Zero public attack surface touched | Touches `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, schema |
+| **Action** | Skip Stage 2; proceed directly to Step 4 | Dispatch Stage 2 Active Improvement Worker (`code-reviewer`) |
+
+---
+
+## 3. Fail-Safe Escalation Degradation Protocol ([ESC-01])
+
+When Stage 2 Active Review subagent dispatch encounters an IPC timeout, rate limit error, or model quota exhaustion:
+1. **Degradation Status**: Mark the escalation status as `ESCALATION_BYPASSED_TIMEOUT`.
+2. **Explicit Risk Advisory**: Append an explicit risk advisory to the ticket completion record and summary:
+   > ⚠️ **Risk Advisory**: Stage 2 adversarial review was bypassed due to dispatch timeout / quota exhaustion (`ESCALATION_BYPASSED_TIMEOUT`). Implementation relies exclusively on Stage 1 builder verification and primary terminal double-verification.
+3. **Direct Advancement**: Advance directly to Stage 3 Double-Verification Gate in the primary terminal without deadlocking the pipeline.
+4. **Anti-Thrash & Model Invariants**: The coordinator operates without looping retries and strictly avoids downgrading to low-reasoning models (`flash`).
+
+---
+
+## 4. Circuit Breaker Activation Protocol
+
+If the builder subagent experiences 2 consecutive failing test cycles or an insurmountable architectural contradiction:
+- **Immediate Halt**: Halt retries immediately (Attack the Premise).
+- **Failure Diagnostic**: Return `<shared_premise>` and `<falsification_test>` blocks to the orchestrator for developer consultation:
+  ```markdown
+  <shared_premise>
+  [Underlying assumption common to both failed attempts]
+  </shared_premise>
+  <falsification_test>
+  [Assertion proving or disproving premise]
+  </falsification_test>
+  ```
+- **Operator Escalation**: Prompt developer via `ask_question` with empirical findings rather than making speculative third attempts.
+
+---
+
+## 5. Double-Verification Gate Diagnostics & Remediation
+
+When targeted double-verification commands fail during Step 4:
+- **Non-Zero Exit Status**: Do NOT declare completion or update ticket status on disk.
+- **Diagnostic Capture**: Capture the exact failing assertions, stack traces, and compiler diagnostics.
+- **Targeted Remediation Dispatch**: If the failure is a localized bug, dispatch a targeted remediation subagent with the exact failure output and `<instructions>` to fix in-place.
+- **Architectural Contradiction**: If the failure indicates an unresolvable contradiction with upstream specifications, halt and escalate to the operator.
+
+---
+
+## 6. Runbook Resolution Recovery & Idempotency
+
+When executing Step 5 ticket resolution:
+- **Consumer Workspace Fallback**: Use `[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>` to prevent exit code 127 in consumer workspaces.
+- **Commit-Based Idempotency**: If `commit-sha` is already recorded in `reviewedCommits`, `resolve-ticket.sh` outputs an idempotent confirmation message with exit code 0.
+- **State Teardown Recovery**: If `execution-state.json` is missing or corrupted, the script logs a warning and reconstructs minimal state from git commits.
+
+---
+
+[← Back to implement SKILL.md](../SKILL.md)

@@ -315,3 +315,100 @@ Core implementation, diagnostic, and review subagent prompts (`agents/spec-imple
 - GIVEN either a pure Python 3 stdlib and Bash plugin workspace (such as `agy-matt`, lacking `package.json` and `tsconfig.json`) or a TypeScript workspace containing `tsconfig.json`
 - WHEN a subagent or `scripts/adaptive-gate.sh` (`scripts/internal/adaptive_gate.py`) resolves the verification gate for an active ticket
 - THEN in the Python/Bash workspace, the cascade MUST resolve cleanly to the ticket's `Verification:` command or Tier 1 repository verification entrypoint (`./scripts/verify-plugin-integrity.sh` / `python3 -m unittest`) without failing on missing `npm` or `tsc` binaries, whereas in the TypeScript workspace `tsc --noEmit` MUST remain strictly enforced per `[TYPE-01]`
+
+### Requirement: Subagent Orchestration Modularization and Include Architecture
+The orchestration subsystem in `rules/` MUST modularize the monolithic `rules/subagent-orchestration.md` into thematic, single-responsibility trigger rule documents under `rules/orchestration/` (`trigger-a-spec-and-implementation.md`, `trigger-b-code-review.md`, `trigger-c-bug-diagnosis.md`, `trigger-d-f-research-and-spikes.md`, `trigger-e-design-swarm.md`, and `trigger-g-h-triage-and-security.md`), maintaining `rules/subagent-orchestration.md` as the canonical master entrypoint composing them via Antigravity native include directives (`@[trigger-label](orchestration/<trigger-file>.md)`). The composed rules architecture and all individual and expanded include trees MUST comply with the mechanical size ceiling of `<= 20,000` bytes (`MAX_EXPANDED_RULE_BYTES`), while `ManifestValidator.validate_rules()` and `ManifestValidator.validate_rule_size_limit()` in `scripts/internal/verify_integrity.py` enforce referential integrity and size bounds across all orchestration modules.
+
+#### Scenario: [ORCH-MOD-01] Modular decomposition into rules/orchestration/ and composition via native include directives
+- GIVEN the monolithic orchestration rule `rules/subagent-orchestration.md` containing Triggers A through H
+- WHEN the orchestration subsystem is refactored into modular subagent rules under `rules/orchestration/`
+- THEN `rules/subagent-orchestration.md` MUST retain canonical preamble contracts (Anti-Monolithic Invariant, 6-field Structured Subagent Brief contract, and context hygiene rules) and compose the modular triggers via native Antigravity include directives (`@[trigger-a](orchestration/trigger-a-spec-and-implementation.md)`, `@[trigger-b](orchestration/trigger-b-code-review.md)`, `@[trigger-c](orchestration/trigger-c-bug-diagnosis.md)`, `@[trigger-d-f](orchestration/trigger-d-f-research-and-spikes.md)`, `@[trigger-e](orchestration/trigger-e-design-swarm.md)`, `@[trigger-g-h](orchestration/trigger-g-h-triage-and-security.md)`)
+- AND each decomposed trigger module in `rules/orchestration/` MUST be a self-contained, valid Markdown rule preserving all behavioral constraints, sub-trigger invariants, and subagent mappings
+
+#### Scenario: [ERR-ORCH-MOD-01] Missing or malformed trigger include target error rejection
+- GIVEN `rules/subagent-orchestration.md` containing an include directive `@\[label\](target)` pointing to a non-existent file or malformed path (such as `orchestration/missing-trigger.md`)
+- WHEN `ManifestValidator.validate_rules()` or `ManifestValidator.validate_rule_size_limit()` in `scripts/internal/verify_integrity.py` (via `./scripts/verify-plugin-integrity.sh`) validates rules architecture
+- THEN the validator MUST detect the broken include target and emit an explicit `ValidationError` with code `RULE_INCLUDE_TARGET_NOT_FOUND`
+- AND the validation process MUST fail with a non-zero exit code (`1`) identifying the referencing file, label, and missing target path
+
+#### Scenario: [EDGE-ORCH-MOD-01] Composed rule size ceiling boundary compliance under 20,000 bytes
+- GIVEN the Master Composer `rules/AGENTS.md` and all included modular rules including `rules/subagent-orchestration.md` and its decomposed modules in `rules/orchestration/`
+- WHEN `ManifestValidator.validate_rule_size_limit()` recursively expands all `@\[label\](path)` directives across the rules tree
+- THEN each recursively expanded top-level rule document MUST measure strictly less than or equal to `20,000` UTF-8 bytes (`MAX_EXPANDED_RULE_BYTES`)
+- AND any expanded document exceeding `20,000` bytes MUST be rejected with a `RULE_SIZE_LIMIT_EXCEEDED` `ValidationError` detailing the exact byte count and overflow amount
+
+#### Scenario: [ERR-ORCH-MOD-02] Circular include recursion and unreadable rule permission failure rejection
+- GIVEN modular trigger rule documents in `rules/orchestration/` containing a circular include directive (such as `trigger-a-spec-and-implementation.md` referencing `../subagent-orchestration.md` or a cyclic dependency between trigger files) or an unreadable rule file due to filesystem permission failure
+- WHEN `ManifestValidator.validate_rule_size_limit()` recursively expands the include graph during integrity verification
+- THEN the validator MUST detect the circular reference or unreadable rule file and emit an explicit `ValidationError` with code `RULE_CIRCULAR_INCLUDE` or `FILE_READ_ERROR`
+- AND the validation process MUST fail with a non-zero exit code (`1`) identifying the offending file and circular cycle path, preventing unbounded recursion and silent truncation
+
+### Requirement: Progressive Disclosure Ceiling for Primary Skills
+The primary engineering skill runbooks (`skills/implement/SKILL.md` and `skills/diagnosing-bugs/SKILL.md`) MUST enforce the **Progressive Disclosure Ceiling** by maintaining concise core operational guidance strictly below or equal to `250` lines, offloading high-volume error recovery cascades, fallback matrices, probe registries, and diagnostic catalogs into dedicated reference documents under `skills/<skill>/references/` (`skills/implement/references/error-handling-and-recovery.md` and `skills/diagnosing-bugs/references/probe-catalogue-and-falsification.md`), connected via verified relative markdown links while preserving core execution step sequences, milestone notifications, and double-verification gates.
+
+#### Scenario: [PROG-DISC-01] Soft ceiling <= 250 lines for primary skills with extraction to references
+- GIVEN the primary skill runbooks `skills/implement/SKILL.md` and `skills/diagnosing-bugs/SKILL.md` exceeding 400 lines
+- WHEN the progressive disclosure refactoring is applied to both skills
+- THEN `skills/implement/SKILL.md` and `skills/diagnosing-bugs/SKILL.md` MUST measure strictly less than or equal to `250` physical lines each
+- AND complex error recovery flows, retry matrices, and fallback procedures from `skills/implement/SKILL.md` MUST be extracted into `skills/implement/references/error-handling-and-recovery.md`
+- AND probe registries, diagnostic tool hierarchies, and falsifiable prediction templates from `skills/diagnosing-bugs/SKILL.md` MUST be extracted into `skills/diagnosing-bugs/references/probe-catalogue-and-falsification.md`
+- AND both `SKILL.md` files MUST maintain explicit relative links pointing to their extracted reference documents
+
+#### Scenario: [ERR-PROG-DISC-01] Broken relative reference link or missing extracted reference file rejection
+- GIVEN a primary skill (`skills/implement/SKILL.md` or `skills/diagnosing-bugs/SKILL.md`) containing a relative reference link to a missing or misnamed file in `references/` (e.g., `[Error Recovery](references/missing-file.md)`)
+- WHEN internal link verification runs (via `./scripts/verify-plugin-integrity.sh` or `ManifestValidator.validate_all()`)
+- THEN the integrity validator MUST flag the dead link with an explicit `ValidationError` or link integrity error
+- AND the validation process MUST fail with a non-zero exit code (`1`) identifying the source markdown file, anchor text, and unresolvable target path
+
+#### Scenario: [EDGE-PROG-DISC-01] Runbook sequence and milestone contract preservation across progressive disclosure
+- GIVEN `skills/implement/SKILL.md` and `skills/diagnosing-bugs/SKILL.md` after line extraction under the 250-line ceiling
+- WHEN a developer or agent inspects the core execution flow within either `SKILL.md`
+- THEN `skills/implement/SKILL.md` MUST retain all 5 sequential steps (Step 1 Ingestion, Step 2 Builder Dispatch, Step 3 Review Gate, Step 4 Double-Verification Gate, Step 5 Completion Artifact & Branch Commit), Milestone 1-3 notifications, and the `--direct` escape hatch
+- AND `skills/diagnosing-bugs/SKILL.md` MUST retain the 3-stage ephemeral swarm runbook (Step 1 Coordinator Persona, Step 2 Isolator Worker, Step 3 Falsification Worker, Step 4 Fix Worker, Step 5 Double-Verification Gate) and the `--diagnose-only` and `--direct` execution scopes
+- AND zero operational milestones, verification criteria, or lifecycle gates may be omitted or broken by the extraction
+
+#### Scenario: [ERR-PROG-DISC-02] Primary skill line count ceiling overflow and YAML frontmatter validation failure
+- GIVEN a primary skill runbook (`skills/implement/SKILL.md` or `skills/diagnosing-bugs/SKILL.md`) that exceeds the `250` physical line count ceiling (e.g. 251+ lines) or contains malformed YAML frontmatter (such as missing required `name` or `description` attributes)
+- WHEN `./scripts/verify-plugin-integrity.sh` or `ManifestValidator.validate_skill()` validates skill runbooks
+- THEN the validation gate MUST reject the skill runbook with an explicit `ValidationError` (such as `SKILL_LINE_COUNT_EXCEEDED` or `SKILL_FRONTMATTER_INVALID`) detailing the line count overflow or YAML syntax violation
+- AND the verification process MUST fail with a non-zero exit code (`1`), preventing regression into monolithic runbook sprawl
+
+#### Scenario: [EDGE-PROG-DISC-02] Bidirectional reference navigation and anchor collision avoidance
+- GIVEN extracted reference documents `skills/implement/references/error-handling-and-recovery.md` and `skills/diagnosing-bugs/references/probe-catalogue-and-falsification.md`
+- WHEN an agent or developer navigates between the primary `SKILL.md` runbook and its extracted reference documents
+- THEN each extracted reference document MUST include a verified backlink navigating back to its canonical parent `SKILL.md` runbook
+- AND all heading anchors across both parent `SKILL.md` and reference documents MUST be collision-free, ensuring unambiguous intra-skill referencing and idempotent navigation without cyclical dead ends
+
+### Requirement: Skill Self-Containment and Local Resource Harmonization
+All domain-specific template assets (`templates/codemod/` and `templates/scenario/`) MUST be relocated from the root `templates/` directory into their canonical skill resource directories (`skills/codemod/resources/` and `skills/scenario/resources/`) upholding **Skill Self-Containment**, all relative asset and documentation references across skill runbooks and tests MUST be updated to point to the canonical local resource locations, and `ManifestValidator.validate_templates()` in `scripts/internal/verify_integrity.py` MUST discover and validate template assets with syntactic, non-empty, and schema parity across both repository root `templates/` and local `skills/<skill>/resources/`.
+
+#### Scenario: [SELF-CONT-01] Skill template relocation to local resources directories and link updates
+- GIVEN domain templates `templates/codemod/native-ts-transformer.ts`, `templates/codemod/ts-morph-transformer.ts`, and `templates/scenario/factory-template.ts` located in the root `templates/` directory
+- WHEN the template assets are harmonized under Skill Self-Containment
+- THEN `templates/codemod/` MUST be relocated to `skills/codemod/resources/` and `templates/scenario/` MUST be relocated to `skills/scenario/resources/`
+- AND all references and relative links in `skills/codemod/SKILL.md` and `skills/scenario/SKILL.md` MUST be updated to reference their local `resources/` directories without referencing root `templates/codemod/` or `templates/scenario/`
+- AND root `templates/` MUST no longer contain `codemod/` or `scenario/` subdirectories
+
+#### Scenario: [ERR-SELF-CONT-01] Stale template path reference or malformed template syntax rejection
+- GIVEN a skill runbook, test file, or script containing a stale relative link to `../../templates/codemod/` or `../../templates/scenario/`, or a relocated template file containing empty contents or invalid TypeScript/JSON syntax
+- WHEN `./scripts/verify-plugin-integrity.sh` (via `ManifestValidator`) validates template syntax, asset presence, and link integrity
+- THEN `ManifestValidator` MUST detect the stale path or invalid template syntax and emit an actionable `ValidationError` (such as `DEAD_LINK_ERROR` or `TEMPLATE_EMPTY`)
+- AND the verification process MUST exit with code `1` pinpointing the exact offending file path and invalid reference
+
+#### Scenario: [EDGE-SELF-CONT-01] ManifestValidator template discovery parity across root and local skill resources
+- GIVEN template assets distributed across both repository root `templates/` (e.g. `report-template.html`, `prototype-switcher.html`, `report-tokens.css`, `matt-gate.json`) and local skill resource directories (`skills/codemod/resources/*.ts`, `skills/scenario/resources/*.ts`, `skills/to-tickets/resources/*.md`)
+- WHEN `ManifestValidator.validate_templates()` in `scripts/internal/verify_integrity.py` executes during plugin integrity validation or bundle packaging (`scripts/package-bundle.sh`)
+- THEN `validate_templates()` MUST validate template assets discovered across root `templates/` and all `skills/*/resources/` subdirectories with full parity
+- AND all relocated TypeScript transformer and factory templates in `skills/codemod/resources/` and `skills/scenario/resources/` MUST pass non-empty asset validation, returning zero false-positive errors on clean repositories
+
+#### Scenario: [ERR-SELF-CONT-02] Duplicate template asset collision and deprecated root path residue rejection
+- GIVEN a state where template files reside concurrently in both root `templates/` (e.g. residual `templates/codemod/` or `templates/scenario/` files) and local skill resources (`skills/codemod/resources/` or `skills/scenario/resources/`)
+- WHEN `ManifestValidator.validate_templates()` audits template asset distribution across the repository
+- THEN the validator MUST detect the duplicate asset paths and emit an explicit `ValidationError` (such as `DUPLICATE_TEMPLATE_ASSET` or `DEPRECATED_TEMPLATE_PATH`) requiring complete pruning of deprecated root subdirectories
+- AND relocation routines MUST be strictly idempotent, guaranteeing that repeated execution leaves clean single-source local resources without asset corruption
+
+#### Scenario: [EDGE-SELF-CONT-02] TypeScript AST and factory template execution integrity in local resources
+- GIVEN relocated template assets `skills/codemod/resources/native-ts-transformer.ts`, `skills/codemod/resources/ts-morph-transformer.ts`, and `skills/scenario/resources/factory-template.ts`
+- WHEN the template files are parsed and typechecked by `ManifestValidator.validate_templates()` and TypeScript compiler checks
+- THEN each relocated TypeScript template MUST contain zero double-casting assertions (`as unknown as TargetType`), zero unchecked `any` annotations, and valid TypeScript syntax
+- AND the templates MUST remain fully executable by their respective parent skills (`skills/codemod` and `skills/scenario`) using updated relative resource paths

@@ -54,8 +54,8 @@ This invariant guarantees that if an AST script produces invalid code, the runne
 
 ### Step 2: Deterministic AST Execution
 The transformer script parses code into an AST and applies structured tree mutations. Codemods can be authored using either:
-- **`ts-morph`** ([`templates/codemod/ts-morph-transformer.ts`](../../templates/codemod/ts-morph-transformer.ts)): High-level API for intuitive symbol renaming, import updates, and interface refactoring.
-- **Native TypeScript Compiler API** ([`templates/codemod/native-ts-transformer.ts`](../../templates/codemod/native-ts-transformer.ts)): Zero third-party dependencies; uses built-in `typescript` compiler AST visitors (`ts.transform`, `ts.visitEachChild`).
+- **`ts-morph`** ([`resources/ts-morph-transformer.ts`](./resources/ts-morph-transformer.ts)): High-level API for intuitive symbol renaming, import updates, and interface refactoring.
+- **Native TypeScript Compiler API** ([`resources/native-ts-transformer.ts`](./resources/native-ts-transformer.ts)): Zero third-party dependencies; uses built-in `typescript` compiler AST visitors (`ts.transform`, `ts.visitEachChild`).
 
 ### Step 3: Verification & Auto-Rollback Gate
 Following transformation:
@@ -102,13 +102,13 @@ Following transformation:
 ## Transformer Templates
 
 ### 1. `ts-morph` High-Level Transformer
-Located at [`templates/codemod/ts-morph-transformer.ts`](../../templates/codemod/ts-morph-transformer.ts). Recommended for:
+Located at [`resources/ts-morph-transformer.ts`](./resources/ts-morph-transformer.ts). Recommended for:
 - Renaming exported interfaces or type aliases across multiple packages.
 - Updating method parameters and call-site arguments.
 - Reorganizing module imports and exports.
 
 ### 2. Zero-Dependency Native Compiler API
-Located at [`templates/codemod/native-ts-transformer.ts`](../../templates/codemod/native-ts-transformer.ts). Recommended for:
+Located at [`resources/native-ts-transformer.ts`](./resources/native-ts-transformer.ts). Recommended for:
 - Airgapped, offline, or CI environments without access to download `ts-morph`.
 - Micro-optimizations where minimal runtime overhead is required.
 - Identifier renaming and syntax node swapping.

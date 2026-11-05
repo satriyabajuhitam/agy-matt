@@ -24,7 +24,7 @@ In full-stack TypeScript applications, developers and autonomous subagents frequ
 
 ```mermaid
 flowchart TD
-    ORM["Domain ORM Models<br/>(Prisma Schema / Drizzle Tables)"] --> FACTORY["Factory Blueprint<br/>(templates/scenario/factory-template.ts)"]
+    ORM["Domain ORM Models<br/>(Prisma Schema / Drizzle Tables)"] --> FACTORY["Factory Blueprint<br/>(skills/scenario/resources/factory-template.ts)"]
     FACTORY --> M1["Mode --memory<br/>(Pure In-Memory JS Objects)"]
     FACTORY --> M2["Mode --db<br/>(Relational Worktree Seeder)"]
     
@@ -93,9 +93,9 @@ tests/
     └── subscription.factory.ts      # Subscription entity factory
 ```
 
-### Core Blueprint: `templates/scenario/factory-template.ts`
+### Core Blueprint: `resources/factory-template.ts`
 
-The canonical factory template is located at `templates/scenario/factory-template.ts` and exports four core primitives:
+The canonical factory template is located at [`resources/factory-template.ts`](./resources/factory-template.ts) and exports four core primitives:
 
 1. **`sequence<T>(generator: (id: number) => T): () => T`**:
    Deterministic counter advancing on each invocation (1, 2, 3...).

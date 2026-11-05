@@ -1,12 +1,12 @@
 /**
- * templates/codemod/native-ts-transformer.ts
+ * skills/codemod/resources/native-ts-transformer.ts
  *
  * Zero-Dependency Native TypeScript Compiler API Codemod Transformer Template.
  * Uses official `typescript` compiler AST visitors without third-party wrapper dependencies.
- *
- * Usage:
- *   npx tsx templates/codemod/native-ts-transformer.ts --target "src/**\/*.ts"
  */
+
+// Usage:
+//   npx tsx skills/codemod/resources/native-ts-transformer.ts --target "src/**/*.ts"
 
 import * as ts from 'typescript';
 import * as fs from 'fs';
@@ -44,8 +44,12 @@ export function createIdentifierRenameTransformer(
       return ts.visitEachChild(node, visitor, context);
     };
 
-    return (sourceFile: ts.SourceFile) => {
-      return ts.visitNode(sourceFile, visitor) as ts.SourceFile;
+    return (sourceFile: ts.SourceFile): ts.SourceFile => {
+      const visited = ts.visitNode(sourceFile, visitor);
+      if (!ts.isSourceFile(visited)) {
+        throw new Error(`Expected ts.SourceFile from node visitor, received node kind: ${visited.kind}`);
+      }
+      return visited;
     };
   };
 }

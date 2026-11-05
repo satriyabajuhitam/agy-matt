@@ -14,7 +14,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILL_PATH = REPO_ROOT / "skills" / "scenario" / "SKILL.md"
-TEMPLATE_PATH = REPO_ROOT / "templates" / "scenario" / "factory-template.ts"
+TEMPLATE_PATH = REPO_ROOT / "skills" / "scenario" / "resources" / "factory-template.ts"
 
 
 class TestScenarioSkillRunbook(unittest.TestCase):
@@ -70,10 +70,10 @@ class TestScenarioSkillRunbook(unittest.TestCase):
 
 
 class TestScenarioFactoryTemplate(unittest.TestCase):
-    """Verifies templates/scenario/factory-template.ts structure and type safety blueprint."""
+    """Verifies skills/scenario/resources/factory-template.ts structure and type safety blueprint."""
 
     def test_template_file_exists(self):
-        """Verifies templates/scenario/factory-template.ts exists."""
+        """Verifies skills/scenario/resources/factory-template.ts exists."""
         self.assertTrue(
             TEMPLATE_PATH.exists(),
             f"Missing required factory template blueprint: {TEMPLATE_PATH}",

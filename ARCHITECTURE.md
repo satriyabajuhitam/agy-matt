@@ -109,7 +109,7 @@ Architectural refactoring requires intuitive visual communication beyond plain t
 Large-scale structural refactoring and TDD fixture setup require automated tooling and isolated data models.
 - **Antigravity Upgrade**:
   - **Deterministic AST Codemods**: [`skills/codemod/`](./skills/codemod/) and [`scripts/codemod.sh`](./scripts/codemod.sh) execute TypeScript AST transformations in <2 seconds, protected by a deterministic 3-step auto-rollback gate (clean git check, AST transform, auto-rollback on compiler errors).
-  - **Dual-Mode Scenario Engine**: [`skills/scenario/`](./skills/scenario/) and [`templates/scenario/factory-template.ts`](./templates/scenario/factory-template.ts) generate type-safe domain factories derived directly from ORM schemas. Supports Mode `--memory` for unit TDD and Mode `--db` with foreign-key topological ordering for isolated worktree databases.
+  - **Dual-Mode Scenario Engine**: [`skills/scenario/`](./skills/scenario/) and [`skills/scenario/resources/factory-template.ts`](./skills/scenario/resources/factory-template.ts) generate type-safe domain factories derived directly from ORM schemas. Supports Mode `--memory` for unit TDD and Mode `--db` with foreign-key topological ordering for isolated worktree databases.
 
 ### 4.5 Semantic Defense-in-Depth & Pre-PR Security Gate
 Security must be enforced deterministically before code merges into protected branches.
