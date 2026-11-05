@@ -910,7 +910,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`21-modular-four-stage-task-cockpit-and-mermaid-removal.md`**](./.scratch/command-center-prompt-exclusivity/issues/21-modular-four-stage-task-cockpit-and-mermaid-removal.md) *(Resolved in `65ba706`)*: Modular four-stage task graph cockpit architecture & Mermaid DAG pruning (`[MOD-COCKPIT-01]`).
 - [x] [**`22-workspace-relative-ticket-links-in-task-cockpit.md`**](./.scratch/command-center-prompt-exclusivity/issues/22-workspace-relative-ticket-links-in-task-cockpit.md) *(Resolved in `81bc149`)*: Workspace-relative ticket link navigation in task graph cockpit (`[LINK-COCKPIT-01]`).
 - [x] [**`23-clean-subfolder-ticket-link-navigation-in-task-cockpit.md`**](./.scratch/command-center-prompt-exclusivity/issues/23-clean-subfolder-ticket-link-navigation-in-task-cockpit.md) *(Resolved in `00f2b3e`)*: Clean subfolder ticket link navigation in task graph cockpit (`[LINK-COCKPIT-02]`).
-- [ ] [**`24-ultra-lean-evaluation-starter-commands.md`**](./.scratch/command-center-prompt-exclusivity/issues/24-ultra-lean-evaluation-starter-commands.md) *(Ready)*: Ultra-lean evaluation starter commands in Command Center & Resolver CLI (`[LEAN-EVAL-01]`).
+- [x] [**`24-ultra-lean-evaluation-starter-commands.md`**](./.scratch/command-center-prompt-exclusivity/issues/24-ultra-lean-evaluation-starter-commands.md) *(Resolved in `0ab383a`)*: Ultra-lean evaluation starter commands in Command Center & Resolver CLI (`[LEAN-EVAL-01]`).
 
 
 
