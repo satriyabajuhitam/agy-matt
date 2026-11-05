@@ -507,8 +507,66 @@ class TestCodeReviewRemediationWindowAndSealing(unittest.TestCase):
             "skills/code-review/SKILL.md must prohibit evaluating subsequent attack surfaces on PASS",
         )
 
+    def test_code_review_excision_of_attack_surface_handoff(self):
+        """
+        [ERR-REMED-01] [EDGE-REMED-01] Verifies that skills/code-review/SKILL.md Step 6:
+        - References scenarios [ERR-REMED-01] and [EDGE-REMED-01].
+        - Completely excises Domain A/B attack surface matrix evaluation and 1-line execution
+          handoff commands advancing to /security-audit or /pr.
+        - Mandates that any attempt to autonomously evaluate Domain A/B attack surfaces or draft
+          PR descriptions in the review tab must be rejected ([ERR-REMED-01]).
+        - Restricts review session chat output strictly to the Command Center return instruction under
+          Command Center Prompt Exclusivity ([EXCL-01], [EXCL-02], [BIFUR-02]).
+        - Directly marks remediation window as sealed on initial clean PASS (zero findings), completely
+          bypassing the remediation loop without executing --fix, emitting STOP TURN banner, and directing
+          return to Command Center ([EDGE-REMED-01]).
+        """
+        self.assertTrue(self.code_review_skill.is_file(), "skills/code-review/SKILL.md must exist")
+        content = self.code_review_skill.read_text(encoding="utf-8")
+
+        # Must cite [ERR-REMED-01] and [EDGE-REMED-01]
+        self.assertIn("[ERR-REMED-01]", content, "skills/code-review/SKILL.md must reference scenario [ERR-REMED-01]")
+        self.assertIn("[EDGE-REMED-01]", content, "skills/code-review/SKILL.md must reference scenario [EDGE-REMED-01]")
+
+        # [ERR-REMED-01] Excision of attack surface handoff commands
+        self.assertNotIn("Advancing to /security-audit", content, "skills/code-review/SKILL.md must excise 'Advancing to /security-audit'")
+        self.assertNotIn("Advancing directly to /pr", content, "skills/code-review/SKILL.md must excise 'Advancing directly to /pr'")
+        self.assertNotIn("Dual-Domain Attack Surface Matrix", content, "skills/code-review/SKILL.md must excise Dual-Domain Attack Surface Matrix evaluation")
+
+        # [ERR-REMED-01] Prohibition of execution handoff commands advancing to /security-audit or /pr
+        self.assertTrue(
+            "must not output execution handoff commands advancing to `/security-audit` or `/pr`" in content.lower()
+            or "must not output execution handoff commands advancing to /security-audit or /pr" in content.lower(),
+            "skills/code-review/SKILL.md must mandate agent must not output execution handoff commands advancing to /security-audit or /pr",
+        )
+
+        # [ERR-REMED-01] Rejection of autonomous attack surface evaluation or PR drafting in review tab
+        self.assertTrue(
+            "domain a/b attack surfaces" in content.lower() and "rejected" in content.lower(),
+            "skills/code-review/SKILL.md must mandate that any attempt to evaluate Domain A/B attack surfaces in review tab is rejected",
+        )
+
+        # [ERR-REMED-01] Restrict chat output strictly to Command Center return instruction
+        self.assertTrue(
+            "restricted to the command center return instruction" in content.lower()
+            or "restricted to command center return" in content.lower(),
+            "skills/code-review/SKILL.md must restrict chat output to Command Center return instruction",
+        )
+
+        # [EDGE-REMED-01] Clean initial evaluation bypassing remediation loop directly to sealed state
+        self.assertTrue(
+            "bypassing the remediation loop completely" in content.lower()
+            or "completely bypassing the remediation loop" in content.lower(),
+            "skills/code-review/SKILL.md must specify bypassing the remediation loop on initial clean PASS",
+        )
+        self.assertTrue(
+            "without executing `--fix`" in content or "without executing --fix" in content,
+            "skills/code-review/SKILL.md must specify sealing without executing --fix on initial clean PASS",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

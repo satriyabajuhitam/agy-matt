@@ -94,14 +94,14 @@ The downstream quality, security, delivery, and retrospective skills (`/code-rev
 - AND the agent MUST compile the canonical evidence-driven PR body without requesting manual prose input from the operator
 
 ### Requirement: Self-Contained Worker Starter Brief Generation
-The Command Center session MUST synthesize structured, copy-pasteable Self-Contained Worker Starter Briefs for all unblocked tickets on the active DAG frontier, packaging ticket path, architectural seams, spec scenario tags, verification commands, and strict completion protocol (commit, update task graph, and stop without drafting downstream prompts).
+The Command Center session SHALL synthesize structured, copy-pasteable Self-Contained Worker Starter Briefs for all unblocked tickets on the active DAG frontier, packaging ticket path, architectural seams, spec scenario tags, verification commands, and strict worker termination protocol mandating local commit, task graph update, and immediate turn halt without downstream ticket prompt drafting.
 
 #### Scenario: [BRIEF-01] Structured starter brief emission for active frontier
 - GIVEN a task graph DAG with one or more unblocked frontier tickets under `.scratch/<feature-slug>/issues/`
 - WHEN the Command Center evaluates the active frontier following ticket decomposition or operator report-back
 - THEN the Command Center MUST generate a structured markdown code block for each unblocked frontier ticket
 - AND the brief MUST contain explicit key-values for `Target Ticket`, `Architectural Seam`, `Spec Scenario Tags`, and `Verification Gate`
-- AND the brief MUST contain explicit execution instructions directing the worker to run `/implement <path>`, apply TDD, satisfy Double-Verification, commit to HEAD, update `task-graph.md`, and conclude with Recommend-and-Stop without drafting downstream ticket prompts
+- AND the brief MUST contain explicit execution instructions directing the worker to run `/implement <path>`, apply TDD, satisfy Double-Verification, commit to HEAD, update `task-graph.md`, and conclude with Recommend-and-Stop directing operator return to CC without drafting downstream ticket prompts
 
 #### Scenario: [BRIEF-02] Multi-frontier provisioning for parallel/serial execution
 - GIVEN a task graph DAG with multiple independent unblocked frontier tickets (e.g. Ticket 02 and Ticket 03)
@@ -129,6 +129,40 @@ The Command Center session MUST synthesize structured, copy-pasteable Self-Conta
 - WHEN the Command Center evaluates the frontier state
 - THEN the Command Center MUST emit exactly one self-contained starter brief for the final ticket
 - AND the brief instructions MUST explicitly remind the worker session that upon completion, the operator should report final DAG completion (`"semua tiket selesai"`) to CC to initiate downstream evaluation phases
+
+#### Scenario: [ERR-BRIEF-03] Worker starter brief omission of downstream next-step fields
+- GIVEN the Command Center generating a worker starter brief for an unblocked frontier ticket
+- WHEN the starter brief markdown template is populated
+- THEN the template MUST NOT contain fields instructing the worker to scan or recommend next frontier tickets
+- AND the brief MUST explicitly mandate that downstream frontier calculation is reserved exclusively for the Command Center session
+
+#### Scenario: [ERR-BRIEF-04] Circular dependency or orphaned blocking edges in ticket frontmatter
+- GIVEN tickets in `.scratch/<feature-slug>/issues/` containing circular dependencies (such as Ticket 02 blocked by 03, and Ticket 03 blocked by 02) or references to non-existent blocker tickets
+- WHEN the Command Center evaluates the active frontier to synthesize worker starter briefs
+- THEN the Command Center DAG engine MUST detect the dependency cycle or orphaned blocker
+- AND the Command Center MUST emit an actionable diagnostic error identifying the cyclic or orphaned ticket references
+- AND the Command Center MUST halt starter brief emission for the affected cycle to prevent deadlock
+
+#### Scenario: [EDGE-DASH-COLLISION] Clustered subgraph empty state layout collision resiliency and positional integrity
+- GIVEN a task graph state where one or more clustered subgraphs (`S_RESOLVED`, `S_IN_PROGRESS`, `S_FRONTIER`, `S_BLOCKED`) contain zero tickets
+- WHEN `resolve_ticket.py --render-dashboard` or `ManifestValidator.render_task_dashboard()` renders the Mermaid `graph TD` block
+- THEN the dashboard engine MUST prevent bounding box collapse (0x0 coordinates) and visual label overlap (`✅ Co🟡phletePdg&eVerified`) between empty subgraphs in Mermaid layout
+- AND all rendered subgraphs and ticket nodes MUST maintain proper visual hierarchy and readable positioning across both Light and Dark IDE themes
+
+#### Scenario: [MOD-COCKPIT-01] Modular four-stage task graph cockpit architecture without Mermaid layout dependency
+- GIVEN a feature track state in `.scratch/<feature-slug>/`
+- WHEN `resolve_ticket.py --render-dashboard` or `ManifestValidator.render_task_dashboard()` renders `task-graph.md`
+- THEN the dashboard MUST render a top-level Mission Brief header documenting the feature objective and current active stage
+- AND the dashboard MUST partition the lifecycle into 4 modular stages: Stage I (Inception & Architecture), Stage II (Implementation Swarm with Active Frontier and Ticket Table), Stage III (Verification & Delivery with optional Security Audit indication), and Stage IV (Retrospective)
+- AND the dashboard MUST prune the fragile Mermaid `graph TD` block, relying on markdown tables and structured text pathways for terminal-friendly, zero-glitch ergonomics across all themes
+- AND `validate_task_graph_schema` MUST validate the modular 4-stage cockpit schema cleanly without requiring Mermaid DAG code blocks
+
+#### Scenario: [LINK-COCKPIT-01] Workspace-relative ticket link navigation in task graph cockpit across platforms
+- GIVEN a feature track state in `.scratch/<feature-slug>/`
+- WHEN `resolve_ticket.py --render-dashboard` or `ManifestValidator.render_task_dashboard()` renders the ticket links in `task-graph.md`
+- THEN all generated ticket link URLs in both the Active Frontier section and the Stage II Status Progress Table MUST use workspace-relative paths in the format `.scratch/<feature-slug>/issues/<ticket-file>.md`
+- AND the links MUST NOT use fragile `./issues/` prefixes that resolve incorrectly to `\.\issues\` in Windows VS Code environments or fail when clicked from chat panels
+- AND clicking ticket links in `task-graph.md` or chat previews MUST navigate reliably to the on-disk ticket markdown file across Windows, Linux, and macOS platforms
 
 ### Requirement: Self-Healing Task Graph Reconciliation
 The Command Center session MUST validate physical filesystem truth (Git commit logs and ticket markdown frontmatter) upon receiving an operator report-back ("tiket NN selesai"), automatically reconciling `task-graph.md` and repairing ticket state via `scripts/internal/resolve_ticket.py` if the worker session omitted status updates.
@@ -177,21 +211,21 @@ The Command Center session MUST validate physical filesystem truth (Git commit l
 - AND the Command Center MUST re-emit the current active unblocked frontier briefs to keep the operator workflow moving forward without error
 
 ### Requirement: Contextual Evaluation Phase Brief Generation
-The Command Center session MUST synthesize enriched, contextual starter briefs for downstream evaluation phases (`/code-review`, `/security-audit`, and `/pr`) in fresh tabs once the task graph reaches 100% resolution, embedding exact specification paths, git diff ranges, attack surface boundaries, and remediation circuit breakers.
+The Command Center session SHALL synthesize enriched, contextual starter briefs for downstream evaluation phases (`/code-review`, `/security-audit`, and `/pr`) in fresh tabs once the task graph reaches 100% resolution, embedding exact specification paths, git diff ranges, attack surface boundaries, and strict directives mandating in-session remediation until PASS and immediate sealing with return to CC upon PASS.
 
 #### Scenario: [EVAL-01] Contextual code review starter brief synthesis with living spec path and git diff range
 - GIVEN all implementation tickets in `.scratch/<feature-slug>/task-graph.md` have reached `resolved` status
 - WHEN the operator reports DAG completion or the Command Center verifies 100% task graph resolution
 - THEN the Command Center MUST emit a copy-pasteable starter brief for a fresh `/code-review` tab
 - AND the brief MUST embed the target living specification path (`docs/specs/<domain>/spec.md`), the delta spec path, and the exact git diff range (e.g. `main...HEAD`)
-- AND the brief MUST instruct the review session to execute `/code-review --fix` in-session if findings are detected until PASS, update `task-graph.md`, and recommend reporting back to CC
+- AND the brief MUST instruct the review session to execute `/code-review --fix` in-session if findings are detected until PASS, update `task-graph.md`, and direct the operator back to CC upon PASS without emitting subsequent phase prompts
 
 #### Scenario: [EVAL-02] Contextual security audit starter brief synthesis with attack surface pointers
 - GIVEN a code review phase has achieved `verdict: PASS` and the operator reports review completion to CC
 - WHEN the Command Center evaluates the changes against potential security threat vectors
 - THEN the Command Center MUST emit a copy-pasteable starter brief for a fresh `/security-audit` tab
 - AND the brief MUST identify changed attack surface seams (API routes, authentication handlers, DB schemas, server actions)
-- AND the brief MUST instruct the security audit session to execute `/security-audit --fix` if vulnerabilities are detected until PASS, update `task-graph.md`, and report back to CC
+- AND the brief MUST instruct the security audit session to execute `/security-audit --fix` if vulnerabilities are detected until PASS, update `task-graph.md`, and direct the operator back to CC upon PASS without advancing to `/pr`
 
 #### Scenario: [ERR-EVAL-01] Review remediation loop and circuit breaker halt on persistent critical findings
 - GIVEN a fresh evaluation session (`/code-review` or `/security-audit`) that attempts automated remediation via `--fix`
@@ -205,6 +239,19 @@ The Command Center session MUST synthesize enriched, contextual starter briefs f
 - THEN the Command Center MUST identify that the diff contains zero executable application code or attack surface seams
 - AND the Command Center MUST generate the `/code-review` and `/security-audit` starter briefs with an expedited verification notice
 - AND the brief MUST instruct the evaluation sessions to perform fast-path verification confirming no unexpected code or credential files were touched
+
+#### Scenario: [ERR-EVAL-02] Evaluation tab prompt emission rejection when review tab attempts PR brief drafting
+- GIVEN an evaluation session in `/code-review` or `/security-audit` completing with `verdict: PASS`
+- WHEN the evaluation session generates its completion report
+- THEN the agent MUST NOT draft or emit the contextual `/pr` starter brief
+- AND the agent MUST instruct the operator to return to the Command Center so that CC can evaluate release readiness and synthesize the `/pr` starter brief
+
+#### Scenario: [ERR-EVAL-03] Evaluation brief generation rejection on detached HEAD or missing base branch
+- GIVEN the Command Center attempting to synthesize contextual evaluation briefs (`/code-review` or `/security-audit`)
+- WHEN the Command Center runs `git diff` and detects that the base branch (e.g. `main`) does not exist or the repository is in a detached HEAD state with zero common ancestors
+- THEN the Command Center MUST fail evaluation brief synthesis with an explicit diagnostic error
+- AND the Command Center MUST NOT emit incomplete or malformed diff ranges in the brief
+- AND the Command Center MUST prompt the operator to fetch the base branch or checkout a valid feature branch before proceeding
 
 ### Requirement: Canonical 11-Asset Installer Parity and Mechanical Distribution Gate
 All four plugin distribution channels (`install.sh` in `--copy` mode, `scripts/install.sh` branch archive fallback, `scripts/enable-in-project.sh` standalone copy mode, and `scripts/package-bundle.sh`) MUST uphold **Installer Asset Parity** by deploying the exact canonical 11-asset **Runtime Plugin Bundle** (`plugin.json`, `hooks.json`, `icon.png`, `README.md`, `skills`, `agents`, `rules`, `scripts`, `hooks`, `templates`, `schemas`), recursively stripping Python bytecode caches (`__pycache__/`, `*.pyc`) and OS temporary files (`.DS_Store`, `Thumbs.db`, `*.swp`), excluding authoring-only directories and root state files (`evals/`, `tests/`, `docs/`, `.git/`, `.scratch/`, `.agents/`, `PROJECT_STATE.md`, `ARCHITECTURE.md`, `CODING_STANDARDS.md`, `GLOSSARY.md`), aborting with a non-zero exit code if any required source runtime asset is missing or unreadable (including broken/cyclic symlinks), and enforcing executable (`+x`) permissions on `scripts/` and `hooks/`. Root `install.sh` MUST preserve `--global` and `--symlink` (`-s`) as its default execution mode while supporting `--copy` (`-c`) and `--project <dir>`. `ManifestValidator` in `scripts/internal/verify_integrity.py` (invoked via `./scripts/verify-plugin-integrity.sh`) MUST statically parse and enforce 11-asset parity, bytecode purging, and executable hook permissions across all four installer scripts so any missing or extraneous asset drift fails verification.
@@ -412,3 +459,182 @@ All domain-specific template assets (`templates/codemod/` and `templates/scenari
 - WHEN the template files are parsed and typechecked by `ManifestValidator.validate_templates()` and TypeScript compiler checks
 - THEN each relocated TypeScript template MUST contain zero double-casting assertions (`as unknown as TargetType`), zero unchecked `any` annotations, and valid TypeScript syntax
 - AND the templates MUST remain fully executable by their respective parent skills (`skills/codemod` and `skills/scenario`) using updated relative resource paths
+
+### Requirement: Command Center Prompt Exclusivity and Worker Phase Ban
+The Command Center session MUST retain exclusive authority over DAG frontier calculation, Git diff attack surface assessment, and execution starter brief synthesis for all downstream phases (`/implement`, `/code-review`, `/security-audit`, `/pr`, `/retro`), and fresh worker sessions (`/implement`) as well as evaluation sessions (`/code-review`, `/security-audit`, `/pr`) SHALL be strictly prohibited from generating downstream phase starter prompts, predicting next-frontier tickets, or calculating subsequent phase routing.
+
+#### Scenario: [EXCL-01] Command Center exclusive emission of downstream phase briefs
+- GIVEN an active development workflow in the Command Center session with an unresolved DAG or completed implementation phase
+- WHEN the Command Center evaluates the active frontier or verifies DAG completion
+- THEN the Command Center MUST generate the authoritative, copy-pasteable execution brief for the target phase
+- AND the Command Center MUST retain exclusive ownership of phase routing decisions
+
+#### Scenario: [EXCL-02] Worker session downstream command suppression on ticket resolution
+- GIVEN a fresh worker session (`/implement <ticket>`) that has passed the Double-Verification Gate and created a verified slice commit
+- WHEN the worker session concludes execution
+- THEN the worker MUST emit an ultra-lean status confirmation containing task identity, commit SHA, and report path
+- AND the worker MUST instruct the operator to return to the Command Center to report completion
+- AND the worker MUST NOT output `/implement <next-ticket>`, `/code-review`, or any subsequent phase commands
+- AND the worker MUST conclude immediately under Recommend-and-Stop
+
+#### Scenario: [ERR-EXCL-01] Premature phase hopping rejection when worker attempts downstream frontier calculation
+- GIVEN a worker session executing an assigned ticket in an active feature workflow
+- WHEN the worker agent attempts to inspect peer ticket dependencies or draft downstream starter prompts for unassigned tickets
+- THEN the worker agent execution policy MUST block downstream prompt generation as a boundary violation
+- AND the agent MUST suppress all speculative downstream commands from chat output
+- AND the agent MUST enforce single-ticket scope by restricting its completion output exclusively to local ticket resolution
+
+#### Scenario: [ERR-EXCL-02] Direct execution block when operator invokes uncoordinated downstream phase without CC starter brief
+- GIVEN an operator attempting to invoke `/security-audit` or `/pr` in a fresh session tab without prior phase completion recorded in the task graph
+- WHEN the evaluation skill inspects on-disk state (`task-graph.md` and prerequisite phase artifacts)
+- THEN the evaluation skill MUST detect the absence of prerequisite phase clearance
+- AND the evaluation skill MUST halt execution with an actionable diagnostic notice directing the operator to return to Command Center to obtain a contextual evaluation brief
+
+#### Scenario: [ERR-EXCL-03] Worker rejection of concurrently claimed or already resolved ticket
+- GIVEN a worker session invoked with `/implement <ticket>` for a ticket whose frontmatter status is already `in-progress` (claimed by another session) or `resolved`
+- WHEN the worker inspects the ticket file and session state on disk
+- THEN the worker MUST reject execution with a concurrency advisory
+- AND the worker MUST NOT proceed with code modifications or test generation
+- AND the worker MUST direct the operator to return to the Command Center to refresh the active frontier
+
+#### Scenario: [EDGE-EXCL-01] Final DAG ticket resolution worker completion without downstream phase recommendation
+- GIVEN a fresh worker session executing the final remaining ticket in a task graph DAG where all peer tickets are resolved
+- WHEN the worker passes verification, commits code, and completes local resolution
+- THEN the worker MUST emit its ultra-lean status confirmation directing the operator to report final completion (`"semua tiket selesai"`) to CC
+- AND the worker MUST NOT synthesize `/code-review` briefs or initiate review workflows within the worker tab
+
+### Requirement: Evaluation In-Session Remediation Window and Sealing Protocol
+Evaluation sessions (`/code-review` and `/security-audit`) MUST support an active in-session remediation window (`--fix`) if and only if blocking findings or vulnerabilities are detected (`verdict: FAIL`), and MUST immediately seal the remediation window upon achieving `verdict: PASS`, strictly barring phase progression into `/security-audit`, `/pr`, or `/retro` and directing the operator back to Command Center.
+
+#### Scenario: [REMED-01] In-session remediation window activation on FAIL verdict
+- GIVEN a fresh evaluation session (`/code-review` or `/security-audit`) that detects blocking findings (`verdict: FAIL`)
+- WHEN the evaluation report is generated
+- THEN the agent MUST advise the operator to invoke in-session auto-remediation (`/code-review --fix` or `/security-audit --fix`) within the same session tab
+- AND the session MUST remain within the remediation loop until clean verification is attained or the circuit breaker triggers
+
+#### Scenario: [REMED-02] Immediate remediation window sealing and return directive on PASS verdict
+- GIVEN an evaluation session that has achieved a clean `verdict: PASS` either initially or following `--fix` remediation
+- WHEN the agent renders the completion summary
+- THEN the evaluation remediation window MUST immediately seal
+- AND the agent MUST output a concise 2-line confirmation displaying the phase verdict and report path
+- AND the agent MUST explicitly direct the operator to return to the Command Center to report the `PASS` result
+- AND the agent MUST NOT evaluate subsequent attack surfaces or emit commands for `/security-audit`, `/pr`, or `/retro`
+- AND the agent MUST conclude immediately with Recommend-and-Stop
+
+#### Scenario: [ERR-REMED-01] Rejection of premature phase hopping from sealed review session to security audit or PR
+- GIVEN an evaluation session in `/code-review` that has reached `verdict: PASS`
+- WHEN the session runbook reaches completion step 6, item 4 (Lean Delivery Handoff & Recommend-and-Stop)
+- THEN the agent MUST NOT output execution handoff commands advancing to `/security-audit` or `/pr`
+- AND any attempt to autonomously evaluate Domain A/B attack surfaces or draft PR descriptions in the review tab MUST be rejected
+- AND the session MUST restrict its chat output to the Command Center return instruction
+
+#### Scenario: [ERR-REMED-02] Circuit breaker escalation upon persistent remediation failure
+- GIVEN an evaluation session attempting automated remediation via `--fix`
+- WHEN remediation findings persist after two successive remediation cycles (`fixLoopCount >= 2`)
+- THEN the session MUST immediately trip the remediation circuit breaker
+- AND the session MUST halt automated fixes and record status as `⚠️ escalated-to-human` in `task-graph.md`
+- AND the session MUST direct the operator to return to Command Center for manual architectural intervention
+
+#### Scenario: [ERR-REMED-03] Remediation loop Git lock or IO failure handling during atomic commit
+- GIVEN an evaluation session executing `--fix` remediation that has successfully applied code patches and passed tests
+- WHEN the coordinator attempts to create the remediation commit (`git commit -m "fix(...)"`) and encounters an active `.git/index.lock` or filesystem IO failure
+- THEN the coordinator MUST NOT force or corrupt the repository state
+- AND the session MUST catch the git/IO error, log `REMEDIATION_COMMIT_FAILED`, and avoid marking the phase as `PASS`
+- AND the session MUST direct the operator to resolve the Git lock or IO condition manually in the workspace
+
+#### Scenario: [EDGE-REMED-01] Clean initial evaluation bypassing remediation loop directly to sealed state
+- GIVEN a fresh evaluation session where the staged diff produces zero findings on its initial audit (`verdict: PASS`)
+- WHEN the evaluation phase completes
+- THEN the agent MUST bypass the remediation loop completely
+- AND the remediation window MUST be marked as sealed without executing `--fix`
+- AND the agent MUST emit the conspicuous STOP TURN banner and direct the operator to return to Command Center
+
+### Requirement: Sanitized CLI Output and Conspicuous STOP TURN Directives
+The CLI phase reporting and ticket resolution utilities (`scripts/report-phase.sh` / `scripts/internal/report_phase.py` and `scripts/resolve-ticket.sh` / `scripts/internal/resolve_ticket.py`) MUST sanitize terminal stdout presented to worker sessions by suppressing downstream `/implement` commands or evaluation starter briefs, emitting conspicuous STOP TURN banners directing return to the Command Center and enforcing immediate Recommend-and-Stop.
+
+#### Scenario: [SNTZ-01] Single-ticket resolver stdout sanitization without downstream starter brief bleed
+- GIVEN a worker session executing `./scripts/resolve-ticket.sh <id> <sha>` in single-ticket mode
+- WHEN `resolve_ticket_atomic` completes atomic status synchronization on disk
+- THEN the CLI output MUST display the ticket resolution confirmation and commit SHA
+- AND the CLI output MUST emit an explicit directive advising the operator to report completion back to Command Center
+- AND the CLI output MUST NOT print `/implement <next-ticket>` commands or `/code-review` starter briefs to stdout
+
+#### Scenario: [SNTZ-02] Conspicuous STOP TURN banner emission in phase reporting CLI
+- GIVEN an evaluation session executing `./scripts/report-phase.sh <phase> <verdict>`
+- WHEN `report_phase_atomic` formats the terminal completion response
+- THEN the CLI output MUST render a conspicuous `🛑 STOP TURN` banner
+- AND the banner MUST state: `🛑 STOP TURN: Phase evaluation complete.`
+- AND the banner MUST state: `Verdict: <PASS/FAIL>`
+- AND the banner MUST state: `Return to the Command Center (CC) session to report this result.`
+- AND the banner MUST state: `Do NOT generate prompts or commands for the next phase in this tab.`
+- AND the banner MUST state: `Conclude your turn immediately with Recommend-and-Stop.`
+
+#### Scenario: [ERR-SNTZ-01] CLI output contamination prevention when resolve-ticket encounters missing next frontier
+- GIVEN `resolve-ticket.sh` executed in a workspace where downstream ticket files are missing, unparseable, or disconnected from the DAG
+- WHEN the resolution script synchronizes on-disk state
+- THEN the script MUST NOT emit fallback speculative prompts or malformed Markdown fences to stdout
+- AND the script MUST restrict terminal output to the confirmed ticket status and Command Center return instruction
+- AND the script MUST exit cleanly with code 0 without polluting the worker context window
+
+#### Scenario: [ERR-SNTZ-02] Handling terminal stdout truncation or corrupted phase reporting arguments
+- GIVEN `report-phase.sh` invoked with invalid phase identifiers or corrupted verdict arguments
+- WHEN the CLI parses input parameters
+- THEN the CLI MUST reject invalid parameters with an actionable usage error on stderr
+- AND the CLI MUST NOT emit a partial or misleading `🛑 STOP TURN` banner
+- AND the CLI MUST exit with a non-zero code to prevent false green signaling
+
+#### Scenario: [EDGE-SNTZ-01] Batch reconciliation CLI output in Command Center preserving full frontier visibility
+- GIVEN the Command Center executing `./scripts/resolve-ticket.sh --reconcile` or `--batch`
+- WHEN the CLI executes in Command Center mode (`emit_briefs=True`)
+- THEN the CLI MUST output full active frontier briefs for the Command Center session
+- AND the CLI sanitization suppression MUST apply strictly to single-ticket worker resolution mode
+
+#### Scenario: [EDGE-SNTZ-02] Idempotent ticket resolution stdout sanitization in single-ticket mode
+- GIVEN a worker session re-executing `./scripts/resolve-ticket.sh <id> <sha>` for an already resolved ticket with the same commit SHA
+- WHEN `resolve_ticket_atomic` detects idempotent execution
+- THEN the CLI output MUST emit the idempotent notice confirming the ticket is already resolved
+- AND the CLI output MUST direct the operator to report completion to the Command Center
+- AND the CLI output MUST suppress downstream `/implement` commands and evaluation starter briefs from stdout just as in initial resolution
+
+### Requirement: Bifurcated Recommend-and-Stop Protocol
+The system behavior guardrails and agent orchestration rules (`rules/gemini-behavior-guardrails.md` and `rules/AGENTS.md`) MUST bifurcate the definition of `Recommend-and-Stop` by session type, mandating downstream prompt emission exclusively in Command Center sessions while strictly confining worker and evaluation sessions to local confirmation and operator return directives.
+
+#### Scenario: [BIFUR-01] Command Center Recommend-and-Stop presenting active frontier prompts
+- GIVEN a Command Center session completing `/to-tickets`, ticket reconciliation, or DAG evaluation
+- WHEN the Command Center concludes its turn
+- THEN the agent MUST emit copy-pasteable worker starter briefs for unblocked frontier tickets or contextual evaluation briefs
+- AND the agent MUST halt execution immediately under Recommend-and-Stop without executing the generated prompts
+
+#### Scenario: [BIFUR-02] Worker and evaluation session Recommend-and-Stop suppressing downstream phase prompts
+- GIVEN a fresh worker session (`/implement`) or evaluation session (`/code-review`, `/security-audit`, `/pr`) completing its assigned task
+- WHEN the agent concludes its turn
+- THEN the agent MUST output a 2-3 line completion summary with task identity, commit SHA or verdict, and report path
+- AND the agent MUST instruct the operator to return to the Command Center
+- AND the agent MUST halt execution immediately under Recommend-and-Stop without outputting subsequent phase prompts
+
+#### Scenario: [ERR-BIFUR-01] Behavior guardrail enforcement repealing delivery phase prompt mandate
+- GIVEN an evaluation session completing with `verdict: PASS`
+- WHEN evaluating against behavioral rules in `rules/gemini-behavior-guardrails.md`
+- THEN the rule MUST NOT compel the coordinator to instruct the operator to execute `/pr` in a dedicated clean session
+- AND line 44 of `rules/gemini-behavior-guardrails.md` MUST be replaced with the session-scoped termination invariant
+- AND any model prompt outputting `/pr` starter instructions from an evaluation tab MUST be flagged as a behavioral invariant violation
+
+#### Scenario: [ERR-BIFUR-02] Worker tab conversational coaxing rejection when operator requests next steps
+- GIVEN a worker or evaluation session concluding execution under Recommend-and-Stop
+- WHEN the operator enters conversational follow-ups in the worker tab requesting next steps (e.g. "what's next?" or "run next phase")
+- THEN the agent MUST NOT draft downstream phase prompts or evaluate next-frontier tickets in the worker tab
+- AND the agent MUST enforce the worker termination protocol by directing the operator to return to the Command Center session to obtain the next phase brief
+
+#### Scenario: [EDGE-BIFUR-01] Mixed multi-turn worker session termination hygiene
+- GIVEN a worker session that underwent multiple turns during implementation and verification
+- WHEN the final verification succeeds and slice commit is created
+- THEN the agent MUST NOT synthesize retroactive or predictive summaries of subsequent tickets
+- AND the agent MUST conclude the turn strictly with the 2-line status confirmation and Command Center return instruction
+
+#### Scenario: [EDGE-BIFUR-02] Pull request publishing session termination and CC report directive
+- GIVEN a delivery session in `/pr` that has published the pull request via `gh pr create` (or direct git push fallback)
+- WHEN the session executes post-publish completion
+- THEN the agent MUST output the published PR URL and branch name
+- AND the agent MUST instruct the operator to return to the Command Center session to report PR publication or proceed with workflow archival
+- AND the agent MUST NOT autonomously evaluate or recommend Phase 8 (`/retro`) starter prompts
+- AND the agent MUST conclude immediately with Recommend-and-Stop
