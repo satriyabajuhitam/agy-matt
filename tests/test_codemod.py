@@ -262,5 +262,406 @@ class TestCodemodCLIBehavior(unittest.TestCase):
             self.assertIn("[VERBOSE]", res.stdout)
 
 
+class TestCodemodPolyglotRunnerAutoDetection(unittest.TestCase):
+    """Behavioral tests for runner auto-detection [CASCADE-01] and pre-flight check [ERR-CASCADE-04]."""
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "codemod.sh"
+
+    def _setup_git_repo(self, repo_dir: Path):
+        subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test Agent"], cwd=str(repo_dir), check=True)
+        subprocess.run(["git", "config", "user.email", "agent@example.com"], cwd=str(repo_dir), check=True)
+
+        src_file = repo_dir / "sample.ts"
+        src_file.write_text("export const greeting = 'original hello';\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "initial commit"], cwd=str(repo_dir), check=True, capture_output=True)
+
+    def test_help_mentions_runner(self):
+        """Verifies --help mentions runner options."""
+        res = subprocess.run([str(self.script_path), "--help"], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("runner", res.stdout.lower())
+        self.assertIn("--runner", res.stdout)
+
+    def test_runner_autodetect_python(self):
+        """[CASCADE-01] Auto-detects python3 runner for .py transformer scripts."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            self._setup_git_repo(repo_dir)
+
+            py_transformer = repo_dir / "transformer.py"
+            py_transformer.write_text(
+                "import sys\n"
+                "from pathlib import Path\n"
+                "p = Path('sample.ts')\n"
+                "p.write_text(p.read_text().replace('original hello', 'python hello'))\n",
+                encoding="utf-8",
+            )
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add py transformer"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            res = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(py_transformer),
+                    "--compiler-check",
+                    "true",
+                    "--verbose",
+                ],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"stdout: {res.stdout}, stderr: {res.stderr}")
+            self.assertIn("Executing AST transformer: python3", res.stdout)
+            sample_content = (repo_dir / "sample.ts").read_text(encoding="utf-8")
+            self.assertIn("python hello", sample_content)
+
+    def test_runner_autodetect_python_virtualenv(self):
+        """[CASCADE-01] Auto-detects active virtualenv python interpreter when VIRTUAL_ENV is set."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            self._setup_git_repo(repo_dir)
+
+            # Create mock virtualenv
+            fake_venv = repo_dir / ".venv"
+            fake_bin = fake_venv / "bin"
+            fake_bin.mkdir(parents=True)
+            fake_python = fake_bin / "python3"
+            # Write wrapper that delegates to real python3 but can be identified
+            real_python = sys.executable
+            fake_python.write_text(
+                f"#!/bin/sh\nexec {real_python} \"$@\"\n",
+                encoding="utf-8",
+            )
+            fake_python.chmod(0o755)
+
+            py_transformer = repo_dir / "transformer.py"
+            py_transformer.write_text(
+                "from pathlib import Path\n"
+                "p = Path('sample.ts')\n"
+                "p.write_text(p.read_text().replace('original hello', 'venv python hello'))\n",
+                encoding="utf-8",
+            )
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add venv and py transformer"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            env = os.environ.copy()
+            env["VIRTUAL_ENV"] = str(fake_venv)
+
+            res = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(py_transformer),
+                    "--compiler-check",
+                    "true",
+                    "--verbose",
+                ],
+                cwd=str(repo_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"stdout: {res.stdout}, stderr: {res.stderr}")
+            self.assertIn(str(fake_python), res.stdout)
+            sample_content = (repo_dir / "sample.ts").read_text(encoding="utf-8")
+            self.assertIn("venv python hello", sample_content)
+
+    def test_runner_autodetect_javascript(self):
+        """[CASCADE-01] Auto-detects node runner for .js transformer scripts."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            self._setup_git_repo(repo_dir)
+
+            js_transformer = repo_dir / "transformer.js"
+            js_transformer.write_text(
+                "const fs = require('fs');\n"
+                "const content = fs.readFileSync('sample.ts', 'utf8');\n"
+                "fs.writeFileSync('sample.ts', content.replace('original hello', 'node hello'));\n",
+                encoding="utf-8",
+            )
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add js transformer"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            res = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(js_transformer),
+                    "--compiler-check",
+                    "true",
+                    "--verbose",
+                ],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"stdout: {res.stdout}, stderr: {res.stderr}")
+            self.assertIn("Executing AST transformer: node", res.stdout)
+            sample_content = (repo_dir / "sample.ts").read_text(encoding="utf-8")
+            self.assertIn("node hello", sample_content)
+
+    def test_runner_autodetect_typescript_precedence(self):
+        """[CASCADE-01] Auto-detects npx tsx for .ts/.tsx with fallback to tsx or node."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            self._setup_git_repo(repo_dir)
+
+            ts_transformer = repo_dir / "transformer.ts"
+            ts_transformer.write_text("// dummy ts transformer\n", encoding="utf-8")
+
+            # Case A: npx is in PATH -> resolves to 'npx tsx'
+            bin_dir_npx = repo_dir / "bin_npx"
+            bin_dir_npx.mkdir()
+            mock_npx = bin_dir_npx / "npx"
+            mock_npx.write_text("#!/bin/sh\necho \"[MOCK NPX] $@\"\nexit 0\n", encoding="utf-8")
+            mock_npx.chmod(0o755)
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add ts and mock npx"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            env_npx = os.environ.copy()
+            env_npx["PATH"] = f"{bin_dir_npx}:{env_npx['PATH']}"
+
+            res_a = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(ts_transformer),
+                    "--compiler-check",
+                    "true",
+                    "--verbose",
+                ],
+                cwd=str(repo_dir),
+                env=env_npx,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_a.returncode, 0, f"stderr: {res_a.stderr}")
+            self.assertIn("Executing AST transformer: npx tsx", res_a.stdout)
+
+            # Case B: npx is absent, tsx is in PATH -> resolves to 'tsx'
+            bin_dir_tsx = repo_dir / "bin_tsx"
+            bin_dir_tsx.mkdir()
+            mock_tsx = bin_dir_tsx / "tsx"
+            mock_tsx.write_text("#!/bin/sh\necho \"[MOCK TSX] $@\"\nexit 0\n", encoding="utf-8")
+            mock_tsx.chmod(0o755)
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add mock tsx"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            # Filter out npx from PATH if present
+            clean_paths = [p for p in os.environ["PATH"].split(os.pathsep) if not Path(p, "npx").exists()]
+            env_tsx = os.environ.copy()
+            env_tsx["PATH"] = f"{bin_dir_tsx}:{os.pathsep.join(clean_paths)}"
+
+            res_b = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(ts_transformer),
+                    "--compiler-check",
+                    "true",
+                    "--verbose",
+                ],
+                cwd=str(repo_dir),
+                env=env_tsx,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_b.returncode, 0, f"stderr: {res_b.stderr}")
+            self.assertIn("Executing AST transformer: tsx", res_b.stdout)
+
+    def test_runner_autodetect_go(self):
+        """[CASCADE-01] Auto-detects go run for .go transformer scripts."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            self._setup_git_repo(repo_dir)
+
+            go_transformer = repo_dir / "transformer.go"
+            go_transformer.write_text("// dummy go transformer\npackage main\nfunc main() {}\n", encoding="utf-8")
+
+            # Mock go binary
+            bin_dir = repo_dir / "mock_go_bin"
+            bin_dir.mkdir()
+            mock_go = bin_dir / "go"
+            mock_go.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [ \"$1\" = \"run\" ]; then\n"
+                "  echo \"[MOCK GO RUN] running go script $2\"\n"
+                "  exit 0\n"
+                "fi\n"
+                "exit 1\n",
+                encoding="utf-8",
+            )
+            mock_go.chmod(0o755)
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add go and mock"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env['PATH']}"
+
+            res = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(go_transformer),
+                    "--compiler-check",
+                    "true",
+                    "--verbose",
+                ],
+                cwd=str(repo_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"stderr: {res.stderr}")
+            self.assertIn("Executing AST transformer: go run", res.stdout)
+            self.assertIn("[MOCK GO RUN]", res.stdout)
+
+    def test_runner_autodetect_executable_direct(self):
+        """[CASCADE-01] Executes POSIX executable (+x) scripts directly without external runner."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            self._setup_git_repo(repo_dir)
+
+            # Transformer with +x permissions and custom extension (.custom)
+            transformer = repo_dir / "transform.custom"
+            transformer.write_text(
+                "#!/usr/bin/env bash\n"
+                "sed -i \"s/'original hello'/'direct hello'/g\" sample.ts\n",
+                encoding="utf-8",
+            )
+            transformer.chmod(0o755)
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add executable script"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            res = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(transformer),
+                    "--compiler-check",
+                    "true",
+                    "--verbose",
+                ],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"stderr: {res.stderr}")
+            sample_content = (repo_dir / "sample.ts").read_text(encoding="utf-8")
+            self.assertIn("direct hello", sample_content)
+
+    def test_explicit_runner_override(self):
+        """Overrides auto-detected runner when --runner is explicitly passed."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            self._setup_git_repo(repo_dir)
+
+            # File is named .py, but we explicitly pass --runner bash
+            script = repo_dir / "run.py"
+            script.write_text(
+                "sed -i \"s/'original hello'/'explicit runner hello'/g\" sample.ts\n",
+                encoding="utf-8",
+            )
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add script"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            res = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(script),
+                    "--runner",
+                    "bash",
+                    "--compiler-check",
+                    "true",
+                    "--verbose",
+                ],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"stderr: {res.stderr}")
+            self.assertIn("Executing AST transformer: bash", res.stdout)
+            sample_content = (repo_dir / "sample.ts").read_text(encoding="utf-8")
+            self.assertIn("explicit runner hello", sample_content)
+
+    def test_err_cascade_04_missing_runner_aborts_before_mutation(self):
+        """[ERR-CASCADE-04] Aborts with exit code 1 before file mutation when runner executable is missing from PATH."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            self._setup_git_repo(repo_dir)
+
+            # .go transformer when go is missing from PATH
+            go_transformer = repo_dir / "transformer.go"
+            go_transformer.write_text("package main\n", encoding="utf-8")
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add go script"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            # Ensure PATH has NO 'go' binary
+            env = os.environ.copy()
+            clean_paths = [p for p in env["PATH"].split(os.pathsep) if not Path(p, "go").exists()]
+            env["PATH"] = os.pathsep.join(clean_paths)
+
+            res = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(go_transformer),
+                ],
+                cwd=str(repo_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("not found in PATH", res.stderr + res.stdout)
+
+            # Verify working tree was not mutated
+            status = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo_dir), capture_output=True, text=True)
+            self.assertEqual(status.stdout.strip(), "")
+
+    def test_err_cascade_04_nonexistent_custom_runner_aborts(self):
+        """[ERR-CASCADE-04] Aborts with exit code 1 when explicit --runner command is missing from PATH."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            self._setup_git_repo(repo_dir)
+
+            script = repo_dir / "dummy.txt"
+            script.write_text("dummy\n", encoding="utf-8")
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add dummy"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            res = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(script),
+                    "--runner",
+                    "nonexistent_runner_binary_xyz123",
+                ],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("not found in PATH", res.stderr + res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
+
