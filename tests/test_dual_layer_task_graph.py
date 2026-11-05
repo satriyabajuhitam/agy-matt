@@ -2377,6 +2377,80 @@ class TestClusteredSubgraphMermaidRenderer(unittest.TestCase):
         is_valid_empty, errs_empty = validate_task_graph_schema(dash_empty)
         self.assertTrue(is_valid_empty, f"Zero ticket dashboard schema invalid: {errs_empty}")
 
+    def test_clustered_subgraph_empty_subgraph_layout_collision_resiliency_edge_dash_collision(self):
+        """[EDGE-DASH-COLLISION] Clustered subgraph empty state layout collision resiliency and positional integrity."""
+        from scripts.internal.resolve_ticket import render_task_dashboard, validate_task_graph_schema
+
+        # Case 1: Initial state where S_RESOLVED and S_IN_PROGRESS have zero tickets
+        tickets_initial = [
+            {"id": "01", "title": "Base Slice", "blockers": [], "status": "ready-for-agent"},
+            {"id": "02", "title": "Dependent Slice", "blockers": ["01"], "status": "blocked"},
+        ]
+        frontier_initial = ["01"]
+
+        dash_initial = str(render_task_dashboard(tickets_initial, frontier_initial, feature_slug="collision-test"))
+        mermaid_match = re.search(r"```mermaid\s*\n(.*?)```", dash_initial, re.DOTALL)
+        self.assertIsNotNone(mermaid_match)
+        mermaid_initial = mermaid_match.group(1)
+
+        # 1. Structural spacer nodes prevent 0x0 bounding box collapse
+        res_match = re.search(r'subgraph S_RESOLVED\["✅ Completed & Verified"\](.*?)\n\s*end\b', mermaid_initial, re.DOTALL)
+        self.assertIsNotNone(res_match)
+        self.assertIn("%% None", res_match.group(1))
+        self.assertIn('empty_resolved["(None)"]', res_match.group(1))
+
+        inp_match = re.search(r'subgraph S_IN_PROGRESS\["🟡 In Progress"\](.*?)\n\s*end\b', mermaid_initial, re.DOTALL)
+        self.assertIsNotNone(inp_match)
+        self.assertIn("%% None", inp_match.group(1))
+        self.assertIn('empty_in_progress["(None)"]', inp_match.group(1))
+
+        # 2. Hierarchical ordering links enforce vertical hierarchy and rank separation
+        self.assertIn("empty_resolved ~~~ empty_in_progress", mermaid_initial)
+        self.assertIn("empty_in_progress ~~~ T01", mermaid_initial)
+
+        # 3. Valid schema with 0 errors
+        is_valid_initial, errs_initial = validate_task_graph_schema(dash_initial)
+        self.assertTrue(is_valid_initial, f"Schema invalid for initial empty state: {errs_initial}")
+
+        # Case 2: All tickets resolved where S_IN_PROGRESS, S_FRONTIER, and S_BLOCKED have zero tickets
+        tickets_all_resolved = [
+            {"id": "01", "title": "Base Slice", "blockers": [], "status": "resolved", "commit": "c0ffee1"},
+            {"id": "02", "title": "Dependent Slice", "blockers": ["01"], "status": "resolved", "commit": "c0ffee2"},
+        ]
+        dash_all = str(render_task_dashboard(tickets_all_resolved, [], feature_slug="collision-test"))
+        mermaid_all = re.search(r"```mermaid\s*\n(.*?)```", dash_all, re.DOTALL).group(1)
+
+        inp_match_all = re.search(r'subgraph S_IN_PROGRESS\["🟡 In Progress"\](.*?)\n\s*end\b', mermaid_all, re.DOTALL)
+        self.assertIsNotNone(inp_match_all)
+        self.assertIn('empty_in_progress["(None)"]', inp_match_all.group(1))
+
+        fro_match_all = re.search(r'subgraph S_FRONTIER\["🎯 Active Frontier \(Ready to Start\)"\](.*?)\n\s*end\b', mermaid_all, re.DOTALL)
+        self.assertIsNotNone(fro_match_all)
+        self.assertIn('empty_frontier["(None)"]', fro_match_all.group(1))
+
+        blk_match_all = re.search(r'subgraph S_BLOCKED\["⏳ Blocked \(Waiting Dependencies\)"\](.*?)\n\s*end\b', mermaid_all, re.DOTALL)
+        self.assertIsNotNone(blk_match_all)
+        self.assertIn('empty_blocked["(None)"]', blk_match_all.group(1))
+
+        # Hierarchical ordering links
+        self.assertIn("T01 ~~~ empty_in_progress", mermaid_all)
+        self.assertIn("empty_in_progress ~~~ empty_frontier", mermaid_all)
+        self.assertIn("empty_frontier ~~~ empty_blocked", mermaid_all)
+
+        is_valid_all, errs_all = validate_task_graph_schema(dash_all)
+        self.assertTrue(is_valid_all, f"Schema invalid for all-resolved empty state: {errs_all}")
+
+        # Case 3: Zero tickets scheduled
+        dash_zero = str(render_task_dashboard([], [], feature_slug="collision-test"))
+        mermaid_zero = re.search(r"```mermaid\s*\n(.*?)```", dash_zero, re.DOTALL).group(1)
+        self.assertIn('empty_resolved["(None)"]', mermaid_zero)
+        self.assertIn('empty_in_progress["(None)"]', mermaid_zero)
+        self.assertIn('empty_frontier["(None)"]', mermaid_zero)
+        self.assertIn('empty_blocked["(None)"]', mermaid_zero)
+        self.assertIn("empty_resolved ~~~ empty_in_progress", mermaid_zero)
+        self.assertIn("empty_in_progress ~~~ empty_frontier", mermaid_zero)
+        self.assertIn("empty_frontier ~~~ empty_blocked", mermaid_zero)
+
 
 
 

@@ -6576,23 +6576,39 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             table_rows.append(f"| {escaped_clean_id} | {escaped_table_title} | {escaped_blockers_display} | {escaped_display_status} | {escaped_commit_display} |")
 
         subgraphs = [
-            ('subgraph S_RESOLVED["✅ Completed & Verified"]', resolved_nodes),
-            ('subgraph S_IN_PROGRESS["🟡 In Progress"]', in_progress_nodes),
-            ('subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', frontier_nodes),
-            ('subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]', blocked_nodes),
+            ("S_RESOLVED", 'subgraph S_RESOLVED["✅ Completed & Verified"]', resolved_nodes, "empty_resolved"),
+            ("S_IN_PROGRESS", 'subgraph S_IN_PROGRESS["🟡 In Progress"]', in_progress_nodes, "empty_in_progress"),
+            ("S_FRONTIER", 'subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', frontier_nodes, "empty_frontier"),
+            ("S_BLOCKED", 'subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]', blocked_nodes, "empty_blocked"),
         ]
 
-        for header, nodes in subgraphs:
+        cluster_representatives: list[tuple[str, bool]] = []
+        for sg_id, header, nodes, empty_var in subgraphs:
             mermaid_lines.append(f"  {header}")
             if nodes:
                 mermaid_lines.extend(nodes)
+                first_node_line = nodes[0].strip()
+                m_var = re.match(r"^([A-Za-z0-9_-]+)", first_node_line)
+                rep_var = m_var.group(1) if m_var else first_node_line.split("[", 1)[0].strip()
+                cluster_representatives.append((rep_var, False))
             else:
                 mermaid_lines.append("    %% None")
+                mermaid_lines.append(f'    {empty_var}["(None)"]')
+                cluster_representatives.append((empty_var, True))
             mermaid_lines.append("  end")
             mermaid_lines.append("")
 
+        hierarchy_links: list[str] = []
+        for i in range(len(cluster_representatives) - 1):
+            curr_rep, curr_is_empty = cluster_representatives[i]
+            next_rep, next_is_empty = cluster_representatives[i + 1]
+            if curr_is_empty or next_is_empty:
+                hierarchy_links.append(f"  {curr_rep} ~~~ {next_rep}")
+
         if link_lines:
             mermaid_lines.extend(link_lines)
+        if hierarchy_links:
+            mermaid_lines.extend(hierarchy_links)
 
         while mermaid_lines and mermaid_lines[-1] == "":
             mermaid_lines.pop()

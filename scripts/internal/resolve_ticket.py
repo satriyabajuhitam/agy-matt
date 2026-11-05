@@ -4479,7 +4479,7 @@ def _migrate_clustered_subgraph_node(
             continue
 
         if current_sg is not None:
-            if stripped.startswith("%% None"):
+            if stripped.startswith("%% None") or (stripped.startswith("empty_") and '["(None)"]' in stripped):
                 continue
             m_decl = node_decl_pattern.match(stripped)
             if m_decl:
@@ -4499,6 +4499,8 @@ def _migrate_clustered_subgraph_node(
                     matched_node_var = m_decl.group(1)
                     continue
                 if stripped:
+                    if "~~~" in stripped and ("empty_" in stripped or any(x in stripped for x in ("empty_resolved", "empty_in_progress", "empty_frontier", "empty_blocked"))):
+                        continue
                     trailing_lines.append(stripped)
 
     if found_node_line:
@@ -4676,21 +4678,45 @@ def _migrate_clustered_subgraph_node(
     else:
         out_body_lines.append("graph TD")
 
+    sg_empty_var_map = {
+        "S_RESOLVED": "empty_resolved",
+        "S_IN_PROGRESS": "empty_in_progress",
+        "S_FRONTIER": "empty_frontier",
+        "S_BLOCKED": "empty_blocked",
+    }
+    cluster_representatives: list[tuple[str, bool]] = []
     for sg in subgraph_order:
         hdr = subgraph_headers.get(sg, f"  subgraph {sg}").strip()
         out_body_lines.append(f"  {hdr}")
         nodes = subgraph_nodes.get(sg, [])
+        empty_var = sg_empty_var_map.get(sg, f"empty_{sg.lower()}")
         if not nodes:
             out_body_lines.append("    %% None")
+            out_body_lines.append(f'    {empty_var}["(None)"]')
+            cluster_representatives.append((empty_var, True))
         else:
             for n in nodes:
                 out_body_lines.append(f"    {n.strip()}")
+            first_node_line = nodes[0].strip()
+            m_var = re.match(r"^([A-Za-z0-9_-]+)", first_node_line)
+            rep_var = m_var.group(1) if m_var else first_node_line.split("[", 1)[0].strip()
+            cluster_representatives.append((rep_var, False))
         out_body_lines.append("  end")
         out_body_lines.append("")
+
+    hierarchy_links: list[str] = []
+    for i in range(len(cluster_representatives) - 1):
+        curr_rep, curr_is_empty = cluster_representatives[i]
+        next_rep, next_is_empty = cluster_representatives[i + 1]
+        if curr_is_empty or next_is_empty:
+            hierarchy_links.append(f"  {curr_rep} ~~~ {next_rep}")
 
     if trailing_lines:
         for tr in trailing_lines:
             out_body_lines.append(f"  {tr.strip()}")
+    if hierarchy_links:
+        for hl in hierarchy_links:
+            out_body_lines.append(hl)
 
     new_body = "\n".join(out_body_lines).rstrip()
     if new_body == body.strip():
