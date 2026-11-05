@@ -879,12 +879,12 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`08-bidirectional-reference-navigation-and-anchor-integrity.md`**](./.scratch/track-51-token-and-context-hygiene/issues/08-bidirectional-reference-navigation-and-anchor-integrity.md) *(Completed & Verified in `3233843`)*: Enforced bidirectional reference navigation backlinks and collision-free anchor integrity between primary runbooks and extracted references ([EDGE-PROG-DISC-02]) in `ManifestValidator` and `FrontmatterValidator` (`validate_skill_reference_navigation()`). Verified with 4 dedicated unit tests in `tests/test_verify_integrity.py` and 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`.
 
 #### Track 52: Command Center Prompt Exclusivity & Worker Termination Protocol (ADR 0044) 🚀
-- **Status**: 🟢 **Phase 4 Implementation Swarm Complete** (23/23 tickets resolved).
-- **Issue Tracker**: [`.scratch/command-center-prompt-exclusivity/issues/`](./.scratch/command-center-prompt-exclusivity/issues/) (23 tracer-bullet tickets decomposed)
+- **Status**: 🟡 **Phase 4 Implementation Swarm** (23/24 tickets resolved).
+- **Issue Tracker**: [`.scratch/command-center-prompt-exclusivity/issues/`](./.scratch/command-center-prompt-exclusivity/issues/) (24 tracer-bullet tickets decomposed)
 - **Active Branch**: `feat/command-center-prompt-exclusivity`
-- **Active Phase**: Phase 4 Implementation Swarm (`/implement 19` completed — 100% DAG resolved)
-- **Active Frontier**: None (All 23 tickets resolved)
-- **Specification**: [`.scratch/command-center-prompt-exclusivity/spec.md`](./.scratch/command-center-prompt-exclusivity/spec.md) (41 scenarios: 12 Happy, 17 `[ERR-xx]`, 12 `[EDGE-xx]`)
+- **Active Phase**: Phase 4 Implementation Swarm (`/implement 24` ready)
+- **Active Frontier**: [**`24-ultra-lean-evaluation-starter-commands.md`**](./.scratch/command-center-prompt-exclusivity/issues/24-ultra-lean-evaluation-starter-commands.md)
+- **Specification**: [`.scratch/command-center-prompt-exclusivity/spec.md`](./.scratch/command-center-prompt-exclusivity/spec.md) (42 scenarios: 12 Happy, 17 `[ERR-xx]`, 13 `[EDGE-xx]`/`[LEAN-xx]`)
 - **Task Graph Cockpit**: [`.scratch/command-center-prompt-exclusivity/task-graph.md`](./.scratch/command-center-prompt-exclusivity/task-graph.md)
 - **Architectural Decision Record**: [`docs/adr/0044-command-center-prompt-exclusivity-and-worker-termination-protocol.md`](./docs/adr/0044-command-center-prompt-exclusivity-and-worker-termination-protocol.md)
 - [x] [**`01-prune-single-ticket-resolver-stdout-sanitization.md`**](./.scratch/command-center-prompt-exclusivity/issues/01-prune-single-ticket-resolver-stdout-sanitization.md) *(Resolved in `ebbf881`)*: Single-ticket resolver stdout sanitization without downstream starter brief bleed (`[SNTZ-01]`, `[EDGE-SNTZ-02]`).
@@ -910,6 +910,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`21-modular-four-stage-task-cockpit-and-mermaid-removal.md`**](./.scratch/command-center-prompt-exclusivity/issues/21-modular-four-stage-task-cockpit-and-mermaid-removal.md) *(Resolved in `65ba706`)*: Modular four-stage task graph cockpit architecture & Mermaid DAG pruning (`[MOD-COCKPIT-01]`).
 - [x] [**`22-workspace-relative-ticket-links-in-task-cockpit.md`**](./.scratch/command-center-prompt-exclusivity/issues/22-workspace-relative-ticket-links-in-task-cockpit.md) *(Resolved in `81bc149`)*: Workspace-relative ticket link navigation in task graph cockpit (`[LINK-COCKPIT-01]`).
 - [x] [**`23-clean-subfolder-ticket-link-navigation-in-task-cockpit.md`**](./.scratch/command-center-prompt-exclusivity/issues/23-clean-subfolder-ticket-link-navigation-in-task-cockpit.md) *(Resolved in `00f2b3e`)*: Clean subfolder ticket link navigation in task graph cockpit (`[LINK-COCKPIT-02]`).
+- [ ] [**`24-ultra-lean-evaluation-starter-commands.md`**](./.scratch/command-center-prompt-exclusivity/issues/24-ultra-lean-evaluation-starter-commands.md) *(Ready)*: Ultra-lean evaluation starter commands in Command Center & Resolver CLI (`[LEAN-EVAL-01]`).
 
 
 
