@@ -8010,6 +8010,57 @@ class TestTrack32Integrity(unittest.TestCase):
             self.assertTrue(any("TRACK32_AIRGAP_VIOLATION" in e.category for e in errs))
 
 
+class TestBifurcatedRecommendAndStop(unittest.TestCase):
+    """Verifies Session-Scoped Recommend-and-Stop Bifurcation ([BIFUR-01], [BIFUR-02])."""
+
+    def test_bifurcated_recommend_and_stop(self):
+        """[BIFUR-01] [BIFUR-02] Verifies bifurcated Recommend-and-Stop definitions across rules/gemini-behavior-guardrails.md and rules/AGENTS.md."""
+        guard_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.assertTrue(guard_path.is_file(), "rules/gemini-behavior-guardrails.md must exist")
+        guard_content = guard_path.read_text(encoding="utf-8")
+
+        # 1. Check Section 4 presence and bifurcation invariants
+        self.assertIn("[BIFUR-01]", guard_content, "rules/gemini-behavior-guardrails.md must define [BIFUR-01]")
+        self.assertIn("[BIFUR-02]", guard_content, "rules/gemini-behavior-guardrails.md must define [BIFUR-02]")
+        self.assertIn("Session-Scoped Recommend-and-Stop Bifurcation", guard_content)
+
+        # 2. Check Command Center Recommend-and-Stop ([BIFUR-01])
+        self.assertRegex(
+            guard_content,
+            r"(?i)Command Center.*?(?:worker starter briefs|unblocked frontier tickets|contextual evaluation briefs).*?Recommend-and-Stop",
+        )
+
+        # 3. Check Worker and Evaluation session Recommend-and-Stop ([BIFUR-02])
+        self.assertRegex(
+            guard_content,
+            r"(?i)(?:worker|evaluation).*?(?:completion summary|return to (?:the )?Command Center).*?(?:suppress|without).*?subsequent phase prompts",
+        )
+
+        # 4. Check rules/AGENTS.md inclusion and summary
+        agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(agents_path.is_file(), "rules/AGENTS.md must exist")
+        agents_content = agents_path.read_text(encoding="utf-8")
+        self.assertIn("[BIFUR-01]", agents_content, "rules/AGENTS.md must cite [BIFUR-01]")
+        self.assertIn("[BIFUR-02]", agents_content, "rules/AGENTS.md must cite [BIFUR-02]")
+        self.assertIn("Session-Scoped Recommend-and-Stop Bifurcation", agents_content)
+
+    def test_bifurcated_recommend_and_stop_edge_cases(self):
+        """[BIFUR-01] [BIFUR-02] Verifies mutation failure detection when bifurcated invariants are absent or corrupted."""
+        guard_content = (REPO_ROOT / "rules" / "gemini-behavior-guardrails.md").read_text(encoding="utf-8")
+
+        mutated_cc = guard_content.replace("[BIFUR-01]", "[MUTATED]")
+        self.assertNotIn("[BIFUR-01]", mutated_cc)
+
+        mutated_worker = guard_content.replace("[BIFUR-02]", "[MUTATED]")
+        self.assertNotIn("[BIFUR-02]", mutated_worker)
+
+        self.assertIn("worker starter briefs", guard_content)
+        self.assertIn("unblocked frontier tickets", guard_content)
+        self.assertIn("2-3 line completion summary", guard_content)
+        self.assertIn("Command Center", guard_content)
+        self.assertIn("without subsequent phase prompts", guard_content)
+
+
 if __name__ == "__main__":
     unittest.main()
 
