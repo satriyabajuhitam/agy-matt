@@ -104,6 +104,13 @@ export interface Factory<
 }
 
 /**
+ * Type guard verifying that a value is a valid non-null object record.
+ */
+function isRecordObject<T extends Record<string, unknown>>(value: unknown): value is T {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
  * Type-safe default input mapping that merges default model attributes with caller overrides.
  * Used when a custom `toInput` transformation is not specified in the factory configuration.
  */
@@ -111,7 +118,11 @@ function defaultMapToInput<
   TModel extends Record<string, unknown>,
   TInput extends Record<string, unknown>
 >(defaults: TModel, overrides?: Partial<TInput>): TInput {
-  return Object.assign({}, defaults, overrides) as TInput;
+  const merged: unknown = Object.assign({}, defaults, overrides);
+  if (!isRecordObject<TInput>(merged)) {
+    throw new TypeError("Failed to map factory attributes: merged input must be a non-null object");
+  }
+  return merged;
 }
 
 /**
@@ -276,17 +287,14 @@ export const defaultScenarios = {
    * 3. Subscription (Belongs to Organization via organizationId)
    */
   "multi-tenant-active-billing": async (client?: MockDatabaseClient) => {
-    // Step 1: Create Organization
     const organization = client
       ? await organizationFactory.create({ plan: "PRO", name: "MultiTenant Corp" }, client)
       : organizationFactory.build({ plan: "PRO", name: "MultiTenant Corp" });
 
-    // Step 2: Create Admin User linked to Organization
     const admin = client
       ? await userFactory.create({ organizationId: organization.id, role: "OWNER" }, client)
       : userFactory.build({ organizationId: organization.id, role: "OWNER" });
 
-    // Step 3: Create Active Subscription linked to Organization
     const subscription = client
       ? await subscriptionFactory.create({ organizationId: organization.id, status: "ACTIVE" }, client)
       : subscriptionFactory.build({ organizationId: organization.id, status: "ACTIVE" });

@@ -12311,13 +12311,6 @@ class LinkIntegrityValidator:
     def __init__(self):
         self._anchor_cache: dict[Path, set[str]] = {}
 
-    def validate_skill_reference_navigation(self, skill_path: Path) -> list[ValidationError]:
-        """
-        [EDGE-PROG-DISC-02] Validates bidirectional reference navigation and collision-free anchor integrity
-        between primary skill runbooks and their extracted reference documents.
-        """
-        return FrontmatterValidator().validate_skill_reference_navigation(skill_path)
-
     def extract_file_anchors(self, file_path: Path) -> set[str]:
         if file_path in self._anchor_cache:
             return self._anchor_cache[file_path]

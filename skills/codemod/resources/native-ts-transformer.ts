@@ -44,8 +44,12 @@ export function createIdentifierRenameTransformer(
       return ts.visitEachChild(node, visitor, context);
     };
 
-    return (sourceFile: ts.SourceFile) => {
-      return ts.visitNode(sourceFile, visitor) as ts.SourceFile;
+    return (sourceFile: ts.SourceFile): ts.SourceFile => {
+      const visited = ts.visitNode(sourceFile, visitor);
+      if (!ts.isSourceFile(visited)) {
+        throw new Error(`Expected ts.SourceFile from node visitor, received node kind: ${visited.kind}`);
+      }
+      return visited;
     };
   };
 }
