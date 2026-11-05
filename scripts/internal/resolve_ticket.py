@@ -1669,16 +1669,18 @@ def format_single_starter_prompt(
 
     if is_final_frontier:
         completion_rule = (
-            "5. PENTING: Ini adalah tiket terakhir pada DAG. Jangan membuat prompt untuk tiket selanjutnya. "
+            "5. PENTING: Ini adalah tiket terakhir pada DAG. Jangan membuat prompt untuk tiket selanjutnya "
+            "atau memindai tiket berikutnya (downstream frontier calculation is reserved exclusively for the Command Center session). "
             "Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa tiket telah selesai dan "
             "rekomendasikan operator untuk melaporkan bahwa semua tiket telah selesai (\"semua tiket selesai\") "
             "ke sesi Command Center (CC) guna memulai fase evaluasi lanjutan (seperti /code-review atau /pr)."
         )
     else:
         completion_rule = (
-            "5. PENTING: Jangan membuat prompt untuk tiket selanjutnya. Selesaikan giliran dengan "
-            "Recommend-and-Stop: cukup konfirmasi bahwa tiket telah selesai dan rekomendasikan saya "
-            "untuk melapor kembali ke sesi Command Center (CC)."
+            "5. PENTING: Jangan membuat prompt untuk tiket selanjutnya atau memindai tiket berikutnya "
+            "(downstream frontier calculation is reserved exclusively for the Command Center session). "
+            "Selesaikan giliran dengan Recommend-and-Stop: cukup konfirmasi bahwa tiket telah selesai dan "
+            "rekomendasikan saya untuk melapor kembali ke sesi Command Center (CC)."
         )
 
     prompt = f"""```markdown
@@ -2193,21 +2195,27 @@ def format_worker_brief(
                     if len(matching) == 1:
                         scanned = v.scan_tickets_from_tracker(matching[0])
 
+            cycle_nodes, orphan_ids, dag_diagnostics = detect_ticket_dag_anomalies(scanned, validator=v, root_dir=base_root)
+
             frontier = v.calculate_unblocked_frontier(scanned)
 
-            if not frontier:
-                return "> ⏳ Standby: All active frontier tickets are currently in-progress or no unblocked tickets remain."
+            canon_cycle_nodes = {_canonical_ticket_id(x) for x in cycle_nodes}
+            canon_orphan_ids = {_canonical_ticket_id(x) for x in orphan_ids}
 
-            frontier_set = set(frontier)
+            frontier_set = {
+                _canonical_ticket_id(x) for x in frontier
+                if _canonical_ticket_id(x) not in canon_cycle_nodes and _canonical_ticket_id(x) not in canon_orphan_ids
+            }
             unblocked_tickets: list[dict[str, Any]] = []
             for t in scanned:
-                tid = str(t.get("id", "")).strip().lstrip("#")
-                if tid.lower().startswith("ticket-"):
-                    tid = tid[7:].strip()
-                if tid.isdigit():
-                    tid = f"{int(tid):02d}"
+                tid = _canonical_ticket_id(_extract_ticket_id(t))
                 if tid in frontier_set:
                     unblocked_tickets.append(t)
+
+            if not unblocked_tickets:
+                if dag_diagnostics:
+                    return "\n\n".join(dag_diagnostics)
+                return "> ⏳ Standby: All active frontier tickets are currently in-progress or no unblocked tickets remain."
 
             final_detected = is_final_frontier
             unresolved = [t for t in scanned if not v._is_status_resolved(t.get("status", ""))]
@@ -2231,9 +2239,12 @@ def format_worker_brief(
                         include_heading=include_heading,
                         is_final_frontier=False,
                     )
-                    return f"{diag}\n\n{sub_briefs}"
+                    combined_brief = f"{diag}\n\n{sub_briefs}"
+                    if dag_diagnostics:
+                        return f"{'\n\n'.join(dag_diagnostics)}\n\n{combined_brief}"
+                    return combined_brief
 
-            return format_worker_brief(
+            sub_briefs = format_worker_brief(
                 unblocked_tickets,
                 root_dir=base_root,
                 validator=v,
@@ -2241,15 +2252,27 @@ def format_worker_brief(
                 include_heading=include_heading,
                 is_final_frontier=final_detected,
             )
+            if dag_diagnostics:
+                return f"{'\n\n'.join(dag_diagnostics)}\n\n{sub_briefs}"
+            return sub_briefs
 
-    items: list[Path | str | dict[str, Any]]
-    if isinstance(ticket_input, (list, tuple)):
+    if is_ticket_file:
+        items = [p] if p is not None else [ticket_input]
+        item_cycle_nodes: set[str] = set()
+        item_orphan_ids: set[str] = set()
+        item_dag_diags: list[str] = []
+    elif isinstance(ticket_input, (list, tuple)):
         items = list(ticket_input)
+        item_cycle_nodes, item_orphan_ids, item_dag_diags = detect_ticket_dag_anomalies(items, validator=v, root_dir=base_root)
     else:
-        items = [p] if (is_ticket_file and p is not None) else [ticket_input]
+        items = [ticket_input]
+        item_cycle_nodes, item_orphan_ids, item_dag_diags = detect_ticket_dag_anomalies(items, validator=v, root_dir=base_root)
+
+    canon_item_cycle_nodes = {_canonical_ticket_id(x) for x in item_cycle_nodes}
+    canon_item_orphan_ids = {_canonical_ticket_id(x) for x in item_orphan_ids}
 
     normalized_tickets: list[dict[str, Any]] = []
-    warning_diagnostics: list[str] = []
+    warning_diagnostics: list[str] = list(item_dag_diags)
 
     for item in items:
         val_res = validate_ticket_brief_schema(item, root_dir=base_root)
@@ -2259,6 +2282,9 @@ def format_worker_brief(
             continue
 
         t_data = dict(val_res.ticket_data)
+        item_tid = _canonical_ticket_id(_extract_ticket_id(t_data))
+        if item_tid in canon_item_cycle_nodes or item_tid in canon_item_orphan_ids:
+            continue
         p_val = t_data.get("path", "")
         if p_val and not t_data.get("task_graph_path"):
             parts = Path(p_val).parts
@@ -3654,6 +3680,154 @@ def validate_ticket_blockers(
         errors=errors,
         diagnostic=diagnostic,
     )
+
+
+def detect_ticket_dag_anomalies(
+    tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
+    validator: ManifestValidator | None = None,
+    root_dir: Path | str | None = None,
+) -> tuple[set[str], set[str], list[str]]:
+    """
+    [ERR-BRIEF-04] Evaluates graph dependencies across ticket collections to detect:
+    1. Circular dependency cycles (both single-node self-references and multi-node cycles such as 02 <-> 03).
+    2. Orphaned blocker references (tickets referencing non-existent blocker IDs).
+    Returns (cycle_nodes, orphan_ticket_ids, diagnostic_errors).
+    """
+    v = validator or ManifestValidator()
+    scanned_tickets = _normalize_scanned_tickets(tickets_or_tracker, validator=v, root_dir=root_dir)
+
+    ticket_map: dict[str, dict[str, Any]] = {}
+    blockers_map: dict[str, list[str]] = {}
+    canon_to_tid: dict[str, str] = {}
+
+    for t in scanned_tickets:
+        tid = _extract_ticket_id(t)
+        canon_tid = _canonical_ticket_id(tid)
+        ticket_map[tid] = t
+        canon_to_tid[canon_tid] = tid
+        raw_b = t.get("blockers") or t.get("blocked_by") or t.get("Blocked by") or []
+        blockers_map[tid] = list(v._parse_blocker_ids(raw_b))
+
+    all_tids = sorted(ticket_map.keys(), key=_node_sort_key)
+
+    # 1. Orphaned blockers detection
+    orphan_ticket_ids: set[str] = set()
+    orphan_diagnostics: list[str] = []
+
+    # If any tickets have paths on disk, query peer issue files in case only a subset was passed
+    peer_ids: set[str] = set(canon_to_tid.keys())
+    for t in scanned_tickets:
+        p_val = t.get("path")
+        if p_val:
+            p_obj = Path(p_val)
+            if not p_obj.is_file() and root_dir:
+                cand_p = Path(root_dir) / p_obj
+                if cand_p.is_file():
+                    p_obj = cand_p
+            if p_obj.is_file() and p_obj.parent.name == "issues":
+                try:
+                    for peer in p_obj.parent.glob("*.md"):
+                        stem = peer.stem
+                        m = re.match(r"^(?:ticket[-_]?)?#?([0-9]{1,3})\b", stem, re.IGNORECASE)
+                        if m:
+                            peer_ids.add(f"{int(m.group(1)):02d}")
+                        else:
+                            peer_ids.add(stem.lower())
+                except Exception:
+                    pass
+
+    for tid in all_tids:
+        clean_blockers = blockers_map.get(tid, [])
+        for b in clean_blockers:
+            canon_b = _canonical_ticket_id(b)
+            if canon_b not in peer_ids and canon_b != _canonical_ticket_id(tid):
+                orphan_ticket_ids.add(tid)
+                warn_msg = (
+                    f"> ⚠️ [ERR-BRIEF-04] [ERR-DAG-ORPHAN] Warning: Ticket {tid} references non-existent "
+                    f"blocker ticket '{b}'. Starter brief emission halted for ticket {tid} to prevent deadlock."
+                )
+                if warn_msg not in orphan_diagnostics:
+                    orphan_diagnostics.append(warn_msg)
+
+    # 2. Self-referential loop detection
+    cycle_nodes: set[str] = set()
+    cycle_diagnostics: list[str] = []
+    for tid in all_tids:
+        canon_tid = _canonical_ticket_id(tid)
+        clean_blockers = blockers_map.get(tid, [])
+        for b in clean_blockers:
+            if _canonical_ticket_id(b) == canon_tid:
+                cycle_nodes.add(tid)
+                msg = (
+                    f"> ⚠️ [ERR-BRIEF-04] [ERR-DAG-CYCLE] Deadlock detected: Self-referential blocker loop "
+                    f"detected for ticket {tid}. A ticket cannot block itself. "
+                    f"Starter brief emission halted for ticket {tid} to prevent deadlock. Please resolve blockers."
+                )
+                if msg not in cycle_diagnostics:
+                    cycle_diagnostics.append(msg)
+                break
+
+    # 3. Multi-node circular dependency detection using Tarjan's SCC
+    # Construct adjacency: source_tid -> dependent_tid (dependent_tid is blocked by source_tid)
+    adj: dict[str, list[str]] = {tid: [] for tid in all_tids}
+    for tid in all_tids:
+        for b in blockers_map.get(tid, []):
+            canon_b = _canonical_ticket_id(b)
+            if canon_b in canon_to_tid and canon_b != _canonical_ticket_id(tid):
+                source_tid = canon_to_tid[canon_b]
+                adj[source_tid].append(tid)
+
+    idx = 0
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    on_stack: dict[str, bool] = {tid: False for tid in all_tids}
+    stack: list[str] = []
+    sccs: list[list[str]] = []
+
+    def sc(u: str) -> None:
+        nonlocal idx
+        indices[u] = idx
+        lowlink[u] = idx
+        idx += 1
+        stack.append(u)
+        on_stack[u] = True
+
+        for v in adj.get(u, []):
+            if v not in indices:
+                sc(v)
+                lowlink[u] = min(lowlink[u], lowlink[v])
+            elif on_stack[v]:
+                lowlink[u] = min(lowlink[u], indices[v])
+
+        if lowlink[u] == indices[u]:
+            component: list[str] = []
+            while True:
+                w = stack.pop()
+                on_stack[w] = False
+                component.append(w)
+                if w == u:
+                    break
+            sccs.append(component)
+
+    for tid in all_tids:
+        if tid not in indices:
+            sc(tid)
+
+    for scc in sccs:
+        if len(scc) > 1:
+            sorted_scc = sorted(scc, key=_node_sort_key)
+            cycle_nodes.update(sorted_scc)
+            cycle_str = ", ".join(sorted_scc)
+            msg = (
+                f"> ⚠️ [ERR-BRIEF-04] [ERR-DAG-CYCLE] Deadlock detected: Circular dependency detected "
+                f"involving ticket(s): {cycle_str}. Starter brief emission halted for affected cycle "
+                f"to prevent deadlock. Please resolve blockers."
+            )
+            if msg not in cycle_diagnostics:
+                cycle_diagnostics.append(msg)
+
+    diagnostics = cycle_diagnostics + orphan_diagnostics
+    return cycle_nodes, orphan_ticket_ids, diagnostics
 
 
 def topological_sort_tickets(

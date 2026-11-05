@@ -4535,6 +4535,8 @@ class TestFormatWorkerBrief(unittest.TestCase):
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").resolve()
+        self.sh_script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
 
     def tearDown(self):
         self.tmp_dir.cleanup()
@@ -5552,6 +5554,183 @@ class TestFormatWorkerBrief(unittest.TestCase):
         val = v.validate_ticket_brief_schema(missing_path, root_dir=self.test_root)
         self.assertFalse(val.is_valid)
         self.assertIn("[ERR-BRIEF-01]", val.diagnostic)
+
+    def test_worker_brief_omits_downstream_fields_err_brief_03(self):
+        """
+        [ERR-BRIEF-03] GIVEN the Command Center generating a worker starter brief for an unblocked frontier ticket,
+        WHEN the starter brief markdown template is populated,
+        THEN the template MUST NOT contain fields instructing the worker to scan or recommend next frontier tickets,
+        AND the brief MUST explicitly mandate that downstream frontier calculation is reserved exclusively for the Command Center session.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief, format_single_starter_prompt
+
+        ticket_path = self._create_ticket(
+            "17-worker-brief-downstream.md",
+            "17: Worker Brief Downstream Omission",
+            status="ready-for-agent",
+            blocked_by="None",
+            seam="scripts/internal/resolve_ticket.py#format_worker_brief",
+            verification='pytest tests/test_resolve_ticket.py -k "test_worker_brief_omits_downstream_fields" --maxfail=1',
+            scenario_tags=["ERR-BRIEF-03", "ERR-BRIEF-04"],
+        )
+
+        brief = format_worker_brief(ticket_path, root_dir=self.test_root)
+
+        # MUST NOT contain fields instructing the worker to scan or recommend next frontier tickets
+        self.assertNotIn("Next Frontier:", brief)
+        self.assertNotIn("Downstream Frontier:", brief)
+        self.assertNotIn("Next Ticket:", brief)
+        self.assertNotIn("Downstream Tickets:", brief)
+        self.assertNotIn("Scan downstream", brief.lower())
+
+        # MUST explicitly mandate that downstream frontier calculation is reserved exclusively for the Command Center session
+        self.assertIn(
+            "downstream frontier calculation is reserved exclusively for the Command Center session",
+            brief,
+        )
+
+        # Also verify via format_single_starter_prompt with is_final_frontier=True
+        final_prompt = format_single_starter_prompt(
+            {"path": str(ticket_path), "seam": "scripts/internal/resolve_ticket.py#format_worker_brief"},
+            is_final_frontier=True,
+        )
+        self.assertNotIn("Next Frontier:", final_prompt)
+        self.assertNotIn("Downstream Frontier:", final_prompt)
+        self.assertIn(
+            "downstream frontier calculation is reserved exclusively for the Command Center session",
+            final_prompt,
+        )
+
+    def test_worker_brief_dependency_cycle_detection_err_brief_04(self):
+        """
+        [ERR-BRIEF-04] GIVEN tickets in .scratch/<feature-slug>/issues/ containing circular dependencies
+        (such as Ticket 02 blocked by 03, and Ticket 03 blocked by 02),
+        WHEN the Command Center evaluates the active frontier to synthesize worker starter briefs,
+        THEN the Command Center DAG engine MUST detect the dependency cycle,
+        AND the Command Center MUST emit an actionable diagnostic error identifying the cyclic ticket references,
+        AND the Command Center MUST halt starter brief emission for the affected cycle to prevent deadlock.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief
+
+        # Ticket 01 is valid and unblocked; Tickets 02 and 03 form a circular dependency cycle
+        self._create_ticket("01-core.md", "01: Core Layer", status="ready-for-agent", blocked_by="None")
+        self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blocked_by="03")
+        self._create_ticket("03-api.md", "03: API Endpoints", status="ready-for-agent", blocked_by="02")
+
+        brief_output = format_worker_brief(self.feature_dir, root_dir=self.test_root)
+
+        # MUST emit an actionable diagnostic error identifying the cyclic ticket references
+        self.assertIn("[ERR-BRIEF-04]", brief_output)
+        self.assertIn("02", brief_output)
+        self.assertIn("03", brief_output)
+        self.assertTrue(
+            "circular dependency" in brief_output.lower() or "deadlock" in brief_output.lower(),
+            f"Expected cycle/deadlock error message, got: {brief_output}",
+        )
+
+        # MUST halt starter brief emission for the affected cycle
+        self.assertNotIn("Target Ticket: .scratch/operator-command-center-flow/issues/02-service.md", brief_output)
+        self.assertNotIn("Target Ticket: .scratch/operator-command-center-flow/issues/03-api.md", brief_output)
+
+        # AND valid unblocked peer ticket 01 starter brief is still emitted
+        self.assertIn("01-core.md", brief_output)
+        self.assertIn("```markdown", brief_output)
+
+    def test_worker_brief_cycle_detection_all_unresolved_in_cycle_err_brief_04(self):
+        """
+        [ERR-BRIEF-04] Validates that when all unresolved tickets are involved in a circular dependency cycle,
+        no starter briefs are emitted and only the actionable diagnostic error is returned.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief
+
+        self._create_ticket("01-core.md", "01: Core Layer", status="resolved", blocked_by="None")
+        self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blocked_by="03")
+        self._create_ticket("03-api.md", "03: API Endpoints", status="ready-for-agent", blocked_by="02")
+
+        brief_output = format_worker_brief(self.feature_dir, root_dir=self.test_root)
+
+        self.assertIn("[ERR-BRIEF-04]", brief_output)
+        self.assertIn("02", brief_output)
+        self.assertIn("03", brief_output)
+        # No starter briefs should be emitted
+        self.assertNotIn("```markdown", brief_output)
+        # Standby message must NOT mask the cycle deadlock
+        self.assertNotIn("> ⏳ Standby", brief_output)
+
+    def test_worker_brief_orphaned_blocker_detection_err_brief_04(self):
+        """
+        [ERR-BRIEF-04] GIVEN tickets in .scratch/<feature-slug>/issues/ containing references to non-existent blocker tickets,
+        WHEN the Command Center evaluates the active frontier to synthesize worker starter briefs,
+        THEN the Command Center DAG engine MUST detect the orphaned blocker,
+        AND the Command Center MUST emit an actionable diagnostic error identifying the orphaned ticket references,
+        AND the Command Center MUST halt starter brief emission for the affected ticket to prevent deadlock.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief
+
+        # Ticket 01 is valid and unblocked; Ticket 02 references non-existent blocker 99
+        self._create_ticket("01-core.md", "01: Core Layer", status="ready-for-agent", blocked_by="None")
+        self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blocked_by="99")
+
+        brief_output = format_worker_brief(self.feature_dir, root_dir=self.test_root)
+
+        # MUST emit an actionable diagnostic error identifying the orphaned ticket references
+        self.assertIn("[ERR-BRIEF-04]", brief_output)
+        self.assertIn("02", brief_output)
+        self.assertIn("99", brief_output)
+        self.assertTrue(
+            "non-existent" in brief_output.lower() or "orphan" in brief_output.lower(),
+            f"Expected non-existent/orphan blocker message, got: {brief_output}",
+        )
+
+        # MUST halt starter brief emission for the affected ticket (Ticket 02)
+        self.assertNotIn("Target Ticket: .scratch/operator-command-center-flow/issues/02-service.md", brief_output)
+
+        # Valid unblocked ticket 01 is still emitted
+        self.assertIn("01-core.md", brief_output)
+        self.assertIn("```markdown", brief_output)
+
+    def test_worker_brief_orphaned_blocker_only_ticket_err_brief_04(self):
+        """
+        [ERR-BRIEF-04] Validates that when only an orphaned blocker ticket exists among unresolved tickets,
+        starter brief emission is completely halted and the diagnostic error is returned.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief
+
+        self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blocked_by="99")
+
+        brief_output = format_worker_brief(self.feature_dir, root_dir=self.test_root)
+
+        self.assertIn("[ERR-BRIEF-04]", brief_output)
+        self.assertIn("02", brief_output)
+        self.assertIn("99", brief_output)
+        self.assertNotIn("```markdown", brief_output)
+        self.assertNotIn("> ⏳ Standby", brief_output)
+
+    def test_worker_brief_cli_cycle_and_orphan_detection_err_brief_04(self):
+        """
+        [ERR-BRIEF-04] Validates that CLI execution resolve-ticket.sh --brief emits diagnostic errors
+        identifying cyclic or orphaned blocker references.
+        """
+        self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blocked_by="03")
+        self._create_ticket("03-api.md", "03: API Endpoints", status="ready-for-agent", blocked_by="02")
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(self.script_path),
+                "--brief",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("[ERR-BRIEF-04]", proc.stdout)
+        self.assertIn("02", proc.stdout)
+        self.assertIn("03", proc.stdout)
+        self.assertNotIn("```markdown", proc.stdout)
 
 
 class TestFormatEvaluationBrief(unittest.TestCase):
