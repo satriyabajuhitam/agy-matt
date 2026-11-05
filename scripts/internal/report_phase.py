@@ -176,6 +176,36 @@ def _discover_feature_dir(
     return None
 
 
+def _detect_git_lock(search_dir: Path | str | None) -> Path | None:
+    """
+    [ERR-REMED-03] Detects active .git/index.lock file in search_dir or ancestor git repository.
+    Returns path to existing index.lock file if detected, or None.
+    """
+    if not search_dir:
+        return None
+    curr = Path(search_dir).resolve()
+    for p in [curr, curr.parent, curr.parent.parent]:
+        git_entry = p / ".git"
+        if git_entry.is_file():
+            try:
+                gd_text = git_entry.read_text(encoding="utf-8").strip()
+                if gd_text.startswith("gitdir:"):
+                    gd_raw = gd_text.split(":", 1)[1].strip()
+                    gd_path = Path(gd_raw)
+                    if not gd_path.is_absolute():
+                        gd_path = (p / gd_path).resolve()
+                    cand = gd_path / "index.lock"
+                    if cand.is_file():
+                        return cand
+            except Exception:
+                pass
+        elif git_entry.is_dir():
+            cand = git_entry / "index.lock"
+            if cand.is_file():
+                return cand
+    return None
+
+
 def report_phase_atomic(
     phase: str,
     verdict: str,
@@ -292,6 +322,21 @@ def report_phase_atomic(
 
     phase_to_record = active_phase or clean_phase
     clean_remediation_sha = commit_sha.strip() or (clean_commits.split()[0] if (remediated and clean_commits) else "")
+
+    if remediated:
+        detected_lock = _detect_git_lock(resolved_feat_dir) or (
+            _detect_git_lock(Path(root_dir)) if root_dir else None
+        )
+        if detected_lock and detected_lock.exists():
+            log_msg = (
+                f"🚨 [ERR-REMED-03] REMEDIATION_COMMIT_FAILED: Active Git lock (.git/index.lock) detected at '{detected_lock}' "
+                f"during remediation commit for '{clean_phase}'.\n"
+                f"Repository state preserved without forcing lock removal.\n"
+                f"Phase '{clean_phase}' will NOT be marked as PASS.\n"
+                f"Action Required: Please resolve the Git lock (.git/index.lock) or IO condition manually in the workspace."
+            )
+            return PhaseReportResult(1, log_msg, dispatched=False, phase=clean_phase, verdict="FAIL")
+
     try:
         validator.update_session_anchor(
             resolved_feat_dir,
@@ -300,7 +345,16 @@ def report_phase_atomic(
             remediated=remediated if remediated else None,
             commit_sha=clean_remediation_sha if clean_remediation_sha else None,
         )
-    except (json.JSONDecodeError, OSError, ValueError) as exc:
+    except OSError as exc:
+        if remediated:
+            log_msg = (
+                f"🚨 [ERR-REMED-03] REMEDIATION_COMMIT_FAILED: Filesystem IO failure encountered during remediation commit "
+                f"for '{clean_phase}': {exc}.\n"
+                f"Repository state preserved without corruption.\n"
+                f"Phase '{clean_phase}' will NOT be marked as PASS.\n"
+                f"Action Required: Please resolve the Git lock or IO condition manually in the workspace."
+            )
+            return PhaseReportResult(1, log_msg, dispatched=False, phase=clean_phase, verdict="FAIL")
         try:
             curr_data = json.loads(session_file.read_text(encoding="utf-8"))
             if isinstance(curr_data, dict):
@@ -352,6 +406,10 @@ def report_phase_atomic(
         f"{stop_banner}"
     )
     return PhaseReportResult(0, msg, dispatched=False, payload=signal_payload, phase=clean_phase, verdict=clean_verdict)
+
+
+# Canonical public alias for report_phase_atomic
+report_phase = report_phase_atomic
 
 
 def main(argv: Sequence[str] | None = None) -> int:

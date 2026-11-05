@@ -9134,6 +9134,239 @@ class TestTicketConcurrencyAndPhasePreconditions(TestResolveTicketAtomic):
         self.assertIn("02", res_conc_pass.stdout)
 
 
+class TestEvaluationCircuitBreakerAndGitLock(unittest.TestCase):
+    """
+    [ERR-REMED-02] [ERR-REMED-03] Acceptance tests for evaluation remediation circuit breaker escalation
+    and commit resiliency against Git lock contention and filesystem IO failures.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "remediation-resiliency-test"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.report_phase_script = REPO_ROOT / "scripts" / "report-phase.sh"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_task_graph(
+        self,
+        phase5_status: str = "🟡 in-progress",
+        phase6_status: str = "⬜ pending",
+    ) -> Path:
+        content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md` |\n"
+            "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `spec.md` |\n"
+            "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `issues/*.md` |\n"
+            "| 4 | Implementation Swarm | ✅ completed | `/implement <NN>` | Verified Commits |\n"
+            f"| 5 | Two-Axis Code Review | {phase5_status} | `/code-review` | `code-review.md` |\n"
+            f"| 6 | Semantic Security Audit | {phase6_status} | `/security-audit` | `security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR |\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None | ✅ resolved | abc1234 |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(content, encoding="utf-8")
+        return tg_path
+
+    def test_evaluation_circuit_breaker_and_git_lock_persistent_findings_err_remed_02(self):
+        """
+        [ERR-REMED-02] GIVEN an evaluation session attempting automated remediation via --fix,
+        WHEN remediation findings persist after two successive remediation cycles (fixLoopCount >= 2),
+        THEN the session MUST immediately trip the remediation circuit breaker,
+        AND the session MUST halt automated fixes and record status as '⚠️ escalated-to-human' in task-graph.md,
+        AND the session MUST direct the operator to return to Command Center for manual architectural intervention.
+        """
+        from scripts.internal.resolve_ticket import evaluate_evaluation_circuit_breaker
+
+        tg_path = self._create_task_graph(phase5_status="🟡 in-progress")
+
+        # 1. At threshold (fixLoopCount = 2) with persistent findings: must trip
+        res_trip = evaluate_evaluation_circuit_breaker(
+            eval_type="code-review",
+            fix_loop_count=2,
+            verdict="FAIL",
+            findings=["Violation of Fowler Smell #13: Obvious Comments"],
+            task_graph_path=tg_path,
+            root_dir=self.test_root,
+        )
+
+        self.assertTrue(res_trip.triggered)
+        self.assertTrue(res_trip.halt_remediation)
+        self.assertTrue(res_trip.escalated)
+        self.assertEqual(res_trip.status, "⚠️ escalated-to-human")
+        self.assertIn("ESCALATION_CIRCUIT_BREAKER_TRIGGERED", res_trip.log_message)
+        self.assertIn("[ERR-REMED-02]", res_trip.log_message)
+        self.assertIn("Command Center", res_trip.directive)
+        self.assertIn("manual architectural intervention", res_trip.directive)
+
+        # Verify on-disk task-graph.md was updated
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertIn("⚠️ escalated-to-human", tg_content)
+
+        # 2. Below threshold (fixLoopCount = 1): must NOT trip
+        tg_path_2 = self._create_task_graph(phase5_status="🟡 in-progress")
+        res_ok = evaluate_evaluation_circuit_breaker(
+            eval_type="code-review",
+            fix_loop_count=1,
+            verdict="FAIL",
+            task_graph_path=tg_path_2,
+            root_dir=self.test_root,
+        )
+        self.assertFalse(res_ok.triggered)
+        self.assertFalse(res_ok.halt_remediation)
+        self.assertNotIn("⚠️ escalated-to-human", tg_path_2.read_text(encoding="utf-8"))
+
+        # 3. Clean verdict (verdict: PASS) even if count >= 2: must NOT trip
+        tg_path_3 = self._create_task_graph(phase5_status="🟡 in-progress")
+        res_pass = evaluate_evaluation_circuit_breaker(
+            eval_type="code-review",
+            fix_loop_count=2,
+            verdict="PASS",
+            task_graph_path=tg_path_3,
+            root_dir=self.test_root,
+        )
+        self.assertFalse(res_pass.triggered)
+        self.assertFalse(res_pass.halt_remediation)
+
+    def test_evaluation_circuit_breaker_and_git_lock_contention_err_remed_03(self):
+        """
+        [ERR-REMED-03] GIVEN an evaluation session executing --fix remediation that has successfully
+        applied code patches and passed tests,
+        WHEN the coordinator attempts to create the remediation commit (git commit -m "fix(...)")
+        and encounters an active .git/index.lock or filesystem IO failure,
+        THEN the coordinator MUST NOT force or corrupt the repository state,
+        AND the session MUST catch the git/IO error, log REMEDIATION_COMMIT_FAILED, and avoid marking the phase as PASS,
+        AND the session MUST direct the operator to resolve the Git lock or IO condition manually in the workspace.
+        """
+        from scripts.internal.resolve_ticket import (
+            evaluate_remediation_commit_resiliency,
+            execute_remediation_commit,
+        )
+        from scripts.internal.report_phase import report_phase
+
+        # Initialize real git repo in test_root
+        subprocess.run(["git", "init"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(self.test_root), check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), check=True)
+
+        # Create initial commit so HEAD exists
+        readme = self.test_root / "README.md"
+        readme.write_text("# Test Repo\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=str(self.test_root), check=True)
+        subprocess.run(["git", "commit", "-m", "chore: initial commit"], cwd=str(self.test_root), check=True)
+
+        # Initialize session.json
+        session_file = self.feature_dir / "session.json"
+        session_data = {
+            "feature": self.feature_slug,
+            "activePhase": "code-review",
+            "reviewedCommits": [],
+        }
+        session_file.write_text(json.dumps(session_data, indent=2) + "\n", encoding="utf-8")
+
+        # Simulate active .git/index.lock contention
+        lock_file = self.test_root / ".git" / "index.lock"
+        lock_file.write_text("dummy lock content", encoding="utf-8")
+        self.assertTrue(lock_file.exists())
+
+        # 1. evaluate_remediation_commit_resiliency check
+        res = evaluate_remediation_commit_resiliency(
+            repo_dir=self.test_root,
+            phase="code-review",
+        )
+        self.assertFalse(res.ok)
+        self.assertEqual(res.exit_code, 1)
+        self.assertTrue(res.is_lock_failure)
+        self.assertIn("REMEDIATION_COMMIT_FAILED", res.log_message)
+        self.assertIn("[ERR-REMED-03]", res.log_message)
+        self.assertIn("resolve the Git lock", res.directive)
+        # Lock file MUST NOT be forcibly removed or corrupted
+        self.assertTrue(lock_file.exists(), "Coordinator must NOT force or delete .git/index.lock")
+
+        # 2. execute_remediation_commit check
+        commit_res = execute_remediation_commit(
+            repo_dir=self.test_root,
+            commit_message="fix(review): remediate findings",
+            phase="code-review",
+        )
+        self.assertFalse(commit_res.ok)
+        self.assertEqual(commit_res.exit_code, 1)
+        self.assertIn("REMEDIATION_COMMIT_FAILED", commit_res.log_message)
+        self.assertTrue(lock_file.exists())
+
+        # 3. report_phase with --remediated must catch lock and avoid marking PASS
+        report_res = report_phase(
+            phase="code-review",
+            verdict="PASS",
+            summary="All findings resolved",
+            root_dir=self.test_root,
+            feature_dir=self.feature_dir,
+            feature_slug=self.feature_slug,
+            remediated=True,
+        )
+        self.assertEqual(report_res.exit_code, 1)
+        self.assertIn("REMEDIATION_COMMIT_FAILED", report_res.message)
+        self.assertIn("resolve the Git lock", report_res.message)
+
+        # Verify session.json was NOT marked as PASS
+        updated_session = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertNotEqual(updated_session.get("verdict"), "PASS")
+        self.assertFalse(updated_session.get("remediated", False))
+
+        # 4. CLI report-phase.sh invocation with --remediated
+        cli_res = subprocess.run(
+            [
+                str(self.report_phase_script),
+                "code-review",
+                "PASS",
+                "--remediated",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(cli_res.returncode, 1)
+        self.assertIn("REMEDIATION_COMMIT_FAILED", cli_res.stderr + cli_res.stdout)
+        self.assertIn("resolve the Git lock", cli_res.stderr + cli_res.stdout)
+
+    def test_evaluation_circuit_breaker_and_git_lock_io_failure_err_remed_03(self):
+        """
+        [ERR-REMED-03] When coordinator encounters filesystem IO failure during remediation commit,
+        catches the IO error, logs REMEDIATION_COMMIT_FAILED, avoids marking phase as PASS,
+        and directs operator to resolve the condition manually.
+        """
+        from scripts.internal.resolve_ticket import evaluate_remediation_commit_resiliency
+
+        io_exc = OSError(30, "Read-only file system: '/repo/.git'")
+        res = evaluate_remediation_commit_resiliency(
+            repo_dir=self.test_root,
+            exc=io_exc,
+            phase="code-review",
+        )
+        self.assertFalse(res.ok)
+        self.assertEqual(res.exit_code, 1)
+        self.assertTrue(res.is_io_failure)
+        self.assertIn("REMEDIATION_COMMIT_FAILED", res.log_message)
+        self.assertIn("[ERR-REMED-03]", res.log_message)
+        self.assertIn("Read-only file system", res.log_message)
+        self.assertIn("resolve the Git lock or IO condition manually", res.directive)
+
+
 if __name__ == "__main__":
     unittest.main()
 

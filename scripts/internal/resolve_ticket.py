@@ -840,7 +840,7 @@ class CircuitBreakerResult(tuple):
     def format_notice(self) -> str:
         if self.triggered:
             return (
-                f"⚠️ [ERR-EVAL-01] ESCALATION_CIRCUIT_BREAKER_TRIGGERED: Automated remediation halted for "
+                f"⚠️ [ERR-REMED-02] [ERR-EVAL-01] ESCALATION_CIRCUIT_BREAKER_TRIGGERED: Automated remediation halted for "
                 f"{self.eval_type} after {self.fix_loop_count} successive failed attempts "
                 f"(fixLoopCount={self.fix_loop_count} >= {self.threshold}).\n"
                 f"Status: '{self.status}'.\n"
@@ -850,6 +850,55 @@ class CircuitBreakerResult(tuple):
             f"ℹ️ Circuit breaker inactive for {self.eval_type} "
             f"(fixLoopCount={self.fix_loop_count} < threshold={self.threshold}). Remediation may proceed."
         )
+
+
+class RemediationCommitResult(tuple):
+    """
+    [ERR-REMED-03] Structured outcome of remediation commit execution and resiliency checks.
+    Guarantees that Git lock contention (.git/index.lock) or filesystem IO failures
+    do not force or corrupt repository state, logs REMEDIATION_COMMIT_FAILED,
+    avoids marking the phase as PASS, and directs the operator to manual workspace resolution.
+    """
+    ok: bool
+    exit_code: int
+    commit_sha: str
+    error: str
+    log_message: str
+    directive: str
+    lock_file: Path | None
+    is_lock_failure: bool
+    is_io_failure: bool
+
+    def __new__(
+        cls,
+        ok: bool,
+        exit_code: int = 0,
+        commit_sha: str = "",
+        error: str = "",
+        log_message: str = "",
+        directive: str = "",
+        lock_file: Path | str | None = None,
+        is_lock_failure: bool = False,
+        is_io_failure: bool = False,
+    ) -> RemediationCommitResult:
+        instance = super().__new__(cls, (ok, log_message or error))
+        instance.ok = ok
+        instance.exit_code = exit_code
+        instance.commit_sha = commit_sha
+        instance.error = error
+        instance.log_message = log_message
+        instance.directive = directive
+        instance.lock_file = Path(lock_file) if lock_file else None
+        instance.is_lock_failure = is_lock_failure
+        instance.is_io_failure = is_io_failure
+        return instance
+
+    @property
+    def success(self) -> bool:
+        return self.ok
+
+    def __bool__(self) -> bool:
+        return self.ok
 
 
 class DocDiffEvaluationResult(tuple):
@@ -4474,13 +4523,13 @@ def evaluate_circuit_breaker(
         status = "⚠️ escalated-to-human"
         findings_suffix = f"\nFindings: {formatted_findings}" if formatted_findings else ""
         log_msg = (
-            f"[ERR-EVAL-01] ESCALATION_CIRCUIT_BREAKER_TRIGGERED: Evaluation findings persisted after "
+            f"[ERR-REMED-02] [ERR-EVAL-01] ESCALATION_CIRCUIT_BREAKER_TRIGGERED: Evaluation findings persisted after "
             f"{actual_count} successive remediation attempts (fixLoopCount={actual_count} >= {eff_threshold}) "
             f"for {display_name}.{findings_suffix}"
         )
         directive = (
             f"Automated remediation halted by circuit breaker for {display_name}. "
-            f"Defect escalated to human operator. Please review and resolve the defect manually in the Command Center (CC)."
+            f"Defect escalated to human operator. Return to Command Center for manual architectural intervention."
         )
         diagnostic = (
             f"{log_msg}\n"
@@ -4512,6 +4561,231 @@ def evaluate_circuit_breaker(
         task_graph_updated=tg_updated,
         diagnostic=diagnostic,
     )
+
+
+def evaluate_evaluation_circuit_breaker(
+    eval_type_or_count: str | int | dict[str, Any] = "code-review",
+    count_or_eval_type: int | str | None = None,
+    *,
+    eval_type: str | None = None,
+    phase: str | None = None,
+    fix_loop_count: int | str | None = None,
+    fixLoopCount: int | str | None = None,
+    verdict: str | None = None,
+    task_graph_path: Path | str | None = None,
+    feature_dir: Path | str | None = None,
+    scratch_dir: Path | str | None = None,
+    tracker_dir_or_feature_dir: Path | str | None = None,
+    root_dir: Path | str | None = None,
+    findings: Sequence[str] | str | None = None,
+    threshold: int | str = 2,
+    sync_task_graph: bool = True,
+    validator: ManifestValidator | None = None,
+    raw_report: str = "",
+) -> CircuitBreakerResult:
+    """
+    [ERR-REMED-02] [ERR-EVAL-01] Evaluates whether an automated evaluation session (/code-review or /security-audit)
+    has exceeded the maximum remediation attempt threshold (fixLoopCount >= 2).
+    When triggered, halts automated remediation, logs ESCALATION_CIRCUIT_BREAKER_TRIGGERED,
+    marks status as '⚠️ escalated-to-human' in task-graph.md, and directs the operator to return to Command Center
+    for manual architectural intervention.
+    """
+    effective_eval_type = eval_type or phase
+    effective_feature_dir = feature_dir or scratch_dir
+    return evaluate_circuit_breaker(
+        eval_type_or_count,
+        count_or_eval_type,
+        eval_type=effective_eval_type,
+        fix_loop_count=fix_loop_count,
+        fixLoopCount=fixLoopCount,
+        verdict=verdict,
+        task_graph_path=task_graph_path,
+        feature_dir=effective_feature_dir,
+        tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
+        root_dir=root_dir,
+        findings=findings,
+        threshold=threshold,
+        sync_task_graph=sync_task_graph,
+        validator=validator,
+    )
+
+
+def _resolve_git_lock_file(repo_dir: Path | str) -> Path | None:
+    """
+    [ERR-REMED-03] Resolves the path to an active .git/index.lock file if present in repo_dir or parent worktree gitdir.
+    """
+    root = Path(repo_dir).resolve()
+    for curr in [root, root.parent, root.parent.parent]:
+        git_entry = curr / ".git"
+        if git_entry.is_file():
+            try:
+                gd_text = git_entry.read_text(encoding="utf-8").strip()
+                if gd_text.startswith("gitdir:"):
+                    gd_raw = gd_text.split(":", 1)[1].strip()
+                    gd_path = Path(gd_raw)
+                    if not gd_path.is_absolute():
+                        gd_path = (curr / gd_path).resolve()
+                    cand = gd_path / "index.lock"
+                    if cand.is_file():
+                        return cand
+            except Exception:
+                pass
+        elif git_entry.is_dir():
+            cand = git_entry / "index.lock"
+            if cand.is_file():
+                return cand
+    return None
+
+
+def evaluate_remediation_commit_resiliency(
+    repo_dir: Path | str,
+    *,
+    lock_file: Path | str | None = None,
+    exc: BaseException | None = None,
+    phase: str = "code-review",
+) -> RemediationCommitResult:
+    """
+    [ERR-REMED-03] Evaluates Git repository resiliency before or after attempting a remediation commit.
+    Detects active .git/index.lock contention or filesystem IO errors without forcing or corrupting repository state.
+    Logs REMEDIATION_COMMIT_FAILED, prevents false green PASS marking, and directs the operator to manual workspace resolution.
+    """
+    root = Path(repo_dir).resolve()
+    clean_phase = str(phase or "code-review").strip().lower()
+
+    if exc is not None:
+        sys_err_str = str(exc)
+        log_msg = (
+            f"🚨 [ERR-REMED-03] REMEDIATION_COMMIT_FAILED: Filesystem IO failure encountered during remediation commit "
+            f"for '{clean_phase}': {sys_err_str}.\n"
+            f"Repository state preserved without corruption.\n"
+            f"Phase '{clean_phase}' will NOT be marked as PASS."
+        )
+        directive = "Please resolve the Git lock or IO condition manually in the workspace."
+        return RemediationCommitResult(
+            ok=False,
+            exit_code=1,
+            commit_sha="",
+            error=sys_err_str,
+            log_message=log_msg,
+            directive=directive,
+            is_io_failure=True,
+        )
+
+    active_lock = Path(lock_file).resolve() if lock_file else _resolve_git_lock_file(root)
+    if active_lock and active_lock.exists():
+        log_msg = (
+            f"🚨 [ERR-REMED-03] REMEDIATION_COMMIT_FAILED: Active Git lock (.git/index.lock) detected at '{active_lock}' "
+            f"during remediation commit for '{clean_phase}'.\n"
+            f"Repository state preserved without forcing lock removal.\n"
+            f"Phase '{clean_phase}' will NOT be marked as PASS."
+        )
+        directive = "Please resolve the Git lock (.git/index.lock) or IO condition manually in the workspace."
+        return RemediationCommitResult(
+            ok=False,
+            exit_code=1,
+            commit_sha="",
+            error=f"Active Git lock detected at '{active_lock}'",
+            log_message=log_msg,
+            directive=directive,
+            lock_file=active_lock,
+            is_lock_failure=True,
+        )
+
+    return RemediationCommitResult(
+        ok=True,
+        exit_code=0,
+        commit_sha="",
+        log_message=f"Git repository is clean and ready for remediation commit in '{clean_phase}'.",
+        directive="",
+    )
+
+
+def execute_remediation_commit(
+    repo_dir: Path | str,
+    commit_message: str = "fix(review): remediate review findings",
+    *,
+    files: Sequence[str] | None = None,
+    phase: str = "code-review",
+    feature_dir: Path | str | None = None,
+    task_graph_path: Path | str | None = None,
+    raise_on_error: bool = False,
+) -> RemediationCommitResult:
+    """
+    [ERR-REMED-03] Executes an atomic remediation git commit on HEAD with resiliency against
+    Git lock contention (.git/index.lock) and filesystem IO failures.
+    Catches errors gracefully, never forces lock deletion or corrupts state, logs REMEDIATION_COMMIT_FAILED,
+    and directs the operator to manual workspace resolution.
+    """
+    root = Path(repo_dir).resolve()
+
+    lock_check = evaluate_remediation_commit_resiliency(root, phase=phase)
+    if not lock_check.ok:
+        if raise_on_error:
+            raise RuntimeError(lock_check.log_message)
+        return lock_check
+
+    try:
+        if files:
+            add_cmd = ["git", "add"] + list(files)
+            add_proc = subprocess.run(add_cmd, cwd=str(root), capture_output=True, text=True, timeout=10)
+            if add_proc.returncode != 0:
+                lock_file = _resolve_git_lock_file(root)
+                if lock_file and lock_file.exists():
+                    return evaluate_remediation_commit_resiliency(root, lock_file=lock_file, phase=phase)
+                log_msg = (
+                    f"🚨 [ERR-REMED-03] REMEDIATION_COMMIT_FAILED: git add failed: {add_proc.stderr.strip()}\n"
+                    f"Phase '{phase}' will NOT be marked as PASS."
+                )
+                return RemediationCommitResult(
+                    ok=False,
+                    exit_code=1,
+                    error=add_proc.stderr.strip(),
+                    log_message=log_msg,
+                    directive="Please resolve the Git lock or IO condition manually in the workspace.",
+                )
+
+        commit_proc = subprocess.run(
+            ["git", "commit", "-m", commit_message],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if commit_proc.returncode != 0:
+            lock_file = _resolve_git_lock_file(root)
+            if (lock_file and lock_file.exists()) or "index.lock" in commit_proc.stderr:
+                return evaluate_remediation_commit_resiliency(root, lock_file=lock_file, phase=phase)
+            log_msg = (
+                f"🚨 [ERR-REMED-03] REMEDIATION_COMMIT_FAILED: git commit failed: {commit_proc.stderr.strip()}\n"
+                f"Phase '{phase}' will NOT be marked as PASS."
+            )
+            return RemediationCommitResult(
+                ok=False,
+                exit_code=commit_proc.returncode,
+                error=commit_proc.stderr.strip(),
+                log_message=log_msg,
+                directive="Please resolve the Git lock or IO condition manually in the workspace.",
+            )
+
+        sha_proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        commit_sha = sha_proc.stdout.strip()[:7] if sha_proc.returncode == 0 else ""
+        return RemediationCommitResult(
+            ok=True,
+            exit_code=0,
+            commit_sha=commit_sha,
+            log_message=f"Remediation commit created successfully: {commit_sha}",
+            directive="",
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        if raise_on_error:
+            raise
+        return evaluate_remediation_commit_resiliency(root, exc=exc, phase=phase)
 
 
 def _validate_phase_prerequisites(
