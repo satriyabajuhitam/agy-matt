@@ -1850,7 +1850,7 @@ def _resolve_seam_from_spec(
     return ""
 
 
-def validate_ticket_for_brief(
+def validate_ticket_brief_schema(
     ticket_input: Path | str | dict[str, Any],
     root_dir: Path | str | None = None,
     spec_path: Path | str | None = None,
@@ -1878,10 +1878,54 @@ def validate_ticket_for_brief(
                 cand_root = base_root / cand
                 if cand_root.is_file():
                     cand = cand_root
-            if cand.is_file():
-                ticket_file_path = cand
+                else:
+                    matches = list(base_root.glob(f"**/{cand.name}"))
+                    if matches:
+                        cand = matches[0]
+            if not cand.is_file():
+                matches = list(REPO_ROOT.glob(f"**/{cand.name}"))
+                if matches:
+                    cand = matches[0]
+
+            if not cand.is_file():
+                search_anchor = base_root or REPO_ROOT
+                try:
+                    v_tmp = ManifestValidator()
+                    resolved = v_tmp.resolve_ticket_shorthand(search_anchor, str(p_val))
+                    if resolved and resolved.is_file():
+                        cand = resolved
+                except Exception:
+                    pass
+
+            if not cand.is_file():
+                err = f"Ticket file does not exist or unanchored path: '{p_val}'"
+                diag = (
+                    f"> ⚠️ Warning: [ERR-BRIEF-01] Malformed ticket '{cand.name or p_val}': "
+                    f"Ticket file does not exist or has an unanchored path ('{p_val}'). "
+                    "Prompt generation halted for this ticket."
+                )
+                return TicketBriefValidationResult(
+                    is_valid=False,
+                    errors=[err],
+                    diagnostic=diag,
+                    ticket_data={"path": str(p_val), "id": str(existing_meta.get("id", "NN"))},
+                )
+            ticket_file_path = cand
+            ticket_name = cand.name
+            try:
                 raw_content = cand.read_text(encoding="utf-8")
-                ticket_name = cand.name
+            except OSError as exc:
+                err = f"Failed to read ticket file '{cand}': {exc}"
+                diag = (
+                    f"> ⚠️ Warning: [ERR-BRIEF-01] Malformed ticket '{cand.name}': "
+                    f"Cannot read ticket file on disk ({exc}). Prompt generation halted for this ticket."
+                )
+                return TicketBriefValidationResult(
+                    is_valid=False,
+                    errors=[err],
+                    diagnostic=diag,
+                    ticket_data={"path": str(cand), "id": str(existing_meta.get("id", "NN"))},
+                )
     elif isinstance(ticket_input, (str, Path)):
         p_str = str(ticket_input)
         if "\n" in p_str or p_str.strip().startswith("#") or p_str.strip().startswith("---"):
@@ -2026,6 +2070,11 @@ def validate_ticket_for_brief(
             missing_fields.append("Status")
         if "blocked_by" not in found_keys:
             missing_fields.append("Blocked by")
+    elif existing_meta:
+        if "status" not in found_keys:
+            missing_fields.append("Status")
+        if "blocked_by" not in found_keys:
+            missing_fields.append("Blocked by")
 
     if missing_fields:
         for f in missing_fields:
@@ -2079,6 +2128,9 @@ def validate_ticket_for_brief(
         diagnostic="",
         ticket_data=full_meta,
     )
+
+
+validate_ticket_for_brief = validate_ticket_brief_schema
 
 
 def format_worker_brief(
@@ -2200,7 +2252,7 @@ def format_worker_brief(
     warning_diagnostics: list[str] = []
 
     for item in items:
-        val_res = validate_ticket_for_brief(item, root_dir=base_root)
+        val_res = validate_ticket_brief_schema(item, root_dir=base_root)
         if not val_res.is_valid:
             if val_res.diagnostic:
                 warning_diagnostics.append(val_res.diagnostic)

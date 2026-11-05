@@ -5355,6 +5355,204 @@ class TestFormatWorkerBrief(unittest.TestCase):
         self.assertIn("[ERR-BRIEF-02]", val.diagnostic)
         self.assertIn("02-corrupted.md", val.diagnostic)
 
+    def test_validate_ticket_brief_missing_seam_resolved_from_spec(self):
+        """
+        [ERR-BRIEF-01] GIVEN an unblocked ticket file on the frontier that lacks an explicit Seam: key,
+        WHEN validate_ticket_brief_schema evaluates the ticket,
+        THEN the underlying ticket frontmatter and referenced specification section are inspected,
+        AND when the architectural seam can be resolved from the spec, validation succeeds.
+        """
+        from scripts.internal.resolve_ticket import validate_ticket_brief_schema, format_worker_brief
+
+        spec_content = (
+            "# Feature Spec\n\n"
+            "## Requirement: Core Engine\n\n"
+            "#### Scenario: [ENGINE-01] Execute calculation\n"
+            "- GIVEN input parameters\n"
+            "- WHEN calculate is called\n"
+            "- THEN return result\n\n"
+            "Target Seam: src/engine.py#calculate\n"
+        )
+        spec_file = self.feature_dir / "spec.md"
+        spec_file.write_text(spec_content, encoding="utf-8")
+
+        ticket_content = (
+            "# 16: Missing Seam In Ticket\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None (Frontier - can start immediately)\n"
+            f"**Context:** .scratch/{self.feature_slug}/spec.md#L1-L10\n"
+            "**Verification:** pytest tests/test_engine.py -k test_calc\n"
+            "**Guardrails:** Follow TDD.\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[ENGINE-01]**: GIVEN input, WHEN called, THEN succeed.\n"
+        )
+        ticket_path = self.issues_dir / "16-no-seam-in-ticket.md"
+        ticket_path.write_text(ticket_content, encoding="utf-8")
+
+        val = validate_ticket_brief_schema(ticket_path, root_dir=self.test_root)
+        self.assertTrue(val.is_valid, f"Expected validation to succeed via spec resolution: {val.errors}")
+        self.assertEqual(val.seam, "src/engine.py#calculate")
+
+        brief = format_worker_brief(ticket_path, root_dir=self.test_root)
+        self.assertIn("Architectural Seam: src/engine.py#calculate", brief)
+        self.assertIn("```markdown", brief)
+
+    def test_validate_ticket_brief_missing_seam_unresolvable_flags_diagnostic_and_halts(self):
+        """
+        [ERR-BRIEF-01] GIVEN an unblocked ticket file on the frontier that lacks an explicit Seam: key,
+        AND the architectural seam cannot be resolved from the ticket or specification,
+        WHEN validate_ticket_brief_schema evaluates the ticket,
+        THEN validate_ticket_brief_schema MUST flag the malformed ticket with an actionable diagnostic warning,
+        AND format_worker_brief MUST halt prompt generation for that specific ticket until corrected,
+        while continuing to provision valid peer frontier tickets.
+        """
+        from scripts.internal.resolve_ticket import validate_ticket_brief_schema, format_worker_brief
+
+        spec_file = self.feature_dir / "spec.md"
+        spec_file.write_text("# Feature Spec\n\nNo seam mentioned here.\n", encoding="utf-8")
+
+        ticket_content = (
+            "# 16: Unresolvable Seam\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n"
+            f"**Context:** .scratch/{self.feature_slug}/spec.md#L1-L3\n"
+            "**Verification:** pytest tests/test_engine.py\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[ERR-01]**: GIVEN sample, WHEN tested, THEN fail.\n"
+        )
+        bad_ticket = self.issues_dir / "16-unresolvable-seam.md"
+        bad_ticket.write_text(ticket_content, encoding="utf-8")
+
+        val = validate_ticket_brief_schema(bad_ticket, root_dir=self.test_root)
+        self.assertFalse(val.is_valid)
+        self.assertTrue(any("seam" in err.lower() for err in val.errors))
+        self.assertIn("[ERR-BRIEF-01]", val.diagnostic)
+        self.assertIn("16-unresolvable-seam.md", val.diagnostic)
+
+        good_ticket = self._create_ticket(
+            "17-valid-peer.md",
+            "17: Valid Peer Ticket",
+            status="ready-for-agent",
+            blocked_by="None",
+            context=f".scratch/{self.feature_slug}/spec.md#L1-L3",
+            seam="src/peer.py#init",
+            verification="pytest tests/test_peer.py",
+            scenario_tags=["PEER-01"],
+        )
+
+        output = format_worker_brief([bad_ticket, good_ticket], root_dir=self.test_root)
+        self.assertIn("[ERR-BRIEF-01]", output)
+        self.assertIn("16-unresolvable-seam.md", output)
+        self.assertNotIn("Target Ticket: .scratch/operator-command-center-flow/issues/16-unresolvable-seam.md", output)
+        self.assertIn("17-valid-peer.md", output)
+        self.assertIn("Architectural Seam: src/peer.py#init", output)
+        self.assertIn("```markdown", output)
+
+    def test_validate_ticket_brief_missing_seam_invalid_file_path(self):
+        """
+        [ERR-BRIEF-01] GIVEN an unblocked ticket file on the frontier with an invalid/missing file path,
+        WHEN validate_ticket_brief_schema evaluates the ticket input (path, str, or dict),
+        THEN validate_ticket_brief_schema MUST fail boundary validation with [ERR-BRIEF-01] diagnostic,
+        AND format_worker_brief MUST halt prompt generation for that ticket.
+        """
+        from scripts.internal.resolve_ticket import validate_ticket_brief_schema, format_worker_brief
+
+        missing_path = self.issues_dir / "99-non-existent.md"
+        val = validate_ticket_brief_schema(missing_path, root_dir=self.test_root)
+        self.assertFalse(val.is_valid)
+        self.assertIn("[ERR-BRIEF-01]", val.diagnostic)
+        self.assertTrue(any("does not exist" in err.lower() or "unanchored" in err.lower() for err in val.errors))
+
+        dict_invalid_path = {
+            "id": "99",
+            "title": "Non-existent ticket",
+            "path": str(missing_path),
+            "status": "ready-for-agent",
+            "blocked_by": "None",
+            "seam": "src/dummy.py#run",
+        }
+        val_dict = validate_ticket_brief_schema(dict_invalid_path, root_dir=self.test_root)
+        self.assertFalse(val_dict.is_valid)
+        self.assertIn("[ERR-BRIEF-01]", val_dict.diagnostic)
+
+        output = format_worker_brief(missing_path, root_dir=self.test_root)
+        self.assertIn("[ERR-BRIEF-01]", output)
+        self.assertNotIn("```markdown", output)
+
+    def test_validate_ticket_brief_missing_seam_malformed_frontmatter_rejection(self):
+        """
+        [ERR-BRIEF-02] GIVEN an unblocked ticket file on the frontier with malformed YAML/Markdown frontmatter
+        (missing mandatory Blocked by: or Status:, or unparseable metadata lines),
+        WHEN validate_ticket_brief_schema evaluates the ticket,
+        THEN boundary schema validation MUST fail with an explicit [ERR-BRIEF-02] diagnostic identifying missing fields,
+        AND format_worker_brief MUST halt starter brief emission for that specific invalid ticket
+        while safely continuing to process valid peer frontier tickets.
+        """
+        from scripts.internal.resolve_ticket import validate_ticket_brief_schema, format_worker_brief
+
+        malformed_content = (
+            "# 16: Malformed Frontmatter Ticket\n\n"
+            "**Context:** .scratch/operator-command-center-flow/spec.md#L45-L58\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#target_func\n"
+            "**Verification:** pytest tests/test_sample.py\n\n"
+            "## What to build:\nSomething\n"
+        )
+        malformed_path = self.issues_dir / "16-malformed.md"
+        malformed_path.write_text(malformed_content, encoding="utf-8")
+
+        val = validate_ticket_brief_schema(malformed_path, root_dir=self.test_root)
+        self.assertFalse(val.is_valid)
+        self.assertIn("[ERR-BRIEF-02]", val.diagnostic)
+        self.assertIn("16-malformed.md", val.diagnostic)
+        self.assertTrue(any("status" in err.lower() for err in val.errors))
+        self.assertTrue(any("blocked" in err.lower() for err in val.errors))
+
+        corrupted_content = (
+            "---\n"
+            "status: ready-for-agent\n"
+            'blocked_by: "unclosed quote string\n'
+            "invalid yaml: [[[ unclosed\n"
+            "---\n\n"
+            "# 16: Corrupted Ticket\n"
+        )
+        corrupted_path = self.issues_dir / "16-corrupted.md"
+        corrupted_path.write_text(corrupted_content, encoding="utf-8")
+
+        val_corrupted = validate_ticket_brief_schema(corrupted_path, root_dir=self.test_root)
+        self.assertFalse(val_corrupted.is_valid)
+        self.assertIn("[ERR-BRIEF-02]", val_corrupted.diagnostic)
+        self.assertIn("16-corrupted.md", val_corrupted.diagnostic)
+
+        good_ticket = self._create_ticket(
+            "17-valid-peer.md",
+            "17: Valid Peer Ticket",
+            status="ready-for-agent",
+            blocked_by="None",
+            seam="src/peer.py#init",
+            verification="pytest tests/test_peer.py",
+            scenario_tags=["PEER-01"],
+        )
+
+        output = format_worker_brief([malformed_path, good_ticket], root_dir=self.test_root)
+        self.assertIn("[ERR-BRIEF-02]", output)
+        self.assertIn("16-malformed.md", output)
+        self.assertNotIn("Target Ticket: .scratch/operator-command-center-flow/issues/16-malformed.md", output)
+        self.assertIn("17-valid-peer.md", output)
+        self.assertIn("Architectural Seam: src/peer.py#init", output)
+        self.assertIn("```markdown", output)
+
+    def test_validate_ticket_brief_missing_seam_manifest_validator_integration(self):
+        """
+        [ERR-BRIEF-01] Validates that ManifestValidator.validate_ticket_brief_schema delegates correctly.
+        """
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        v = ManifestValidator()
+        missing_path = self.issues_dir / "99-non-existent.md"
+        val = v.validate_ticket_brief_schema(missing_path, root_dir=self.test_root)
+        self.assertFalse(val.is_valid)
+        self.assertIn("[ERR-BRIEF-01]", val.diagnostic)
+
 
 class TestFormatEvaluationBrief(unittest.TestCase):
     """

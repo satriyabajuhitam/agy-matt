@@ -7764,6 +7764,24 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         from scripts.internal.resolve_ticket import topological_sort_tickets
         return topological_sort_tickets(tickets, validator=self)
 
+    def validate_ticket_brief_schema(
+        self,
+        ticket_input: Path | str | dict[str, Any],
+        root_dir: Path | str | None = None,
+        spec_path: Path | str | None = None,
+    ) -> Any:
+        """
+        [ERR-BRIEF-01] [ERR-BRIEF-02] Boundary schema validator for Command Center worker starter brief synthesis.
+        """
+        from scripts.internal.resolve_ticket import validate_ticket_brief_schema
+        return validate_ticket_brief_schema(
+            ticket_input=ticket_input,
+            root_dir=root_dir,
+            spec_path=spec_path,
+        )
+
+    validate_ticket_for_brief = validate_ticket_brief_schema
+
     def write_canonical_task_dashboard(
         self,
         tracker_dir_or_feature_dir: Path | str,
