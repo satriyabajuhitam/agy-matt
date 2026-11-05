@@ -200,25 +200,30 @@ class FrontmatterValidator:
         r"\buse (this )?when\b|\buse (before|after|during)\b", re.IGNORECASE
     )
     CORE_OPERATIONAL_SKILLS: set[str] = {"tdd", "implement", "code-review", "diagnosing-bugs"}
+    PRIMARY_SKILLS: set[str] = {"implement", "diagnosing-bugs"}
+    MAX_PRIMARY_SKILL_LINES: int = 250
     REQUIRED_CORE_SECTIONS: list[str] = ["## Common Rationalizations", "## Red Flags"]
 
-    def validate_skill(self, skill_path: Path) -> list[ValidationError]:
+    def validate_skill(self, skill_path: Path, max_lines: int | None = None) -> list[ValidationError]:
         errors: list[ValidationError] = []
         try:
             content = skill_path.read_text(encoding="utf-8")
         except Exception as exc:
             return [ValidationError(skill_path, "FILE_READ_ERROR", f"Could not read skill file: {exc}")]
 
+        lines = content.splitlines()
+        line_count = len(lines)
+
         try:
             data = parse_frontmatter(content)
         except FrontmatterParseError as fpe:
-            return [ValidationError(skill_path, "FRONTMATTER_MALFORMED", str(fpe))]
+            return [ValidationError(skill_path, "SKILL_FRONTMATTER_INVALID", f"FRONTMATTER_MALFORMED: {fpe}")]
 
         # Validate name
         name = data.get("name")
         expected_name = skill_path.parent.name
         if not name or not isinstance(name, str):
-            errors.append(ValidationError(skill_path, "MISSING_FIELD", "Missing or empty required field 'name'"))
+            errors.append(ValidationError(skill_path, "SKILL_FRONTMATTER_INVALID", "Missing or empty required field 'name' (MISSING_FIELD)"))
         elif name != expected_name:
             errors.append(
                 ValidationError(
@@ -231,7 +236,7 @@ class FrontmatterValidator:
         # Validate description
         description = data.get("description")
         if not description or not isinstance(description, str) or not description.strip():
-            errors.append(ValidationError(skill_path, "MISSING_FIELD", "Missing or empty required field 'description'"))
+            errors.append(ValidationError(skill_path, "SKILL_FRONTMATTER_INVALID", "Missing or empty required field 'description' (MISSING_FIELD)"))
         elif not self.TRIGGER_PATTERN.search(description):
             errors.append(
                 ValidationError(
@@ -241,8 +246,19 @@ class FrontmatterValidator:
                 )
             )
 
-        # Validate required anatomy sections for core operational skills
+        # Mechanical line count ceiling check (<= 250 physical lines for primary skills)
         skill_name = name if isinstance(name, str) and name else expected_name
+        effective_max = max_lines if max_lines is not None else (self.MAX_PRIMARY_SKILL_LINES if skill_name in self.PRIMARY_SKILLS else None)
+        if effective_max is not None and line_count > effective_max:
+            errors.append(
+                ValidationError(
+                    skill_path,
+                    "SKILL_LINE_COUNT_EXCEEDED",
+                    f"Primary skill '{skill_name}' exceeds physical line count ceiling ({line_count} > {effective_max} lines)",
+                )
+            )
+
+        # Validate required anatomy sections for core operational skills
         if skill_name in self.CORE_OPERATIONAL_SKILLS:
             for section in self.REQUIRED_CORE_SECTIONS:
                 section_title = section.lstrip("#").strip()
@@ -392,6 +408,10 @@ class ManifestValidator:
 
     def __init__(self) -> None:
         self._preceding_ticket_cache: dict[str, dict[str, Any]] = {}
+
+    def validate_skill(self, skill_path: Path, max_lines: int | None = None) -> list[ValidationError]:
+        """Validates a single skill runbook (frontmatter, naming, sections, line ceiling)."""
+        return FrontmatterValidator().validate_skill(skill_path, max_lines=max_lines)
 
     def validate_manifest(self, manifest_path: Path, skills_dir: Path) -> list[ValidationError]:
         errors: list[ValidationError] = []

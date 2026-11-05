@@ -220,6 +220,118 @@ class TestFrontmatterValidator(unittest.TestCase):
             section_errors = [e for e in errors if e.category == "MISSING_SECTION"]
             self.assertEqual(section_errors, [])
 
+    def test_skill_edge_prog_disc_01_runbook_sequence_and_milestones(self):
+        """[EDGE-PROG-DISC-01] Runbook sequence and milestone contract preservation across progressive disclosure."""
+        implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        diag_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
+
+        self.assertTrue(implement_path.exists(), f"Missing {implement_path}")
+        self.assertTrue(diag_path.exists(), f"Missing {diag_path}")
+
+        implement_text = implement_path.read_text(encoding="utf-8")
+        diag_text = diag_path.read_text(encoding="utf-8")
+
+        # Line ceiling checks
+        self.assertLessEqual(len(implement_text.splitlines()), 250)
+        self.assertLessEqual(len(diag_text.splitlines()), 250)
+
+        # implement/SKILL.md sequential steps
+        self.assertIn("### Step 1: Intelligent Ticket Ingestion, Shorthand Resolution & Pre-Flight", implement_text)
+        self.assertIn("### Step 2: Milestone 1 Notification & Stage 1 Builder Subagent Dispatch", implement_text)
+        self.assertIn("### Step 3: Adaptive Review Gate & Milestone 2 Notification", implement_text)
+        self.assertIn("### Step 4: Milestone 3 Notification & Double-Verification Gate", implement_text)
+        self.assertIn("### Step 5: Completion Artifact & Branch Commit", implement_text)
+
+        # implement/SKILL.md milestone notifications
+        self.assertIn("> 🚀 **Stage 1 (Builder)**:", implement_text)
+        self.assertIn("> 🔍 **Stage 2 (Improvement)**:", implement_text)
+        self.assertIn("> 🛡️ **Stage 3 (Verification Gate)**:", implement_text)
+
+        # implement/SKILL.md escape hatch
+        self.assertIn("--direct", implement_text)
+
+        # diagnosing-bugs/SKILL.md 3-stage ephemeral swarm sequential steps
+        self.assertIn("### Step 1: Transition to Pipeline Coordinator Persona", diag_text)
+        self.assertIn("### Step 2: Stage 1 — Ephemeral Isolator Worker Dispatch", diag_text)
+        self.assertIn("### Step 3: Stage 2 — Adversarial Hypothesis & Falsification Worker Dispatch", diag_text)
+        self.assertIn("### Step 4: Stage 3 — Opt-in Regression & Fix Worker Dispatch", diag_text)
+        self.assertIn("### Step 5: Double-Verification Gate & Bounded Summary", diag_text)
+
+        # diagnosing-bugs/SKILL.md execution scopes
+        self.assertIn("--diagnose-only", diag_text)
+        self.assertIn("--direct", diag_text)
+
+    def test_skill_err_prog_disc_02_line_count_ceiling_exceeded(self):
+        """[ERR-PROG-DISC-02] Primary skill line count ceiling overflow triggers SKILL_LINE_COUNT_EXCEEDED."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+
+            for primary in ["implement", "diagnosing-bugs"]:
+                skill_dir = skills_dir / primary
+                skill_dir.mkdir(parents=True, exist_ok=True)
+                skill_file = skill_dir / "SKILL.md"
+
+                # Generate 251 lines
+                header = f"---\nname: {primary}\ndescription: Primary skill. Use when executing {primary}.\n---\n# Title\n\n## Common Rationalizations\nSome content\n\n## Red Flags\nSome content\n"
+                extra_lines = "\n".join(f"- extra line {i}" for i in range(251 - len(header.splitlines())))
+                skill_file.write_text(header + extra_lines + "\n", encoding="utf-8")
+
+                self.assertGreater(len(skill_file.read_text(encoding="utf-8").splitlines()), 250)
+
+                errors = self.validator.validate_skill(skill_file)
+                line_errors = [e for e in errors if e.category == "SKILL_LINE_COUNT_EXCEEDED"]
+                self.assertEqual(len(line_errors), 1, f"Expected SKILL_LINE_COUNT_EXCEEDED for {primary}, got: {errors}")
+                self.assertIn("ceiling", line_errors[0].message.lower())
+                self.assertIn("250", line_errors[0].message)
+
+            # Test ManifestValidator.validate_skill parity
+            manifest_validator = ManifestValidator()
+            mv_errors = manifest_validator.validate_skill(skill_file)
+            mv_line_errors = [e for e in mv_errors if e.category == "SKILL_LINE_COUNT_EXCEEDED"]
+            self.assertEqual(len(mv_line_errors), 1)
+
+    def test_skill_err_prog_disc_02_frontmatter_validation_failure(self):
+        """[ERR-PROG-DISC-02] Primary skill frontmatter violation triggers SKILL_FRONTMATTER_INVALID."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skill_dir = tmppath / "skills" / "implement"
+            skill_dir.mkdir(parents=True)
+            skill_file = skill_dir / "SKILL.md"
+
+            # 1. Missing required 'name' attribute
+            skill_file.write_text(
+                "---\ndescription: Primary skill. Use when executing implement.\n---\n# Title\n## Common Rationalizations\n## Red Flags\n",
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_skill(skill_file)
+            fm_errors = [e for e in errors if e.category == "SKILL_FRONTMATTER_INVALID"]
+            self.assertTrue(any("name" in e.message.lower() for e in fm_errors), f"Expected missing name error in {errors}")
+
+            # 2. Missing required 'description' attribute
+            skill_file.write_text(
+                "---\nname: implement\n---\n# Title\n## Common Rationalizations\n## Red Flags\n",
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_skill(skill_file)
+            fm_errors = [e for e in errors if e.category == "SKILL_FRONTMATTER_INVALID"]
+            self.assertTrue(any("description" in e.message.lower() for e in fm_errors), f"Expected missing description error in {errors}")
+
+            # 3. Malformed YAML syntax (unclosed delimiter or missing mapping delimiter)
+            skill_file.write_text(
+                "---\nname: implement\ndescription unclosed mapping\n---\n# Title\n",
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_skill(skill_file)
+            fm_errors = [e for e in errors if e.category in ("SKILL_FRONTMATTER_INVALID", "FRONTMATTER_MALFORMED")]
+            self.assertTrue(len(fm_errors) > 0, f"Expected YAML syntax error in {errors}")
+
+            # 4. ManifestValidator parity
+            manifest_validator = ManifestValidator()
+            mv_errors = manifest_validator.validate_skill(skill_file)
+            mv_fm_errors = [e for e in mv_errors if e.category in ("SKILL_FRONTMATTER_INVALID", "FRONTMATTER_MALFORMED")]
+            self.assertTrue(len(mv_fm_errors) > 0)
+
 
     def test_validate_agent_clean(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1955,6 +2067,52 @@ class TestCLIExecution(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("ILLEGAL_MANIFEST_FIELD", proc.stdout)
+
+    def test_cli_fails_on_primary_skill_line_ceiling_overflow(self):
+        """[ERR-PROG-DISC-02] verify-plugin-integrity.sh exits 1 when a primary skill exceeds 250 lines."""
+        cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "plugin.json").write_text('{"name": "agy-matt"}', encoding="utf-8")
+            skill_dir = tmppath / "skills" / "implement"
+            skill_dir.mkdir(parents=True)
+            skill_file = skill_dir / "SKILL.md"
+            header = "---\nname: implement\ndescription: Use when executing implementation.\n---\n# Implement\n\n## Common Rationalizations\n...\n\n## Red Flags\n...\n"
+            extra = "\n".join(f"- line {i}" for i in range(251 - len(header.splitlines())))
+            skill_file.write_text(header + extra + "\n", encoding="utf-8")
+
+            proc = subprocess.run(
+                [str(cli_path), "--root", tmpdir, "--no-color"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAILED", proc.stdout)
+            self.assertIn("SKILL_LINE_COUNT_EXCEEDED", proc.stdout)
+
+    def test_cli_fails_on_skill_missing_name_or_description(self):
+        """[ERR-PROG-DISC-02] verify-plugin-integrity.sh exits 1 when skill frontmatter is missing required attributes."""
+        cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "plugin.json").write_text('{"name": "agy-matt"}', encoding="utf-8")
+            skill_dir = tmppath / "skills" / "implement"
+            skill_dir.mkdir(parents=True)
+            skill_file = skill_dir / "SKILL.md"
+            skill_file.write_text(
+                "---\ndescription: Use when executing implementation.\n---\n# Implement\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [str(cli_path), "--root", tmpdir, "--no-color"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAILED", proc.stdout)
+            self.assertIn("SKILL_FRONTMATTER_INVALID", proc.stdout)
 
     def test_cli_fails_on_orphaned_suggested_prompt(self):
         cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
