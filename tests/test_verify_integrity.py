@@ -3,6 +3,7 @@ Unit and integration tests for verify-plugin-integrity.
 Zero third-party dependencies; uses Python standard library unittest.
 """
 
+import json
 import os
 import re
 import struct
@@ -1551,6 +1552,106 @@ class TestTemplateValidator(unittest.TestCase):
         scenario_skill_md = (REPO_ROOT / "skills" / "scenario" / "SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("templates/scenario/", scenario_skill_md, "skills/scenario/SKILL.md must not reference templates/scenario/")
 
+    def test_templates_parity_discovery_edge_self_cont_01(self):
+        """[EDGE-SELF-CONT-01] Validates template discovery parity across root templates/ and skills/*/resources/."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            templates_dir = tmppath / "templates"
+            templates_dir.mkdir(parents=True)
+            skills_dir = tmppath / "skills"
+
+            (templates_dir / "report-template.html").write_text("<html></html>\n", encoding="utf-8")
+            (templates_dir / "report-tokens.css").write_text(":root { --primary: #000; }\n", encoding="utf-8")
+            (templates_dir / "prototype-switcher.html").write_text("<aside></aside>\n", encoding="utf-8")
+            (templates_dir / "matt-gate.json").write_text(
+                json.dumps({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "title": "Matt Quality Gate Configuration",
+                    "description": "Project-level declarative override",
+                    "enabled": True,
+                    "command": "./scripts/custom-verify.sh",
+                    "timeout": 60,
+                }),
+                encoding="utf-8",
+            )
+
+            codemod_res = skills_dir / "codemod" / "resources"
+            codemod_res.mkdir(parents=True)
+            (codemod_res / "native-ts-transformer.ts").write_text(
+                "export function transform<T>(val: T): T { return val; }\n",
+                encoding="utf-8",
+            )
+
+            scenario_res = skills_dir / "scenario" / "resources"
+            scenario_res.mkdir(parents=True)
+            (scenario_res / "factory-template.ts").write_text(
+                "export const createFixture = <T>(val: T): T => val;\n",
+                encoding="utf-8",
+            )
+
+            to_tickets_res = skills_dir / "to-tickets" / "resources"
+            to_tickets_res.mkdir(parents=True)
+            (to_tickets_res / "ticket-template-local.md").write_text(
+                "# Template\n\nContent\n",
+                encoding="utf-8",
+            )
+
+            count, errors = self.validator.validate_templates(templates_dir, root_dir=tmppath)
+            self.assertEqual(errors, [], f"Expected zero errors across discovered templates, got: {errors}")
+            self.assertEqual(count, 7, f"Expected exactly 7 templates discovered across root and local skills, got: {count}")
+
+        # Assert parity on live repository
+        live_count, live_errors = self.validator.validate_templates(REPO_ROOT / "templates", root_dir=REPO_ROOT)
+        self.assertEqual(live_errors, [], f"Expected zero false-positive errors on live repository, got: {live_errors}")
+        self.assertGreaterEqual(live_count, 40, f"Expected discovery of at least 40 templates across root and skills, got: {live_count}")
+
+    def test_templates_stale_path_and_syntax_rejection_err_self_cont_01(self):
+        """[ERR-SELF-CONT-01] Rejects stale relative template references and malformed template syntax."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            templates_dir = tmppath / "templates"
+            templates_dir.mkdir(parents=True)
+            skills_dir = tmppath / "skills"
+
+            # Case A: Stale relative link to deprecated root template path in a skill runbook
+            codemod_skill_dir = skills_dir / "codemod"
+            codemod_skill_dir.mkdir(parents=True)
+            stale_runbook = codemod_skill_dir / "SKILL.md"
+            stale_runbook.write_text(
+                "# Codemod Skill\n\nSee [Transformer](../../templates/codemod/native-ts-transformer.ts)\n",
+                encoding="utf-8",
+            )
+
+            count, errors = self.validator.validate_templates(templates_dir, root_dir=tmppath)
+            dead_link_errors = [err for err in errors if err.category == "DEAD_LINK_ERROR"]
+            self.assertEqual(len(dead_link_errors), 1, "Must detect stale template path reference in skill runbook")
+            self.assertEqual(dead_link_errors[0].file_path, stale_runbook)
+            self.assertIn("templates/codemod", dead_link_errors[0].message)
+
+            # Case B: Relocated template with empty contents
+            res_dir = codemod_skill_dir / "resources"
+            res_dir.mkdir(parents=True)
+            empty_ts = res_dir / "empty-transformer.ts"
+            empty_ts.write_text("   \n\t\n", encoding="utf-8")
+
+            # Case C: Relocated template with invalid JSON syntax
+            retro_res = skills_dir / "retro" / "resources"
+            retro_res.mkdir(parents=True)
+            bad_json = retro_res / "malformed.json"
+            bad_json.write_text("{ unquoted_key: invalid json", encoding="utf-8")
+
+            # Case D: Relocated template with banned TypeScript pattern
+            scenario_res = skills_dir / "scenario" / "resources"
+            scenario_res.mkdir(parents=True)
+            bad_ts = scenario_res / "banned.ts"
+            bad_ts.write_text("export const x = ({ foo: 1 } as unknown as Target);\n", encoding="utf-8")
+
+            count, all_errors = self.validator.validate_templates(templates_dir, root_dir=tmppath)
+            categories = {err.category for err in all_errors}
+            self.assertIn("TEMPLATE_EMPTY", categories)
+            self.assertIn("TEMPLATE_MALFORMED_JSON", categories)
+            self.assertIn("TEMPLATE_BANNED_TYPESCRIPT_PATTERN", categories)
+
 
 
 class TestScriptValidator(unittest.TestCase):
@@ -2277,6 +2378,150 @@ class TestModularSubagentOrchestrationRules(unittest.TestCase):
             self.assertEqual(err_size.file_path, orch_path)
             self.assertIn("broken-trigger", err_size.message)
             self.assertIn("orchestration/missing-trigger.md", err_size.message)
+
+
+class TestRuleSizeCeilingAndCircularIncludeProtection(unittest.TestCase):
+    """
+    Test suite for Ticket 05: Rule Size Ceiling Boundary and Circular Reference Protection.
+    Verifies scenarios [EDGE-ORCH-MOD-01] and [ERR-ORCH-MOD-02].
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator() if ManifestValidator is not None else None
+        self.assertTrue(self.validator is not None, "ManifestValidator must be importable")
+
+    def test_rule_size_edge_orch_mod_01_composed_rule_ceiling_boundary(self):
+        """[EDGE-ORCH-MOD-01] Composed rule size ceiling boundary compliance under 20,000 bytes."""
+        # 1. Real repo Master Composer rules/AGENTS.md and included rules must be <= 20,000 bytes
+        real_size, real_errors = self.validator.validate_rule_size_limit(REPO_ROOT / "rules")
+        self.assertEqual(real_errors, [], f"Real rules must have 0 size errors, got: {real_errors}")
+        self.assertLessEqual(real_size, 20_000, f"Real rules footprint ({real_size} bytes) must be <= 20,000 bytes")
+        self.assertGreater(real_size, 0)
+
+        # 2. Mock modular rule hierarchy under 20,000 bytes passes cleanly
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            orch_dir = rules_dir / "orchestration"
+            orch_dir.mkdir(parents=True)
+
+            (rules_dir / "AGENTS.md").write_text(
+                "# Standards\n@[behavior](behavior.md)\n@[ops](operational.md)\n",
+                encoding="utf-8",
+            )
+            (rules_dir / "behavior.md").write_text("Behavior rules\n", encoding="utf-8")
+            (rules_dir / "operational.md").write_text("Operational rules\n@[orch](orchestration/trigger-a.md)\n", encoding="utf-8")
+            (orch_dir / "trigger-a.md").write_text("Trigger A modular content\n", encoding="utf-8")
+
+            size, errors = self.validator.validate_rule_size_limit(rules_dir)
+            self.assertEqual(errors, [])
+            self.assertLessEqual(size, 20_000)
+            self.assertGreater(size, 0)
+
+        # 3. Mock document exceeding 20,000 bytes is rejected with RULE_SIZE_LIMIT_EXCEEDED detailing byte count and overflow
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            orch_dir = rules_dir / "orchestration"
+            orch_dir.mkdir(parents=True)
+
+            (rules_dir / "AGENTS.md").write_text(
+                "# Standards\n@[bloat](orchestration/bloat-trigger.md)\n",
+                encoding="utf-8",
+            )
+            (orch_dir / "bloat-trigger.md").write_text("X" * 21_500, encoding="utf-8")
+
+            size, errors = self.validator.validate_rule_size_limit(rules_dir)
+            self.assertGreater(size, 20_000)
+            size_errors = [e for e in errors if e.category == "RULE_SIZE_LIMIT_EXCEEDED"]
+            self.assertTrue(len(size_errors) >= 1, f"Expected RULE_SIZE_LIMIT_EXCEEDED, got: {errors}")
+            err = size_errors[0]
+            self.assertIn(str(size), err.message)
+            overflow = size - 20_000
+            self.assertIn(str(overflow), err.message)
+
+    def test_rule_size_err_orch_mod_02_circular_include_recursion_rejection(self):
+        """[ERR-ORCH-MOD-02] Circular include recursion detection and cycle path identification."""
+        # Scenario A: trigger-a referencing ../subagent-orchestration.md
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            orch_dir = rules_dir / "orchestration"
+            orch_dir.mkdir(parents=True)
+
+            orch_master = rules_dir / "subagent-orchestration.md"
+            trigger_a = orch_dir / "trigger-a-spec-and-implementation.md"
+
+            orch_master.write_text(
+                "# Orchestration\n@[trigger-a](orchestration/trigger-a-spec-and-implementation.md)\n",
+                encoding="utf-8",
+            )
+            trigger_a.write_text(
+                "# Trigger A\n@[circular-orch](../subagent-orchestration.md)\n",
+                encoding="utf-8",
+            )
+
+            size, errors = self.validator.validate_rule_size_limit(orch_master)
+            circ_errors = [e for e in errors if e.category == "RULE_CIRCULAR_INCLUDE"]
+            self.assertTrue(len(circ_errors) >= 1, f"Expected RULE_CIRCULAR_INCLUDE, got: {errors}")
+            err = circ_errors[0]
+            self.assertIn("subagent-orchestration.md", err.message)
+            self.assertIn("trigger-a-spec-and-implementation.md", err.message)
+            self.assertIn("->", err.message)
+
+        # Scenario B: cyclic dependency between trigger files (trigger-a <-> trigger-b)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            orch_dir = rules_dir / "orchestration"
+            orch_dir.mkdir(parents=True)
+
+            trigger_a = orch_dir / "trigger-a.md"
+            trigger_b = orch_dir / "trigger-b.md"
+
+            trigger_a.write_text("# Trigger A\n@[to-b](trigger-b.md)\n", encoding="utf-8")
+            trigger_b.write_text("# Trigger B\n@[to-a](trigger-a.md)\n", encoding="utf-8")
+
+            size, errors = self.validator.validate_rule_size_limit(trigger_a)
+            circ_errors = [e for e in errors if e.category == "RULE_CIRCULAR_INCLUDE"]
+            self.assertTrue(len(circ_errors) >= 1, f"Expected RULE_CIRCULAR_INCLUDE, got: {errors}")
+            err = circ_errors[0]
+            self.assertIn("trigger-a.md", err.message)
+            self.assertIn("trigger-b.md", err.message)
+            self.assertIn("->", err.message)
+
+    def test_rule_size_err_orch_mod_02_unreadable_rule_permission_failure_rejection(self):
+        """[ERR-ORCH-MOD-02] Unreadable rule file permission failure rejection with code FILE_READ_ERROR."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            orch_dir = rules_dir / "orchestration"
+            orch_dir.mkdir(parents=True)
+
+            orch_master = rules_dir / "subagent-orchestration.md"
+            trigger_unreadable = orch_dir / "trigger-unreadable.md"
+
+            orch_master.write_text(
+                "# Orchestration\n@[unreadable](orchestration/trigger-unreadable.md)\n",
+                encoding="utf-8",
+            )
+            trigger_unreadable.write_text("# Unreadable content\n", encoding="utf-8")
+            trigger_unreadable.chmod(0)
+
+            try:
+                size, errors = self.validator.validate_rule_size_limit(orch_master)
+                read_errors = [e for e in errors if e.category == "FILE_READ_ERROR"]
+                self.assertTrue(len(read_errors) >= 1, f"Expected FILE_READ_ERROR, got: {errors}")
+                err = read_errors[0]
+                self.assertEqual(err.file_path, trigger_unreadable)
+                self.assertIn("Could not read rule file", err.message)
+            finally:
+                trigger_unreadable.chmod(0o644)
 
 
 if __name__ == "__main__":

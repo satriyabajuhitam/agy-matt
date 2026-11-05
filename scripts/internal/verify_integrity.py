@@ -1367,7 +1367,13 @@ class ManifestValidator:
         rules_dir_or_root = Path(rules_dir_or_root)
         if rules_dir_or_root.is_file():
             composer_path = rules_dir_or_root
-            rules_dir = rules_dir_or_root.parent
+            curr = rules_dir_or_root.parent
+            rules_dir = curr
+            while curr != curr.parent:
+                if curr.name == "rules":
+                    rules_dir = curr
+                    break
+                curr = curr.parent
             if rules_dir.name != "rules" and (rules_dir / "rules").is_dir():
                 rules_dir = rules_dir / "rules"
         elif (rules_dir_or_root / "rules" / "AGENTS.md").is_file():
@@ -1439,14 +1445,21 @@ class ManifestValidator:
                     continue
             return None
 
-        def _expand_file(file_path: Path, call_stack: set[Path]) -> str:
+        def _add_error(err: ValidationError) -> None:
+            if not any(e.file_path == err.file_path and e.category == err.category and e.message == err.message for e in errors):
+                errors.append(err)
+
+        def _expand_file(file_path: Path, call_stack: list[Path]) -> str:
             resolved_file = file_path.resolve()
             if resolved_file in call_stack:
-                errors.append(
+                cycle_idx = call_stack.index(resolved_file)
+                cycle_chain = [p.name for p in call_stack[cycle_idx:]] + [resolved_file.name]
+                cycle_str = " -> ".join(cycle_chain)
+                _add_error(
                     ValidationError(
                         file_path,
                         "RULE_CIRCULAR_INCLUDE",
-                        f"Circular rule include detected: '{file_path.name}' is already being expanded in the include chain",
+                        f"Circular rule include detected in '{file_path.name}': {cycle_str}",
                     )
                 )
                 return ""
@@ -1454,7 +1467,7 @@ class ManifestValidator:
             try:
                 content = file_path.read_text(encoding="utf-8")
             except Exception as exc:
-                errors.append(ValidationError(file_path, "FILE_READ_ERROR", f"Could not read rule file: {exc}"))
+                _add_error(ValidationError(file_path, "FILE_READ_ERROR", f"Could not read rule file '{file_path.name}': {exc}"))
                 return ""
 
             spans = _get_inactive_spans(content)
@@ -1463,18 +1476,30 @@ class ManifestValidator:
                 if not _is_inside_spans(m.start(), m.end(), spans):
                     matches.append(m)
 
-            new_stack = call_stack | {resolved_file}
+            new_stack = call_stack + [resolved_file]
             expanded = content
             for m in reversed(matches):
                 label = m.group(1).strip()
                 raw_target = m.group(2).strip()
                 target_path = _resolve_target_path(file_path, raw_target)
                 if target_path is None:
-                    errors.append(
+                    _add_error(
                         ValidationError(
                             file_path,
                             "RULE_INCLUDE_TARGET_NOT_FOUND",
                             f"Rule include target '{raw_target}' (@[{label}]) does not exist",
+                        )
+                    )
+                    replacement = ""
+                elif target_path.resolve() in new_stack:
+                    cycle_idx = new_stack.index(target_path.resolve())
+                    cycle_chain = [p.name for p in new_stack[cycle_idx:]] + [target_path.name]
+                    cycle_str = " -> ".join(cycle_chain)
+                    _add_error(
+                        ValidationError(
+                            file_path,
+                            "RULE_CIRCULAR_INCLUDE",
+                            f"Circular rule include detected in '{file_path.name}': {cycle_str}",
                         )
                     )
                     replacement = ""
@@ -1484,12 +1509,12 @@ class ManifestValidator:
 
             return expanded
 
-        expanded_content = _expand_file(composer_path, set())
+        expanded_content = _expand_file(composer_path, [])
         expanded_bytes = len(expanded_content.encode("utf-8"))
 
         if expanded_bytes > self.MAX_EXPANDED_RULE_BYTES:
             overflow = expanded_bytes - self.MAX_EXPANDED_RULE_BYTES
-            errors.append(
+            _add_error(
                 ValidationError(
                     composer_path,
                     "RULE_SIZE_LIMIT_EXCEEDED",
@@ -1497,6 +1522,16 @@ class ManifestValidator:
                     f"{self.MAX_EXPANDED_RULE_BYTES} bytes (overflow: {overflow} bytes)",
                 )
             )
+
+        if not rules_dir_or_root.is_file():
+            orch_master = rules_dir / "subagent-orchestration.md"
+            if orch_master.is_file() and orch_master != composer_path:
+                _expand_file(orch_master, [])
+            orch_dir = rules_dir / "orchestration"
+            if orch_dir.is_dir():
+                for tf in sorted(orch_dir.glob("*.md")):
+                    if tf != composer_path:
+                        _expand_file(tf, [])
 
         return expanded_bytes, errors
 
@@ -1658,89 +1693,150 @@ class ManifestValidator:
         root_dir: Path | None = None,
     ) -> tuple[int, list[ValidationError]]:
         """
-        Validates all JSON, HTML, CSS, TS, and Markdown template files in templates/ (including templates/hooks/*.json).
+        Validates template assets discovered across root templates/ and skills/*/resources/ with full parity.
         Ensures valid JSON syntax, readable non-empty assets, and executes specific schema validators where applicable.
         Audits deprecated template subdirectories and detects duplicate template assets ([ERR-SELF-CONT-02]).
+        Detects stale template paths in skill runbooks and malformed template syntax ([ERR-SELF-CONT-01]).
         """
         errors: list[ValidationError] = []
-        if not templates_dir.exists():
-            return 0, errors
-
         workspace_root = root_dir if root_dir is not None else templates_dir.parent
         skills_dir = workspace_root / "skills"
 
+        if not templates_dir.exists() and not skills_dir.exists():
+            return 0, errors
+
         # Check for deprecated template subdirectories and duplicate asset collisions ([ERR-SELF-CONT-02])
-        for dep_name in self.DEPRECATED_TEMPLATE_SUBDIRS:
-            dep_path = templates_dir / dep_name
-            if dep_path.exists():
-                local_resource_dir = skills_dir / dep_name / "resources"
-                if dep_path.is_file():
-                    errors.append(
-                        ValidationError(
-                            dep_path,
-                            "DEPRECATED_TEMPLATE_PATH",
-                            f"Deprecated template file 'templates/{dep_name}' must be pruned; relocate to skills/{dep_name}/resources/",
-                        )
-                    )
-                else:
-                    dep_files = [p for p in dep_path.rglob("*") if p.is_file()]
-                    if not dep_files:
+        if templates_dir.exists():
+            for dep_name in self.DEPRECATED_TEMPLATE_SUBDIRS:
+                dep_path = templates_dir / dep_name
+                if dep_path.exists():
+                    local_resource_dir = skills_dir / dep_name / "resources"
+                    if dep_path.is_file():
                         errors.append(
                             ValidationError(
                                 dep_path,
                                 "DEPRECATED_TEMPLATE_PATH",
-                                f"Deprecated template directory 'templates/{dep_name}' must be pruned; relocate assets to skills/{dep_name}/resources/",
+                                f"Deprecated template file 'templates/{dep_name}' must be pruned; relocate to skills/{dep_name}/resources/",
                             )
                         )
-                    for f in dep_files:
-                        rel_file = f.relative_to(dep_path)
-                        local_f = local_resource_dir / rel_file
-                        if local_f.exists():
+                    else:
+                        dep_files = [p for p in dep_path.rglob("*") if p.is_file()]
+                        if not dep_files:
                             errors.append(
                                 ValidationError(
-                                    f,
-                                    "DUPLICATE_TEMPLATE_ASSET",
-                                    f"Duplicate template asset detected at deprecated root path '{f}'. Single source of truth must reside in '{local_f}'",
-                                )
-                            )
-                        else:
-                            errors.append(
-                                ValidationError(
-                                    f,
+                                    dep_path,
                                     "DEPRECATED_TEMPLATE_PATH",
-                                    f"Template asset residing in deprecated root directory '{f}'; must be relocated to '{local_resource_dir / rel_file}'",
+                                    f"Deprecated template directory 'templates/{dep_name}' must be pruned; relocate assets to skills/{dep_name}/resources/",
                                 )
                             )
+                        for f in dep_files:
+                            rel_file = f.relative_to(dep_path)
+                            local_f = local_resource_dir / rel_file
+                            if local_f.exists():
+                                errors.append(
+                                    ValidationError(
+                                        f,
+                                        "DUPLICATE_TEMPLATE_ASSET",
+                                        f"Duplicate template asset detected at deprecated root path '{f}'. Single source of truth must reside in '{local_f}'",
+                                    )
+                                )
+                            else:
+                                errors.append(
+                                    ValidationError(
+                                        f,
+                                        "DEPRECATED_TEMPLATE_PATH",
+                                        f"Template asset residing in deprecated root directory '{f}'; must be relocated to '{local_resource_dir / rel_file}'",
+                                    )
+                                )
 
-        if check_core_assets:
+        # Detect stale template path references in skill runbooks and skill files ([ERR-SELF-CONT-01])
+        if skills_dir.exists():
+            for skill_file in sorted(skills_dir.rglob("*")):
+                if not skill_file.is_file():
+                    continue
+                if skill_file.name.startswith(".") or skill_file.suffix in (".pyc", ".png", ".ico", ".svg"):
+                    continue
+                try:
+                    file_content = skill_file.read_text(encoding="utf-8", errors="replace")
+                except Exception:
+                    continue
+
+                for dep_name in self.DEPRECATED_TEMPLATE_SUBDIRS:
+                    stale_patterns = (f"../../templates/{dep_name}", f"templates/{dep_name}/", f"templates/{dep_name}")
+                    for line_idx, line in enumerate(file_content.splitlines(), start=1):
+                        for pattern in stale_patterns:
+                            if pattern in line:
+                                errors.append(
+                                    ValidationError(
+                                        skill_file,
+                                        "DEAD_LINK_ERROR",
+                                        f"Stale template path reference '{pattern}' found in {skill_file.name}:{line_idx}; template has been relocated to skills/{dep_name}/resources/",
+                                        line=line_idx,
+                                    )
+                                )
+                                break
+
+        if check_core_assets and templates_dir.exists():
             errors.extend(self.validate_template_assets(templates_dir))
 
-        json_files = sorted(templates_dir.rglob("*.json"))
-        html_files = sorted(templates_dir.rglob("*.html"))
-        css_files = sorted(templates_dir.rglob("*.css"))
-        md_files = sorted(templates_dir.glob("*.md"))
+        # Discover template directories across root templates/ and all skills/*/resources/ ([EDGE-SELF-CONT-01])
+        template_dirs: list[Path] = []
+        if templates_dir.exists() and templates_dir.is_dir():
+            template_dirs.append(templates_dir)
+        if skills_dir.exists() and skills_dir.is_dir():
+            template_dirs.extend(sorted([d for d in skills_dir.glob("*/resources") if d.is_dir()]))
+
+        json_files: list[Path] = []
+        html_files: list[Path] = []
+        css_files: list[Path] = []
+        md_files: list[Path] = []
+        ts_files: list[Path] = []
+
+        for t_dir in template_dirs:
+            json_files.extend(t_dir.rglob("*.json"))
+            html_files.extend(t_dir.rglob("*.html"))
+            css_files.extend(t_dir.rglob("*.css"))
+            md_files.extend(t_dir.rglob("*.md"))
+            ts_files.extend(list(t_dir.rglob("*.ts")) + list(t_dir.rglob("*.tsx")))
+
+        json_files = sorted(set(json_files))
+        html_files = sorted(set(html_files))
+        css_files = sorted(set(css_files))
+        md_files = sorted(set(md_files))
+        ts_files = sorted(set(ts_files))
 
         for t_file in json_files:
             try:
                 content = t_file.read_text(encoding="utf-8")
+                if not content.strip():
+                    errors.append(
+                        ValidationError(
+                            t_file,
+                            "TEMPLATE_EMPTY",
+                            f"Template asset '{t_file.name}' is empty",
+                        )
+                    )
+                    continue
                 data = json.loads(content)
-            except Exception as exc:
+            except json.JSONDecodeError as exc:
                 errors.append(ValidationError(t_file, "TEMPLATE_MALFORMED_JSON", f"Invalid JSON in {t_file.name}: {exc}"))
+                continue
+            except Exception as exc:
+                errors.append(ValidationError(t_file, "FILE_READ_ERROR", f"Could not read {t_file.name}: {exc}"))
                 continue
 
             if not isinstance(data, dict):
                 errors.append(ValidationError(t_file, "TEMPLATE_MALFORMED_JSON", f"Root of {t_file.name} must be a JSON object"))
                 continue
 
-            # Route to specialized validator if applicable
             if t_file.name == "matt-gate.json":
                 errors.extend(self.validate_gate_config(t_file))
-            elif "hooks" in t_file.parts or t_file.name.endswith("-hooks.json"):
+            elif t_file.parent.name == "hooks" or t_file.name.endswith("-hooks.json"):
                 errors.extend(self.validate_hooks(t_file))
 
         core_asset_paths = {
             templates_dir / asset for asset in self.CORE_TEMPLATE_ASSETS
-        } if check_core_assets else set()
+        } if (check_core_assets and templates_dir.exists()) else set()
 
         for asset_file in html_files + css_files:
             if check_core_assets and asset_file in core_asset_paths:
@@ -1777,7 +1873,6 @@ class ManifestValidator:
                 except Exception as exc:
                     errors.append(ValidationError(md_file, "FILE_READ_ERROR", f"Could not read {md_file.name}: {exc}"))
 
-        ts_files = sorted(templates_dir.rglob("*.ts"))
         for ts_file in ts_files:
             try:
                 content = ts_file.read_text(encoding="utf-8")
@@ -1792,31 +1887,31 @@ class ManifestValidator:
                     continue
 
                 for line_idx, line in enumerate(content.splitlines(), start=1):
-                    # Check banned double-casting (as unknown as TargetType)
                     if "as unknown as" in line:
                         errors.append(
                             ValidationError(
                                 ts_file,
                                 "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
                                 f"Banned TypeScript pattern 'as unknown as' found in {ts_file.name}:{line_idx}",
+                                line=line_idx,
                             )
                         )
-                    # Check unconstrained any (: any or as any)
                     if ": any" in line or "as any" in line:
                         errors.append(
                             ValidationError(
                                 ts_file,
                                 "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
                                 f"Banned TypeScript pattern 'any' found in {ts_file.name}:{line_idx}",
+                                line=line_idx,
                             )
                         )
-                    # Check banned compiler suppressions
                     if "@ts-ignore" in line or "@ts-nocheck" in line:
                         errors.append(
                             ValidationError(
                                 ts_file,
                                 "TEMPLATE_BANNED_TYPESCRIPT_PATTERN",
                                 f"Banned TypeScript compiler suppression found in {ts_file.name}:{line_idx}",
+                                line=line_idx,
                             )
                         )
             except Exception as exc:
@@ -1824,6 +1919,7 @@ class ManifestValidator:
 
         total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files) + len(md_files)
         return total_scanned, errors
+
 
     def relocate_skill_templates(self, root_dir: Path) -> list[str]:
         """
