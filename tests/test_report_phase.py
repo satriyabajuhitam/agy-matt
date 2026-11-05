@@ -276,7 +276,7 @@ class TestResilientPhaseReportingCascade(unittest.TestCase):
         tg_file = self.scratch_dir / "task-graph.md"
         self.assertTrue(tg_file.is_file(), "task-graph.md must exist on disk after report_phase")
         content = tg_file.read_text(encoding="utf-8")
-        self.assertIn("Main Flow Lifecycle", content)
+        self.assertIn("Stage I: Inception & Architecture", content)
         self.assertIn("Feature Ticket", content)
 
 
@@ -437,6 +437,78 @@ class TestStopTurnBannerAndValidation(unittest.TestCase):
         self.assertNotIn("🛑 STOP TURN", proc.stderr)
 
 
+
+class TestCodeReviewRemediationWindowAndSealing(unittest.TestCase):
+    """
+    [REMED-01] [REMED-02] Verification of the Evaluation In-Session Remediation Window
+    and PASS Sealing Protocol in skills/code-review/SKILL.md Step 6.
+    """
+
+    def setUp(self):
+        self.code_review_skill = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+
+    def test_code_review_remediation_window_sealing(self):
+        """
+        [REMED-01] [REMED-02] Verifies that skills/code-review/SKILL.md formalizes:
+        - In-session remediation window activation on FAIL advising operator to invoke /code-review --fix
+          in the same session tab and remain within the remediation loop until clean verification is attained or circuit breaker triggers.
+        - Immediate remediation window sealing on PASS verdict with concise 2-line confirmation (verdict and report path),
+          explicit return directive to Command Center, strict suppression of subsequent attack surface evaluations
+          or commands for /security-audit, /pr, or /retro, and immediate conclusion with Recommend-and-Stop.
+        """
+        self.assertTrue(self.code_review_skill.is_file(), "skills/code-review/SKILL.md must exist")
+        content = self.code_review_skill.read_text(encoding="utf-8")
+
+        # Must cite [REMED-01] and [REMED-02]
+        self.assertIn("[REMED-01]", content, "skills/code-review/SKILL.md must reference scenario [REMED-01]")
+        self.assertIn("[REMED-02]", content, "skills/code-review/SKILL.md must reference scenario [REMED-02]")
+
+        # [REMED-01] In-session remediation window activation on FAIL
+        self.assertIn("/code-review --fix", content, "skills/code-review/SKILL.md must reference /code-review --fix")
+        self.assertTrue(
+            "same session tab" in content.lower() or "same session" in content.lower(),
+            "skills/code-review/SKILL.md must mandate running --fix in the same session tab",
+        )
+        self.assertTrue(
+            "remediation loop" in content.lower(),
+            "skills/code-review/SKILL.md must specify remaining within remediation loop",
+        )
+        self.assertTrue(
+            "circuit breaker" in content.lower(),
+            "skills/code-review/SKILL.md must specify circuit breaker exit condition for remediation loop",
+        )
+
+        # [REMED-02] Immediate remediation window sealing on PASS
+        self.assertTrue(
+            "seal" in content.lower(),
+            "skills/code-review/SKILL.md must mandate sealing the remediation window upon PASS",
+        )
+        self.assertTrue(
+            "2-line" in content.lower() or "two-line" in content.lower(),
+            "skills/code-review/SKILL.md must mandate a concise 2-line confirmation displaying verdict and report path",
+        )
+        self.assertTrue(
+            "command center" in content.lower(),
+            "skills/code-review/SKILL.md must direct operator to return to Command Center",
+        )
+        self.assertTrue(
+            "recommend-and-stop" in content.lower(),
+            "skills/code-review/SKILL.md must mandate concluding turn under Recommend-and-Stop",
+        )
+
+        # [REMED-02] Strict suppression of phase advancement commands on PASS
+        self.assertTrue(
+            "/retro" in content,
+            "skills/code-review/SKILL.md must explicitly prohibit emitting commands for /retro",
+        )
+        self.assertTrue(
+            "without evaluating subsequent attack surfaces" in content.lower()
+            or "must not evaluate subsequent attack surfaces" in content.lower(),
+            "skills/code-review/SKILL.md must prohibit evaluating subsequent attack surfaces on PASS",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
