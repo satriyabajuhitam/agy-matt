@@ -5180,6 +5180,119 @@ class TestFormatWorkerBrief(unittest.TestCase):
         self.assertNotIn("Ini adalah tiket terakhir pada DAG", brief)
         self.assertIn("01-core.md", brief)
 
+    def test_format_final_frontier_worker_brief_direct_invocation(self):
+        """
+        [EDGE-BRIEF-01] Validates that format_final_frontier_worker_brief generates a self-contained
+        starter brief whose instructions explicitly remind the worker session that upon completion,
+        the operator should report final DAG completion ('semua tiket selesai') to Command Center (CC)
+        to initiate downstream evaluation phases.
+        """
+        from scripts.internal.resolve_ticket import format_final_frontier_worker_brief
+
+        ticket_path = self._create_ticket(
+            "18-final-frontier-single-ticket-brief-directives.md",
+            "18: Final Frontier Single-Ticket Brief Directives",
+            status="ready-for-agent",
+            blocked_by="17 (Worker Brief Downstream Field Omission & Dependency Cycle Detection)",
+            context=".scratch/command-center-prompt-exclusivity/spec.md#L292-L296",
+            seam="scripts/internal/resolve_ticket.py#format_final_frontier_worker_brief",
+            verification='pytest tests/test_resolve_ticket.py -k "test_format_final_frontier_worker_brief" --maxfail=1',
+            scenario_tags=["EDGE-BRIEF-01"],
+        )
+
+        brief = format_final_frontier_worker_brief(ticket_path, root_dir=self.test_root)
+
+        self.assertIn("```markdown", brief)
+        self.assertIn("Target Ticket:", brief)
+        self.assertIn("18-final-frontier-single-ticket-brief-directives.md", brief)
+        self.assertIn("Architectural Seam: scripts/internal/resolve_ticket.py#format_final_frontier_worker_brief", brief)
+        self.assertIn("Spec Scenario Tags: // Scenario: [EDGE-BRIEF-01]", brief)
+        self.assertIn('Verification Gate: pytest tests/test_resolve_ticket.py -k "test_format_final_frontier_worker_brief" --maxfail=1', brief)
+
+        # Instructions must contain explicit final DAG completion directives
+        self.assertIn("semua tiket selesai", brief)
+        self.assertIn("Command Center (CC)", brief)
+        self.assertIn("fase evaluasi lanjutan", brief)
+        self.assertIn("Recommend-and-Stop", brief)
+        self.assertIn("jangan membuat prompt untuk tiket selanjutnya", brief.lower())
+
+    def test_format_final_frontier_worker_brief_from_dag_evaluation(self):
+        """
+        [EDGE-BRIEF-01] GIVEN a task graph DAG where all tickets are resolved except for a single final frontier ticket (e.g. Ticket N),
+        WHEN the Command Center evaluates the frontier state,
+        THEN the Command Center MUST emit exactly one self-contained starter brief for the final ticket,
+        AND the brief instructions MUST explicitly remind the worker session that upon completion, the operator
+        should report final DAG completion ('semua tiket selesai') to CC to initiate downstream evaluation phases.
+        """
+        from scripts.internal.resolve_ticket import format_final_frontier_worker_brief, format_worker_brief
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        self._create_ticket("02-service.md", "02: Service Layer", status="resolved", blocked_by="01")
+        self._create_ticket(
+            "18-final.md",
+            "18: Final Frontier Directives",
+            status="ready-for-agent",
+            blocked_by="02",
+            seam="scripts/internal/resolve_ticket.py#format_final_frontier_worker_brief",
+            verification='pytest tests/test_resolve_ticket.py -k "test_format_final_frontier_worker_brief" --maxfail=1',
+            scenario_tags=["EDGE-BRIEF-01"],
+        )
+
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| **01** | Core Architecture | None | `resolved` | abc1234 |\n"
+            "| **02** | Service Layer | 01 | `resolved` | def5678 |\n"
+            "| **18** | Final Frontier Directives | 02 | `ready-for-agent` | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+        # 1. Evaluate via format_worker_brief on the feature directory
+        brief = format_worker_brief(self.feature_dir, root_dir=self.test_root)
+
+        # Emits exactly one starter brief for the final ticket
+        self.assertIn("18-final.md", brief)
+        self.assertNotIn("01-core.md", brief)
+        self.assertNotIn("02-service.md", brief)
+        self.assertEqual(brief.count("```markdown"), 1)
+
+        # Instructions explicitly remind worker session to report 'semua tiket selesai' to CC
+        self.assertIn("semua tiket selesai", brief)
+        self.assertIn("Command Center (CC)", brief)
+        self.assertIn("fase evaluasi lanjutan", brief)
+
+        # 2. format_final_frontier_worker_brief also works directly on feature directory
+        final_brief = format_final_frontier_worker_brief(self.feature_dir, root_dir=self.test_root)
+        self.assertIn("18-final.md", final_brief)
+        self.assertIn("semua tiket selesai", final_brief)
+
+    def test_format_final_frontier_worker_brief_cli_flag(self):
+        """
+        Validates CLI execution seam via scripts/resolve-ticket.sh --final-frontier-worker-brief.
+        """
+        ticket = self._create_ticket(
+            "18-final.md",
+            "18: Final Ticket",
+            status="ready-for-agent",
+            seam="scripts/internal/resolve_ticket.py#format_final_frontier_worker_brief",
+            verification='pytest tests/test_resolve_ticket.py -k "test_format_final_frontier_worker_brief" --maxfail=1',
+            scenario_tags=["EDGE-BRIEF-01"],
+        )
+        script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+
+        proc = subprocess.run(
+            [str(script_path), "--final-frontier-worker-brief", str(ticket), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("```markdown", proc.stdout)
+        self.assertIn("18-final.md", proc.stdout)
+        self.assertIn("semua tiket selesai", proc.stdout)
+        self.assertIn("Command Center (CC)", proc.stdout)
+
     def test_validate_ticket_for_brief_err_brief_01_missing_seam_resolved_from_spec(self):
         """
         [ERR-BRIEF-01] GIVEN an unblocked ticket file on the frontier that lacks an explicit Seam: key,

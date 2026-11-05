@@ -2350,7 +2350,7 @@ def format_worker_brief(
     return multi_briefs
 
 
-def format_final_frontier_brief(
+def format_final_frontier_worker_brief(
     ticket_input: Path | str | dict[str, Any] | Sequence[Path | str | dict[str, Any]],
     root_dir: Path | str | None = None,
     validator: ManifestValidator | None = None,
@@ -2372,6 +2372,10 @@ def format_final_frontier_brief(
         include_heading=include_heading,
         is_final_frontier=True,
     )
+
+
+format_final_frontier_brief = format_final_frontier_worker_brief
+
 
 
 class TaskDashboardResult(str):
@@ -8377,7 +8381,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--reconcile", action="store_true", help="Reconcile ticket status against Git commit evidence on HEAD ([RECON-01])")
     parser.add_argument("--brief", action="store_true", help="Generate self-contained worker starter brief(s) for active frontier tickets ([BRIEF-01], [BRIEF-02], [EDGE-BRIEF-01])")
     parser.add_argument("--emit-briefs", dest="emit_briefs", action="store_true", help="Emit downstream frontier starter briefs (Command Center mode)")
-    parser.add_argument("--final-frontier-brief", action="store_true", help="Generate starter brief for final frontier ticket with completion reminders ([EDGE-BRIEF-01])")
+    parser.add_argument("--final-frontier-brief", "--final-frontier-worker-brief", dest="final_frontier_brief", action="store_true", help="Generate starter brief for final frontier ticket with completion reminders ([EDGE-BRIEF-01])")
     parser.add_argument("--eval-brief", dest="eval_brief", nargs="?", const="code-review", default=None, help="Generate contextual evaluation starter brief for fresh evaluation tab ([EVAL-01], [EVAL-02])")
     parser.add_argument("--circuit-breaker", "--eval-circuit-breaker", dest="circuit_breaker", nargs="*", default=None, help="Evaluate evaluation remediation circuit breaker ([ERR-EVAL-01])")
     parser.add_argument("--fix-loop-count", "--loop-count", dest="fix_loop_count", type=int, default=None, help="Fix loop iteration count for circuit breaker ([ERR-EVAL-01])")

@@ -56,6 +56,7 @@ Options:
   --reconcile                 Reconcile ticket status against Git commit evidence on HEAD ([RECON-01])
   --brief                     Generate self-contained worker starter brief(s) ([BRIEF-01], [BRIEF-02], [EDGE-BRIEF-01])
   --final-frontier-brief      Generate starter brief for final frontier ticket with completion reminders ([EDGE-BRIEF-01])
+  --final-frontier-worker-brief Generate starter brief for final frontier ticket with completion reminders ([EDGE-BRIEF-01])
   --eval-brief=<phase>        Generate contextual evaluation brief (/code-review, /security-audit, /pr) ([EVAL-01], [EVAL-02])
   --circuit-breaker           Evaluate evaluation remediation circuit breaker threshold ([ERR-EVAL-01])
   --eval-doc-diff, --doc-diff Evaluate git diff for documentation-only fast path ([EDGE-EVAL-01])
@@ -111,7 +112,7 @@ main() {
                 check_dag_completion "${FORWARD_ARGS[@]}"
                 exit $?
                 ;;
-            --claim | --reconcile | --brief | --final-frontier-brief | \
+            --claim | --reconcile | --brief | --final-frontier-brief | --final-frontier-worker-brief | \
             --eval-brief | --eval-brief=* | \
             --reject-eval-pr-prompt | --eval-completion-report | --eval-completion-report=* | \
             --circuit-breaker | --circuit-breaker=* | --eval-circuit-breaker | --eval-circuit-breaker=* | \
