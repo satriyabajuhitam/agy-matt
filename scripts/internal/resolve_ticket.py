@@ -3137,11 +3137,17 @@ def recover_malformed_dashboard(
                 validator=v,
                 include_heading=True,
             )
-            chat_stream = (
-                "🎉 Phase 5: Code Review is complete (verdict: PASS)!\n\n"
-                "Proceed to Phase 6: Semantic Security Audit.\n\n"
-                f"{eval_brief}"
-            )
+            if "[ERR-EVAL-03]" in eval_brief:
+                chat_stream = (
+                    "🎉 Phase 5: Code Review is complete (verdict: PASS)!\n\n"
+                    f"{eval_brief}"
+                )
+            else:
+                chat_stream = (
+                    "🎉 Phase 5: Code Review is complete (verdict: PASS)!\n\n"
+                    "Proceed to Phase 6: Semantic Security Audit.\n\n"
+                    f"{eval_brief}"
+                )
         elif phase5_passed and phase6_passed:
             eval_brief = format_evaluation_brief(
                 "pr",
@@ -3150,11 +3156,17 @@ def recover_malformed_dashboard(
                 validator=v,
                 include_heading=True,
             )
-            chat_stream = (
-                "🎉 Phase 6: Semantic Security Audit is complete (verdict: PASS)!\n\n"
-                "Proceed to Phase 7: Pull Request.\n\n"
-                f"{eval_brief}"
-            )
+            if "[ERR-EVAL-03]" in eval_brief:
+                chat_stream = (
+                    "🎉 Phase 6: Semantic Security Audit is complete (verdict: PASS)!\n\n"
+                    f"{eval_brief}"
+                )
+            else:
+                chat_stream = (
+                    "🎉 Phase 6: Semantic Security Audit is complete (verdict: PASS)!\n\n"
+                    "Proceed to Phase 7: Pull Request.\n\n"
+                    f"{eval_brief}"
+                )
         else:
             eval_brief = format_evaluation_brief(
                 "code-review",
@@ -3163,11 +3175,17 @@ def recover_malformed_dashboard(
                 validator=v,
                 include_heading=True,
             )
-            chat_stream = (
-                "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
-                "Phase 4 Implementation is complete. Proceed to Phase 5: Code Review.\n\n"
-                f"{eval_brief}"
-            )
+            if "[ERR-EVAL-03]" in eval_brief:
+                chat_stream = (
+                    "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
+                    f"{eval_brief}"
+                )
+            else:
+                chat_stream = (
+                    "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
+                    "Phase 4 Implementation is complete. Proceed to Phase 5: Code Review.\n\n"
+                    f"{eval_brief}"
+                )
     elif not frontier_ids:
         has_in_progress = any(v._is_status_in_progress(str(t.get("status", ""))) for t in scanned_tickets)
         if has_in_progress:
@@ -3974,11 +3992,17 @@ def render_task_dashboard(
                 validator=v,
                 include_heading=True,
             )
-            chat_stream = (
-                "🎉 Phase 5: Code Review is complete (verdict: PASS)!\n\n"
-                "Proceed to Phase 6: Semantic Security Audit.\n\n"
-                f"{eval_brief}"
-            )
+            if "[ERR-EVAL-03]" in eval_brief:
+                chat_stream = (
+                    "🎉 Phase 5: Code Review is complete (verdict: PASS)!\n\n"
+                    f"{eval_brief}"
+                )
+            else:
+                chat_stream = (
+                    "🎉 Phase 5: Code Review is complete (verdict: PASS)!\n\n"
+                    "Proceed to Phase 6: Semantic Security Audit.\n\n"
+                    f"{eval_brief}"
+                )
         elif phase5_passed and phase6_passed:
             eval_brief = format_evaluation_brief(
                 "pr",
@@ -3987,11 +4011,17 @@ def render_task_dashboard(
                 validator=v,
                 include_heading=True,
             )
-            chat_stream = (
-                "🎉 Phase 6: Semantic Security Audit is complete (verdict: PASS)!\n\n"
-                "Proceed to Phase 7: Pull Request.\n\n"
-                f"{eval_brief}"
-            )
+            if "[ERR-EVAL-03]" in eval_brief:
+                chat_stream = (
+                    "🎉 Phase 6: Semantic Security Audit is complete (verdict: PASS)!\n\n"
+                    f"{eval_brief}"
+                )
+            else:
+                chat_stream = (
+                    "🎉 Phase 6: Semantic Security Audit is complete (verdict: PASS)!\n\n"
+                    "Proceed to Phase 7: Pull Request.\n\n"
+                    f"{eval_brief}"
+                )
         else:
             eval_brief = format_evaluation_brief(
                 "code-review",
@@ -4000,11 +4030,17 @@ def render_task_dashboard(
                 validator=v,
                 include_heading=True,
             )
-            chat_stream = (
-                "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
-                "Phase 4 Implementation is complete. Proceed to Phase 5: Code Review.\n\n"
-                f"{eval_brief}"
-            )
+            if "[ERR-EVAL-03]" in eval_brief:
+                chat_stream = (
+                    "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
+                    f"{eval_brief}"
+                )
+            else:
+                chat_stream = (
+                    "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
+                    "Phase 4 Implementation is complete. Proceed to Phase 5: Code Review.\n\n"
+                    f"{eval_brief}"
+                )
     elif not frontier_ids:
         has_in_progress = False
         for t in scanned_tickets:
@@ -4361,6 +4397,246 @@ def format_evaluation_completion_report(
     return report
 
 
+class GitDiffStateResult:
+    """
+    [ERR-EVAL-03] Structured outcome of Git diff range and repository branch state validation.
+    """
+    valid: bool
+    diagnostic: str
+    is_detached_head: bool
+    missing_base_branch: bool
+    zero_common_ancestors: bool
+    diff_range: str
+    base_ref: str
+    target_ref: str
+
+    def __init__(
+        self,
+        valid: bool,
+        diagnostic: str = "",
+        *,
+        is_detached_head: bool = False,
+        missing_base_branch: bool = False,
+        zero_common_ancestors: bool = False,
+        diff_range: str = "main...HEAD",
+        base_ref: str = "main",
+        target_ref: str = "HEAD",
+    ) -> None:
+        self.valid = valid
+        self.diagnostic = diagnostic
+        self.is_detached_head = is_detached_head
+        self.missing_base_branch = missing_base_branch
+        self.zero_common_ancestors = zero_common_ancestors
+        self.diff_range = diff_range
+        self.base_ref = base_ref
+        self.target_ref = target_ref
+
+    @property
+    def is_valid(self) -> bool:
+        return self.valid
+
+    def __bool__(self) -> bool:
+        return self.valid
+
+    def __str__(self) -> str:
+        return self.diagnostic
+
+
+class EvaluationBriefGitError(ValueError):
+    """
+    [ERR-EVAL-03] Raised when Command Center attempts to synthesize evaluation briefs
+    on a missing base branch or detached HEAD state with zero common ancestors.
+    """
+    pass
+
+
+def validate_git_diff_state(
+    diff_range: str | None = "main...HEAD",
+    *,
+    root_dir: Path | str | None = None,
+    feature_dir: Path | str | None = None,
+    raise_on_error: bool = False,
+) -> GitDiffStateResult:
+    """
+    [ERR-EVAL-03] Validates that the git repository is in a valid state to compute the evaluation diff range.
+    Rejects missing base branch (e.g. 'main' does not exist) or detached HEAD state with zero common ancestors.
+    Prompts the operator to fetch the base branch or checkout a valid feature branch before proceeding.
+    """
+    repo_target = None
+    if root_dir:
+        p = Path(root_dir).resolve()
+        if p.exists():
+            repo_target = p
+    elif feature_dir:
+        p = Path(feature_dir).resolve()
+        if p.exists():
+            repo_target = p.parent.parent if ".scratch" in p.parts else p
+    else:
+        if not diff_range or diff_range == "main...HEAD":
+            repo_target = REPO_ROOT
+
+    if not repo_target or not Path(repo_target).exists():
+        return GitDiffStateResult(True, "Target repository path does not exist; skipping diff validation.")
+
+    try:
+        proc_check = subprocess.run(
+            ["git", "rev-parse", "--is-inside-work-tree"],
+            cwd=str(repo_target),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc_check.returncode != 0 or proc_check.stdout.strip() != "true":
+            return GitDiffStateResult(True, "Not inside a git repository; skipping diff validation.")
+    except Exception:
+        return GitDiffStateResult(True, "Git command unavailable; skipping diff validation.")
+
+    clean_range = str(diff_range or "main...HEAD").strip()
+    if not clean_range or clean_range.startswith("-") or not re.match(r"^[A-Za-z0-9_./@~^{}-]+$", clean_range):
+        clean_range = "main...HEAD"
+
+    if "..." in clean_range:
+        parts = clean_range.split("...", 1)
+        base_ref = parts[0].strip() or "main"
+        target_ref = parts[1].strip() or "HEAD"
+    elif ".." in clean_range:
+        parts = clean_range.split("..", 1)
+        base_ref = parts[0].strip() or "main"
+        target_ref = parts[1].strip() or "HEAD"
+    else:
+        base_ref = clean_range or "main"
+        target_ref = "HEAD"
+
+    # Check if base_ref exists in the repository
+    rev_proc = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
+        cwd=str(repo_target),
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    if rev_proc.returncode != 0:
+        rev_proc2 = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", base_ref],
+            cwd=str(repo_target),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if rev_proc2.returncode != 0:
+            diag = (
+                f"⚠️ [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git base branch '{base_ref}' does not exist in repository. "
+                f"Cannot compute diff range '{clean_range}'. "
+                f"Please fetch the base branch (e.g. 'git fetch origin {base_ref}') or checkout a valid feature branch before proceeding."
+            )
+            res = GitDiffStateResult(
+                False,
+                diagnostic=diag,
+                missing_base_branch=True,
+                diff_range=clean_range,
+                base_ref=base_ref,
+                target_ref=target_ref,
+            )
+            if raise_on_error:
+                raise EvaluationBriefGitError(diag)
+            return res
+
+    # Check if HEAD is detached
+    sym_proc = subprocess.run(
+        ["git", "symbolic-ref", "-q", "HEAD"],
+        cwd=str(repo_target),
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    is_detached = (sym_proc.returncode != 0)
+
+    # Check common ancestor between base_ref and target_ref
+    mb_proc = subprocess.run(
+        ["git", "merge-base", base_ref, target_ref],
+        cwd=str(repo_target),
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    has_common_ancestor = (mb_proc.returncode == 0 and bool(mb_proc.stdout.strip()))
+
+    if is_detached and not has_common_ancestor:
+        diag = (
+            f"⚠️ [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git repository is in a detached HEAD state "
+            f"with zero common ancestors between '{base_ref}' and '{target_ref}'. "
+            f"Cannot compute diff range '{clean_range}'. "
+            f"Please fetch the base branch or checkout a valid feature branch before proceeding."
+        )
+        res = GitDiffStateResult(
+            False,
+            diagnostic=diag,
+            is_detached_head=True,
+            zero_common_ancestors=True,
+            diff_range=clean_range,
+            base_ref=base_ref,
+            target_ref=target_ref,
+        )
+        if raise_on_error:
+            raise EvaluationBriefGitError(diag)
+        return res
+
+    if not has_common_ancestor:
+        diag = (
+            f"⚠️ [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Zero common ancestors detected "
+            f"between '{base_ref}' and '{target_ref}'. "
+            f"Cannot compute diff range '{clean_range}'. "
+            f"Please fetch the base branch or checkout a valid feature branch before proceeding."
+        )
+        res = GitDiffStateResult(
+            False,
+            diagnostic=diag,
+            is_detached_head=is_detached,
+            zero_common_ancestors=True,
+            diff_range=clean_range,
+            base_ref=base_ref,
+            target_ref=target_ref,
+        )
+        if raise_on_error:
+            raise EvaluationBriefGitError(diag)
+        return res
+
+    # Also test actual git diff execution
+    diff_proc = subprocess.run(
+        ["git", "diff", "--name-only", clean_range],
+        cwd=str(repo_target),
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    if diff_proc.returncode != 0:
+        err_msg = diff_proc.stderr.strip()
+        diag = (
+            f"⚠️ [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git diff failed for range '{clean_range}' ({err_msg}). "
+            f"Please fetch the base branch or checkout a valid feature branch before proceeding."
+        )
+        res = GitDiffStateResult(
+            False,
+            diagnostic=diag,
+            is_detached_head=is_detached,
+            diff_range=clean_range,
+            base_ref=base_ref,
+            target_ref=target_ref,
+        )
+        if raise_on_error:
+            raise EvaluationBriefGitError(diag)
+        return res
+
+    return GitDiffStateResult(
+        True,
+        diagnostic=f"Git diff state is valid for '{clean_range}'.",
+        is_detached_head=is_detached,
+        diff_range=clean_range,
+        base_ref=base_ref,
+        target_ref=target_ref,
+    )
+
+
 def format_evaluation_brief(
     eval_type: str,
     feature_dir_or_target: Path | str | None = None,
@@ -4385,6 +4661,7 @@ def format_evaluation_brief(
     is_evaluation_tab: bool = False,
     verdict: str | None = None,
     raise_on_rejection: bool = False,
+    raise_on_error: bool = False,
 ) -> str:
     """
     [EVAL-01] [EVAL-02] [EDGE-EVAL-01] [ERR-EVAL-01] [ERR-EVAL-02] Generates copy-pasteable contextual evaluation starter brief(s)
@@ -4532,6 +4809,18 @@ def format_evaluation_brief(
     if not diff_val or diff_val.startswith("-") or not re.match(r"^[A-Za-z0-9_./@~^{}-]+$", diff_val):
         diff_val = "main...HEAD"
 
+    # [ERR-EVAL-03] Detached HEAD and missing base branch diff protection
+    diff_state = validate_git_diff_state(
+        diff_range=diff_val,
+        root_dir=base_root,
+        feature_dir=feature_dir,
+        raise_on_error=(raise_on_error or raise_on_rejection),
+    )
+    if not diff_state.valid:
+        if raise_on_error or raise_on_rejection:
+            raise EvaluationBriefGitError(diff_state.diagnostic)
+        return diff_state.diagnostic
+
     doc_res = evaluate_documentation_diff(
         changed_files if changed_files is not None else None,
         diff_range=diff_val,
@@ -4580,7 +4869,7 @@ def format_evaluation_brief(
         expedited_line = ""
         if is_docs_only_diff:
             expedited_line = "Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).\n"
-            step1 = "1. Jalankan fast-path /security-audit: verifikasi perubahan dokumentasi dan pastikan tidak ada secret/credential leaks atau executable attack surface seams yang ditambahkan."
+            step1 = "1. Jalankan fast-path /security-audit: verifikasi perubahan dokumentasi dan pastikan tidak ada secret/credential leaks atau executable attack surface seams yang ditambahkan (confirming no unexpected code or credential files were touched)."
         else:
             step1 = f"1. Jalankan /security-audit untuk mengevaluasi attack surface seams ({attack_surfaces_str}) terhadap 5 full-stack threat vectors."
 
@@ -4624,7 +4913,7 @@ Instruksi Pengerjaan:
         expedited_line = ""
         if is_docs_only_diff:
             expedited_line = "Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).\n"
-            step1 = f"1. Jalankan fast-path /code-review: verifikasi kejelasan dokumentasi pada diff range ({diff_val}) terhadap Living Spec ({living_display}) dan pastikan tidak ada kode aplikasi atau credential files yang terubah secara tak terduga."
+            step1 = f"1. Jalankan fast-path /code-review: verifikasi kejelasan dokumentasi pada diff range ({diff_val}) terhadap Living Spec ({living_display}) dan pastikan tidak ada kode aplikasi atau credential files yang terubah secara tak terduga (confirming no unexpected code or credential files were touched)."
         else:
             step1 = f"1. Jalankan /code-review untuk mengevaluasi seluruh perubahan pada diff range ({diff_val}) terhadap Standards dan Living Spec ({living_display})."
 

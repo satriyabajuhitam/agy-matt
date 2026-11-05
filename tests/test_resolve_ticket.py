@@ -9673,8 +9673,286 @@ class TestEvaluationTabPrPromptRejectionAndCircuitBreaker(unittest.TestCase):
         self.assertTrue("command center" in proc.stdout.lower() or "cc" in proc.stdout.lower())
 
 
+
+class TestEvaluationBriefDetachedHeadProtection(unittest.TestCase):
+    """
+    [ERR-EVAL-03] [EDGE-EVAL-01] Test suite for Detached HEAD Diff Protection
+    and Expedited Evaluation Brief Formatting.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.feature_slug = "cmd-center-eval-protection"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _init_git_repo(self, initial_branch: str = "main"):
+        subprocess.run(["git", "init", "-b", initial_branch], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test Runner"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), capture_output=True, check=True)
+        init_file = self.test_root / "init.txt"
+        init_file.write_text("initial commit\n", encoding="utf-8")
+        subprocess.run(["git", "add", "init.txt"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "chore: initial commit"], cwd=str(self.test_root), capture_output=True, check=True)
+
+    def _setup_resolved_feature_tree(self):
+        spec_content = (
+            "# Spec Delta: Detached HEAD Diff Protection & Expedited Briefs\n\n"
+            "Target Domain: agy-matt\n"
+            "Target Spec: docs/specs/agy-matt/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[ERR-EVAL-03]**: Detached HEAD diff protection\n"
+            "- [ ] **[EDGE-EVAL-01]**: Expedited evaluation briefs\n"
+        )
+        (self.feature_dir / "spec.md").write_text(spec_content, encoding="utf-8")
+
+        ticket_01 = (
+            "# 14: Detached HEAD Diff Protection\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/cmd-center-eval-protection/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#format_evaluation_brief\n"
+            "**Verification:** pytest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "14-detached-head-protection.md").write_text(ticket_01, encoding="utf-8")
+
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| **14** | Detached HEAD Protection | None | `✅ resolved` | abc1234 |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+    def test_evaluation_brief_detached_head_protection_err_eval_03_missing_base_branch(self):
+        """
+        [ERR-EVAL-03] GIVEN the Command Center attempting to synthesize contextual evaluation briefs,
+        WHEN the Command Center runs git diff and detects that the base branch (e.g. main) does not exist,
+        THEN the Command Center MUST fail evaluation brief synthesis with an explicit diagnostic error,
+        AND the Command Center MUST NOT emit incomplete or malformed diff ranges in the brief,
+        AND the Command Center MUST prompt the operator to fetch the base branch or checkout a valid feature branch before proceeding.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief, EvaluationBriefGitError
+
+        self._init_git_repo(initial_branch="feature-only")
+        self._setup_resolved_feature_tree()
+
+        # 1. format_evaluation_brief returns diagnostic string on missing base branch 'main'
+        brief_output = format_evaluation_brief(
+            "code-review",
+            self.feature_dir,
+            root_dir=self.test_root,
+            diff_range="main...HEAD",
+        )
+
+        # Must fail with [ERR-EVAL-03] diagnostic error
+        self.assertIn("[ERR-EVAL-03]", brief_output)
+        self.assertIn("main", brief_output)
+        self.assertTrue(
+            "base branch" in brief_output.lower() or "does not exist" in brief_output.lower(),
+            f"Expected base branch error notice, got: {brief_output}",
+        )
+
+        # MUST NOT emit incomplete or malformed diff ranges in the brief
+        self.assertNotIn("```markdown", brief_output)
+        self.assertNotIn("Git Diff Range: main...HEAD", brief_output)
+        self.assertNotIn("Phase: /code-review", brief_output)
+
+        # MUST prompt the operator to fetch base branch or checkout valid feature branch
+        self.assertTrue(
+            "fetch" in brief_output.lower() or "checkout" in brief_output.lower(),
+            f"Expected prompt to fetch or checkout, got: {brief_output}",
+        )
+
+        # 2. When raise_on_error=True, raises EvaluationBriefGitError
+        with self.assertRaises(EvaluationBriefGitError) as ctx:
+            format_evaluation_brief(
+                "code-review",
+                self.feature_dir,
+                root_dir=self.test_root,
+                diff_range="main...HEAD",
+                raise_on_error=True,
+            )
+        self.assertIn("[ERR-EVAL-03]", str(ctx.exception))
+
+    def test_evaluation_brief_detached_head_protection_err_eval_03_detached_head_zero_ancestors(self):
+        """
+        [ERR-EVAL-03] GIVEN the Command Center attempting to synthesize contextual evaluation briefs,
+        WHEN the repository is in a detached HEAD state with zero common ancestors against base branch,
+        THEN evaluation brief synthesis fails with explicit diagnostic error without emitting malformed diff ranges.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief, EvaluationBriefGitError
+
+        self._init_git_repo(initial_branch="main")
+        self._setup_resolved_feature_tree()
+
+        # Create an orphan detached HEAD with zero common ancestors
+        subprocess.run(["git", "checkout", "--orphan", "disconnected-orphan"], cwd=str(self.test_root), capture_output=True, check=True)
+        orphan_file = self.test_root / "orphan.txt"
+        orphan_file.write_text("disconnected branch root\n", encoding="utf-8")
+        subprocess.run(["git", "add", "orphan.txt"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "chore: disconnected orphan commit"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "checkout", "--detach", "HEAD"], cwd=str(self.test_root), capture_output=True, check=True)
+
+        brief_output = format_evaluation_brief(
+            "security-audit",
+            self.feature_dir,
+            root_dir=self.test_root,
+            diff_range="main...HEAD",
+        )
+
+        self.assertIn("[ERR-EVAL-03]", brief_output)
+        self.assertTrue(
+            "detached head" in brief_output.lower() or "zero common ancestors" in brief_output.lower(),
+            f"Expected detached HEAD or zero common ancestors notice, got: {brief_output}",
+        )
+        self.assertNotIn("```markdown", brief_output)
+        self.assertNotIn("Git Diff Range: main...HEAD", brief_output)
+        self.assertTrue("fetch" in brief_output.lower() or "checkout" in brief_output.lower())
+
+        with self.assertRaises(EvaluationBriefGitError) as ctx:
+            format_evaluation_brief(
+                "security-audit",
+                self.feature_dir,
+                root_dir=self.test_root,
+                diff_range="main...HEAD",
+                raise_on_error=True,
+            )
+        self.assertIn("[ERR-EVAL-03]", str(ctx.exception))
+
+    def test_evaluation_brief_detached_head_protection_edge_eval_01_expedited_git_diff(self):
+        """
+        [EDGE-EVAL-01] GIVEN all implementation tickets reach resolved status for a specification
+        that only modified documentation or markdown artifacts,
+        WHEN the Command Center evaluates the Git diff (git diff --name-only main...HEAD) to construct the evaluation brief,
+        THEN the Command Center MUST identify that the diff contains zero executable application code or attack surface seams,
+        AND the Command Center MUST generate the /code-review and /security-audit starter briefs with an expedited verification notice,
+        AND the brief MUST instruct the evaluation sessions to perform fast-path verification confirming no unexpected code or credential files were touched.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        self._init_git_repo(initial_branch="main")
+        self._setup_resolved_feature_tree()
+
+        # Create feature branch with ONLY documentation commits
+        subprocess.run(["git", "checkout", "-b", "feat/docs-only"], cwd=str(self.test_root), capture_output=True, check=True)
+        doc_dir = self.test_root / "docs" / "specs" / "agy-matt"
+        doc_dir.mkdir(parents=True, exist_ok=True)
+        (doc_dir / "spec.md").write_text("# Living Spec Content\n", encoding="utf-8")
+        (self.test_root / "README.md").write_text("# Project Readme\n", encoding="utf-8")
+        subprocess.run(["git", "add", "docs", "README.md"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "docs: update specs and readme"], cwd=str(self.test_root), capture_output=True, check=True)
+
+        # Do NOT provide changed_files -> forces evaluation of actual git diff --name-only main...HEAD
+        brief_cr = format_evaluation_brief(
+            "code-review",
+            self.feature_dir,
+            root_dir=self.test_root,
+            diff_range="main...HEAD",
+        )
+
+        self.assertIn("```markdown", brief_cr)
+        self.assertIn("Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).", brief_cr)
+        self.assertIn("fast-path /code-review", brief_cr)
+        self.assertIn("confirming no unexpected code or credential files were touched", brief_cr.lower())
+
+        brief_sec = format_evaluation_brief(
+            "security-audit",
+            self.feature_dir,
+            root_dir=self.test_root,
+            diff_range="main...HEAD",
+        )
+
+        self.assertIn("```markdown", brief_sec)
+        self.assertIn("Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).", brief_sec)
+        self.assertIn("fast-path /security-audit", brief_sec)
+        self.assertIn("None (Documentation-only diff - zero executable attack surface seams)", brief_sec)
+        self.assertIn("confirming no unexpected code or credential files were touched", brief_sec.lower())
+
+    def test_evaluation_brief_detached_head_protection_edge_eval_01_code_diff_standard_brief(self):
+        """
+        [EDGE-EVAL-01] Validates that when git diff contains executable code, standard evaluation brief instructions are generated.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        self._init_git_repo(initial_branch="main")
+        self._setup_resolved_feature_tree()
+
+        subprocess.run(["git", "checkout", "-b", "feat/code-change"], cwd=str(self.test_root), capture_output=True, check=True)
+        src_dir = self.test_root / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "index.ts").write_text("export const run = () => {};\n", encoding="utf-8")
+        subprocess.run(["git", "add", "src"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "feat: add index.ts"], cwd=str(self.test_root), capture_output=True, check=True)
+
+        brief_cr = format_evaluation_brief(
+            "code-review",
+            self.feature_dir,
+            root_dir=self.test_root,
+            diff_range="main...HEAD",
+        )
+
+        self.assertIn("```markdown", brief_cr)
+        self.assertNotIn("Expedited Verification", brief_cr)
+        self.assertNotIn("fast-path", brief_cr.lower())
+
+    def test_evaluation_brief_detached_head_protection_render_task_dashboard_reflection(self):
+        """
+        [ERR-EVAL-03] Validates that Command Center dashboard reflects diff protection failure
+        when base branch is missing or repository is detached with zero common ancestors.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        self._init_git_repo(initial_branch="feature-only")
+        self._setup_resolved_feature_tree()
+
+        tickets = [{"id": "14", "title": "Detached HEAD Protection", "status": "resolved"}]
+        dashboard = render_task_dashboard(
+            tickets,
+            [],
+            feature_slug=self.feature_slug,
+            feature_dir=self.feature_dir,
+            root_dir=self.test_root,
+        )
+
+        self.assertIn("[ERR-EVAL-03]", dashboard.chat_stream)
+        self.assertNotIn("Git Diff Range: main...HEAD", dashboard.chat_stream)
+        self.assertNotIn("Proceed to Phase 5: Code Review", dashboard.chat_stream)
+
+    def test_evaluation_brief_detached_head_protection_cli_interface(self):
+        """
+        [ERR-EVAL-03] Validates CLI execution of resolve-ticket.sh --eval-brief on missing base branch.
+        """
+        self._init_git_repo(initial_branch="feature-only")
+        self._setup_resolved_feature_tree()
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "--eval-brief=code-review",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}")
+        self.assertIn("[ERR-EVAL-03]", proc.stdout)
+        self.assertNotIn("```markdown", proc.stdout)
+        self.assertNotIn("Phase: /code-review", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
