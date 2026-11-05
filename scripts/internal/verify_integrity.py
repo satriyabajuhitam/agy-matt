@@ -23,7 +23,10 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Sequence, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.internal.resolve_ticket import TicketBriefValidationResult
 from urllib.parse import unquote
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -7769,7 +7772,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         ticket_input: Path | str | dict[str, Any],
         root_dir: Path | str | None = None,
         spec_path: Path | str | None = None,
-    ) -> Any:
+    ) -> TicketBriefValidationResult:
         """
         [ERR-BRIEF-01] [ERR-BRIEF-02] Boundary schema validator for Command Center worker starter brief synthesis.
         """
@@ -7965,10 +7968,25 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             except Exception:
                 pass
 
-        dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
+        canonical_path = feature_dir / "task-graph.md"
+        has_existing_mermaid = False
+        if canonical_path.is_file():
+            try:
+                tg_existing = canonical_path.read_text(encoding="utf-8")
+                if re.search(r"```mermaid|subgraph\s+S_", tg_existing):
+                    has_existing_mermaid = True
+            except Exception:
+                pass
+
+        dashboard = self.render_task_dashboard(
+            tickets,
+            frontier,
+            feature_slug=feature_slug,
+            session_anchor=anchor,
+            include_mermaid=has_existing_mermaid,
+        )
 
         feature_dir.mkdir(parents=True, exist_ok=True)
-        canonical_path = feature_dir / "task-graph.md"
         temp_path = feature_dir / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
         try:
             temp_path.write_text(dashboard, encoding="utf-8")
@@ -8455,7 +8473,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         has_status_table = bool(re.search(r"\|\s*Ticket\s*\|\s*Title\s*\|\s*Blockers\s*\|\s*Status\s*\|\s*Verified Commit\s*\|", content, re.IGNORECASE))
         if not has_status_table:
-            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical schema contract (missing 5-column status progress table)")
+            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing 5-column status progress table)")
 
         lines = content.splitlines()
         in_status_section = False
@@ -8480,7 +8498,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     clean_pipes = line_str.replace(r"\|", "")
                     pipe_count = clean_pipes.count("|")
                     if not line_str.startswith("|") or not line_str.endswith("|") or pipe_count != 6:
-                        errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical schema contract (mangled Markdown table pipes in Lifecycle table)")
+                        errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (mangled Markdown table pipes in Lifecycle table)")
                         break
 
             if in_status_section:

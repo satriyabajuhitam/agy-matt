@@ -164,6 +164,21 @@ The Command Center session SHALL synthesize structured, copy-pasteable Self-Cont
 - AND the links MUST NOT use fragile `./issues/` prefixes that resolve incorrectly to `\.\issues\` in Windows VS Code environments or fail when clicked from chat panels
 - AND clicking ticket links in `task-graph.md` or chat previews MUST navigate reliably to the on-disk ticket markdown file across Windows, Linux, and macOS platforms
 
+#### Scenario: [LINK-COCKPIT-02] Clean subfolder ticket link navigation in task graph cockpit across platforms
+- GIVEN a feature track task graph located at `.scratch/<feature-slug>/task-graph.md`
+- WHEN `resolve_ticket.py --render-dashboard` or `ManifestValidator.render_task_dashboard()` renders ticket links in `task-graph.md`
+- THEN all generated ticket link URLs in both the Active Frontier section and the Stage II Status Progress Table MUST use clean subfolder relative paths in the format `issues/<ticket-file>.md` (without leading `./` or duplicate `.scratch/<slug>/` prefixes)
+- AND the links MUST NOT use fragile `./issues/` prefixes that resolve incorrectly to `\.\issues\` in Windows VS Code environments
+- AND the links MUST NOT use workspace-relative `.scratch/<slug>/issues/` paths that create broken double-nested directories (`.scratch/<slug>/.scratch/<slug>/issues/`) when resolved from within `task-graph.md`
+- AND clicking ticket links in `task-graph.md` in VS Code (editor and Markdown preview) MUST navigate reliably to the on-disk ticket markdown file across Windows, Linux, and macOS platforms
+
+#### Scenario: [LEAN-EVAL-01] Ultra-lean evaluation starter command generation in Command Center and CLI
+- GIVEN the Command Center or Resolver CLI generating starter instructions for downstream evaluation phases (`/code-review`, `/security-audit`, `/pr`)
+- WHEN `--lean` is specified or when formatting the default Command Center chat stream for human operators
+- THEN the Command Center MUST emit an ultra-lean starter command containing only the clean slash command (e.g. `/code-review`, `/security-audit`, `/pr`) enclosed in code blocks
+- AND the Command Center MUST NOT emit verbose 20-line boilerplate prompts repeating autonomous skill behaviors
+- AND detailed contextual brief generation MUST remain accessible when explicitly requested without breaking existing contract tests
+
 ### Requirement: Self-Healing Task Graph Reconciliation
 The Command Center session MUST validate physical filesystem truth (Git commit logs and ticket markdown frontmatter) upon receiving an operator report-back ("tiket NN selesai"), automatically reconciling `task-graph.md` and repairing ticket state via `scripts/internal/resolve_ticket.py` if the worker session omitted status updates.
 

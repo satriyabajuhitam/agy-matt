@@ -3224,6 +3224,7 @@ def recover_malformed_dashboard(
     all_resolved = len(scanned_tickets) > 0 and resolved_count >= len(scanned_tickets)
 
     detected_slug = feature_dir.name if feature_dir else None
+    has_mermaid = bool(re.search(r"```mermaid|subgraph\s+S_", existing_content))
     healed_dashboard = v.render_task_dashboard(
         tickets=scanned_tickets,
         active_frontier=frontier_ids,
@@ -3231,6 +3232,7 @@ def recover_malformed_dashboard(
         phase_overrides=phase_overrides if phase_overrides else None,
         session_anchor=feature_dir,
         deliverable_overrides=deliverable_overrides if deliverable_overrides else None,
+        include_mermaid=has_mermaid,
     )
 
     if write_back and tg_file:
@@ -4062,6 +4064,8 @@ def render_task_dashboard(
     if tg_disk_file and tg_disk_file.is_file():
         try:
             tg_raw = tg_disk_file.read_text(encoding="utf-8")
+            if not include_mermaid and re.search(r"```mermaid|subgraph\s+S_", tg_raw):
+                include_mermaid = True
             evidence = extract_task_graph_evidence(tg_raw)
             existing_commits, existing_statuses, extracted_phase_overrides, extracted_deliverables = evidence
             recorded_identities = getattr(evidence, "recorded_identities", {})
@@ -4816,7 +4820,6 @@ def validate_git_diff_state(
         base_ref = clean_range or "main"
         target_ref = "HEAD"
 
-    # Check if base_ref exists in the repository
     rev_proc = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
         cwd=str(repo_target),
@@ -4850,7 +4853,6 @@ def validate_git_diff_state(
                 raise EvaluationBriefGitError(diag)
             return res
 
-    # Check if HEAD is detached
     sym_proc = subprocess.run(
         ["git", "symbolic-ref", "-q", "HEAD"],
         cwd=str(repo_target),
@@ -4860,7 +4862,6 @@ def validate_git_diff_state(
     )
     is_detached = (sym_proc.returncode != 0)
 
-    # Check common ancestor between base_ref and target_ref
     mb_proc = subprocess.run(
         ["git", "merge-base", base_ref, target_ref],
         cwd=str(repo_target),
@@ -4910,7 +4911,6 @@ def validate_git_diff_state(
             raise EvaluationBriefGitError(diag)
         return res
 
-    # Also test actual git diff execution
     diff_proc = subprocess.run(
         ["git", "diff", "--name-only", clean_range],
         cwd=str(repo_target),
@@ -6510,15 +6510,27 @@ def update_task_graph_progress(
 
         if stripped.startswith("##"):
             lower_heading = stripped.lower()
-            if "lifecycle" in lower_heading:
+            if "lifecycle" in lower_heading or "stage i" in lower_heading or "stage iii" in lower_heading or "stage iv" in lower_heading:
                 in_lifecycle_table = True
                 in_ticket_table = False
-            elif any(k in lower_heading for k in ("status", "progress", "table", "ticket")):
+            elif any(k in lower_heading for k in ("status", "progress", "table", "ticket", "stage ii")):
                 in_ticket_table = True
                 in_lifecycle_table = False
             else:
                 in_lifecycle_table = False
                 in_ticket_table = False
+
+        if stripped.lower().startswith("*progress:"):
+            icon = "✅" if all_resolved else "🟡"
+            line = f"*Progress: {icon} {resolved_count} dari {total_tickets} tiket selesai*"
+            lifecycle_updated = True
+
+        if stripped.lower().startswith("> **current stage**:"):
+            if all_resolved:
+                line = f"> **Current Stage**: Stage III — Verification & Delivery ({resolved_count}/{total_tickets} resolved)"
+            else:
+                line = f"> **Current Stage**: Stage II — Implementation Swarm ({resolved_count}/{total_tickets} resolved)"
+            lifecycle_updated = True
 
         if stripped.startswith("|"):
             if re.match(r"^\|(?:\s*:?-+:?\s*\|)+$", stripped):
@@ -7204,6 +7216,8 @@ def claim_ticket(
                         tg_raw = resolved_tg.read_text(encoding="utf-8")
                         is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
                         if not is_valid:
+                            sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+                            sys.stdout.flush()
                             recover_malformed_dashboard(
                                 resolved_tg,
                                 root_dir=search_dir,
@@ -7403,7 +7417,7 @@ def resolve_ticket_atomic(
                             tg_raw = resolved_tg.read_text(encoding="utf-8")
                             is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
                             if not is_valid:
-                                if not lean_stream and emit_briefs:
+                                if not lean_stream:
                                     sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
                                     sys.stdout.flush()
                                 recover_malformed_dashboard(
@@ -7508,7 +7522,7 @@ def resolve_ticket_atomic(
                         tg_raw = resolved_tg.read_text(encoding="utf-8")
                         is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
                         if not is_valid:
-                            if not lean_stream and emit_briefs:
+                            if not lean_stream:
                                 sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
                                 sys.stdout.flush()
                             recover_malformed_dashboard(

@@ -197,7 +197,7 @@ def _detect_git_lock(search_dir: Path | str | None) -> Path | None:
                     cand = gd_path / "index.lock"
                     if cand.is_file():
                         return cand
-            except Exception:
+            except (OSError, ValueError):
                 pass
         elif git_entry.is_dir():
             cand = git_entry / "index.lock"

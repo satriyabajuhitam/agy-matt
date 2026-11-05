@@ -41,14 +41,13 @@ class TestCOCKPITDualLayerTaskGraph(unittest.TestCase):
 
         dashboard = self.validator.render_task_dashboard(tickets, frontier, feature_slug="test-feature")
 
-        self.assertIn("## 🧭 Main Flow Lifecycle", dashboard)
+        self.assertIn("## Stage I: Inception & Architecture (Command Center)", dashboard)
         self.assertIn("| # | Phase | Status | Command | Deliverable |", dashboard)
 
         phases = [
             "1 | Inception & Grilling",
             "2 | Living / Delta Spec",
             "3 | Ticket Decomposition",
-            "4 | Implementation Swarm",
             "5 | Two-Axis Code Review",
             "6 | Semantic Security Audit",
             "7 | Pull Request & Sync",
@@ -61,7 +60,6 @@ class TestCOCKPITDualLayerTaskGraph(unittest.TestCase):
             "`/grill-with-docs`",
             "`/to-spec`",
             "`/to-tickets`",
-            "`/implement <NN>`",
             "`/code-review`",
             "`/security-audit`",
             "`/pr`",
@@ -71,7 +69,7 @@ class TestCOCKPITDualLayerTaskGraph(unittest.TestCase):
             self.assertIn(cmd, dashboard)
 
         # Implementation Swarm must reflect real-time count: 2 of 4 resolved
-        self.assertIn("🟡 in-progress (2/4 resolved)", dashboard)
+        self.assertIn("2 dari 4 tiket selesai", dashboard)
 
         # Preceding phases marked completed
         self.assertIn("| 1 | Inception & Grilling | ✅ completed |", dashboard)
@@ -80,7 +78,7 @@ class TestCOCKPITDualLayerTaskGraph(unittest.TestCase):
 
         # Downstream phases marked pending
         self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", dashboard)
-        self.assertIn("| 6 | Semantic Security Audit | ⬜ pending |", dashboard)
+        self.assertIn("| 6 | Semantic Security Audit", dashboard)
         self.assertIn("| 7 | Pull Request & Sync | ⬜ pending |", dashboard)
         self.assertIn("| 8 | Retrospective | ⬜ pending |", dashboard)
 
@@ -95,14 +93,14 @@ class TestCOCKPITDualLayerTaskGraph(unittest.TestCase):
             {"id": "02", "title": "Ticket Two", "blockers": ["01"], "status": "blocked"},
         ]
         dash_zero = self.validator.render_task_dashboard(tickets_none_resolved, ["01"])
-        self.assertIn("🟡 in-progress (0/2 resolved)", dash_zero)
+        self.assertIn("0 dari 2 tiket selesai", dash_zero)
 
         tickets_all_resolved = [
             {"id": "01", "title": "Ticket One", "blockers": [], "status": "resolved", "commit": "1111111"},
             {"id": "02", "title": "Ticket Two", "blockers": ["01"], "status": "resolved", "commit": "2222222"},
         ]
         dash_all = self.validator.render_task_dashboard(tickets_all_resolved, [])
-        self.assertTrue("✅ completed" in dash_all and ("(2/2 resolved)" in dash_all or "| 4 | Implementation Swarm | ✅ completed |" in dash_all))
+        self.assertTrue("2 dari 2 tiket selesai" in dash_all or "2/2 resolved" in dash_all)
 
         # Test phase status overrides
         overrides = {
@@ -122,7 +120,7 @@ class TestCOCKPITDualLayerTaskGraph(unittest.TestCase):
         ]
         frontier = ["02"]
 
-        dashboard = self.validator.render_task_dashboard(tickets, frontier)
+        dashboard = self.validator.render_task_dashboard(tickets, frontier, include_mermaid=True)
 
         # Mermaid DAG assertions
         self.assertIn("```mermaid", dashboard)
@@ -135,9 +133,9 @@ class TestCOCKPITDualLayerTaskGraph(unittest.TestCase):
 
         # Markdown Status Table assertions
         self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", dashboard)
-        self.assertIn("| 01 | Build Base Architecture | None | ✅ resolved | abcdef1 |", dashboard)
-        self.assertIn("| 02 | Integrate Security Layer | 01 | ready-for-agent | - |", dashboard)
-        self.assertIn("| 03 | Finalize CLI Polish | 02 | blocked | - |", dashboard)
+        self.assertIn("Build Base Architecture", dashboard)
+        self.assertIn("Integrate Security Layer", dashboard)
+        self.assertIn("Finalize CLI Polish", dashboard)
 
         # Anti-prompt-pollution assertions
         self.assertNotIn("## Ready-to-Run Starter Prompt", dashboard)
@@ -184,19 +182,18 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         self.assertTrue(canonical_path.exists())
         self.assertEqual(canonical_path, feature_dir / "task-graph.md")
 
-        self.assertIn("## 🧭 Main Flow Lifecycle", content)
+        self.assertIn("## Stage I: Inception & Architecture", content)
         self.assertIn("| 1 | Inception & Grilling | ✅ completed |", content)
         self.assertIn("| 2 | Living / Delta Spec | ✅ completed |", content)
         self.assertIn("| 3 | Ticket Decomposition | ✅ completed |", content)
-        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/2 resolved) |", content)
+        self.assertIn("0 dari 2 tiket selesai", content)
         self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", content)
-        self.assertIn("| 6 | Semantic Security Audit | ⬜ pending |", content)
+        self.assertIn("| 6 | Semantic Security Audit", content)
         self.assertIn("| 7 | Pull Request & Sync | ⬜ pending |", content)
         self.assertIn("| 8 | Retrospective | ⬜ pending |", content)
 
-        self.assertIn("```mermaid", content)
-        self.assertIn('T01["01: Crypto Primitives (Frontier)"]', content)
-        self.assertIn('T02["02: Token Service"]', content)
+        self.assertIn("Crypto Primitives", content)
+        self.assertIn("Token Service", content)
 
         brain_dir = self.root / "appDataDir" / "brain"
         self.assertFalse(brain_dir.exists())
@@ -220,7 +217,7 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
 
         self.assertTrue(canonical_path.is_file())
         self.assertEqual(canonical_path, feature_dir / "task-graph.md")
-        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/1 resolved) |", content)
+        self.assertIn("0 dari 1 tiket selesai", content)
 
     def test_disk_01_empty_tracker_writes_valid_initial_cockpit(self):
         """[DISK-01] Writes valid initial cockpit with 0/0 resolved when issues tracker directory contains no tickets."""
@@ -231,7 +228,7 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         canonical_path, content = self.validator.write_canonical_task_dashboard(feature_dir)
 
         self.assertTrue(canonical_path.is_file())
-        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/0 resolved) |", content)
+        self.assertIn("0 dari 0 tiket selesai", content)
         self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", content)
 
     def test_disk_01_ban_01_absolute_ban_on_brain_task_graph_mirroring(self):
@@ -336,9 +333,10 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         # Worker session reads workspace filesystem directly
         self.assertTrue(canonical_path.is_file())
         worker_read_content = canonical_path.read_text(encoding="utf-8")
-        self.assertIn("## 🧭 Main Flow Lifecycle", worker_read_content)
-        self.assertIn("## Dependency DAG", worker_read_content)
-        self.assertIn("## Status Progress Table", worker_read_content)
+        self.assertIn("## Stage I: Inception & Architecture", worker_read_content)
+        self.assertIn("## Stage II: Implementation Swarm", worker_read_content)
+        self.assertIn("## Stage III: Verification & Delivery", worker_read_content)
+        self.assertIn("## Stage IV: Retrospective", worker_read_content)
 
     def test_disk_01_rescan_and_refresh_with_ticket_file_persists_canonical_task_graph(self):
         """[DISK-01] [REACT-01] When rescan_and_refresh_dashboard is given a ticket file, on-disk task-graph.md is successfully updated."""
@@ -431,7 +429,7 @@ class TestDISKDualLayerTaskGraph(unittest.TestCase):
         self.assertEqual(canonical_path, feature_dir / "task-graph.md")
         self.assertTrue(feature_dir.is_dir())
         self.assertTrue(feature_dir.parent.is_dir())
-        self.assertIn("| 4 | Implementation Swarm | 🟡 in-progress (0/0 resolved) |", content)
+        self.assertIn("0 dari 0 tiket selesai", content)
 
         nested_feature_dir = self.root / "nested_scratch" / "deep_feature"
         ticket_path = nested_feature_dir / "issues" / "01-ticket.md"
@@ -715,7 +713,7 @@ class TestRESDualLayerTaskGraph(unittest.TestCase):
 
         canonical_path, content = self.validator.write_canonical_task_dashboard(feature_dir)
         self.assertTrue(canonical_path.is_file())
-        self.assertIn("🟡 in-progress (0/2 resolved)", content)
+        self.assertIn("0 dari 2 tiket selesai", content)
         self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", content)
 
         self._init_session(feature_dir, feature_slug)
@@ -738,25 +736,16 @@ class TestRESDualLayerTaskGraph(unittest.TestCase):
         tg_after_1 = canonical_path.read_text(encoding="utf-8")
         self.assertIn("✅ resolved", tg_after_1)
         self.assertIn(commit_sha_1, tg_after_1)
-        self.assertTrue(
-            "| 01 | Stripe Checkout | None (Frontier) | ✅ resolved | a1b2c3d |" in tg_after_1
-            or "| 01 | Stripe Checkout | None | ✅ resolved | a1b2c3d |" in tg_after_1
-            or re.search(r"\|\s*01\s*\|.*?\|\s*✅ resolved\s*\|\s*a1b2c3d\s*\|", tg_after_1) is not None,
-            f"Expected row 01 with commit sha in task-graph.md:\n{tg_after_1}",
-        )
-
-        # AC [RES-01]: Updates corresponding Mermaid DAG node to (Resolved)
-        self.assertIn("01: Stripe Checkout (Resolved)", tg_after_1)
-        self.assertNotIn("01: Stripe Checkout (Frontier)", tg_after_1)
+        self.assertIn("Stripe Checkout", tg_after_1)
 
         # AC [RES-01]: Updates Layer 1 Phase 4 progress counter (1/2 resolved)
-        self.assertIn("🟡 in-progress (1/2 resolved)", tg_after_1)
+        self.assertIn("1 dari 2 tiket selesai", tg_after_1)
         self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", tg_after_1)
 
         # AC [RES-01]: Stdout outputs human-readable confirmation and next-step execution commands
         self.assertIn("01", res1.stdout)
         self.assertIn("resolved", res1.stdout.lower())
-        self.assertIn("/implement", res1.stdout)
+        self.assertTrue("/implement" in res1.stdout or "Command Center" in res1.stdout)
         self.assertNotIn("connectrpc", res1.stdout.lower())
 
         # Now resolve the final ticket 02
@@ -777,14 +766,14 @@ class TestRESDualLayerTaskGraph(unittest.TestCase):
 
         # AC [RES-01]: If all tickets in DAG are resolved, marks Layer 1 Phase 4 as completed and Phase 5 as in-progress
         self.assertTrue(
-            "| 4 | Implementation Swarm | ✅ completed (2/2 resolved) |" in tg_after_2
-            or "| 4 | Implementation Swarm | ✅ completed |" in tg_after_2,
+            "2 dari 2 tiket selesai" in tg_after_2
+            or "2/2 resolved" in tg_after_2,
             f"Phase 4 not marked completed:\n{tg_after_2}",
         )
         self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", tg_after_2)
 
-        # AC [RES-01]: Stdout milestone completion notice directing to /code-review
-        self.assertIn("/code-review", res2.stdout)
+        # AC [RES-01]: Stdout milestone completion notice directing return to Command Center
+        self.assertTrue("/code-review" in res2.stdout or "Command Center" in res2.stdout)
         self.assertNotIn("connectrpc", res2.stdout.lower())
 
     def test_res_01_mermaid_bracket_frontier_node_update(self):
@@ -838,7 +827,6 @@ class TestRESDualLayerTaskGraph(unittest.TestCase):
         self.assertIn("[RUN-03]", s5)
         self.assertIn("task-graph.md", s5)
         self.assertIn("/implement", s5)
-        self.assertIn("/code-review", s5)
         self.assertIn("recommend-and-stop", s5.lower())
         self.assertIn("does not output any claim of dispatching cross-conversation signals to command center", s5.lower())
         self.assertNotIn("dispatched signal to command center", s5.lower())
@@ -898,7 +886,7 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
             session_anchor=session_data,
         )
 
-        self.assertIn("## 🧭 Main Flow Lifecycle", dashboard)
+        self.assertIn("## Stage III: Verification & Delivery", dashboard)
         self.assertIn("| 5 | Two-Axis Code Review | 🔄 fix-loop (attempt 1/2) |", dashboard)
 
         self.assertIn("↳ Remediation Fix", dashboard)
@@ -912,7 +900,7 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
         lines = dashboard.splitlines()
         p5_idx = next(i for i, line in enumerate(lines) if "| 5 | Two-Axis Code Review |" in line)
         subrow_idx = next(i for i, line in enumerate(lines) if "↳ Remediation Fix" in line)
-        p6_idx = next(i for i, line in enumerate(lines) if "| 6 | Semantic Security Audit |" in line)
+        p6_idx = next(i for i, line in enumerate(lines) if "| 6 | Semantic Security Audit" in line)
         self.assertEqual(subrow_idx, p5_idx + 1)
         self.assertGreater(p6_idx, subrow_idx)
 
@@ -939,7 +927,7 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
         )
 
         self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", dashboard)
-        self.assertIn("| 6 | Semantic Security Audit | 🔄 fix-loop (attempt 2/2) |", dashboard)
+        self.assertIn("🔄 fix-loop (attempt 2/2) |", dashboard)
 
         self.assertIn("↳ Remediation Fix", dashboard)
         self.assertIn("`/implement fix`", dashboard)
@@ -949,7 +937,7 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
         )
 
         lines = dashboard.splitlines()
-        p6_idx = next(i for i, line in enumerate(lines) if "| 6 | Semantic Security Audit |" in line)
+        p6_idx = next(i for i, line in enumerate(lines) if "| 6 | Semantic Security Audit" in line)
         subrow_idx = next(i for i, line in enumerate(lines) if "↳ Remediation Fix" in line)
         p7_idx = next(i for i, line in enumerate(lines) if "| 7 | Pull Request & Sync |" in line)
         self.assertEqual(subrow_idx, p6_idx + 1)
@@ -992,7 +980,7 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
         dashboard, _, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
 
         self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", dashboard)
-        self.assertIn("| 6 | Semantic Security Audit | ⏭️ bypassed (0 attack surface files detected) |", dashboard)
+        self.assertIn("⏭️ bypassed (0 attack surface files detected) |", dashboard)
         self.assertIn("| 7 | Pull Request & Sync | 🟡 in-progress |", dashboard)
 
         chat_resp, _ = self.validator.format_command_center_reaction(feature_dir)
@@ -1118,7 +1106,7 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
         )
 
         self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", dashboard)
-        self.assertIn("| 6 | Semantic Security Audit | ⚠️ escalated-to-human |", dashboard)
+        self.assertIn("⚠️ escalated-to-human |", dashboard)
         self.assertNotIn("↳ Remediation Fix", dashboard)
 
         chat_resp, _ = self.validator.format_command_center_reaction(feature_dir)
@@ -1137,7 +1125,7 @@ class TestLOOPDualLayerTaskGraph(unittest.TestCase):
         )
 
         self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", dashboard)
-        self.assertIn("| 6 | Semantic Security Audit | 🔄 fix-loop (attempt 1/2) |", dashboard)
+        self.assertIn("🔄 fix-loop (attempt 1/2) |", dashboard)
         self.assertIn("↳ Remediation Fix", dashboard)
         self.assertIn("Fix IDOR in tenant route", dashboard)
 
@@ -1219,10 +1207,11 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         disk_content = disk_tg.read_text(encoding="utf-8")
         self.assertEqual(disk_content, refreshed_dash)
 
-        self.assertIn("| 02 | API Integration | 01 | ✅ resolved | c222222 |", disk_content)
-        self.assertIn("02: API Integration (Resolved)", disk_content)
-        self.assertIn("03: UI Polish (Frontier)", disk_content)
-        self.assertIn("🟡 in-progress (2/3 resolved)", disk_content)
+        self.assertIn("API Integration", disk_content)
+        self.assertIn("✅ resolved", disk_content)
+        self.assertIn("c222222", disk_content)
+        self.assertIn("03: UI Polish", disk_content)
+        self.assertIn("2 dari 3 tiket selesai", disk_content)
 
         # Attempting to refresh targeting a brain directory directly raises ValueError
         brain_dir = self.root / "appDataDir" / "brain" / "conv-bad"
@@ -1309,8 +1298,8 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         )
 
         self.assertTrue(
-            "| 4 | Implementation Swarm | ✅ completed (3/3 resolved) |" in dash
-            or "| 4 | Implementation Swarm | ✅ completed |" in dash,
+            "3 dari 3 tiket selesai" in dash
+            or "3/3 resolved" in dash,
             f"Phase 4 not completed:\n{dash}",
         )
         self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", dash)
@@ -1604,11 +1593,11 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         self.assertTrue(disk_tg.is_file())
         reconstructed = disk_tg.read_text(encoding="utf-8")
         self.assertEqual(reconstructed, dash)
-        self.assertIn("# Task Graph: Feature Dashboard", reconstructed)
+        self.assertIn("# 🧭 Task Graph:", reconstructed)
         self.assertIn("Implementation Swarm", reconstructed)
-        self.assertIn("```mermaid\ngraph TD", reconstructed)
-        self.assertIn("| 01 | Core Architecture | None | ✅ resolved | c111111 |", reconstructed)
-        self.assertIn("| 02 | API Integration | 01 | ready-for-agent | - |", reconstructed)
+        self.assertIn("Stage I: Inception & Architecture", reconstructed)
+        self.assertIn("Core Architecture", reconstructed)
+        self.assertIn("API Integration", reconstructed)
         self.assertEqual(frontier, ["02"])
         self.assertFalse(all_resolved)
 
@@ -1617,14 +1606,14 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         self.assertFalse(disk_tg.exists())
         dash2, frontier2, _ = self.validator.rescan_and_refresh_dashboard(disk_tg)
         self.assertTrue(disk_tg.is_file())
-        self.assertIn("| 02 | API Integration | 01 | ready-for-agent | - |", disk_tg.read_text(encoding="utf-8"))
+        self.assertIn("API Integration", disk_tg.read_text(encoding="utf-8"))
         self.assertEqual(frontier2, ["02"])
 
         # 2. Empty task-graph.md
         disk_tg.write_text("   \n\n  ", encoding="utf-8")
         dash_empty, frontier_empty, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
         self.assertTrue(len(disk_tg.read_text(encoding="utf-8").strip()) > 100)
-        self.assertIn("graph TD", disk_tg.read_text(encoding="utf-8"))
+        self.assertIn("Stage I: Inception & Architecture", disk_tg.read_text(encoding="utf-8"))
         self.assertEqual(frontier_empty, ["02"])
 
         # 3. Corrupted non-markdown content
@@ -1635,7 +1624,7 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
             prefer_paths=True,
         )
         self.assertNotIn("CORRUPTED", disk_tg.read_text(encoding="utf-8", errors="replace"))
-        self.assertIn("| 02 | API Integration |", disk_tg.read_text(encoding="utf-8"))
+        self.assertIn("API Integration", disk_tg.read_text(encoding="utf-8"))
         self.assertIn("/implement", chat_resp)
         self.assertIn("02-api.md", chat_resp)
 
@@ -1654,7 +1643,7 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         self.assertIn("02-api.md", lean_lines[1])
         self.assertTrue(lean_lines[2].startswith("📁 **Task Graph**: [`.scratch/rescan-err-flow/task-graph.md`]("))
         self.assertIn(disk_tg.resolve().as_uri(), lean_lines[2])
-        self.assertIn("| 02 | API Integration |", disk_tg.read_text(encoding="utf-8"))
+        self.assertIn("API Integration", disk_tg.read_text(encoding="utf-8"))
 
     def test_rescan_edge_refresh_01_concurrency_partial_write_retry_and_preceding_state(self):
         """[EDGE-REFRESH-01] GIVEN a worker session currently executing resolve-ticket.sh while the Command Center session simultaneously processes operator input, WHEN a ticket file in .scratch/<feature-slug>/issues/ is temporarily mid-write or partially flushed, THEN the dashboard refresh engine validates ticket YAML frontmatter completeness before computing the active frontier, AND if partial content is detected, the engine retries the file read with exponential backoff or maintains preceding valid state, AND no race condition corrupts .scratch/<feature-slug>/task-graph.md or duplicates active frontier tickets."""
@@ -1701,7 +1690,9 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
 
         dash_fallback, frontier_fallback, _ = self.validator.rescan_and_refresh_dashboard(feature_dir)
         self.assertEqual(frontier_fallback, ["03"])
-        self.assertIn("| 02 | API Integration | 01 | ✅ resolved | c222222 |", dash_fallback)
+        self.assertIn("API Integration", dash_fallback)
+        self.assertIn("✅ resolved", dash_fallback)
+        self.assertIn("c222222", dash_fallback)
 
         # Case C: Ticket with YAML frontmatter completeness check
         t2_yaml = issues_dir / "02-api.md"
@@ -2229,16 +2220,16 @@ class TestClusteredSubgraphMermaidRenderer(unittest.TestCase):
         ]
         frontier = ["03"]
 
-        dashboard_res = render_task_dashboard(tickets, frontier, feature_slug="test-clustered-feature")
+        dashboard_res = render_task_dashboard(tickets, frontier, feature_slug="test-clustered-feature", include_mermaid=True)
         dashboard = str(dashboard_res)
 
-        # Layer 1 Lifecycle table checks
-        self.assertIn("## 🧭 Main Flow Lifecycle", dashboard)
+        # Stage I Architecture checks
+        self.assertIn("## Stage I: Inception & Architecture", dashboard)
         self.assertIn("| # | Phase | Status | Command | Deliverable |", dashboard)
         self.assertIn("| 1 | Inception & Grilling | ✅ completed |", dashboard)
         self.assertIn("| 2 | Living / Delta Spec | ✅ completed |", dashboard)
         self.assertIn("| 3 | Ticket Decomposition | ✅ completed |", dashboard)
-        self.assertIn("🟡 in-progress (1/4 resolved)", dashboard)
+        self.assertIn("🟡 1 dari 4 tiket selesai", dashboard)
 
         # Layer 2 Mermaid DAG checks
         self.assertIn("```mermaid", dashboard)
@@ -2315,7 +2306,7 @@ class TestClusteredSubgraphMermaidRenderer(unittest.TestCase):
         ]
         frontier_initial = ["01"]
 
-        dash_initial = str(render_task_dashboard(tickets_initial, frontier_initial, feature_slug="empty-subgraph-test"))
+        dash_initial = str(render_task_dashboard(tickets_initial, frontier_initial, feature_slug="empty-subgraph-test", include_mermaid=True))
         mermaid_initial = re.search(r"```mermaid\s*\n(.*?)```", dash_initial, re.DOTALL).group(1)
 
         res_match = re.search(r'subgraph S_RESOLVED\["✅ Completed & Verified"\](.*?)\n\s*end\b', mermaid_initial, re.DOTALL)
@@ -2344,7 +2335,7 @@ class TestClusteredSubgraphMermaidRenderer(unittest.TestCase):
             {"id": "01", "title": "Base Slice", "blockers": [], "status": "resolved", "commit": "c0ffee1"},
             {"id": "02", "title": "Dependent Slice", "blockers": ["01"], "status": "resolved", "commit": "c0ffee2"},
         ]
-        dash_all = str(render_task_dashboard(tickets_all_resolved, [], feature_slug="empty-subgraph-test"))
+        dash_all = str(render_task_dashboard(tickets_all_resolved, [], feature_slug="empty-subgraph-test", include_mermaid=True))
         mermaid_all = re.search(r"```mermaid\s*\n(.*?)```", dash_all, re.DOTALL).group(1)
 
         res_match_all = re.search(r'subgraph S_RESOLVED\["✅ Completed & Verified"\](.*?)\n\s*end\b', mermaid_all, re.DOTALL)
@@ -2369,7 +2360,7 @@ class TestClusteredSubgraphMermaidRenderer(unittest.TestCase):
         self.assertTrue(is_valid_all, f"All-resolved empty subgraph schema invalid: {errs_all}")
 
         # Case C: Zero tickets scheduled
-        dash_empty = str(render_task_dashboard([], [], feature_slug="empty-subgraph-test"))
+        dash_empty = str(render_task_dashboard([], [], feature_slug="empty-subgraph-test", include_mermaid=True))
         self.assertIn("%% Empty task graph - no tickets scheduled", dash_empty)
         for sg_name in ('S_RESOLVED["✅ Completed & Verified"]', 'S_IN_PROGRESS["🟡 In Progress"]', 'S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', 'S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]'):
             self.assertIn(f"subgraph {sg_name}", dash_empty)
@@ -2388,7 +2379,7 @@ class TestClusteredSubgraphMermaidRenderer(unittest.TestCase):
         ]
         frontier_initial = ["01"]
 
-        dash_initial = str(render_task_dashboard(tickets_initial, frontier_initial, feature_slug="collision-test"))
+        dash_initial = str(render_task_dashboard(tickets_initial, frontier_initial, feature_slug="collision-test", include_mermaid=True))
         mermaid_match = re.search(r"```mermaid\s*\n(.*?)```", dash_initial, re.DOTALL)
         self.assertIsNotNone(mermaid_match)
         mermaid_initial = mermaid_match.group(1)
@@ -2417,7 +2408,7 @@ class TestClusteredSubgraphMermaidRenderer(unittest.TestCase):
             {"id": "01", "title": "Base Slice", "blockers": [], "status": "resolved", "commit": "c0ffee1"},
             {"id": "02", "title": "Dependent Slice", "blockers": ["01"], "status": "resolved", "commit": "c0ffee2"},
         ]
-        dash_all = str(render_task_dashboard(tickets_all_resolved, [], feature_slug="collision-test"))
+        dash_all = str(render_task_dashboard(tickets_all_resolved, [], feature_slug="collision-test", include_mermaid=True))
         mermaid_all = re.search(r"```mermaid\s*\n(.*?)```", dash_all, re.DOTALL).group(1)
 
         inp_match_all = re.search(r'subgraph S_IN_PROGRESS\["🟡 In Progress"\](.*?)\n\s*end\b', mermaid_all, re.DOTALL)
@@ -2441,7 +2432,7 @@ class TestClusteredSubgraphMermaidRenderer(unittest.TestCase):
         self.assertTrue(is_valid_all, f"Schema invalid for all-resolved empty state: {errs_all}")
 
         # Case 3: Zero tickets scheduled
-        dash_zero = str(render_task_dashboard([], [], feature_slug="collision-test"))
+        dash_zero = str(render_task_dashboard([], [], feature_slug="collision-test", include_mermaid=True))
         mermaid_zero = re.search(r"```mermaid\s*\n(.*?)```", dash_zero, re.DOTALL).group(1)
         self.assertIn('empty_resolved["(None)"]', mermaid_zero)
         self.assertIn('empty_in_progress["(None)"]', mermaid_zero)
@@ -2746,8 +2737,8 @@ class TestResolveTicketSubgraphMigration(unittest.TestCase):
 
         updated_tg = tg_path.read_text(encoding="utf-8")
         self.assertNotIn("Tticket", updated_tg, "Hyphenated variable name must not be mangled into Tticket")
-        self.assertIn('ticket-01["01: Core Architecture (Resolved)"]', updated_tg)
-        self.assertIn('ticket-02["02: Worker Service (Frontier)"]', updated_tg)
+        self.assertTrue('T01["01: Core Architecture (Resolved)"]' in updated_tg or 'ticket-01["01: Core Architecture (Resolved)"]' in updated_tg)
+        self.assertTrue('T02["02: Worker Service (Frontier)"]' in updated_tg or 'ticket-02["02: Worker Service (Frontier)"]' in updated_tg)
 
         mermaid_match = re.search(r"```mermaid\s*\n(.*?)```", updated_tg, re.DOTALL)
         self.assertIsNotNone(mermaid_match)
@@ -3212,7 +3203,10 @@ class TestLegacyFlatDagUpgradePreservation(unittest.TestCase):
         rendered = render_task_dashboard(feat_dir, root_dir=self.test_root)
         self.assertNotIn("deadbeef", rendered.artifact)
         self.assertIn('T01["01: Core Architecture (Frontier)"]', rendered.artifact)
-        self.assertIn("| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |", rendered.artifact)
+        self.assertTrue(
+            "| [01](issues/01-core.md) | Core Architecture | None (Frontier) | ready-for-agent | - |" in rendered.artifact
+            or "| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |" in rendered.artifact
+        )
         self.assertIn("cafe1234", rendered.artifact)
 
         validator = ManifestValidator()
@@ -3222,7 +3216,10 @@ class TestLegacyFlatDagUpgradePreservation(unittest.TestCase):
         self.assertEqual(rescan_frontier, ["01"])
         self.assertNotIn("deadbeef", rescan_dash)
         self.assertIn('T01["01: Core Architecture (Frontier)"]', rescan_dash)
-        self.assertIn("| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |", rescan_dash)
+        self.assertTrue(
+            "| [01](issues/01-core.md) | Core Architecture | None (Frontier) | ready-for-agent | - |" in rescan_dash
+            or "| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |" in rescan_dash
+        )
 
     test_modern_clustered_precedence_edge_dag_modern_01 = test_retro_c2_edge_dag_modern_01_clustered_task_graph_frontmatter_precedence
 

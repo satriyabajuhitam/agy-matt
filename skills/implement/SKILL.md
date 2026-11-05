@@ -43,29 +43,35 @@ flowchart TD
    - Extract contracts: `**Context:**`, `**Seam:**`, `**Verification:**`, `**Guardrails:**`.
    - Inspect spec section via `view_file`. Settle technical forks via empirical verification / runnable proof. Step 1 must explicitly document [PRUNE] ticket verification.
 3. **Deterministic Pre-Flight Ticket Rejection Gate ([REJ-01], [REJ-02], [COMP-01])**:
-   - The ticket must include line anchors (`#L`), mandate concrete seam anchor with symbol ('#symbol') (strictly prohibit broad directories in Seam), mandate targeted test commands in Verification (strictly prohibit broad repository test suites in Verification), mandate Given/When/Then or BDD scenarios in Acceptance Criteria ([TRACK12_ANTI_SCENARIO_LOSS_VIOLATION]), and mandate Completion Protocol in ticket ([COMP-01]).
+   - The ticket must include line range anchors (`#L`), mandate concrete seam anchor with symbol ('#symbol') (strictly prohibit broad directories in Seam), mandate targeted test commands in Verification (strictly prohibit broad repository test suites in Verification), mandate Given/When/Then or BDD scenarios in Acceptance Criteria ([TRACK12_ANTI_SCENARIO_LOSS_VIOLATION]), and mandate Completion Protocol in ticket ([COMP-01]).
    - If contracts fail, HALT immediately and direct user to regenerate via /to-tickets. Clears gate with status 0 upon valid contracts. Details in [Error Handling and Recovery](references/error-handling-and-recovery.md).
 4. **Ticket Concurrency Protection & Autonomous Claiming Protocol ([LIFE-01], [CLAIM-01], [ERR-EXCL-03])**:
    - When invoked with `/implement <ticket>`, the worker session MUST inspect ticket file and session state on disk (`./scripts/resolve-ticket.sh --validate-concurrency <ticket-id>`). If the ticket frontmatter status is already `in-progress` (claimed by another session) or `resolved`, the worker MUST reject execution with a concurrency advisory (`[ERR-EXCL-03]`), MUST NOT proceed with code modifications or test generation, and MUST direct the operator to return to the Command Center to refresh the active frontier.
-   - If available (`ready-for-agent`), claim ticket on disk before dispatching background subagents via `./scripts/claim-ticket.sh <ticket-id>` (or `./scripts/resolve-ticket.sh --claim <ticket-id>`), marking ticket and `.scratch/<feature-slug>/task-graph.md` as in-progress.
-5. **State Initialization ([STATE-01])**: Write `.scratch/<feature-slug>/execution-state.json` (`STAGE_2_BUILDER`) before subagent dispatch.
+   - If available (`ready-for-agent`), updates the ticket metadata to `Status: in-progress` and claims ticket on disk before dispatching background subagents via `./scripts/claim-ticket.sh <ticket-id>` (or `./scripts/resolve-ticket.sh --claim <ticket-id>`), marking ticket and `.scratch/<feature-slug>/task-graph.md` as in-progress.
+5. **State Initialization ([STATE-01])**: Write `.scratch/<feature-slug>/execution-state.json` (`"activeStage": "STAGE_2_BUILDER"`, `"1_preflight": "COMPLETED"`, `"2_builder": "IN_PROGRESS"`, `"3_adaptive_review": "PENDING"`, `"4_double_verification": "PENDING"`, `"5_commit_and_resolve": "PENDING"`) before subagent dispatch.
 6. **Branch Check ([DISK-01])**: Assert active git branch matches feat/<feature-slug> and check branch via git branch --show-current.
 7. **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**:
    - The primary orchestrator is strictly prohibited from calling run_command with test runners, compilers, or build scripts prior to subagent dispatch ([PRE-01]).
    - Must restrict pre-flight file reads to at most two files (ticket + spec) ([PRE-02]). Dispatch on Turn 1 or Turn 2.
 8. **Autonomous Routing & Single-Hop Builder ([ORCH-01], [ORCH-02])**:
-   - Direct Mode (`--direct`): For 1-line hotfixes, execute inline via [TDD Skill](../tdd/SKILL.md) and jump to Step 4.
-   - Single-Hop Delegation: Dispatch `spec-implementer` (`Workspace: "inherit"`), preventing Antigravity auto-compaction.
+   - Direct Mode (`--direct`): For 1-line hotfixes, execute inline in primary session via [TDD Skill](../tdd/SKILL.md) and jump to Step 4.
+   - Single-Hop Delegation: Dispatch `spec-implementer` (`Workspace: "inherit"`), keeping the primary chat session free from raw test runner logs and intermediate file edits, preventing Antigravity auto-compaction.
 
 ### Step 2: Milestone 1 Notification & Stage 1 Builder Subagent Dispatch ([ORCH-01])
 
 1. **Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
-   - Turn 1: Dispatch silently. Turn 2: Emit concise milestone blockquote:
+   - Turn 1: Silent pre-call dispatch (ban on conversational preambles). Turn 2: Emit concise milestone blockquote:
      ```markdown
      > 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...
      ```
-2. **Autonomous Brief & Given/When/Then Scenario Binding**:
+2. **Autonomous Brief & Given/When/Then Scenario Binding ([ORCH-01], [PRUNE-01])**:
    - Construct 6-field brief. Translate Given/When/Then Scenario Binding 1:1 to public seam tests. Subagents observe fast-path targeting [FAST-01].
+   - **Ticket Mutation & Commit Prohibition in Brief Guardrails ([GATE-01], [PRUNE-01])**:
+     The brief template `<strict_guardrails>` strictly mandates:
+     - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
+     - Prohibition of Intermediate Commits ([PRUNE-01]): NEVER execute `git add` or `git commit`. Subagents report stage completion without committing to HEAD.
+     - Subagents report stage completion without ticket-level resolution status.
+     - NEVER attempt cross-conversation ConnectRPC signaling (`agentapi_client` or IPC).
 3. **Skeptical Reporting Protocol & Circuit Breaker**:
    - Builder returns `send_message` with Skepticism Disclaimer template:
      ```markdown
@@ -80,15 +86,17 @@ flowchart TD
 
 ### Step 3: Adaptive Review Gate & Milestone 2 Notification (Stage 2 Improvement Worker On Escalation)
 
-1. **Stage Transition ([STATE-02])**: Update `execution-state.json` to `STAGE_3_ADAPTIVE_REVIEW`.
+1. **Stage Transition ([STATE-02])**: Transition `STAGE_2_BUILDER` to `COMPLETED` and update `execution-state.json` to `STAGE_3_ADAPTIVE_REVIEW` without premature resolution or invoking `./scripts/resolve-ticket.sh`.
 2. **Autonomous Adaptive Review Routing Protocol ([ADAPT-01], [ADAPT-02])**:
-   - **Fast Path (~80% Clean Leaf Tickets) ([ADAPT-01])**: Must specify at most 2 retry cycles for Fast Path, 100% Deep Verification, and zero public attack surface. Skip Stage 2; advance directly to Step 4.
-   - **Escalation Path (Risk-Triggered Active Review) ([ADAPT-02])**: Must specify 3 or more retry cycles as escalation trigger, unverified warnings, or attack surfaces: `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`. Coordinator dispatches Stage 2 `code-reviewer` upon escalation.
+   - **Fast Path (~80% Clean Leaf Tickets, 2 to 3 minute turnaround) ([ADAPT-01])**: Must specify at most 2 retry cycles for Fast Path, 100% Deep Verification (zero Unverified warnings), and zero public attack surfaces. Skip Stage 2; advance directly to Step 4.
+   - **Escalation Path (Risk-Triggered Active Review) ([ADAPT-02])**: Must specify 3 or more retry cycles as escalation trigger, Unverified edge cases or warnings, schema mutations, or attack surfaces: `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`. Coordinator dispatches Stage 2 `code-reviewer` with `Workspace: "inherit"` to stress-test the implementation upon escalation.
 3. **Milestone 2 Notification (On Escalation)**:
    - Emit blockquote: `> 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...`
-4. **Dispatch Active Improvement Worker ([IMPR-01], [IMPR-02], [EPHM-01], [TAG-01])**:
-   - Spawns a brand-new subagent instance via `invoke_subagent` with `Workspace: "inherit"`, TypeName: 'self', and 0 prior tokens ([EPHM-01]). Primary session is strictly prohibited from sending review instructions via `send_message` or reusing Stage 1 subagent ID ([EPHM-02]).
+4. **Dispatch Active Improvement Worker & Dual-Mode Reviewer Invariant ([ADAPT-02], [IMPR-01], [IMPR-02], [EPHM-01], [TAG-01])**:
+   - **Dual-Mode Reviewer Invariant (ADR 0025)**: When Stage 2 Active Review escalation occurs, the Pipeline Coordinator dispatches the improvement worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`. This ensures the subagent inherits file mutation tools to patch defects in-place on the active workspace, while `agents/code-reviewer.md` remains strictly read-only for passive diff audits.
+   - Spawns a brand-new subagent instance via `invoke_subagent` with `Workspace: "inherit"`, TypeName: 'self', `Role: "Active Improvement Worker (<ticket-id>)"`, and 0 prior tokens ([EPHM-01]). Primary session is strictly prohibited from sending review instructions via `send_message` or reusing Stage 1 subagent ID ([EPHM-02]); cross-stage transitions are mediated exclusively by spawning fresh subagents.
    - Standardized Three-Tag enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`) ([TAG-01], [TAG-02]): passes only structured markdown summaries and file pointers; strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs.
+   - **Active Improvement Worker <strict_guardrails> ([GATE-01], [PRUNE-01])**: Includes `<strict_guardrails>` with Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Prohibition of Intermediate Commits ([PRUNE-01]): report stage completion without committing to HEAD. NEVER attempt cross-conversation ConnectRPC signaling (`agentapi_client`).
    - Worker must instruct worker to break the prior attempt, instruct in-place defect remediation, and verify exit code 0 ([IMPR-01]).
    - Report via `send_message` with "What the prior attempt got wrong" section specifying failure lineage fields: `Input`, `Expected`, `Actual`, `Root Cause`, Skepticism Disclaimer, and 3-Tier Verification Record ([IMPR-02]).
 5. **Fail-Safe Escalation Degradation Protocol ([ESC-01])**: On timeout or quota exhaustion, mark `ESCALATION_BYPASSED_TIMEOUT`, add risk advisory, advance to Step 4. See [Error Handling and Recovery](references/error-handling-and-recovery.md).
@@ -97,8 +105,8 @@ flowchart TD
 
 1. **Milestone 3 Notification ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
    - Emit blockquote: `> 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary session...`
-2. **Coordinator Continuation Mandate & Pipeline Coordinator Exclusivity**:
-   - Under Pipeline Coordinator Exclusivity, coordinator is strictly prohibited from concluding its turn upon receiving `send_message` and continues to physical double-verification.
+2. **Coordinator Continuation Mandate & Pipeline Coordinator Exclusivity ([GATE-01])**:
+   - Under Pipeline Coordinator Exclusivity, coordinator is strictly prohibited from concluding its turn upon receiving `send_message` and continues to physical double-verification. Receiving `send_message` from a worker subagent is an intermediate milestone, NOT a termination trigger.
 3. **Double-Verification Execution**:
    - Execute physical command `./scripts/verify-build.sh` (or `tsc --noEmit && npm test -- <targeted-test-file>`).
    - Anti-False-Green Invariant (Prohibition of Premature Victory): must mandate exit code 0 before resolving the ticket. Defer full repository regression suites to pull request creation.
@@ -108,13 +116,15 @@ flowchart TD
 
 ### Step 5: Completion Artifact & Branch Commit
 
-1. **Commit Verified Changes**: Ensure slice commit on HEAD.
-2. **Runbook Resolution Command Mandate (`resolve-ticket.sh`) ([RUN-01], [RUN-02], [LIFE-02], [GATE-01])**:
-   - Resolve ticket to Status: resolved on disk before rendering completion artifact via:
+1. **Commit Verified Changes**: Ensure slice commit on HEAD. Coordinator executes `git commit -m "feat(<scope>): <summary>"`.
+2. **Runbook Resolution Command Mandate (`resolve-ticket.sh`) ([RUN-01], [RUN-02], [LIFE-02], [GATE-01], [IDEMP-01])**:
+   - Under the Stage-Gated Single-Dispatch Invariant ([GATE-01]), the Pipeline Coordinator holds exclusive authority over resolution.
+   - **Commit-Based Idempotency ([IDEMP-01])**: Recorded in `session.json` under `reviewedCommits` to prevent redundant ticket resolution.
+   - Updates the ticket metadata to `Status: resolved` on disk before rendering completion artifact via:
      `[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`
    - Document session.json resolution and state teardown in `execution-state.json`.
 3. **Render Completion Artifact**: Render [Completion Artifact](./resources/completion-artifact-template.md).
-4. **Phase Boundary Transition, Single-Ticket Termination & Prompt Suppression Invariant ([TERM-01], [TERM-02], [EXCL-01], [EXCL-02], [ERR-EXCL-01], [EDGE-EXCL-01], [EDGE-BIFUR-01])**:
+4. **Phase Boundary Transition, Single-Ticket Termination & Prompt Suppression Invariant ([TERM-01], [TERM-02], [EXCL-01], [EXCL-02], [RUN-03], [ERR-EXCL-01], [EDGE-EXCL-01], [EDGE-BIFUR-01])**:
    - **Command Center Prompt Exclusivity ([EXCL-01])**: The Command Center session retains exclusive ownership of phase routing decisions and generating authoritative, copy-pasteable execution briefs for all downstream phases (`/implement`, `/code-review`, `/security-audit`, `/pr`, `/retro`).
    - **Worker Downstream Prompt Suppression ([EXCL-02])**: Fresh worker sessions (`/implement <ticket>`) are strictly forbidden from outputting `/implement <next-ticket>`, `/code-review`, or any subsequent phase commands.
    - **Single-Ticket Frontier Boundary Protection ([ERR-EXCL-01])**: Worker agent execution policy MUST block downstream prompt generation as a boundary violation when attempting to inspect peer ticket dependencies or draft downstream starter prompts for unassigned tickets. The agent MUST suppress all speculative downstream commands from chat output and enforce single-ticket scope by restricting its completion output exclusively to local ticket resolution.
@@ -122,6 +132,7 @@ flowchart TD
    - **Multi-Turn Worker Termination Hygiene ([EDGE-BIFUR-01])**: When a worker session undergoes multiple turns during implementation and verification, upon final verification success and slice commit creation, the agent MUST NOT synthesize retroactive or predictive summaries of subsequent tickets. The agent MUST conclude the turn strictly with the 2-line status confirmation and Command Center return instruction under Recommend-and-Stop.
    - **Ultra-Lean Status Confirmation & Return Directive ([EXCL-02], [BIFUR-02])**: When execution concludes after passing the Double-Verification Gate and creating a verified slice commit, the worker runbook MUST instruct the worker to emit an ultra-lean status confirmation containing task identity, commit SHA, and report path, and explicitly instruct the operator to return to the Command Center to report completion.
    - **Single-Ticket Termination Invariant and Anti-Frontier-Draining ([TERM-01], [TERM-02])**: Coordinator immediately concludes its turn under Recommend-and-Stop. Strictly prohibited from recalculating the DAG frontier in the same session; frontier draining is exclusively reserved for `/implement-spec` ([TERM-02]).
+   - **Cross-Conversation Signals Prohibition**: The agent does not output any claim of dispatching cross-conversation signals to Command Center; all state reporting is handled exclusively on disk.
    - **Lean Summary & Immediate Halt**: Emit Lean 3-Line Summary confirming on-disk update of `task-graph.md` with zero references to Brain UI Artifact mirroring. Prohibition of transcript diagram dumps ([SUMM-02]). Conclude immediately under Recommend-and-Stop.
 
 ---
