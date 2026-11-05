@@ -312,8 +312,8 @@ Once the Stage 2 Adversarial Spec Auditor reports completion (or directly under 
      4. No empty descriptions or missing scenarios.
 
 3. **Task Graph Cockpit Synchronization ([GATE-01])**:
-   - **Deterministic Scaffolding Invariant**: Note that on greenfield features prior to ticket deconstruction, `.scratch/<feature-slug>/task-graph.md` does not yet exist on disk (and cannot exist because ticket files under `issues/` are required to scaffold Layer 2). The coordinator **MUST NOT** attempt to manually synthesize an empty or free-text `task-graph.md` file (which violates `[DISK-01]` and fails with `[ERR-SCAFFOLD-EMPTY]`).
-   - If `.scratch/<feature-slug>/task-graph.md` already exists on disk (e.g. brownfield specification revisions or pre-existing feature tracks), the coordinator updates Layer 1 Phase 2 (Living / Delta Spec) in `.scratch/<feature-slug>/task-graph.md` to `✅ completed`:
+   - **Deterministic Scaffolding Invariant**: Note that on greenfield features prior to ticket deconstruction, `.scratch/<feature-slug>/task-graph.md` does not yet exist on disk (and cannot exist because ticket files under `issues/` are required to scaffold Stage II). The coordinator **MUST NOT** attempt to manually synthesize an empty or free-text `task-graph.md` file (which violates `[DISK-01]` and fails with `[ERR-SCAFFOLD-EMPTY]`).
+   - If `.scratch/<feature-slug>/task-graph.md` already exists on disk (e.g. brownfield specification revisions or pre-existing feature tracks), the coordinator updates Stage I Phase 2 (Living / Delta Spec) in `.scratch/<feature-slug>/task-graph.md` to `✅ completed`:
      ```markdown
      | 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/<feature-slug>/spec.md` |
      ```
@@ -347,7 +347,7 @@ Retrieve the configured issue tracker from [`docs/agents/issue-tracker.md`](../.
      - Requirements: 4 requirements verified
      - Scenarios: 10 total (6 happy-path, 4 adversarial: 2 [ERR], 2 [EDGE])
      - Physical Seams Verified: `src/domain/auth.ts`, `tests/auth.test.ts`
-     - Task Graph Cockpit: Layer 1 Phase 2 marked ✅ completed
+     - Task Graph Cockpit: Stage I Phase 2 marked ✅ completed
 
      Next Step: Deconstruct into tracer-bullet tickets:
      `/to-tickets .scratch/<feature-slug>/spec.md`
