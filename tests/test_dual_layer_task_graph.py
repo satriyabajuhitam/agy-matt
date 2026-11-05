@@ -3309,12 +3309,12 @@ class TestModularFourStageCockpit(unittest.TestCase):
         self.assertIn("## Stage II: Implementation Swarm", dashboard)
         self.assertIn("*Progress: 🟡 1 dari 3 tiket selesai*", dashboard)
         self.assertIn("### 🎯 Active Frontier (Ready to Start)", dashboard)
-        self.assertIn(f"- [02: Prune Mermaid DAG Block](.scratch/{feature_slug}/issues/02-prune-mermaid.md)", dashboard)
+        self.assertIn("- [02: Prune Mermaid DAG Block](issues/02-prune-mermaid.md)", dashboard)
         self.assertIn("### Status Progress Table", dashboard)
         self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", dashboard)
-        self.assertIn(f"| [01](.scratch/{feature_slug}/issues/01-core-cockpit.md) | Core Cockpit Architecture | None | ✅ resolved | c0ffee1 |", dashboard)
-        self.assertIn(f"| [02](.scratch/{feature_slug}/issues/02-prune-mermaid.md) | Prune Mermaid DAG Block | 01 | ready-for-agent | - |", dashboard)
-        self.assertIn(f"| [03](.scratch/{feature_slug}/issues/03-audit-retro.md) | Delivery & Retro Polish | 02 | blocked | - |", dashboard)
+        self.assertIn("| [01](issues/01-core-cockpit.md) | Core Cockpit Architecture | None | ✅ resolved | c0ffee1 |", dashboard)
+        self.assertIn("| [02](issues/02-prune-mermaid.md) | Prune Mermaid DAG Block | 01 | ready-for-agent | - |", dashboard)
+        self.assertIn("| [03](issues/03-audit-retro.md) | Delivery & Retro Polish | 02 | blocked | - |", dashboard)
 
         self.assertIn("## Stage III: Verification & Delivery (Evaluation Pipeline)", dashboard)
         self.assertIn("`/code-review`", dashboard)
@@ -3349,8 +3349,8 @@ class TestModularFourStageCockpit(unittest.TestCase):
         res_valid, res_errors = validate_task_graph_schema(res.artifact, validator=self.validator)
         self.assertTrue(res_valid, f"resolve_ticket render_task_dashboard schema validation failed: {res_errors}")
 
-    def test_workspace_relative_ticket_links(self):
-        """[LINK-COCKPIT-01] Renders workspace-relative link paths (.scratch/<slug>/issues/<file>.md) for frontier list and status table."""
+    def test_clean_subfolder_ticket_links(self):
+        """[LINK-COCKPIT-02] Renders clean subfolder relative link paths (issues/<file>.md) for frontier list and status table across platforms."""
         feature_slug = "link-cockpit-feature"
         feature_dir = self.root / ".scratch" / feature_slug
         issues_dir = feature_dir / "issues"
@@ -3359,7 +3359,7 @@ class TestModularFourStageCockpit(unittest.TestCase):
         spec_file = feature_dir / "spec.md"
         spec_file.write_text(
             "# Link Cockpit Test\n\n"
-            "> **Mission**: Validate workspace-relative link paths for all ticket navigation links.\n",
+            "> **Mission**: Validate clean subfolder relative link paths for all ticket navigation links.\n",
             encoding="utf-8",
         )
 
@@ -3396,26 +3396,31 @@ class TestModularFourStageCockpit(unittest.TestCase):
             feature_slug=feature_slug,
         )
 
-        # Active Frontier list item uses workspace-relative path (.scratch/<feature-slug>/issues/02-service-engine.md)
-        self.assertIn(f"- [02: Service Engine](.scratch/{feature_slug}/issues/02-service-engine.md)", dashboard)
+        # Active Frontier list item uses clean subfolder path (issues/02-service-engine.md)
+        self.assertIn("- [02: Service Engine](issues/02-service-engine.md)", dashboard)
 
-        # Status Progress Table columns use workspace-relative paths
-        self.assertIn(f"| [01](.scratch/{feature_slug}/issues/01-core-architecture.md) | Core Architecture | None | ✅ resolved | a1b2c3d |", dashboard)
-        self.assertIn(f"| [02](.scratch/{feature_slug}/issues/02-service-engine.md) | Service Engine | 01 | ready-for-agent | - |", dashboard)
-        self.assertIn(f"| [03](.scratch/{feature_slug}/issues/03-api-gateway.md) | API Gateway | 02 | blocked | - |", dashboard)
+        # Status Progress Table columns use clean subfolder paths
+        self.assertIn("| [01](issues/01-core-architecture.md) | Core Architecture | None | ✅ resolved | a1b2c3d |", dashboard)
+        self.assertIn("| [02](issues/02-service-engine.md) | Service Engine | 01 | ready-for-agent | - |", dashboard)
+        self.assertIn("| [03](issues/03-api-gateway.md) | API Gateway | 02 | blocked | - |", dashboard)
 
         # Fragile ./issues/ links MUST NOT be present
         self.assertNotIn("./issues/", dashboard)
+        # Fragile workspace-relative .scratch/<slug>/issues/ links MUST NOT be present for ticket navigation
+        self.assertNotIn(f".scratch/{feature_slug}/issues/0", dashboard)
 
         # 2. resolve_ticket.py render_task_dashboard wrapper
         from scripts.internal.resolve_ticket import render_task_dashboard as resolve_render_dashboard
         res = resolve_render_dashboard(feature_dir, root_dir=self.root)
 
-        self.assertIn(f"- [02: Service Engine](.scratch/{feature_slug}/issues/02-service-engine.md)", res.artifact)
-        self.assertIn(f"| [01](.scratch/{feature_slug}/issues/01-core-architecture.md) | Core Architecture | None | ✅ resolved | a1b2c3d |", res.artifact)
-        self.assertIn(f"| [02](.scratch/{feature_slug}/issues/02-service-engine.md) | Service Engine | 01 | ready-for-agent | - |", res.artifact)
-        self.assertIn(f"| [03](.scratch/{feature_slug}/issues/03-api-gateway.md) | API Gateway | 02 | blocked | - |", res.artifact)
+        self.assertIn("- [02: Service Engine](issues/02-service-engine.md)", res.artifact)
+        self.assertIn("| [01](issues/01-core-architecture.md) | Core Architecture | None | ✅ resolved | a1b2c3d |", res.artifact)
+        self.assertIn("| [02](issues/02-service-engine.md) | Service Engine | 01 | ready-for-agent | - |", res.artifact)
+        self.assertIn("| [03](issues/03-api-gateway.md) | API Gateway | 02 | blocked | - |", res.artifact)
         self.assertNotIn("./issues/", res.artifact)
+        self.assertNotIn(f".scratch/{feature_slug}/issues/0", res.artifact)
+
+    test_workspace_relative_ticket_links = test_clean_subfolder_ticket_links
 
 
 if __name__ == "__main__":

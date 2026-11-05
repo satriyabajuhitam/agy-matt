@@ -3565,7 +3565,7 @@ def render_task_dashboard(
     include_mermaid: bool = False,
 ) -> TaskDashboardResult:
     """
-    [DASH-01] [DASH-02] [DASH-03] [ERR-DASH-01] [EDGE-DASH-01] Command Center visual task dashboard renderer and contextual chat handoff stream.
+    [DASH-01] [DASH-02] [DASH-03] [ERR-DASH-01] [EDGE-DASH-01] [LINK-COCKPIT-02] Command Center visual task dashboard renderer and contextual chat handoff stream.
     Restricts the task graph artifact purely to interactive visual Mermaid DAGs (`graph TD`)
     and status progress tables (banning raw starter prompt code blocks) [DASH-01],
     while emitting Self-Contained Worker Starter Briefs enclosed in markdown code fences
@@ -3820,18 +3820,83 @@ def render_task_dashboard(
 
     if all_resolved:
         eval_target = tracker_dir or (detected_slug and (base_root / ".scratch" / detected_slug if base_root else Path(f".scratch/{detected_slug}")))
-        eval_brief = format_evaluation_brief(
-            "code-review",
-            feature_dir_or_target=eval_target,
-            root_dir=base_root,
-            validator=v,
-            include_heading=True,
+        target_f_dir = tg_disk_file.parent if tg_disk_file else None
+        if not target_f_dir and tracker_dir:
+            target_f_dir = tracker_dir.parent if tracker_dir.name == "issues" else tracker_dir
+        if not target_f_dir and base_root and detected_slug:
+            target_f_dir = base_root / ".scratch" / detected_slug
+        elif not target_f_dir and detected_slug:
+            target_f_dir = Path(f".scratch/{detected_slug}")
+
+        p5_status = str(merged_phase_overrides.get(5, "")).lower() if merged_phase_overrides else ""
+        cr_artifact = target_f_dir / "code-review.md" if target_f_dir else None
+        cr_has_pass = False
+        if cr_artifact and cr_artifact.is_file():
+            try:
+                cr_txt = cr_artifact.read_text(encoding="utf-8").upper()
+                if "PASS" in cr_txt and "FAIL" not in cr_txt:
+                    cr_has_pass = True
+            except Exception:
+                pass
+        phase5_passed = (
+            any(k in p5_status for k in ("completed", "✅", "bypassed", "⏭️"))
+            or cr_has_pass
         )
-        chat_stream = (
-            "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
-            "Phase 4 Implementation is complete. Proceed to Phase 5: Code Review.\n\n"
-            f"{eval_brief}"
+
+        p6_status = str(merged_phase_overrides.get(6, "")).lower() if merged_phase_overrides else ""
+        sa_artifact = target_f_dir / "security-audit.md" if target_f_dir else None
+        sa_has_pass = False
+        if sa_artifact and sa_artifact.is_file():
+            try:
+                sa_txt = sa_artifact.read_text(encoding="utf-8").upper()
+                if "PASS" in sa_txt and "FAIL" not in sa_txt:
+                    sa_has_pass = True
+            except Exception:
+                pass
+        phase6_passed = (
+            any(k in p6_status for k in ("completed", "✅", "bypassed", "⏭️"))
+            or sa_has_pass
         )
+
+        if phase5_passed and not phase6_passed:
+            eval_brief = format_evaluation_brief(
+                "security-audit",
+                feature_dir_or_target=eval_target,
+                root_dir=base_root,
+                validator=v,
+                include_heading=True,
+            )
+            chat_stream = (
+                "🎉 Phase 5: Code Review is complete (verdict: PASS)!\n\n"
+                "Proceed to Phase 6: Semantic Security Audit.\n\n"
+                f"{eval_brief}"
+            )
+        elif phase5_passed and phase6_passed:
+            eval_brief = format_evaluation_brief(
+                "pr",
+                feature_dir_or_target=eval_target,
+                root_dir=base_root,
+                validator=v,
+                include_heading=True,
+            )
+            chat_stream = (
+                "🎉 Phase 6: Semantic Security Audit is complete (verdict: PASS)!\n\n"
+                "Proceed to Phase 7: Pull Request.\n\n"
+                f"{eval_brief}"
+            )
+        else:
+            eval_brief = format_evaluation_brief(
+                "code-review",
+                feature_dir_or_target=eval_target,
+                root_dir=base_root,
+                validator=v,
+                include_heading=True,
+            )
+            chat_stream = (
+                "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
+                "Phase 4 Implementation is complete. Proceed to Phase 5: Code Review.\n\n"
+                f"{eval_brief}"
+            )
     elif not frontier_ids:
         has_in_progress = False
         for t in scanned_tickets:
@@ -4225,7 +4290,7 @@ Instruksi Pengerjaan:
 2. Jika ditemukan kerentanan (FAIL), jalankan /security-audit --fix di sesi ini secara in-session hingga mencapai verdict PASS.
 3. [ERR-EVAL-01] Remediation Circuit Breaker: Jika temuan persist setelah 2 kali percobaan remediasi (fixLoopCount >= 2), segera aktifkan circuit breaker: hentikan remediasi otomatis, catat log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, perbarui status security-audit pada task-graph.md ({tg_display}) menjadi '⚠️ escalated-to-human', dan arahkan operator untuk intervensi manual di Command Center (CC).
 4. Setelah mencapai verdict PASS, perbarui status security-audit pada task-graph.md ({tg_display}).
-5. Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa security audit telah PASS dan rekomendasikan operator untuk melapor kembali ke Command Center (CC).
+5. Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa security audit telah PASS, perbarui status security-audit pada task-graph.md ({tg_display}), dan arahkan operator untuk melapor kembali ke Command Center (CC) tanpa melanjutkan ke /pr atau mengeluarkan prompt fase berikutnya (without advancing to /pr).
 ```"""
 
     elif clean_type in ("pr", "pull-request"):
@@ -4268,7 +4333,7 @@ Instruksi Pengerjaan:
 2. Jika hasil audit menemukan temuan (FAIL), jalankan /code-review --fix di sesi ini secara in-session hingga mencapai verdict PASS.
 3. [ERR-EVAL-01] Remediation Circuit Breaker: Jika temuan persist setelah 2 kali percobaan remediasi (fixLoopCount >= 2), segera aktifkan circuit breaker: hentikan remediasi otomatis, catat log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, perbarui status code-review pada task-graph.md ({tg_display}) menjadi '⚠️ escalated-to-human', dan arahkan operator untuk intervensi manual di Command Center (CC).
 4. Setelah mencapai verdict PASS, perbarui status code-review pada task-graph.md ({tg_display}).
-5. Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa code review telah PASS dan rekomendasikan operator untuk melapor kembali ke Command Center (CC).
+5. Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa code review telah PASS, perbarui status code-review pada task-graph.md ({tg_display}), dan arahkan operator untuk melapor kembali ke Command Center (CC) tanpa mengeluarkan prompt fase berikutnya (without emitting subsequent phase prompts).
 ```"""
 
     if include_heading:

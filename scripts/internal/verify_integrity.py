@@ -6111,7 +6111,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         include_mermaid: bool = False,
     ) -> str:
         """
-        [DASH-01] [DASH-03] [COCKPIT-01] [COCKPIT-02] [LOOP-01] [LOOP-02] [MOD-COCKPIT-01] Renders the Modular Four-Stage Task Graph Cockpit:
+        [DASH-01] [DASH-03] [COCKPIT-01] [COCKPIT-02] [LOOP-01] [LOOP-02] [MOD-COCKPIT-01] [LINK-COCKPIT-02] Renders the Modular Four-Stage Task Graph Cockpit:
         - Top-Level Mission Brief header documenting feature objective and current active stage.
         - Stage I: Inception & Architecture (Command Center) - Phases 1-3.
         - Stage II: Implementation Swarm - Progress counter, Active Frontier with relative links, and 5-column ticket table.
@@ -6629,7 +6629,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
             if t.get("path"):
                 clean_p_name = Path(str(t["path"]).replace("\\", "/")).name
-                rel_link = f".scratch/{slug_str}/issues/{clean_p_name}"
+                rel_link = f"issues/{clean_p_name}"
                 ticket_display = f"[{escaped_clean_id}]({rel_link})"
             else:
                 ticket_display = escaped_clean_id
@@ -6708,9 +6708,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     clean_title = re.sub(r"\s*\((?:Resolved|In Progress|Frontier)\)$", "", clean_title, flags=re.IGNORECASE).strip()
                     if t.get("path"):
                         p_file = Path(str(t["path"]).replace("\\", "/")).name
-                        rel_link = f".scratch/{slug_str}/issues/{p_file}"
+                        rel_link = f"issues/{p_file}"
                     else:
-                        rel_link = f".scratch/{slug_str}/issues/{clean_id}.md"
+                        rel_link = f"issues/{clean_id}.md"
                     frontier_lines.append(f"- [{clean_id}: {clean_title}]({rel_link})")
 
             for f_cand in active_frontier or []:
@@ -6719,7 +6719,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     f_str = f_str[7:].strip()
                 f_norm = f"{int(f_str):02d}" if f_str.isdigit() else f_str
                 if f_norm.lower() not in seen_frontier_ids and str(f_cand).strip().lower() not in seen_frontier_ids:
-                    frontier_lines.append(f"- [{f_norm}](.scratch/{slug_str}/issues/{f_norm}.md)")
+                    frontier_lines.append(f"- [{f_norm}](issues/{f_norm}.md)")
                     seen_frontier_ids.add(f_norm.lower())
 
         if not frontier_lines:
@@ -12443,12 +12443,12 @@ DEFAULT_TASK_GRAPH_TEMPLATE: str = (
     "## Stage II: Implementation Swarm\n"
     "*Progress: 🟡 0 dari N tiket selesai*\n\n"
     "### 🎯 Active Frontier (Ready to Start)\n"
-    "- [01: Core Architecture Slice](.scratch/<slug>/issues/01-core.md)\n\n"
+    "- [01: Core Architecture Slice](issues/01-core.md)\n\n"
     "### Status Progress Table\n"
     "| Ticket | Title | Blockers | Status | Verified Commit |\n"
     "| :--- | :--- | :--- | :--- | :--- |\n"
-    "| [01](.scratch/<slug>/issues/01-core.md) | Core Architecture Slice | None (Frontier) | ready-for-agent | - |\n"
-    "| [02](.scratch/<slug>/issues/02-dependent-engine.md) | Dependent Engine Slice | 01 | blocked | - |\n\n"
+    "| [01](issues/01-core.md) | Core Architecture Slice | None (Frontier) | ready-for-agent | - |\n"
+    "| [02](issues/02-dependent-engine.md) | Dependent Engine Slice | 01 | blocked | - |\n\n"
     "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
     "| # | Phase | Status | Command | Deliverable |\n"
     "| :-: | :--- | :---: | :--- | :--- |\n"
