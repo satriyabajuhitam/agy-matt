@@ -4758,6 +4758,166 @@ class TestFormatWorkerBrief(unittest.TestCase):
         self.assertIn("Architectural Seam: src/core.py#init", proc.stdout)
         self.assertIn("[CORE-01]", proc.stdout)
 
+    def test_format_worker_brief_active_frontier(self):
+        """
+        [BRIEF-01] [BRIEF-02] Validates active frontier ticket brief generation from an active DAG tracker.
+        Covers structured markdown code blocks, explicit key-values, strict completion instructions,
+        multi-frontier provisioning for parallel/serial execution, and shorthand ticket ID resolution.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief
+
+        # Clean slate in issues directory
+        for existing_file in self.issues_dir.glob("*.md"):
+            existing_file.unlink()
+
+        # Part 1: [BRIEF-01] Single unblocked frontier ticket on DAG
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        self._create_ticket(
+            "02-service.md",
+            "02: Service Layer",
+            status="ready-for-agent",
+            blocked_by="01",
+            seam="scripts/internal/resolve_ticket.py#format_worker_brief",
+            verification='pytest tests/test_resolve_ticket.py -k "test_format_worker_brief_active_frontier" --maxfail=1',
+            scenario_tags=["BRIEF-01"],
+        )
+        self._create_ticket(
+            "03-ui.md",
+            "03: UI Layer",
+            status="ready-for-agent",
+            blocked_by="02",
+            seam="src/ui.py#render",
+            verification="pytest tests/test_ui.py",
+            scenario_tags=["UI-01"],
+        )
+
+        tg_content_single = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| **01** | Core Architecture | None | `resolved` | abc1234 |\n"
+            "| **02** | Service Layer | 01 | `ready-for-agent` | - |\n"
+            "| **03** | UI Layer | 02 | `ready-for-agent` | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content_single, encoding="utf-8")
+
+        # 1. Evaluate active frontier from feature directory
+        single_brief = format_worker_brief(self.feature_dir, root_dir=self.test_root)
+
+        # Structured markdown code block
+        self.assertIn("```markdown", single_brief)
+        self.assertIn("Target Ticket: .scratch/operator-command-center-flow/issues/02-service.md", single_brief)
+        self.assertIn("Architectural Seam: scripts/internal/resolve_ticket.py#format_worker_brief", single_brief)
+        self.assertIn("Spec Scenario Tags: // Scenario: [BRIEF-01]", single_brief)
+        self.assertIn(
+            'Verification Gate: pytest tests/test_resolve_ticket.py -k "test_format_worker_brief_active_frontier" --maxfail=1',
+            single_brief,
+        )
+
+        # Execution instructions
+        self.assertIn("/implement .scratch/operator-command-center-flow/issues/02-service.md", single_brief)
+        self.assertIn("TDD", single_brief)
+        self.assertIn("Double-Verification", single_brief)
+        self.assertIn("commit to HEAD", single_brief)
+        self.assertIn("task-graph.md", single_brief)
+        self.assertIn("Recommend-and-Stop", single_brief)
+        self.assertTrue(
+            "jangan membuat prompt untuk tiket selanjutnya" in single_brief.lower()
+            or "without drafting downstream" in single_brief.lower(),
+            "Brief must prohibit downstream ticket prompt drafting",
+        )
+
+        # Resolved and blocked tickets must NOT be emitted
+        self.assertNotIn("01-core.md", single_brief)
+        self.assertNotIn("03-ui.md", single_brief)
+
+        # Part 2: [BRIEF-02] Multi-frontier DAG with independent unblocked tickets
+        # Reset issues for a multi-frontier scenario: Tickets 02 and 03 are both unblocked (blocked by resolved 01)
+        for existing_file in self.issues_dir.glob("*.md"):
+            existing_file.unlink()
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        self._create_ticket(
+            "02-service.md",
+            "02: Service Layer",
+            status="ready-for-agent",
+            blocked_by="01",
+            seam="scripts/internal/resolve_ticket.py#format_worker_brief",
+            verification='pytest tests/test_resolve_ticket.py -k "test_format_worker_brief_active_frontier" --maxfail=1',
+            scenario_tags=["BRIEF-01"],
+        )
+        self._create_ticket(
+            "03-ui.md",
+            "03: UI Layer",
+            status="ready-for-agent",
+            blocked_by="01",
+            seam="scripts/internal/resolve_ticket.py#multi_frontier",
+            verification='pytest tests/test_resolve_ticket.py -k "test_03" --maxfail=1',
+            scenario_tags=["BRIEF-02"],
+        )
+        self._create_ticket(
+            "04-downstream.md",
+            "04: Downstream Layer",
+            status="ready-for-agent",
+            blocked_by="02, 03",
+            seam="src/downstream.py#run",
+            verification="pytest tests/test_downstream.py",
+            scenario_tags=["DOWN-01"],
+        )
+
+        tg_content_multi = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| **01** | Core Architecture | None | `resolved` | abc1234 |\n"
+            "| **02** | Service Layer | 01 | `ready-for-agent` | - |\n"
+            "| **03** | UI Layer | 01 | `ready-for-agent` | - |\n"
+            "| **04** | Downstream Layer | 02, 03 | `ready-for-agent` | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content_multi, encoding="utf-8")
+
+        multi_briefs = format_worker_brief(self.feature_dir, root_dir=self.test_root)
+
+        # Separate starter briefs for both unblocked tickets
+        self.assertIn("02-service.md", multi_briefs)
+        self.assertIn("03-ui.md", multi_briefs)
+        self.assertGreaterEqual(multi_briefs.count("```markdown"), 2, "Must contain separate code blocks for each unblocked ticket")
+
+        # Multi-frontier presentation format
+        self.assertTrue(
+            ("Frontier Option 1" in multi_briefs and "Frontier Option 2" in multi_briefs)
+            or ("Ticket 02" in multi_briefs and "Ticket 03" in multi_briefs),
+            "Must present active frontier in clear multi-frontier presentation format",
+        )
+
+        # Ticket-specific metadata preserved without premature serialization
+        self.assertIn("scripts/internal/resolve_ticket.py#format_worker_brief", multi_briefs)
+        self.assertIn("[BRIEF-01]", multi_briefs)
+        self.assertIn("scripts/internal/resolve_ticket.py#multi_frontier", multi_briefs)
+        self.assertIn("[BRIEF-02]", multi_briefs)
+
+        # Downstream blocked ticket 04 is not emitted
+        self.assertNotIn("04-downstream.md", multi_briefs)
+
+        # Part 3: Shorthand ticket ID resolution
+        shorthand_brief = format_worker_brief("02", root_dir=self.test_root)
+        self.assertIn("```markdown", shorthand_brief)
+        self.assertIn("02-service.md", shorthand_brief)
+
+        # Part 4: CLI invocation via scripts/resolve-ticket.sh --brief
+        script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        proc = subprocess.run(
+            [str(script_path), "--brief", str(self.feature_dir), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("Frontier Option 1", proc.stdout)
+        self.assertIn("Frontier Option 2", proc.stdout)
+        self.assertGreaterEqual(proc.stdout.count("```markdown"), 2)
+
+
     def test_format_final_frontier_brief_direct_invocation(self):
         """
         [EDGE-BRIEF-01] Validates that format_final_frontier_brief generates a self-contained

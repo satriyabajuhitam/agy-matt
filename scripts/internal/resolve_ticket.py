@@ -1903,6 +1903,16 @@ def validate_ticket_for_brief(
                     cand = matches[0]
 
             if not cand.is_file():
+                search_anchor = base_root or REPO_ROOT
+                try:
+                    v_tmp = ManifestValidator()
+                    resolved = v_tmp.resolve_ticket_shorthand(search_anchor, str(ticket_input))
+                    if resolved and resolved.is_file():
+                        cand = resolved
+                except Exception:
+                    pass
+
+            if not cand.is_file():
                 err = f"Ticket file does not exist or unanchored path: '{ticket_input}'"
                 diag = (
                     f"> ⚠️ Warning: [ERR-BRIEF-01] Malformed ticket '{cand.name or ticket_input}': "
@@ -2090,12 +2100,28 @@ def format_worker_brief(
     v = validator or ManifestValidator()
     base_root = Path(root_dir) if root_dir else None
 
+    if isinstance(ticket_input, int):
+        ticket_input = f"{ticket_input:02d}"
+
+    is_ticket_file: bool = False
+    p: Path | None = None
+
     if isinstance(ticket_input, (str, Path)):
         p = Path(ticket_input)
         is_ticket_file = (
             p.suffix.lower() in (".md", ".markdown")
             and p.name.lower() not in ("task-graph.md", "task-graph.markdown")
         )
+        if not is_ticket_file and not p.is_dir() and p.name.lower() not in ("task-graph.md", "task-graph.markdown"):
+            search_anchor = base_root or REPO_ROOT
+            try:
+                resolved_ticket = v.resolve_ticket_shorthand(search_anchor, str(ticket_input))
+                if resolved_ticket and resolved_ticket.is_file():
+                    p = resolved_ticket
+                    is_ticket_file = True
+            except Exception:
+                pass
+
         if not is_ticket_file and (p.name.lower() in ("task-graph.md", "task-graph.markdown") or p.is_dir() or not p.exists()):
             target_search = p
             if not target_search.exists() and base_root:
@@ -2104,6 +2130,17 @@ def format_worker_brief(
                     target_search = cand
 
             scanned = v.scan_tickets_from_tracker(target_search)
+            if not scanned and (target_search / ".scratch").is_dir():
+                scratch_dir = target_search / ".scratch"
+                feat_dirs = [d for d in sorted(scratch_dir.iterdir()) if d.is_dir() and (d / "issues").is_dir()]
+                if len(feat_dirs) == 1:
+                    scanned = v.scan_tickets_from_tracker(feat_dirs[0])
+                elif len(feat_dirs) > 1:
+                    active_branch = v._detect_active_branch(target_search)
+                    matching = [d for d in feat_dirs if d.name in active_branch] if active_branch else []
+                    if len(matching) == 1:
+                        scanned = v.scan_tickets_from_tracker(matching[0])
+
             frontier = v.calculate_unblocked_frontier(scanned)
 
             if not frontier:
@@ -2157,7 +2194,7 @@ def format_worker_brief(
     if isinstance(ticket_input, (list, tuple)):
         items = list(ticket_input)
     else:
-        items = [ticket_input]
+        items = [p] if (is_ticket_file and p is not None) else [ticket_input]
 
     normalized_tickets: list[dict[str, Any]] = []
     warning_diagnostics: list[str] = []
