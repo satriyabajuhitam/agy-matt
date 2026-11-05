@@ -106,6 +106,15 @@ The canonical factory template is located at [`resources/factory-template.ts`](.
 4. **`createScenario(name, client, registry)`**:
    High-level scenario composer resolving multi-entity fixture sets.
 
+### Python Blueprint: `resources/factory_template.py`
+
+The canonical Python factory blueprint is located at [`resources/factory_template.py`](./resources/factory_template.py) (aliased to [`resources/factory-template.py`](./resources/factory-template.py)) and provides type-safe, in-memory fixture generation for Pydantic v2 domain models:
+
+1. **`sequence(generator_fn)`**: Thread-safe monotonic counter starting at 1 with reentrant locking.
+2. **`reset_sequences()`**: Global reset registry for test isolation.
+3. **`define_factory(model_cls, default_builder_fn=None, **defaults)`**: Produces validated Pydantic v2 `BaseModel` instances with deep partial override merging and boundary schema validation.
+4. **`create_scenario(name, registry, *args, **kwargs)`**: Scenario composer with registration error reporting.
+
 ---
 
 ## Scenario Composer (`createScenario`)

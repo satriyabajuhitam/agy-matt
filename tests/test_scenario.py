@@ -9,12 +9,15 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILL_PATH = REPO_ROOT / "skills" / "scenario" / "SKILL.md"
 TEMPLATE_PATH = REPO_ROOT / "skills" / "scenario" / "resources" / "factory-template.ts"
+PY_TEMPLATE_PATH = REPO_ROOT / "skills" / "scenario" / "resources" / "factory_template.py"
+PY_ALIAS_PATH = REPO_ROOT / "skills" / "scenario" / "resources" / "factory-template.py"
 
 
 class TestScenarioSkillRunbook(unittest.TestCase):
@@ -255,6 +258,80 @@ const scenarioRegistry = {
             f"Node execution of factory template failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
         )
         self.assertIn("ALL BEHAVIORAL CHECKS PASSED", proc.stdout)
+
+
+class TestPythonScenarioFactoryTemplate(unittest.TestCase):
+    """Verifies Python scenario factory blueprint (skills/scenario/resources/factory_template.py)."""
+
+    def test_python_template_files_exist(self):
+        """Verifies skills/scenario/resources/factory_template.py and alias factory-template.py exist."""
+        self.assertTrue(
+            PY_TEMPLATE_PATH.exists(),
+            f"Missing required Python factory template blueprint: {PY_TEMPLATE_PATH}",
+        )
+        self.assertTrue(
+            PY_ALIAS_PATH.exists(),
+            f"Missing required Python factory template alias: {PY_ALIAS_PATH}",
+        )
+
+    def test_python_template_exports_core_primitives(self):
+        """Verifies Python template defines sequence, reset_sequences, define_factory, and create_scenario."""
+        content = PY_TEMPLATE_PATH.read_text(encoding="utf-8")
+        self.assertIn("def sequence(", content)
+        self.assertIn("def reset_sequences(", content)
+        self.assertIn("def define_factory(", content)
+        self.assertIn("def create_scenario(", content)
+        self.assertIn("class Factory(", content)
+
+    def test_python_behavioral_execution(self):
+        """Executes behavioral Python verification for deterministic sequence and Pydantic factory."""
+        test_script = f"""
+import sys
+sys.path.insert(0, {repr(str(PY_TEMPLATE_PATH.parent))})
+from factory_template import sequence, reset_sequences, define_factory, create_scenario
+from pydantic import BaseModel
+
+class User(BaseModel):
+    id: int
+    email: str
+    role: str = "MEMBER"
+
+# Sequence verification
+email_seq = sequence(lambda n: f"user_{{n}}@example.test")
+assert email_seq() == "user_1@example.test"
+assert email_seq() == "user_2@example.test"
+reset_sequences()
+assert email_seq() == "user_1@example.test"
+
+# Factory verification
+user_factory = define_factory(
+    User,
+    id=sequence(lambda n: n),
+    email=email_seq,
+)
+user = user_factory(role="ADMIN")
+assert user.id == 1
+assert user.email == "user_2@example.test"
+assert user.role == "ADMIN"
+
+# Scenario verification
+registry = {{"active_admin": lambda: {{"admin": user_factory(role="ADMIN")}}}}
+scenario_res = create_scenario("active_admin", registry)
+assert scenario_res["admin"].role == "ADMIN"
+print("ALL PYTHON CHECKS PASSED")
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", test_script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Python behavioral execution of factory template failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn("ALL PYTHON CHECKS PASSED", proc.stdout)
 
 
 if __name__ == "__main__":
