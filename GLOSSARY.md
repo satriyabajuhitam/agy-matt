@@ -676,3 +676,17 @@ _Avoid_: Monolithic runbook, unpartitioned skill prompt, unbounded markdown file
 The architectural property where a skill bundle encapsulates 100% of its required templates, schemas, and references within its own directory hierarchy (`skills/<slug>/resources/` and `skills/<slug>/references/`), eliminating hidden coupling to shared root assets and enabling true standalone portability.
 _Avoid_: Shared root dependency, cross-skill template leak, loose global assets
 
+**Command Center Prompt Exclusivity**:
+The architectural invariant designating the Command Center (CC) session as the exclusive conversation thread authorized to calculate active DAG frontiers, evaluate attack surfaces for downstream phases, and emit copy-pasteable execution prompts for subsequent workflow phases (`/implement`, `/code-review`, `/security-audit`, `/pr`, `/retro`).
+_Avoid_: Worker prompt generation, distributed phase routing, decentralized handoff prompts
+
+**Evaluation In-Session Remediation Window**:
+The operational boundary allowing an evaluation session (`/code-review` or `/security-audit`) that detects blocking findings (`verdict: FAIL`) to advise the operator to invoke in-session auto-remediation (`/code-review --fix` or `/security-audit --fix`) within the same session tab. Once a clean `verdict: PASS` is achieved, this remediation window immediately seals, and the session must strictly direct the operator back to the Command Center without emitting downstream phase commands.
+_Avoid_: Premature session jump during remediation, downstream phase hopping on PASS
+
+**Session-Scoped Termination Invariant (Bifurcated Recommend-and-Stop)**:
+The operational termination protocol distinguishing session responsibilities:
+- In the **Command Center Session**: `Recommend-and-Stop` requires presenting the next unblocked starter prompt(s) or evaluation brief and halting execution.
+- In **Worker & Evaluation Sessions** (`/implement`, `/code-review`, `/security-audit`, `/pr`): `Recommend-and-Stop` strictly requires confirming local execution, advising the operator to return to the Command Center, and halting execution immediately without generating downstream phase commands or calculating subsequent frontiers.
+_Avoid_: Monolithic Recommend-and-Stop, worker downstream drift, blanket next-step emissions
+
