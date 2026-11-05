@@ -6105,16 +6105,75 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         session_anchor: dict[str, Any] | Path | str | None = None,
         remediation_subrow: dict[str, Any] | None = None,
         deliverable_overrides: dict[int | str, str] | None = None,
+        *,
+        feature_title: str | None = None,
+        mission: str | None = None,
+        include_mermaid: bool = False,
     ) -> str:
         """
-        [DASH-01] [DASH-03] [COCKPIT-01] [COCKPIT-02] [LOOP-01] [LOOP-02] Renders the Dual-Layer Task Graph Cockpit:
-        - Layer 1: Macro Main Flow Lifecycle Tracker table covering the 8 official SDLC phases with real-time ticket counts,
-          dynamic evaluation feedback loops ('🔄 fix-loop (attempt N/2)'), indented remediation sub-rows ('↳ Remediation Fix'),
-          attack surface evaluation bypasses ('⏭️ bypassed (0 attack surface files detected)'), and circuit breaker escalations ('⚠️ escalated-to-human').
-        - Layer 2: Micro Ticket Dependency DAG (`graph TD`) mapping tickets, dependencies, and highlighting frontier / resolved nodes.
-        - Granular Markdown status progress table mapping Ticket ID, Title, Blockers, Status, and Verified Commit SHA.
-        - Strictly omits raw starter prompt code blocks.
+        [DASH-01] [DASH-03] [COCKPIT-01] [COCKPIT-02] [LOOP-01] [LOOP-02] [MOD-COCKPIT-01] Renders the Modular Four-Stage Task Graph Cockpit:
+        - Top-Level Mission Brief header documenting feature objective and current active stage.
+        - Stage I: Inception & Architecture (Command Center) - Phases 1-3.
+        - Stage II: Implementation Swarm - Progress counter, Active Frontier with relative links, and 5-column ticket table.
+        - Stage III: Verification & Delivery (Evaluation Pipeline) - Phases 5-7 with optional Security Audit note.
+        - Stage IV: Retrospective - Phase 8.
+        - Prunes fragile Mermaid `graph TD` block by default (unless include_mermaid=True).
         """
+        resolved_title = feature_title
+        resolved_mission = mission
+
+        spec_path = None
+        if feature_slug:
+            candidate_specs = [
+                Path(f".scratch/{feature_slug}/spec.md"),
+                Path(f"docs/specs/{feature_slug}/spec.md"),
+            ]
+            for cs in candidate_specs:
+                if cs.is_file():
+                    spec_path = cs
+                    break
+
+        if not spec_path and tickets:
+            for t in tickets:
+                t_p = None
+                if isinstance(t, (str, Path)):
+                    t_p = Path(t)
+                elif isinstance(t, dict) and t.get("path"):
+                    t_p = Path(str(t["path"]))
+                if t_p and t_p.is_file():
+                    parent_spec = t_p.parent.parent / "spec.md"
+                    if parent_spec.is_file():
+                        spec_path = parent_spec
+                        break
+
+        if spec_path and spec_path.is_file():
+            try:
+                spec_text = spec_path.read_text(encoding="utf-8")
+                if not resolved_title:
+                    m_title = re.search(r"^#\s+(?:🧭\s*)?(?:Specification:\s*|Task Graph:\s*)?(.*)", spec_text, re.MULTILINE)
+                    if m_title:
+                        resolved_title = m_title.group(1).strip()
+                if not resolved_mission:
+                    m_mission = re.search(r"^>\s*\*\*Mission\*\*:\s*(.*)", spec_text, re.MULTILINE | re.IGNORECASE)
+                    if not m_mission:
+                        m_mission = re.search(r"\*\*Mission\*\*:\s*(.*)", spec_text, re.IGNORECASE)
+                    if not m_mission:
+                        m_mission = re.search(r"##\s*(?:1\.\s*)?(?:Mission|Objective)\s*\n\s*([^\n#]+)", spec_text, re.IGNORECASE)
+                    if m_mission:
+                        resolved_mission = m_mission.group(1).strip()
+            except Exception:
+                pass
+
+        if not resolved_title:
+            if feature_slug:
+                clean_slug = feature_slug.replace("-", " ").replace("_", " ").title()
+                resolved_title = clean_slug
+            else:
+                resolved_title = "Feature Dashboard"
+
+        if not resolved_mission:
+            resolved_mission = f"Deliver {resolved_title} end-to-end adhering to technical specification standards."
+
         frontier_set: set[str] = set()
         if active_frontier is not None:
             for f in active_frontier:
@@ -6441,30 +6500,15 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 if d_num is not None and d_num in deliverable_map:
                     deliverable_map[d_num] = str(d_v).strip()
 
-        lifecycle_rows = [
-            "## 🧭 Main Flow Lifecycle",
+        stage_1_rows = [
+            "## Stage I: Inception & Architecture (Command Center)",
             "| # | Phase | Status | Command | Deliverable |",
             "| :-: | :--- | :---: | :--- | :--- |",
             f"| 1 | Inception & Grilling | {phase_status_map[1]} | `/grill-with-docs` | {deliverable_map[1]} |",
             f"| 2 | Living / Delta Spec | {phase_status_map[2]} | `/to-spec` | {deliverable_map[2]} |",
             f"| 3 | Ticket Decomposition | {phase_status_map[3]} | `/to-tickets` | {deliverable_map[3]} |",
-            f"| 4 | Implementation Swarm | {phase_status_map[4]} | `/implement <NN>` | {deliverable_map[4]} |",
-            f"| 5 | Two-Axis Code Review | {phase_status_map[5]} | `/code-review` | {deliverable_map[5]} |",
         ]
-        if render_subrow and subrow_phase == 5:
-            lifecycle_rows.append(remediation_row)
-
-        lifecycle_rows.append(
-            f"| 6 | Semantic Security Audit | {phase_status_map[6]} | `/security-audit` | {deliverable_map[6]} |"
-        )
-        if render_subrow and subrow_phase == 6:
-            lifecycle_rows.append(remediation_row)
-
-        lifecycle_rows.extend([
-            f"| 7 | Pull Request & Sync | {phase_status_map[7]} | `/pr` | {deliverable_map[7]} |",
-            f"| 8 | Retrospective | {phase_status_map[8]} | `/retro` | {deliverable_map[8]} |",
-        ])
-        lifecycle_block = "\n".join(lifecycle_rows)
+        stage_1_block = "\n".join(stage_1_rows)
 
         resolved_nodes: list[str] = []
         in_progress_nodes: list[str] = []
@@ -6573,7 +6617,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             escaped_commit_display = commit_display.replace("|", "\\|")
             escaped_blockers_display = blockers_display.replace("|", "\\|")
 
-            table_rows.append(f"| {escaped_clean_id} | {escaped_table_title} | {escaped_blockers_display} | {escaped_display_status} | {escaped_commit_display} |")
+            if t.get("path"):
+                p_name = Path(t["path"]).name
+                rel_link = f"./issues/{p_name}"
+                ticket_display = f"[{escaped_clean_id}]({rel_link})"
+            else:
+                ticket_display = escaped_clean_id
+
+            table_rows.append(f"| {ticket_display} | {escaped_table_title} | {escaped_blockers_display} | {escaped_display_status} | {escaped_commit_display} |")
 
         subgraphs = [
             ("S_RESOLVED", 'subgraph S_RESOLVED["✅ Completed & Verified"]', resolved_nodes, "empty_resolved"),
@@ -6618,16 +6669,110 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         mermaid_block = "\n".join(mermaid_lines)
         table_block = "\n".join(table_rows)
 
-        completion_suffix = " (100% complete)" if all_resolved else ""
+        progress_emoji = "✅" if all_resolved else "🟡"
+        progress_line = f"*Progress: {progress_emoji} {resolved_count} dari {total_tickets} tiket selesai*"
+
+        frontier_lines: list[str] = []
+        if frontier_set:
+            seen_frontier_ids: set[str] = set()
+            for t in normalized_tickets:
+                raw_id = (
+                    t.get("id")
+                    if t.get("id") is not None
+                    else (t.get("number") if t.get("number") is not None else t.get("ticket"))
+                )
+                clean_id = str(raw_id).strip().lstrip("#") if raw_id is not None else ""
+                if clean_id.lower().startswith("ticket-"):
+                    clean_id = clean_id[7:].strip()
+                if clean_id.isdigit():
+                    clean_id = f"{int(clean_id):02d}"
+
+                if clean_id.lower() in frontier_set or str(raw_id).strip().lower() in frontier_set:
+                    seen_frontier_ids.add(clean_id.lower())
+                    if raw_id is not None:
+                        seen_frontier_ids.add(str(raw_id).strip().lower())
+                    title = str(t.get("title", "")).strip()
+                    clean_title = title
+                    if clean_title.startswith(f"{clean_id}:"):
+                        clean_title = clean_title.split(":", 1)[1].strip()
+                    clean_title = re.sub(r"\s*\((?:Resolved|In Progress|Frontier)\)$", "", clean_title, flags=re.IGNORECASE).strip()
+                    rel_link = f"./issues/{Path(t['path']).name}" if t.get("path") else f"./issues/{clean_id}.md"
+                    frontier_lines.append(f"- [{clean_id}: {clean_title}]({rel_link})")
+
+            for f_cand in active_frontier or []:
+                f_str = str(f_cand).strip().lstrip("#")
+                if f_str.lower().startswith("ticket-"):
+                    f_str = f_str[7:].strip()
+                f_norm = f"{int(f_str):02d}" if f_str.isdigit() else f_str
+                if f_norm.lower() not in seen_frontier_ids and str(f_cand).strip().lower() not in seen_frontier_ids:
+                    frontier_lines.append(f"- [{f_norm}](./issues/{f_norm}.md)")
+                    seen_frontier_ids.add(f_norm.lower())
+
+        if not frontier_lines:
+            if all_resolved:
+                frontier_lines.append("*(None — all tickets resolved)*")
+            else:
+                frontier_lines.append("*(None)*")
+
+        frontier_block = "\n".join(frontier_lines)
+
+        stage_2_block = (
+            f"## Stage II: Implementation Swarm\n"
+            f"{progress_line}\n\n"
+            f"### 🎯 Active Frontier (Ready to Start)\n"
+            f"{frontier_block}\n\n"
+            f"### Status Progress Table\n"
+            f"{table_block}"
+        )
+
+        stage_3_rows = [
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)",
+            "| # | Phase | Status | Command | Deliverable |",
+            "| :-: | :--- | :---: | :--- | :--- |",
+            f"| 5 | Two-Axis Code Review | {phase_status_map[5]} | `/code-review` | {deliverable_map[5]} |",
+        ]
+        if render_subrow and subrow_phase == 5:
+            stage_3_rows.append(remediation_row)
+
+        stage_3_rows.append(
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | {phase_status_map[6]} | `/security-audit` | {deliverable_map[6]} |"
+        )
+        if render_subrow and subrow_phase == 6:
+            stage_3_rows.append(remediation_row)
+
+        stage_3_rows.append(
+            f"| 7 | Pull Request & Sync | {phase_status_map[7]} | `/pr` | {deliverable_map[7]} |"
+        )
+        stage_3_block = "\n".join(stage_3_rows)
+
+        stage_4_rows = [
+            "## Stage IV: Retrospective",
+            "| # | Phase | Status | Command | Deliverable |",
+            "| :-: | :--- | :---: | :--- | :--- |",
+            f"| 8 | Retrospective | {phase_status_map[8]} | `/retro` | {deliverable_map[8]} |",
+        ]
+        stage_4_block = "\n".join(stage_4_rows)
+
+        if total_tickets == 0:
+            current_stage_text = "Stage I — Inception & Architecture"
+        elif not all_resolved:
+            current_stage_text = f"Stage II — Implementation Swarm ({resolved_count}/{total_tickets} resolved)"
+        elif anchor_active_phase == "retro" or phase_status_map.get(8) == "🟡 in-progress":
+            current_stage_text = f"Stage IV — Retrospective ({resolved_count}/{total_tickets} resolved)"
+        else:
+            current_stage_text = f"Stage III — Verification & Delivery ({resolved_count}/{total_tickets} resolved)"
 
         artifact = (
-            f"# Task Graph: Feature Dashboard{completion_suffix}\n\n"
-            f"{lifecycle_block}\n\n"
-            f"## Dependency DAG\n"
-            f"{mermaid_block}\n\n"
-            f"## Status Progress Table\n"
-            f"{table_block}\n"
+            f"# 🧭 Task Graph: {resolved_title}\n\n"
+            f"> **Mission**: {resolved_mission}\n"
+            f"> **Current Stage**: {current_stage_text}\n\n"
+            f"{stage_1_block}\n\n"
+            f"{stage_2_block}\n\n"
+            f"{stage_3_block}\n\n"
+            f"{stage_4_block}\n"
         )
+        if include_mermaid:
+            artifact += f"\n## Dependency DAG\n{mermaid_block}\n"
         return artifact
 
 
@@ -8086,15 +8231,24 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_task_dashboard_content(self, content: str) -> tuple[bool, list[str]]:
         """
-        [DASH-01] Validates Antigravity task graph artifact content:
-        - Must contain interactive Mermaid DAG ('graph TD').
+        [DASH-01] [MOD-COCKPIT-01] Validates Antigravity task graph artifact content:
+        - For modular four-stage cockpit: requires 4 stage headers and status progress table. Prunes Mermaid requirement.
+        - For legacy dual-layer cockpit: must contain interactive Mermaid DAG ('graph TD').
         - Must contain status progress table with columns: Ticket, Title, Blockers, Status.
         - Strictly forbids raw starter prompt code blocks or fenced /implement commands.
         """
         errors: list[str] = []
 
-        if not re.search(r"(?:`{3,}|~{3,})mermaid\s*\n\s*graph\s+TD", content, re.IGNORECASE):
-            errors.append("Task graph artifact missing interactive Mermaid DAG ('graph TD')")
+        has_stages = bool(
+            re.search(r"^##\s*Stage\s+I\s*:", content, re.MULTILINE | re.IGNORECASE)
+            and re.search(r"^##\s*Stage\s+II\s*:", content, re.MULTILINE | re.IGNORECASE)
+            and re.search(r"^##\s*Stage\s+III\s*:", content, re.MULTILINE | re.IGNORECASE)
+            and re.search(r"^##\s*Stage\s+IV\s*:", content, re.MULTILINE | re.IGNORECASE)
+        )
+
+        if not has_stages:
+            if not re.search(r"(?:`{3,}|~{3,})mermaid\s*\n\s*graph\s+TD", content, re.IGNORECASE):
+                errors.append("Task graph artifact missing interactive Mermaid DAG ('graph TD')")
 
         if not re.search(r"\|\s*Ticket\s*\|\s*Title\s*\|\s*Blockers\s*\|\s*Status\s*\|", content, re.IGNORECASE):
             errors.append("Task graph artifact missing status progress table with columns: Ticket, Title, Blockers, Status")
@@ -8231,36 +8385,52 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 "[ERR-TMPL-PROMPT-FENCE] task-graph-template.md must remain purely visual and contain zero raw starter prompt code blocks"
             )
 
+        has_stage_1 = bool(re.search(r"^##\s*Stage\s+I\s*:", content, re.MULTILINE | re.IGNORECASE))
+        has_stage_2 = bool(re.search(r"^##\s*Stage\s+II\s*:", content, re.MULTILINE | re.IGNORECASE))
+        has_stage_3 = bool(re.search(r"^##\s*Stage\s+III\s*:", content, re.MULTILINE | re.IGNORECASE))
+        has_stage_4 = bool(re.search(r"^##\s*Stage\s+IV\s*:", content, re.MULTILINE | re.IGNORECASE))
+        is_modular = has_stage_1 and has_stage_2 and has_stage_3 and has_stage_4
+
         has_l1_table = bool(re.search(r"\|\s*#\s*\|\s*Phase\s*\|\s*Status\s*\|\s*Command\s*\|\s*Deliverable\s*\|", content, re.IGNORECASE))
-        if not has_l1_table:
-            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing Layer 1 Lifecycle table)")
 
         mermaid_match = re.search(r"(?:`{3,}|~{3,})mermaid\s*\n(.*?)(?:`{3,}|~~~)", content, re.DOTALL | re.IGNORECASE)
-        if not mermaid_match:
-            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing or unclosed Layer 2 interactive Mermaid DAG block)")
-        else:
-            mermaid_body = mermaid_match.group(1)
-            has_graph_td = bool(re.search(r"^\s*graph\s+TD\b", mermaid_body, re.MULTILINE | re.IGNORECASE))
-            required_subgraphs = ("subgraph S_RESOLVED", "subgraph S_IN_PROGRESS", "subgraph S_FRONTIER", "subgraph S_BLOCKED")
-            missing_subgraphs = [sg for sg in required_subgraphs if sg not in mermaid_body]
-            if not has_graph_td or missing_subgraphs:
-                errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing Layer 2 Clustered Subgraphs in Mermaid graph TD)")
+        if not is_modular:
+            if not has_l1_table:
+                errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing Layer 1 Lifecycle table)")
+
+            if not mermaid_match:
+                errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing or unclosed Layer 2 interactive Mermaid DAG block)")
             else:
-                sg_count = len(re.findall(r"\bsubgraph\b", mermaid_body))
-                end_count = len(re.findall(r"\bend\b", mermaid_body))
-                if sg_count > end_count:
-                    errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (unclosed subgraphs in Mermaid graph TD)")
+                mermaid_body = mermaid_match.group(1)
+                has_graph_td = bool(re.search(r"^\s*graph\s+TD\b", mermaid_body, re.MULTILINE | re.IGNORECASE))
+                required_subgraphs = ("subgraph S_RESOLVED", "subgraph S_IN_PROGRESS", "subgraph S_FRONTIER", "subgraph S_BLOCKED")
+                missing_subgraphs = [sg for sg in required_subgraphs if sg not in mermaid_body]
+                if not has_graph_td or missing_subgraphs:
+                    errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing Layer 2 Clustered Subgraphs in Mermaid graph TD)")
+                else:
+                    sg_count = len(re.findall(r"\bsubgraph\b", mermaid_body))
+                    end_count = len(re.findall(r"\bend\b", mermaid_body))
+                    if sg_count > end_count:
+                        errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (unclosed subgraphs in Mermaid graph TD)")
+        else:
+            if not re.search(r">\s*\*\*Mission\*\*:", content, re.IGNORECASE):
+                errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Modular Cockpit schema contract (missing Mission block)")
+            if mermaid_match:
+                mermaid_body = mermaid_match.group(1)
+                has_graph_td = bool(re.search(r"^\s*graph\s+TD\b", mermaid_body, re.MULTILINE | re.IGNORECASE))
+                if not has_graph_td:
+                    errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md Mermaid block missing graph TD")
 
         has_status_table = bool(re.search(r"\|\s*Ticket\s*\|\s*Title\s*\|\s*Blockers\s*\|\s*Status\s*\|\s*Verified Commit\s*\|", content, re.IGNORECASE))
         if not has_status_table:
-            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing 5-column status progress table)")
+            errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical schema contract (missing 5-column status progress table)")
 
         lines = content.splitlines()
         in_status_section = False
         in_lifecycle_section = False
         for line in lines:
             line_str = line.strip()
-            if "Main Flow Lifecycle" in line_str:
+            if "Main Flow Lifecycle" in line_str or "Stage I:" in line_str or "Stage III:" in line_str or "Stage IV:" in line_str:
                 in_lifecycle_section = True
                 in_status_section = False
                 continue
@@ -8268,7 +8438,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 in_status_section = True
                 in_lifecycle_section = False
                 continue
-            elif line_str.startswith("#") or "Dependency DAG" in line_str:
+            elif line_str.startswith("#") or "Dependency DAG" in line_str or "Active Frontier" in line_str:
                 in_lifecycle_section = False
                 in_status_section = False
                 continue
@@ -8278,7 +8448,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     clean_pipes = line_str.replace(r"\|", "")
                     pipe_count = clean_pipes.count("|")
                     if not line_str.startswith("|") or not line_str.endswith("|") or pipe_count != 6:
-                        errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (mangled Markdown table pipes in Lifecycle table)")
+                        errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical schema contract (mangled Markdown table pipes in Lifecycle table)")
                         break
 
             if in_status_section:
@@ -12247,40 +12417,34 @@ def validate_task_graph_template_contract(
 
 
 DEFAULT_TASK_GRAPH_TEMPLATE: str = (
-    "# Task Graph: Feature Dashboard\n\n"
-    "## 🧭 Main Flow Lifecycle\n"
+    "# 🧭 Task Graph: <Feature Title>\n\n"
+    "> **Mission**: <Feature description / core objective>\n"
+    "> **Current Stage**: Stage I — Inception & Architecture\n\n"
+    "## Stage I: Inception & Architecture (Command Center)\n"
     "| # | Phase | Status | Command | Deliverable |\n"
     "| :-: | :--- | :---: | :--- | :--- |\n"
     "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |\n"
     "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/<slug>/spec.md` |\n"
-    "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/<slug>/issues/*.md` |\n"
-    "| 4 | Implementation Swarm | 🟡 in-progress (0/N resolved) | `/implement <NN>` | Verified Commits on HEAD |\n"
-    "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/<slug>/code-review.md` |\n"
-    "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/<slug>/security-audit.md` |\n"
-    "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
-    "| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |\n\n"
-    "## Dependency DAG\n"
-    "```mermaid\n"
-    "graph TD\n"
-    '  subgraph S_RESOLVED["✅ Completed & Verified"]\n'
-    "    %% None\n"
-    "  end\n\n"
-    '  subgraph S_IN_PROGRESS["🟡 In Progress"]\n'
-    "    %% None\n"
-    "  end\n\n"
-    '  subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]\n'
-    '    T01["01: Core Architecture Slice (Frontier)"]\n'
-    "  end\n\n"
-    '  subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]\n'
-    '    T02["02: Dependent Engine Slice"]\n'
-    "  end\n\n"
-    "  T01 --> T02\n"
-    "```\n\n"
-    "## Status Progress Table\n"
+    "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/<slug>/issues/*.md` |\n\n"
+    "## Stage II: Implementation Swarm\n"
+    "*Progress: 🟡 0 dari N tiket selesai*\n\n"
+    "### 🎯 Active Frontier (Ready to Start)\n"
+    "- [01: Core Architecture Slice](./issues/01-core.md)\n\n"
+    "### Status Progress Table\n"
     "| Ticket | Title | Blockers | Status | Verified Commit |\n"
     "| :--- | :--- | :--- | :--- | :--- |\n"
     "| 01 | Core Architecture Slice | None (Frontier) | ready-for-agent | - |\n"
-    "| 02 | Dependent Engine Slice | 01 | blocked | - |\n"
+    "| 02 | Dependent Engine Slice | 01 | blocked | - |\n\n"
+    "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+    "| # | Phase | Status | Command | Deliverable |\n"
+    "| :-: | :--- | :---: | :--- | :--- |\n"
+    "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/<slug>/code-review.md` |\n"
+    "| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/<slug>/security-audit.md` |\n"
+    "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n\n"
+    "## Stage IV: Retrospective\n"
+    "| # | Phase | Status | Command | Deliverable |\n"
+    "| :-: | :--- | :---: | :--- | :--- |\n"
+    "| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |\n"
 )
 
 
@@ -12448,6 +12612,10 @@ class LinkIntegrityValidator:
 
                 # 1. Assert file exists
                 if not target_path.exists():
+                    if (
+                        file_path.name.endswith("-template.md") or "templates" in file_path.parts
+                    ) and (url_part.startswith("./issues/") or url_part.startswith("issues/")):
+                        continue
                     errors.append(
                         ValidationError(
                             file_path,

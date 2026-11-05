@@ -2670,21 +2670,24 @@ def validate_task_graph_schema(
     validator: ManifestValidator | None = None,
 ) -> tuple[bool, list[str]]:
     """
-    [ERR-DASH-01] Validates task-graph.md schema integrity:
-    1. Table formatting: Must contain valid status progress table header and separator row.
+    [ERR-DASH-01] [MOD-COCKPIT-01] Validates task-graph.md schema integrity:
+    1. Modular Four-Stage Cockpit:
+       - Requires Top-level Mission block ('> **Mission**: <Feature description>')
+       - Requires 4 stage headers (Stage I, Stage II, Stage III, Stage IV)
+       - Requires valid status progress table with columns: Ticket, Title, Blockers, Status
+       - Does NOT require interactive Mermaid DAG blocks ('graph TD')
+    2. Table formatting: Must contain valid status progress table header and separator row.
        Rejects corrupted pipe formatting or truncated columns.
-    2. Mermaid DAG: Must contain valid '```mermaid\ngraph TD' block with closed code fence,
+    3. Mermaid DAG (optional): If present, must contain closed code fence, valid 'graph TD' orientation,
        and parseable Mermaid node/link definitions (no unbalanced quotes/brackets or broken arrows).
-    3. Content hygiene: No prohibited starter prompt blocks containing '/implement'.
+    4. Content hygiene: No prohibited starter prompt blocks containing '/implement'.
     """
     errors: list[str] = []
     if not content or not content.strip():
         return False, ["Task graph content is empty"]
 
     mermaid_match = re.search(r"```mermaid\s*\n(.*?)```", content, re.DOTALL | re.IGNORECASE)
-    if not mermaid_match:
-        errors.append("Missing or unclosed interactive Mermaid DAG block ('```mermaid ... ```')")
-    else:
+    if mermaid_match:
         mermaid_body = mermaid_match.group(1).strip()
         sg_count = len(re.findall(r"\bsubgraph\b", mermaid_body))
         end_count = len(re.findall(r"\bend\b", mermaid_body))
@@ -2715,6 +2718,24 @@ def validate_task_graph_schema(
             elif line.endswith("-->") or line.endswith("-.->"):
                 errors.append(f"Unparseable Mermaid arrow definition with missing target: '{line}'")
 
+    has_stage_1 = bool(re.search(r"^##\s*Stage\s+I\s*:", content, re.MULTILINE | re.IGNORECASE))
+    has_stage_2 = bool(re.search(r"^##\s*Stage\s+II\s*:", content, re.MULTILINE | re.IGNORECASE))
+    has_stage_3 = bool(re.search(r"^##\s*Stage\s+III\s*:", content, re.MULTILINE | re.IGNORECASE))
+    has_stage_4 = bool(re.search(r"^##\s*Stage\s+IV\s*:", content, re.MULTILINE | re.IGNORECASE))
+    has_lifecycle_table = bool(re.search(r"\|\s*#\s*\|\s*Phase\s*\|\s*Status\s*\|\s*Command\s*\|\s*Deliverable\s*\|", content, re.IGNORECASE))
+
+    if not (has_lifecycle_table and mermaid_match):
+        if not re.search(r">\s*\*\*Mission\*\*:", content, re.IGNORECASE):
+            errors.append("Missing Mission block ('> **Mission**: <Feature description>')")
+        if not has_stage_1:
+            errors.append("Missing Stage I header ('## Stage I: Inception & Architecture (Command Center)')")
+        if not has_stage_2:
+            errors.append("Missing Stage II header ('## Stage II: Implementation Swarm')")
+        if not has_stage_3:
+            errors.append("Missing Stage III header ('## Stage III: Verification & Delivery (Evaluation Pipeline)')")
+        if not has_stage_4:
+            errors.append("Missing Stage IV header ('## Stage IV: Retrospective')")
+
     header_match = re.search(
         r"\|\s*Ticket\s*\|\s*Title\s*\|\s*Blockers\s*\|\s*Status\s*\|",
         content,
@@ -2739,11 +2760,11 @@ def validate_task_graph_schema(
     for raw_l in content_lines:
         line_str = raw_l.strip()
         lower_line = line_str.lower()
-        if "main flow lifecycle" in lower_line or "lifecycle tracker" in lower_line:
+        if "main flow lifecycle" in lower_line or "lifecycle tracker" in lower_line or "stage i:" in lower_line or "stage iii:" in lower_line or "stage iv:" in lower_line:
             in_lifecycle_section = True
             in_status_section = False
             continue
-        elif "status progress table" in lower_line or ("status progress" in lower_line and line_str.startswith("#")):
+        elif "status progress table" in lower_line or "ticket progress table" in lower_line or ("status progress" in lower_line and line_str.startswith("#")) or ("ticket progress" in lower_line and line_str.startswith("#")):
             in_status_section = True
             in_lifecycle_section = False
             continue
@@ -3490,6 +3511,9 @@ def render_task_dashboard(
     root_dir: Path | str | None = None,
     include_heading: bool = True,
     write_back: bool = True,
+    feature_title: str | None = None,
+    mission: str | None = None,
+    include_mermaid: bool = False,
 ) -> TaskDashboardResult:
     """
     [DASH-01] [DASH-02] [DASH-03] [ERR-DASH-01] [EDGE-DASH-01] Command Center visual task dashboard renderer and contextual chat handoff stream.
@@ -3727,6 +3751,9 @@ def render_task_dashboard(
         session_anchor=session_anchor,
         remediation_subrow=remediation_subrow,
         deliverable_overrides=merged_deliverables if merged_deliverables else None,
+        feature_title=feature_title,
+        mission=mission,
+        include_mermaid=include_mermaid,
     )
 
     if tg_disk_file and (write_back or recovery_diagnostic):

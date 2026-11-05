@@ -3234,6 +3234,122 @@ setattr(
 )
 
 
+class TestModularFourStageCockpit(unittest.TestCase):
+    """
+    Covers scenario [MOD-COCKPIT-01] for the Modular Four-Stage Task Graph Cockpit Architecture
+    and Mermaid DAG pruning.
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator()
+        self.test_dir = tempfile.mkdtemp()
+        self.root = Path(self.test_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_modular_four_stage_cockpit(self):
+        """[MOD-COCKPIT-01] Renders top-level Mission Brief, 4 modular stages, pruned Mermaid DAG, and passes schema validation."""
+        feature_slug = "cockpit-modular-test"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        spec_file = feature_dir / "spec.md"
+        spec_file.write_text(
+            "# Modular Task Graph Cockpit Architecture\n\n"
+            "> **Mission**: Transform the task graph into a modular four-stage cockpit without Mermaid.\n",
+            encoding="utf-8",
+        )
+
+        t1 = issues_dir / "01-core-cockpit.md"
+        t1.write_text(
+            "# 01: Core Cockpit Architecture\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** none\n"
+            "**Commit:** c0ffee1\n",
+            encoding="utf-8",
+        )
+        t2 = issues_dir / "02-prune-mermaid.md"
+        t2.write_text(
+            "# 02: Prune Mermaid DAG Block\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** 01\n",
+            encoding="utf-8",
+        )
+        t3 = issues_dir / "03-audit-retro.md"
+        t3.write_text(
+            "# 03: Delivery & Retro Polish\n\n"
+            "**Status:** blocked\n"
+            "**Blocked by:** 02\n",
+            encoding="utf-8",
+        )
+
+        tickets = [t1, t2, t3]
+        frontier = ["02"]
+
+        # Render via ManifestValidator.render_task_dashboard
+        dashboard = self.validator.render_task_dashboard(
+            tickets=tickets,
+            active_frontier=frontier,
+            feature_slug=feature_slug,
+        )
+
+        # 1. Top-Level Feature Context & Mission Brief
+        self.assertIn("# 🧭 Task Graph: Modular Task Graph Cockpit Architecture", dashboard)
+        self.assertIn("> **Mission**: Transform the task graph into a modular four-stage cockpit without Mermaid.", dashboard)
+        self.assertIn("> **Current Stage**: Stage II — Implementation Swarm (1/3 resolved)", dashboard)
+
+        # 2. Four Modular Stage Sections
+        self.assertIn("## Stage I: Inception & Architecture (Command Center)", dashboard)
+        self.assertIn("`/grill-with-docs`", dashboard)
+        self.assertIn("`/to-spec`", dashboard)
+        self.assertIn("`/to-tickets`", dashboard)
+
+        self.assertIn("## Stage II: Implementation Swarm", dashboard)
+        self.assertIn("*Progress: 🟡 1 dari 3 tiket selesai*", dashboard)
+        self.assertIn("### 🎯 Active Frontier (Ready to Start)", dashboard)
+        self.assertIn("- [02: Prune Mermaid DAG Block](./issues/02-prune-mermaid.md)", dashboard)
+        self.assertIn("### Status Progress Table", dashboard)
+        self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", dashboard)
+        self.assertIn("| [01](./issues/01-core-cockpit.md) | Core Cockpit Architecture | None | ✅ resolved | c0ffee1 |", dashboard)
+        self.assertIn("| [02](./issues/02-prune-mermaid.md) | Prune Mermaid DAG Block | 01 | ready-for-agent | - |", dashboard)
+        self.assertIn("| [03](./issues/03-audit-retro.md) | Delivery & Retro Polish | 02 | blocked | - |", dashboard)
+
+        self.assertIn("## Stage III: Verification & Delivery (Evaluation Pipeline)", dashboard)
+        self.assertIn("`/code-review`", dashboard)
+        self.assertIn("`/security-audit`", dashboard)
+        self.assertIn("Semantic Security Audit (optional / attack-surface dependent)", dashboard)
+        self.assertIn("`/pr`", dashboard)
+
+        self.assertIn("## Stage IV: Retrospective", dashboard)
+        self.assertIn("`/retro`", dashboard)
+
+        # 3. Prune Mermaid graph TD Block: MUST NOT contain Mermaid code block
+        self.assertNotIn("```mermaid", dashboard)
+        self.assertNotIn("graph TD", dashboard)
+
+        # 4. Schema validation passes cleanly without Mermaid
+        from scripts.internal.resolve_ticket import validate_task_graph_schema
+        valid, errors = validate_task_graph_schema(dashboard, validator=self.validator)
+        self.assertTrue(valid, f"Task graph schema validation failed: {errors}")
+        self.assertEqual(errors, [])
+
+        # 5. Verify resolve_ticket.py render_task_dashboard wrapper also produces modular cockpit
+        from scripts.internal.resolve_ticket import render_task_dashboard as resolve_render_dashboard
+        res = resolve_render_dashboard(feature_dir, root_dir=self.root)
+        self.assertIn("# 🧭 Task Graph: Modular Task Graph Cockpit Architecture", res.artifact)
+        self.assertIn("> **Mission**:", res.artifact)
+        self.assertIn("## Stage I: Inception & Architecture (Command Center)", res.artifact)
+        self.assertIn("## Stage II: Implementation Swarm", res.artifact)
+        self.assertIn("## Stage III: Verification & Delivery (Evaluation Pipeline)", res.artifact)
+        self.assertIn("## Stage IV: Retrospective", res.artifact)
+        self.assertNotIn("```mermaid", res.artifact)
+
+        res_valid, res_errors = validate_task_graph_schema(res.artifact, validator=self.validator)
+        self.assertTrue(res_valid, f"resolve_ticket render_task_dashboard schema validation failed: {res_errors}")
+
+
 if __name__ == "__main__":
     unittest.main()
 
