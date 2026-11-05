@@ -2,7 +2,7 @@
 """
 scripts/internal/report_phase.py
 Core execution engine for Dedicated Phase Reporting CLI and Strict PR Airgap.
-Zero third-party dependencies; implements [REPT-01], [AIRGAP-01], and [PRUNE-01].
+Zero third-party dependencies; implements [REPT-01], [AIRGAP-01], [PRUNE-01], [SNTZ-02], and [ERR-SNTZ-02].
 """
 
 from __future__ import annotations
@@ -60,15 +60,17 @@ class PhaseReportResult(tuple):
 
 def format_stop_turn_banner(phase: str, verdict: str) -> str:
     """
-    [REPT-01] Formats conspicuous STOP TURN banner directing the agent
-    to conclude turn immediately with Recommend-and-Stop.
+    [REPT-01] [SNTZ-02] Formats conspicuous STOP TURN banner directing the agent
+    to return to the Command Center session to report the evaluation verdict and
+    conclude turn immediately with Recommend-and-Stop.
     """
     border = "=" * 80
     return (
         f"{border}\n"
         f"🛑 STOP TURN: Phase evaluation complete.\n"
         f"Phase: {phase} | Verdict: {verdict}\n"
-        f"Do NOT proceed with code modifications or author pull requests.\n"
+        f"Return to the Command Center (CC) session to report this result.\n"
+        f"Do NOT generate prompts or commands for the next phase in this tab.\n"
         f"Conclude your turn immediately with Recommend-and-Stop.\n"
         f"{border}"
     )

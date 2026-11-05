@@ -280,5 +280,163 @@ class TestResilientPhaseReportingCascade(unittest.TestCase):
         self.assertIn("Feature Ticket", content)
 
 
+class TestStopTurnBannerAndValidation(unittest.TestCase):
+    """
+    [SNTZ-02] [ERR-SNTZ-02] Behavioral verification for Phase Reporter Conspicuous STOP TURN Banner
+    and parameter validation rejecting corrupted inputs with non-zero exit codes.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        subprocess.run(["git", "init", "-q"], cwd=str(self.test_root), check=True)
+
+        self.feature_slug = "banner-test-feature"
+        self.scratch_dir = self.test_root / ".scratch" / self.feature_slug
+        self.scratch_dir.mkdir(parents=True, exist_ok=True)
+
+        session_data = {
+            "feature": self.feature_slug,
+            "createdAt": "2026-10-26T10:00:00Z",
+            "activePhase": "implementation",
+            "reviewedCommits": ["abcdef123456"],
+        }
+        (self.scratch_dir / "session.json").write_text(
+            json.dumps(session_data, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        self.script_path = REPO_ROOT / "scripts" / "report-phase.sh"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_stop_turn_banner_directs_cc_unit(self):
+        """
+        [SNTZ-02] format_stop_turn_banner formats conspicuous STOP TURN banner directing
+        return to Command Center and prohibiting prompt generation in evaluation tab.
+        """
+        from scripts.internal.report_phase import format_stop_turn_banner, report_phase_atomic
+
+        for phase, verdict in [("code-review", "PASS"), ("security-audit", "FAIL")]:
+            banner = format_stop_turn_banner(phase, verdict)
+            self.assertIn("🛑 STOP TURN: Phase evaluation complete.", banner)
+            self.assertIn(f"Verdict: {verdict}", banner)
+            self.assertIn("Return to the Command Center (CC) session to report this result.", banner)
+            self.assertIn("Do NOT generate prompts or commands for the next phase in this tab.", banner)
+            self.assertIn("Conclude your turn immediately with Recommend-and-Stop.", banner)
+            self.assertNotIn("Do NOT proceed with code modifications or author pull requests.", banner)
+
+            # Also verify integration through report_phase_atomic
+            res = report_phase_atomic(
+                phase=phase,
+                verdict=verdict,
+                feature_dir=self.scratch_dir,
+                summary="Audit completed",
+            )
+            self.assertEqual(res.exit_code, 0)
+            self.assertIn("🛑 STOP TURN: Phase evaluation complete.", res.message)
+            self.assertIn(f"Verdict: {verdict}", res.message)
+            self.assertIn("Return to the Command Center (CC) session to report this result.", res.message)
+            self.assertIn("Do NOT generate prompts or commands for the next phase in this tab.", res.message)
+            self.assertIn("Conclude your turn immediately with Recommend-and-Stop.", res.message)
+
+    def test_stop_turn_banner_directs_cc_cli_invocation(self):
+        """
+        [SNTZ-02] CLI invocation of report-phase.sh prints the conspicuous STOP TURN banner with CC directive.
+        """
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "PASS",
+                "--summary",
+                "All standards and specs met",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.scratch_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"CLI command failed: {proc.stderr}")
+        self.assertIn("🛑 STOP TURN: Phase evaluation complete.", proc.stdout)
+        self.assertIn("Verdict: PASS", proc.stdout)
+        self.assertIn("Return to the Command Center (CC) session to report this result.", proc.stdout)
+        self.assertIn("Do NOT generate prompts or commands for the next phase in this tab.", proc.stdout)
+        self.assertIn("Conclude your turn immediately with Recommend-and-Stop.", proc.stdout)
+
+    def test_stop_turn_banner_directs_cc_invalid_phase_rejected(self):
+        """
+        [ERR-SNTZ-02] report-phase.sh rejects invalid phase identifier with actionable error on stderr,
+        omits STOP TURN banner, and exits with non-zero code.
+        """
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "invalid-phase",
+                "PASS",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.scratch_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertNotEqual(proc.returncode, 0, "CLI must exit with non-zero code on invalid phase")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Error: Invalid phase 'invalid-phase'", proc.stderr)
+        self.assertIn("Permitted phases: 'code-review', 'security-audit'", proc.stderr)
+        self.assertNotIn("🛑 STOP TURN", proc.stdout)
+        self.assertNotIn("🛑 STOP TURN", proc.stderr)
+
+    def test_stop_turn_banner_directs_cc_corrupted_verdict_rejected(self):
+        """
+        [ERR-SNTZ-02] report-phase.sh rejects corrupted verdict argument with actionable error on stderr,
+        omits STOP TURN banner, and exits with non-zero code.
+        """
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "CORRUPTED_VERDICT",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.scratch_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertNotEqual(proc.returncode, 0, "CLI must exit with non-zero code on corrupted verdict")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Error: Invalid verdict 'CORRUPTED_VERDICT'", proc.stderr)
+        self.assertIn("Permitted verdicts: 'PASS', 'FAIL'", proc.stderr)
+        self.assertNotIn("🛑 STOP TURN", proc.stdout)
+        self.assertNotIn("🛑 STOP TURN", proc.stderr)
+
+    def test_stop_turn_banner_directs_cc_missing_args_rejected(self):
+        """
+        [ERR-SNTZ-02] report-phase.sh rejects missing positional arguments with usage error on stderr,
+        omits STOP TURN banner, and exits with non-zero code.
+        """
+        proc = subprocess.run(
+            [str(self.script_path)],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertNotEqual(proc.returncode, 0, "CLI must exit with non-zero code on missing arguments")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Error: Both <phase> and <verdict> are required positional arguments.", proc.stderr)
+        self.assertNotIn("🛑 STOP TURN", proc.stdout)
+        self.assertNotIn("🛑 STOP TURN", proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
+
