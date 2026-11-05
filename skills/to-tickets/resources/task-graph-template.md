@@ -14,13 +14,13 @@
 *Progress: 🟡 0 dari N tiket selesai*
 
 ### 🎯 Active Frontier (Ready to Start)
-- [01: Core Architecture Slice](./issues/01-core.md)
+- [01: Core Architecture Slice](.scratch/<slug>/issues/01-core.md)
 
 ### Status Progress Table
 | Ticket | Title | Blockers | Status | Verified Commit |
 | :--- | :--- | :--- | :--- | :--- |
-| 01 | Core Architecture Slice | None (Frontier) | ready-for-agent | - |
-| 02 | Dependent Engine Slice | 01 | blocked | - |
+| [01](.scratch/<slug>/issues/01-core.md) | Core Architecture Slice | None (Frontier) | ready-for-agent | - |
+| [02](.scratch/<slug>/issues/02-dependent-engine.md) | Dependent Engine Slice | 01 | blocked | - |
 
 ## Stage III: Verification & Delivery (Evaluation Pipeline)
 | # | Phase | Status | Command | Deliverable |

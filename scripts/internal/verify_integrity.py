@@ -6265,23 +6265,33 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         # Feature slug resolution enables canonical relative deliverables for ADR 0033
         detected_slug = feature_slug
+        if not detected_slug and spec_path:
+            p_parts = Path(str(spec_path).replace("\\", "/")).parts
+            if ".scratch" in p_parts:
+                idx = p_parts.index(".scratch")
+                if idx + 1 < len(p_parts):
+                    detected_slug = p_parts[idx + 1]
+            elif spec_path.parent.name and spec_path.parent.name not in (".", ""):
+                detected_slug = spec_path.parent.name
+
         if not detected_slug:
             for t in normalized_tickets:
                 t_p = t.get("path")
                 if t_p:
-                    p = Path(t_p)
+                    p = Path(str(t_p).replace("\\", "/"))
                     parts = p.parts
                     if ".scratch" in parts:
                         idx = parts.index(".scratch")
                         if idx + 1 < len(parts):
                             detected_slug = parts[idx + 1]
                             break
-                    elif len(parts) >= 2:
-                        detected_slug = parts[-2]
-                        if detected_slug == "issues" and len(parts) >= 3:
-                            detected_slug = parts[-3]
+                    elif len(parts) >= 3 and parts[-2] == "issues":
+                        detected_slug = parts[-3]
                         break
-        slug_str = detected_slug if detected_slug else "<slug>"
+                    elif len(parts) >= 2 and parts[-2] != "issues":
+                        detected_slug = parts[-2]
+                        break
+        slug_str = detected_slug if detected_slug and detected_slug != "issues" else "<slug>"
 
         # Resolve session anchor metadata [LOOP-01] [LOOP-02]
         anchor_data: dict[str, Any] = {}
@@ -6618,8 +6628,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             escaped_blockers_display = blockers_display.replace("|", "\\|")
 
             if t.get("path"):
-                p_name = Path(t["path"]).name
-                rel_link = f"./issues/{p_name}"
+                clean_p_name = Path(str(t["path"]).replace("\\", "/")).name
+                rel_link = f".scratch/{slug_str}/issues/{clean_p_name}"
                 ticket_display = f"[{escaped_clean_id}]({rel_link})"
             else:
                 ticket_display = escaped_clean_id
@@ -6696,7 +6706,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     if clean_title.startswith(f"{clean_id}:"):
                         clean_title = clean_title.split(":", 1)[1].strip()
                     clean_title = re.sub(r"\s*\((?:Resolved|In Progress|Frontier)\)$", "", clean_title, flags=re.IGNORECASE).strip()
-                    rel_link = f"./issues/{Path(t['path']).name}" if t.get("path") else f"./issues/{clean_id}.md"
+                    if t.get("path"):
+                        p_file = Path(str(t["path"]).replace("\\", "/")).name
+                        rel_link = f".scratch/{slug_str}/issues/{p_file}"
+                    else:
+                        rel_link = f".scratch/{slug_str}/issues/{clean_id}.md"
                     frontier_lines.append(f"- [{clean_id}: {clean_title}]({rel_link})")
 
             for f_cand in active_frontier or []:
@@ -6705,7 +6719,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     f_str = f_str[7:].strip()
                 f_norm = f"{int(f_str):02d}" if f_str.isdigit() else f_str
                 if f_norm.lower() not in seen_frontier_ids and str(f_cand).strip().lower() not in seen_frontier_ids:
-                    frontier_lines.append(f"- [{f_norm}](./issues/{f_norm}.md)")
+                    frontier_lines.append(f"- [{f_norm}](.scratch/{slug_str}/issues/{f_norm}.md)")
                     seen_frontier_ids.add(f_norm.lower())
 
         if not frontier_lines:
@@ -12429,12 +12443,12 @@ DEFAULT_TASK_GRAPH_TEMPLATE: str = (
     "## Stage II: Implementation Swarm\n"
     "*Progress: 🟡 0 dari N tiket selesai*\n\n"
     "### 🎯 Active Frontier (Ready to Start)\n"
-    "- [01: Core Architecture Slice](./issues/01-core.md)\n\n"
+    "- [01: Core Architecture Slice](.scratch/<slug>/issues/01-core.md)\n\n"
     "### Status Progress Table\n"
     "| Ticket | Title | Blockers | Status | Verified Commit |\n"
     "| :--- | :--- | :--- | :--- | :--- |\n"
-    "| 01 | Core Architecture Slice | None (Frontier) | ready-for-agent | - |\n"
-    "| 02 | Dependent Engine Slice | 01 | blocked | - |\n\n"
+    "| [01](.scratch/<slug>/issues/01-core.md) | Core Architecture Slice | None (Frontier) | ready-for-agent | - |\n"
+    "| [02](.scratch/<slug>/issues/02-dependent-engine.md) | Dependent Engine Slice | 01 | blocked | - |\n\n"
     "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
     "| # | Phase | Status | Command | Deliverable |\n"
     "| :-: | :--- | :---: | :--- | :--- |\n"
@@ -12613,8 +12627,14 @@ class LinkIntegrityValidator:
                 # 1. Assert file exists
                 if not target_path.exists():
                     if (
-                        file_path.name.endswith("-template.md") or "templates" in file_path.parts
-                    ) and (url_part.startswith("./issues/") or url_part.startswith("issues/")):
+                        file_path.name.endswith("-template.md") or "templates" in file_path.parts or "resources" in file_path.parts
+                    ) and (
+                        url_part.startswith("./issues/")
+                        or url_part.startswith("issues/")
+                        or url_part.startswith(".scratch/")
+                        or "<slug>" in url_part
+                        or "<feature-slug>" in url_part
+                    ):
                         continue
                     errors.append(
                         ValidationError(

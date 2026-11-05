@@ -3309,12 +3309,12 @@ class TestModularFourStageCockpit(unittest.TestCase):
         self.assertIn("## Stage II: Implementation Swarm", dashboard)
         self.assertIn("*Progress: 🟡 1 dari 3 tiket selesai*", dashboard)
         self.assertIn("### 🎯 Active Frontier (Ready to Start)", dashboard)
-        self.assertIn("- [02: Prune Mermaid DAG Block](./issues/02-prune-mermaid.md)", dashboard)
+        self.assertIn(f"- [02: Prune Mermaid DAG Block](.scratch/{feature_slug}/issues/02-prune-mermaid.md)", dashboard)
         self.assertIn("### Status Progress Table", dashboard)
         self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", dashboard)
-        self.assertIn("| [01](./issues/01-core-cockpit.md) | Core Cockpit Architecture | None | ✅ resolved | c0ffee1 |", dashboard)
-        self.assertIn("| [02](./issues/02-prune-mermaid.md) | Prune Mermaid DAG Block | 01 | ready-for-agent | - |", dashboard)
-        self.assertIn("| [03](./issues/03-audit-retro.md) | Delivery & Retro Polish | 02 | blocked | - |", dashboard)
+        self.assertIn(f"| [01](.scratch/{feature_slug}/issues/01-core-cockpit.md) | Core Cockpit Architecture | None | ✅ resolved | c0ffee1 |", dashboard)
+        self.assertIn(f"| [02](.scratch/{feature_slug}/issues/02-prune-mermaid.md) | Prune Mermaid DAG Block | 01 | ready-for-agent | - |", dashboard)
+        self.assertIn(f"| [03](.scratch/{feature_slug}/issues/03-audit-retro.md) | Delivery & Retro Polish | 02 | blocked | - |", dashboard)
 
         self.assertIn("## Stage III: Verification & Delivery (Evaluation Pipeline)", dashboard)
         self.assertIn("`/code-review`", dashboard)
@@ -3348,6 +3348,74 @@ class TestModularFourStageCockpit(unittest.TestCase):
 
         res_valid, res_errors = validate_task_graph_schema(res.artifact, validator=self.validator)
         self.assertTrue(res_valid, f"resolve_ticket render_task_dashboard schema validation failed: {res_errors}")
+
+    def test_workspace_relative_ticket_links(self):
+        """[LINK-COCKPIT-01] Renders workspace-relative link paths (.scratch/<slug>/issues/<file>.md) for frontier list and status table."""
+        feature_slug = "link-cockpit-feature"
+        feature_dir = self.root / ".scratch" / feature_slug
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        spec_file = feature_dir / "spec.md"
+        spec_file.write_text(
+            "# Link Cockpit Test\n\n"
+            "> **Mission**: Validate workspace-relative link paths for all ticket navigation links.\n",
+            encoding="utf-8",
+        )
+
+        t1 = issues_dir / "01-core-architecture.md"
+        t1.write_text(
+            "# 01: Core Architecture\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** none\n"
+            "**Commit:** a1b2c3d\n",
+            encoding="utf-8",
+        )
+        t2 = issues_dir / "02-service-engine.md"
+        t2.write_text(
+            "# 02: Service Engine\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** 01\n",
+            encoding="utf-8",
+        )
+        t3 = issues_dir / "03-api-gateway.md"
+        t3.write_text(
+            "# 03: API Gateway\n\n"
+            "**Status:** blocked\n"
+            "**Blocked by:** 02\n",
+            encoding="utf-8",
+        )
+
+        tickets = [t1, t2, t3]
+        frontier = ["02"]
+
+        # 1. ManifestValidator.render_task_dashboard
+        dashboard = self.validator.render_task_dashboard(
+            tickets=tickets,
+            active_frontier=frontier,
+            feature_slug=feature_slug,
+        )
+
+        # Active Frontier list item uses workspace-relative path (.scratch/<feature-slug>/issues/02-service-engine.md)
+        self.assertIn(f"- [02: Service Engine](.scratch/{feature_slug}/issues/02-service-engine.md)", dashboard)
+
+        # Status Progress Table columns use workspace-relative paths
+        self.assertIn(f"| [01](.scratch/{feature_slug}/issues/01-core-architecture.md) | Core Architecture | None | ✅ resolved | a1b2c3d |", dashboard)
+        self.assertIn(f"| [02](.scratch/{feature_slug}/issues/02-service-engine.md) | Service Engine | 01 | ready-for-agent | - |", dashboard)
+        self.assertIn(f"| [03](.scratch/{feature_slug}/issues/03-api-gateway.md) | API Gateway | 02 | blocked | - |", dashboard)
+
+        # Fragile ./issues/ links MUST NOT be present
+        self.assertNotIn("./issues/", dashboard)
+
+        # 2. resolve_ticket.py render_task_dashboard wrapper
+        from scripts.internal.resolve_ticket import render_task_dashboard as resolve_render_dashboard
+        res = resolve_render_dashboard(feature_dir, root_dir=self.root)
+
+        self.assertIn(f"- [02: Service Engine](.scratch/{feature_slug}/issues/02-service-engine.md)", res.artifact)
+        self.assertIn(f"| [01](.scratch/{feature_slug}/issues/01-core-architecture.md) | Core Architecture | None | ✅ resolved | a1b2c3d |", res.artifact)
+        self.assertIn(f"| [02](.scratch/{feature_slug}/issues/02-service-engine.md) | Service Engine | 01 | ready-for-agent | - |", res.artifact)
+        self.assertIn(f"| [03](.scratch/{feature_slug}/issues/03-api-gateway.md) | API Gateway | 02 | blocked | - |", res.artifact)
+        self.assertNotIn("./issues/", res.artifact)
 
 
 if __name__ == "__main__":
