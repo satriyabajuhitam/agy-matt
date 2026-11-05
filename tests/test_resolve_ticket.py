@@ -255,12 +255,12 @@ class TestResolveTicketAtomic(unittest.TestCase):
         session_data = json.loads(session_file.read_text(encoding="utf-8"))
         self.assertIn(commit_sha, session_data.get("reviewedCommits", []))
 
-        # Verify stdout outputs confirmation and next-step execution command
+        # Verify stdout outputs confirmation and Command Center return directive, suppressing /implement
         self.assertIn("01", res.stdout)
         self.assertIn("resolved", res.stdout.lower())
         self.assertIn(commit_sha, res.stdout)
-        self.assertIn("/implement", res.stdout)
-        self.assertIn("02", res.stdout)
+        self.assertIn("Command Center", res.stdout)
+        self.assertNotIn("/implement", res.stdout)
 
         # Zero network IPC
         self.assertNotIn("connectrpc", res.stdout.lower())
@@ -310,9 +310,12 @@ class TestResolveTicketAtomic(unittest.TestCase):
         session_data = json.loads(session_file.read_text(encoding="utf-8"))
         self.assertIn(commit_sha, session_data.get("reviewedCommits", []))
 
-        # When 100% of tickets in DAG are resolved, stdout directs operator to downstream review
-        self.assertIn("100% complete", res.stdout)
-        self.assertIn("/code-review", res.stdout)
+        # In single-ticket worker mode, stdout directs operator to Command Center and suppresses /code-review
+        self.assertIn("02", res.stdout)
+        self.assertIn("resolved", res.stdout.lower())
+        self.assertIn(commit_sha, res.stdout)
+        self.assertIn("Command Center", res.stdout)
+        self.assertNotIn("/code-review", res.stdout)
 
     def test_res02_resilient_resolution_without_network_or_daemons(self):
         """
@@ -422,8 +425,8 @@ class TestResolveTicketAtomic(unittest.TestCase):
         data = json.loads(session_file.read_text(encoding="utf-8"))
         self.assertNotIn("commandCenterConversationId", data)
         self.assertIn(commit_sha, data.get("reviewedCommits", []))
-        self.assertIn("/implement", res.stdout)
-        self.assertIn("02", res.stdout)
+        self.assertIn("Command Center", res.stdout)
+        self.assertNotIn("/implement", res.stdout)
 
     def test_idemp01_pure_on_disk_commit_idempotency_without_command_center_conversation_id(self):
         """
@@ -1994,6 +1997,7 @@ sys.exit(0)
             commit_sha="c0ffee99",
             root_dir=self.test_root,
             client_path=self.mock_client_path,
+            emit_briefs=True,
         )
 
         self.assertEqual(exit_code, 0)
@@ -2092,6 +2096,7 @@ sys.exit(0)
             root_dir=self.test_root,
             tracker_dir=self.issues_dir,
             client_path=self.mock_client_path,
+            emit_briefs=True,
         )
         self.assertEqual(code, 0)
         self.assertIn("idempotent", msg.lower())
@@ -2977,6 +2982,7 @@ class TestOperatorHandoff(unittest.TestCase):
                 commit_sha,
                 "--root",
                 str(self.test_root),
+                "--emit-briefs",
             ],
             capture_output=True,
             text=True,
@@ -3012,6 +3018,7 @@ class TestOperatorHandoff(unittest.TestCase):
                 commit_sha,
                 "--root",
                 str(self.test_root),
+                "--emit-briefs",
             ],
             capture_output=True,
             text=True,
@@ -3099,6 +3106,7 @@ class TestOperatorHandoff(unittest.TestCase):
                 commit_sha,
                 "--root",
                 str(self.test_root),
+                "--emit-briefs",
             ],
             capture_output=True,
             text=True,
@@ -8780,6 +8788,139 @@ class TestTicketIdentityMatches(unittest.TestCase):
             "path": ".scratch/feature-x/issues/01-different.md",
         }
         self.assertFalse(ticket_identity_matches(ticket_mismatch, recorded))
+
+
+class TestSingleTicketResolverStdoutSanitization(TestResolveTicketAtomic):
+    """
+    [SNTZ-01] [EDGE-SNTZ-02] Single-ticket resolver stdout sanitization.
+    Verifies that when resolve-ticket.sh or resolve_ticket_atomic is executed in single-ticket mode:
+    - Downstream /implement <next-ticket> commands and /code-review starter briefs are strictly suppressed from stdout.
+    - An explicit directive is emitted advising the operator to return to the Command Center session.
+    - Preserves on-disk status updates, task-graph.md refresh, session anchor recording, and clean exit 0.
+    """
+
+    def test_resolve_ticket_atomic_single_ticket_stdout_sanitized_initial_resolution(self):
+        """
+        [SNTZ-01] Single-ticket initial resolution sanitizes stdout:
+        - Displays ticket resolution confirmation and commit SHA.
+        - Directs operator to report completion back to Command Center.
+        - Suppresses downstream /implement commands and /code-review starter briefs.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="ready-for-agent", blocked_by="01")
+        tg = self._create_task_graph()
+        session_file = self._create_session()
+
+        commit_sha = "c0ffee123456"
+
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+        exit_code, output_msg = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha=commit_sha,
+            root_dir=self.test_root,
+            tracker_dir=self.issues_dir,
+        )
+        self.assertEqual(exit_code, 0)
+        self.assertIn("01", output_msg)
+        self.assertIn("resolved", output_msg.lower())
+        self.assertIn(commit_sha, output_msg)
+        self.assertIn("Command Center", output_msg)
+        self.assertNotIn("/implement", output_msg)
+        self.assertNotIn("/code-review", output_msg)
+
+    def test_resolve_ticket_atomic_single_ticket_stdout_sanitized_cli_invocation(self):
+        """
+        [SNTZ-01] Single-ticket CLI execution (scripts/resolve-ticket.sh <id> <sha>) sanitizes stdout.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="ready-for-agent", blocked_by="01")
+        tg = self._create_task_graph()
+        session_file = self._create_session()
+
+        commit_sha = "c0ffee123456"
+        res = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
+        self.assertIn("01", res.stdout)
+        self.assertIn("resolved", res.stdout.lower())
+        self.assertIn(commit_sha, res.stdout)
+        self.assertIn("Command Center", res.stdout)
+        self.assertNotIn("/implement", res.stdout)
+        self.assertNotIn("/code-review", res.stdout)
+
+    def test_resolve_ticket_atomic_single_ticket_stdout_sanitized_idempotent_reexecution(self):
+        """
+        [EDGE-SNTZ-02] Single-ticket idempotent re-execution sanitizes stdout:
+        - Emits idempotent notice confirming ticket is already resolved.
+        - Directs operator to report completion to Command Center.
+        - Suppresses downstream /implement commands and evaluation starter briefs.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="ready-for-agent", blocked_by="01")
+        tg = self._create_task_graph()
+        session_file = self._create_session(reviewed_commits=["c0ffee123456"])
+
+        commit_sha = "c0ffee123456"
+
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+        exit_code, output_msg = resolve_ticket_atomic(
+            ticket_ref="01",
+            commit_sha=commit_sha,
+            root_dir=self.test_root,
+            tracker_dir=self.issues_dir,
+        )
+        self.assertEqual(exit_code, 0)
+        self.assertIn("already", output_msg.lower())
+        self.assertIn("resolved", output_msg.lower())
+        self.assertIn(commit_sha, output_msg)
+        self.assertIn("Command Center", output_msg)
+        self.assertNotIn("/implement", output_msg)
+        self.assertNotIn("/code-review", output_msg)
+
+        # Also verify CLI execution
+        res = subprocess.run(
+            [str(self.script_path), "01", commit_sha, "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
+        self.assertIn("already", res.stdout.lower())
+        self.assertIn("Command Center", res.stdout)
+        self.assertNotIn("/implement", res.stdout)
+        self.assertNotIn("/code-review", res.stdout)
+
+    def test_resolve_ticket_atomic_single_ticket_stdout_sanitized_final_dag_ticket(self):
+        """
+        [SNTZ-01] [EDGE-EXCL-01] When resolving the final ticket in the DAG in single-ticket mode,
+        stdout directs operator to report completion to Command Center and strictly suppresses
+        /code-review starter briefs.
+        """
+        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="in-progress", blocked_by="01")
+        tg = self._create_task_graph()
+        tg_init = tg.read_text(encoding="utf-8").replace("`ready-for-agent` |", "`✅ resolved` |", 1)
+        tg.write_text(tg_init, encoding="utf-8")
+        session_file = self._create_session(reviewed_commits=["c0ffee112233"])
+        _init_test_execution_state(self.feature_dir, ticket_id="02")
+
+        commit_sha = "deadbeef4455"
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+        exit_code, output_msg = resolve_ticket_atomic(
+            ticket_ref="02",
+            commit_sha=commit_sha,
+            root_dir=self.test_root,
+            tracker_dir=self.issues_dir,
+        )
+        self.assertEqual(exit_code, 0)
+        self.assertIn("02", output_msg)
+        self.assertIn("resolved", output_msg.lower())
+        self.assertIn(commit_sha, output_msg)
+        self.assertIn("Command Center", output_msg)
+        self.assertNotIn("/code-review", output_msg)
+        self.assertNotIn("## Ready-to-Run Starter Prompt", output_msg)
 
 
 if __name__ == "__main__":

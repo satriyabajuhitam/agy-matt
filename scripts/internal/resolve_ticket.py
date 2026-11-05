@@ -5531,11 +5531,15 @@ def resolve_ticket_atomic(
     lean_summary: bool = False,
     artifact_path: Path | str | None = None,
     lean_stream: bool = False,
+    emit_briefs: bool = False,
 ) -> ResolutionResult:
     """
-    [RES-01] [RES-02] [IDEMP-01] [RUN-02] [PRUNE-01] [API-01] [API-02] Atomically updates ticket status to resolved on disk.
+    [RES-01] [RES-02] [IDEMP-01] [RUN-02] [PRUNE-01] [SNTZ-01] [EDGE-SNTZ-02] [API-01] [API-02]
+    Atomically updates ticket status to resolved on disk.
     Executes without referencing socket ports or network timeouts; ConnectRPC signal dispatch
     is decommissioned in favor of localized on-disk state updates and terminal output guidance.
+    When emit_briefs is False (default in single-ticket mode), suppresses downstream /implement
+    commands and /code-review starter briefs to prevent worker tab prompt bleed.
     The artifact_path parameter is deprecated as a safe no-op for backward compatibility ([API-01]).
     """
     if not ticket_ref or not str(ticket_ref).strip():
@@ -5731,7 +5735,7 @@ def resolve_ticket_atomic(
                 feature_dir=feature_dir,
                 validator=validator,
             )
-        else:
+        elif emit_briefs:
             completion_extra = format_operator_handoff(
                 issues_dir,
                 validator=validator,
@@ -5743,6 +5747,13 @@ def resolve_ticket_atomic(
             idemp_msg = (
                 f"ℹ️ Commit '{clean_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
                 f"Ticket resolution skipped (idempotent).{sep}{completion_extra}"
+            )
+        else:
+            return_directive = "👉 Return to the Command Center (CC) session to report completion."
+            idemp_msg = (
+                f"ℹ️ Commit '{clean_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
+                f"Ticket resolution skipped (idempotent).\n\n"
+                f"{return_directive}"
             )
         _mark_execution_state_completed(state_dir)
         return ResolutionResult(0, idemp_msg, dispatched=False, suppressed=True)
@@ -5833,7 +5844,7 @@ def resolve_ticket_atomic(
             feature_dir=feature_dir,
             validator=validator,
         )
-    else:
+    elif emit_briefs:
         completion_extra = format_operator_handoff(
             issues_dir,
             validator=validator,
@@ -5844,6 +5855,12 @@ def resolve_ticket_atomic(
         sep = "\n\n" if lean_summary else ""
         confirm_msg = (
             f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').{sep}{completion_extra}"
+        )
+    else:
+        return_directive = "👉 Return to the Command Center (CC) session to report completion."
+        confirm_msg = (
+            f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').\n\n"
+            f"{return_directive}"
         )
     _mark_execution_state_completed(state_dir)
     return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
@@ -6689,6 +6706,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--step", action="store_true", help="Single-step ticket execution mode ([CHECK-03])")
     parser.add_argument("--reconcile", action="store_true", help="Reconcile ticket status against Git commit evidence on HEAD ([RECON-01])")
     parser.add_argument("--brief", action="store_true", help="Generate self-contained worker starter brief(s) for active frontier tickets ([BRIEF-01], [BRIEF-02], [EDGE-BRIEF-01])")
+    parser.add_argument("--emit-briefs", dest="emit_briefs", action="store_true", help="Emit downstream frontier starter briefs (Command Center mode)")
     parser.add_argument("--final-frontier-brief", action="store_true", help="Generate starter brief for final frontier ticket with completion reminders ([EDGE-BRIEF-01])")
     parser.add_argument("--eval-brief", dest="eval_brief", nargs="?", const="code-review", default=None, help="Generate contextual evaluation starter brief for fresh evaluation tab ([EVAL-01], [EVAL-02])")
     parser.add_argument("--circuit-breaker", "--eval-circuit-breaker", dest="circuit_breaker", nargs="*", default=None, help="Evaluate evaluation remediation circuit breaker ([ERR-EVAL-01])")
@@ -6919,6 +6937,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         artifact_path=args.artifact_path,
         lean_stream=args.lean_stream,
         app_data_dir=args.app_data_dir,
+        emit_briefs=getattr(args, "emit_briefs", False),
     )
 
     if exit_code == 0:
