@@ -45,8 +45,9 @@ flowchart TD
 3. **Deterministic Pre-Flight Ticket Rejection Gate ([REJ-01], [REJ-02], [COMP-01])**:
    - The ticket must include line anchors (`#L`), mandate concrete seam anchor with symbol ('#symbol') (strictly prohibit broad directories in Seam), mandate targeted test commands in Verification (strictly prohibit broad repository test suites in Verification), mandate Given/When/Then or BDD scenarios in Acceptance Criteria ([TRACK12_ANTI_SCENARIO_LOSS_VIOLATION]), and mandate Completion Protocol in ticket ([COMP-01]).
    - If contracts fail, HALT immediately and direct user to regenerate via /to-tickets. Clears gate with status 0 upon valid contracts. Details in [Error Handling and Recovery](references/error-handling-and-recovery.md).
-4. **Autonomous Ticket Claiming Protocol ([LIFE-01], [CLAIM-01])**:
-   - Must specify claiming ticket on disk before dispatching background subagents via `./scripts/claim-ticket.sh <ticket-id>` (or `./scripts/resolve-ticket.sh --claim <ticket-id>`), marking ticket and `.scratch/<feature-slug>/task-graph.md` as in-progress.
+4. **Ticket Concurrency Protection & Autonomous Claiming Protocol ([LIFE-01], [CLAIM-01], [ERR-EXCL-03])**:
+   - When invoked with `/implement <ticket>`, the worker session MUST inspect ticket file and session state on disk (`./scripts/resolve-ticket.sh --validate-concurrency <ticket-id>`). If the ticket frontmatter status is already `in-progress` (claimed by another session) or `resolved`, the worker MUST reject execution with a concurrency advisory (`[ERR-EXCL-03]`), MUST NOT proceed with code modifications or test generation, and MUST direct the operator to return to the Command Center to refresh the active frontier.
+   - If available (`ready-for-agent`), claim ticket on disk before dispatching background subagents via `./scripts/claim-ticket.sh <ticket-id>` (or `./scripts/resolve-ticket.sh --claim <ticket-id>`), marking ticket and `.scratch/<feature-slug>/task-graph.md` as in-progress.
 5. **State Initialization ([STATE-01])**: Write `.scratch/<feature-slug>/execution-state.json` (`STAGE_2_BUILDER`) before subagent dispatch.
 6. **Branch Check ([DISK-01])**: Assert active git branch matches feat/<feature-slug> and check branch via git branch --show-current.
 7. **Zero Primary Session Pre-Execution Invariant ([PRE-01], [PRE-02])**:
@@ -164,6 +165,7 @@ Halt implementation immediately if any of these red flags are detected:
 - Outputting `/implement <next-ticket>`, `/code-review`, or any subsequent phase commands from worker session instead of directing operator return to Command Center ([EXCL-01], [EXCL-02]).
 - Inspecting peer ticket dependencies or drafting downstream starter prompts for unassigned tickets ([ERR-EXCL-01]).
 - Synthesizing `/code-review` briefs or review workflows within the worker tab upon final DAG ticket completion instead of directing operator to report `"semua tiket selesai"` to CC ([EDGE-EXCL-01]).
+- Executing or modifying code for a ticket whose frontmatter status is already `in-progress` (claimed by another session) or `resolved` instead of rejecting execution with a concurrency advisory and directing return to Command Center ([ERR-EXCL-03]).
 
 See [Rationalizations and Red Flags](references/rationalizations-and-red-flags.md) for full red flags catalogue.
 

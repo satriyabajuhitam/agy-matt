@@ -8923,6 +8923,217 @@ class TestSingleTicketResolverStdoutSanitization(TestResolveTicketAtomic):
         self.assertNotIn("## Ready-to-Run Starter Prompt", output_msg)
 
 
+class TestTicketConcurrencyAndPhasePreconditions(TestResolveTicketAtomic):
+    """
+    [ERR-EXCL-02] [ERR-EXCL-03] Test suite for Phase Boundary Precondition Validation
+    and Ticket Concurrency Protection in scripts/internal/resolve_ticket.py.
+    """
+
+    def _create_cockpit_task_graph(
+        self,
+        phase4_status: str = "🟡 in-progress (1/2 resolved)",
+        phase5_status: str = "⬜ pending",
+        phase6_status: str = "⬜ pending",
+        phase7_status: str = "⬜ pending",
+        ticket02_status: str = "ready-for-agent",
+    ) -> Path:
+        content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md` |\n"
+            "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `spec.md` |\n"
+            "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `issues/*.md` |\n"
+            f"| 4 | Implementation Swarm | {phase4_status} | `/implement <NN>` | Verified Commits |\n"
+            f"| 5 | Two-Axis Code Review | {phase5_status} | `/code-review` | `code-review.md` |\n"
+            f"| 6 | Semantic Security Audit | {phase6_status} | `/security-audit` | `security-audit.md` |\n"
+            f"| 7 | Pull Request & Sync | {phase7_status} | `/pr` | Draft PR |\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None | ✅ resolved | abc1234 |\n"
+            f"| 02 | Worker Service | 01 | {ticket02_status} | - |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(content, encoding="utf-8")
+        return tg_path
+
+    def test_ticket_concurrency_and_phase_preconditions_err_excl_02_security_audit_without_prerequisites(self):
+        """
+        [ERR-EXCL-02] GIVEN an operator attempting to invoke /security-audit in a fresh session tab
+        without prior phase completion recorded in the task graph,
+        WHEN the evaluation skill inspects on-disk state (task-graph.md and prerequisite phase artifacts),
+        THEN the evaluation skill MUST detect the absence of prerequisite phase clearance,
+        AND the evaluation skill MUST halt execution with an actionable diagnostic notice directing
+        the operator to return to Command Center to obtain a contextual evaluation brief.
+        """
+        self._create_cockpit_task_graph(
+            phase4_status="🟡 in-progress (1/2 resolved)",
+            phase5_status="⬜ pending",
+        )
+        from scripts.internal.resolve_ticket import _validate_phase_prerequisites
+
+        res = _validate_phase_prerequisites("security-audit", feature_dir=self.feature_dir)
+        self.assertFalse(res.is_valid)
+        self.assertFalse(res.ok)
+        self.assertIn("[ERR-EXCL-02]", res.diagnostic)
+        self.assertIn("Command Center", res.diagnostic)
+        self.assertIn("contextual evaluation brief", res.diagnostic)
+        self.assertTrue(len(res.missing_prerequisites) > 0)
+
+    def test_ticket_concurrency_and_phase_preconditions_err_excl_02_pr_without_prerequisites(self):
+        """
+        [ERR-EXCL-02] GIVEN an operator attempting to invoke /pr without prior phase completion (code review & security audit),
+        WHEN inspecting on-disk state,
+        THEN prerequisite clearance absence is detected with an actionable Command Center return directive.
+        """
+        self._create_cockpit_task_graph(
+            phase4_status="✅ completed (2/2 resolved)",
+            phase5_status="⬜ pending",
+            phase6_status="⬜ pending",
+        )
+        from scripts.internal.resolve_ticket import _validate_phase_prerequisites
+
+        res = _validate_phase_prerequisites("pr", feature_dir=self.feature_dir)
+        self.assertFalse(res.is_valid)
+        self.assertFalse(res.ok)
+        self.assertIn("[ERR-EXCL-02]", res.diagnostic)
+        self.assertIn("Command Center", res.diagnostic)
+        self.assertIn("contextual evaluation brief", res.diagnostic)
+
+    def test_ticket_concurrency_and_phase_preconditions_err_excl_02_missing_task_graph(self):
+        """
+        [ERR-EXCL-02] GIVEN a feature directory without task-graph.md,
+        WHEN phase prerequisites are validated,
+        THEN validation fails with [ERR-EXCL-02] and directs return to Command Center.
+        """
+        from scripts.internal.resolve_ticket import _validate_phase_prerequisites
+
+        res = _validate_phase_prerequisites("security-audit", feature_dir=self.feature_dir)
+        self.assertFalse(res.is_valid)
+        self.assertIn("[ERR-EXCL-02]", res.diagnostic)
+        self.assertIn("Command Center", res.diagnostic)
+
+    def test_ticket_concurrency_and_phase_preconditions_err_excl_02_cleared_prerequisites_pass(self):
+        """
+        [ERR-EXCL-02] GIVEN prior phases recorded as completed in task-graph.md and phase artifacts present,
+        WHEN phase prerequisites are validated,
+        THEN validation passes cleanly.
+        """
+        self._create_cockpit_task_graph(
+            phase4_status="✅ completed (2/2 resolved)",
+            phase5_status="✅ completed",
+            phase6_status="✅ completed",
+            ticket02_status="✅ resolved",
+        )
+        (self.feature_dir / "code-review.md").write_text("# Review: PASS\nverdict: PASS\n", encoding="utf-8")
+        from scripts.internal.resolve_ticket import _validate_phase_prerequisites
+
+        res = _validate_phase_prerequisites("security-audit", feature_dir=self.feature_dir)
+        self.assertTrue(res.is_valid)
+        self.assertTrue(res.ok)
+        self.assertEqual(len(res.missing_prerequisites), 0)
+
+    def test_ticket_concurrency_and_phase_preconditions_err_excl_03_in_progress_ticket_rejected(self):
+        """
+        [ERR-EXCL-03] GIVEN a worker session invoked with /implement <ticket> for a ticket whose frontmatter status
+        is already 'in-progress' (claimed by another session),
+        WHEN the worker inspects the ticket file and session state on disk,
+        THEN the worker MUST reject execution with a concurrency advisory,
+        AND the worker MUST NOT proceed with code modifications or test generation,
+        AND the worker MUST direct the operator to return to the Command Center to refresh the active frontier.
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        from scripts.internal.resolve_ticket import _validate_ticket_concurrency
+
+        res = _validate_ticket_concurrency("01", feature_dir=self.feature_dir)
+        self.assertFalse(res.is_valid)
+        self.assertFalse(res.ok)
+        self.assertTrue(res.is_conflict)
+        self.assertIn("[ERR-EXCL-03]", res.diagnostic)
+        self.assertIn("in-progress", res.diagnostic)
+        self.assertIn("Command Center", res.diagnostic)
+        self.assertIn("refresh the active frontier", res.diagnostic)
+
+    def test_ticket_concurrency_and_phase_preconditions_err_excl_03_resolved_ticket_rejected(self):
+        """
+        [ERR-EXCL-03] GIVEN a worker session invoked with /implement <ticket> for a ticket whose frontmatter status
+        is already 'resolved',
+        WHEN the worker inspects the ticket file and session state on disk,
+        THEN the worker MUST reject execution with a concurrency advisory,
+        AND the worker MUST direct the operator to return to the Command Center to refresh the active frontier.
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        from scripts.internal.resolve_ticket import _validate_ticket_concurrency
+
+        res = _validate_ticket_concurrency("01", feature_dir=self.feature_dir)
+        self.assertFalse(res.is_valid)
+        self.assertFalse(res.ok)
+        self.assertTrue(res.is_conflict)
+        self.assertIn("[ERR-EXCL-03]", res.diagnostic)
+        self.assertIn("resolved", res.diagnostic)
+        self.assertIn("Command Center", res.diagnostic)
+        self.assertIn("refresh the active frontier", res.diagnostic)
+
+    def test_ticket_concurrency_and_phase_preconditions_err_excl_03_ready_ticket_accepted(self):
+        """
+        [ERR-EXCL-03] GIVEN a ticket with status 'ready-for-agent',
+        WHEN ticket concurrency is validated,
+        THEN validation succeeds without concurrency conflict.
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        from scripts.internal.resolve_ticket import _validate_ticket_concurrency
+
+        res = _validate_ticket_concurrency("01", feature_dir=self.feature_dir)
+        self.assertTrue(res.is_valid)
+        self.assertTrue(res.ok)
+        self.assertFalse(res.is_conflict)
+
+    def test_ticket_concurrency_and_phase_preconditions_cli_invocations(self):
+        """
+        [ERR-EXCL-02] [ERR-EXCL-03] CLI options for phase prerequisite and ticket concurrency validation:
+        - --validate-phase-prerequisites <phase> exits 1 on missing prerequisites.
+        - --validate-concurrency <ticket-id> exits 1 on in-progress/resolved conflict.
+        - --validate-concurrency <ticket-id> exits 0 on ready-for-agent.
+        """
+        self._create_cockpit_task_graph(
+            phase4_status="🟡 in-progress (1/2 resolved)",
+            phase5_status="⬜ pending",
+        )
+        self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        self._create_ticket("02-worker.md", "02: Worker Service", status="ready-for-agent", blocked_by="01")
+
+        # 1. Phase prerequisite CLI check (fails)
+        res_phase = subprocess.run(
+            [str(self.script_path), "--validate-phase-prerequisites", "security-audit", "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_phase.returncode, 1)
+        self.assertIn("[ERR-EXCL-02]", res_phase.stderr + res_phase.stdout)
+        self.assertIn("Command Center", res_phase.stderr + res_phase.stdout)
+
+        # 2. Concurrency CLI check on in-progress ticket (fails)
+        res_conc_fail = subprocess.run(
+            [str(self.script_path), "--validate-concurrency", "01", "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_conc_fail.returncode, 1)
+        self.assertIn("[ERR-EXCL-03]", res_conc_fail.stderr + res_conc_fail.stdout)
+        self.assertIn("Command Center", res_conc_fail.stderr + res_conc_fail.stdout)
+
+        # 3. Concurrency CLI check on ready-for-agent ticket (passes)
+        res_conc_pass = subprocess.run(
+            [str(self.script_path), "--validate-concurrency", "02", "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_conc_pass.returncode, 0)
+        self.assertIn("02", res_conc_pass.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
 

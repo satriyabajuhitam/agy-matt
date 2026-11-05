@@ -60,6 +60,8 @@ Options:
   --circuit-breaker           Evaluate evaluation remediation circuit breaker threshold ([ERR-EVAL-01])
   --eval-doc-diff, --doc-diff Evaluate git diff for documentation-only fast path ([EDGE-EVAL-01])
   --dashboard                 Render visual task dashboard artifact and contextual chat stream ([DASH-01], [DASH-02])
+  --validate-phase-prerequisites <phase> Validate phase boundary preconditions ([ERR-EXCL-02])
+  --validate-concurrency <ticket-id>     Validate ticket concurrency protection ([ERR-EXCL-03])
   --check-dag-only            Inspect DAG completion status without resolving
   --auto                      Full autonomous pipeline advancement ([CHECK-02])
   --step                      Single-step ticket execution mode ([CHECK-03])
@@ -114,6 +116,8 @@ main() {
             --circuit-breaker | --circuit-breaker=* | --eval-circuit-breaker | --eval-circuit-breaker=* | \
             --doc-diff | --doc-diff=* | --eval-doc-diff | --eval-doc-diff=* | \
             --dashboard | --render-dashboard | --recover-dashboard | --heal-dashboard | \
+            --validate-phase-prerequisites | --validate-phase-prerequisites=* | --check-phase | --check-phase=* | \
+            --validate-concurrency | --validate-concurrency=* | --check-concurrency | --check-concurrency=* | \
             --validate-flags-only)
                 exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
                 ;;

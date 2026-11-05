@@ -904,8 +904,80 @@ class DocDiffEvaluationResult(tuple):
             f"{', '.join(self.non_doc_files[:3])}. Standard evaluation required."
         )
 
+
+class PhasePrerequisiteResult(tuple):
+    """
+    [ERR-EXCL-02] Structured outcome of phase prerequisite validation.
+    Subclasses 2-tuple (is_valid, diagnostic) for backward compatibility,
+    while exposing structured status attributes.
+    """
+    is_valid: bool
+    diagnostic: str
+    phase: str
+    missing_prerequisites: list[str]
+    target_failing: Path | None
+
+    def __new__(
+        cls,
+        is_valid: bool,
+        diagnostic: str = "",
+        phase: str = "",
+        missing_prerequisites: list[str] | None = None,
+        target_failing: Path | str | None = None,
+    ) -> PhasePrerequisiteResult:
+        instance = super().__new__(cls, (is_valid, diagnostic))
+        instance.is_valid = is_valid
+        instance.diagnostic = diagnostic
+        instance.phase = phase
+        instance.missing_prerequisites = list(missing_prerequisites or [])
+        instance.target_failing = Path(target_failing) if target_failing else None
+        return instance
+
+    @property
+    def ok(self) -> bool:
+        return self.is_valid
+
     def __bool__(self) -> bool:
-        return self.is_docs_only
+        return self.is_valid
+
+
+class TicketConcurrencyResult(tuple):
+    """
+    [ERR-EXCL-03] Structured outcome of ticket concurrency validation for worker sessions.
+    Subclasses 2-tuple (is_valid, diagnostic) for backward compatibility,
+    while exposing structured status attributes.
+    """
+    is_valid: bool
+    diagnostic: str
+    ticket_id: str
+    status: str
+    ticket_path: Path | None
+    is_conflict: bool
+
+    def __new__(
+        cls,
+        is_valid: bool,
+        diagnostic: str = "",
+        ticket_id: str = "",
+        status: str = "",
+        ticket_path: Path | str | None = None,
+        is_conflict: bool = False,
+    ) -> TicketConcurrencyResult:
+        instance = super().__new__(cls, (is_valid, diagnostic))
+        instance.is_valid = is_valid
+        instance.diagnostic = diagnostic
+        instance.ticket_id = ticket_id
+        instance.status = status
+        instance.ticket_path = Path(ticket_path) if ticket_path else None
+        instance.is_conflict = is_conflict
+        return instance
+
+    @property
+    def ok(self) -> bool:
+        return self.is_valid
+
+    def __bool__(self) -> bool:
+        return self.is_valid
 
 
 class FilesystemIoErrorResult(ResolutionResult):
@@ -4415,6 +4487,351 @@ def evaluate_circuit_breaker(
     )
 
 
+def _validate_phase_prerequisites(
+    phase: str,
+    feature_dir: Path | str | None = None,
+    task_graph_path: Path | str | None = None,
+    root_dir: Path | str | None = None,
+    tracker_dir: Path | str | None = None,
+    validator: ManifestValidator | None = None,
+) -> PhasePrerequisiteResult:
+    """
+    [ERR-EXCL-02] Validates phase boundary preconditions for downstream evaluation phases
+    (/code-review, /security-audit, /pr).
+    Detects the absence of prerequisite phase clearance in on-disk state (task-graph.md and phase artifacts),
+    halting execution with an actionable diagnostic notice directing the operator to return to Command Center.
+    """
+    clean_phase = str(phase or "").strip().lstrip("/").lower().replace("_", "-")
+    base_root = Path(root_dir).resolve() if root_dir else None
+
+    target_tg: Path | None = None
+    f_dir: Path | None = None
+
+    if task_graph_path:
+        fp = Path(task_graph_path)
+        if not fp.is_absolute() and base_root and (base_root / fp).exists():
+            fp = base_root / fp
+        if fp.is_file():
+            target_tg = fp
+            f_dir = fp.parent
+    elif feature_dir:
+        fp = Path(feature_dir)
+        if not fp.is_absolute() and base_root and (base_root / fp).exists():
+            fp = base_root / fp
+        if fp.is_file() and fp.name.lower() in ("task-graph.md", "task-graph.markdown"):
+            target_tg = fp
+            f_dir = fp.parent
+        elif fp.is_dir():
+            cand = fp / "task-graph.md"
+            if cand.is_file():
+                target_tg = cand
+                f_dir = fp
+            elif fp.parent.name == "issues" and (fp.parent.parent / "task-graph.md").is_file():
+                target_tg = fp.parent.parent / "task-graph.md"
+                f_dir = fp.parent.parent
+            else:
+                target_tg = fp / "task-graph.md"
+                f_dir = fp
+    elif tracker_dir:
+        t_dir = Path(tracker_dir)
+        if not t_dir.is_absolute() and base_root and (base_root / t_dir).exists():
+            t_dir = base_root / t_dir
+        f_dir = t_dir.parent if t_dir.name == "issues" else t_dir
+        target_tg = f_dir / "task-graph.md"
+    elif base_root and (base_root / ".scratch").is_dir():
+        for d in (base_root / ".scratch").iterdir():
+            if d.is_dir() and (d / "task-graph.md").is_file():
+                target_tg = d / "task-graph.md"
+                f_dir = d
+                break
+        if not target_tg:
+            cands = [d for d in (base_root / ".scratch").iterdir() if d.is_dir() and not d.name.startswith(".")]
+            f_dir = cands[0] if cands else base_root / ".scratch" / "feature"
+            target_tg = f_dir / "task-graph.md"
+    else:
+        cwd = Path.cwd().resolve()
+        if (cwd / ".scratch").is_dir():
+            for d in (cwd / ".scratch").iterdir():
+                if d.is_dir() and (d / "task-graph.md").is_file():
+                    target_tg = d / "task-graph.md"
+                    f_dir = d
+                    break
+            if not target_tg:
+                cands = [d for d in (cwd / ".scratch").iterdir() if d.is_dir() and not d.name.startswith(".")]
+                f_dir = cands[0] if cands else cwd / ".scratch" / "feature"
+                target_tg = f_dir / "task-graph.md"
+        else:
+            f_dir = cwd
+            target_tg = f_dir / "task-graph.md"
+
+    if not target_tg or not target_tg.is_file():
+        diagnostic = (
+            f"❌ [ERR-EXCL-02] Prerequisite phase clearance missing for '/{clean_phase}': "
+            f"task-graph.md not found in feature directory '{f_dir}'. "
+            f"Out-of-sequence invocation blocked. Return to Command Center to obtain a contextual evaluation brief."
+        )
+        return PhasePrerequisiteResult(
+            False,
+            diagnostic=diagnostic,
+            phase=clean_phase,
+            missing_prerequisites=["task-graph.md"],
+            target_failing=target_tg,
+        )
+
+    try:
+        tg_text = target_tg.read_text(encoding="utf-8")
+    except Exception as exc:
+        diagnostic = (
+            f"❌ [ERR-EXCL-02] Prerequisite phase clearance missing for '/{clean_phase}': "
+            f"unable to read task-graph.md ({exc}). "
+            f"Out-of-sequence invocation blocked. Return to Command Center to obtain a contextual evaluation brief."
+        )
+        return PhasePrerequisiteResult(
+            False,
+            diagnostic=diagnostic,
+            phase=clean_phase,
+            missing_prerequisites=["task-graph.md (unreadable)"],
+            target_failing=target_tg,
+        )
+
+    lifecycle_statuses: dict[int, str] = {}
+    for line in tg_text.splitlines():
+        line_clean = line.strip()
+        if line_clean.startswith("|") and line_clean.endswith("|"):
+            cols = [c.strip() for c in line_clean.split("|")[1:-1]]
+            if len(cols) >= 3 and cols[0].isdigit():
+                phase_num = int(cols[0])
+                phase_status = cols[2]
+                lifecycle_statuses[phase_num] = phase_status
+
+    has_unresolved_tickets = False
+    in_status_table = False
+    for line in tg_text.splitlines():
+        line_str = line.strip()
+        if "Status Progress Table" in line_str or "Progress & Status Table" in line_str:
+            in_status_table = True
+            continue
+        if in_status_table:
+            if line_str.startswith("#"):
+                in_status_table = False
+                continue
+            if line_str.startswith("|") and not line_str.startswith("| :-") and not line_str.startswith("| Ticket") and not line_str.startswith("| #"):
+                cols = [c.strip() for c in line_str.split("|")[1:-1]]
+                if len(cols) >= 4:
+                    t_status = cols[3].lower()
+                    if "resolved" not in t_status and "✅" not in t_status:
+                        has_unresolved_tickets = True
+
+    p4_status = lifecycle_statuses.get(4, "").lower()
+    phase4_complete = ("completed" in p4_status or "✅" in p4_status) and not has_unresolved_tickets
+
+    p5_status = lifecycle_statuses.get(5, "").lower()
+    cr_artifact = f_dir / "code-review.md" if f_dir else None
+    cr_has_pass = False
+    if cr_artifact and cr_artifact.is_file():
+        try:
+            cr_content = cr_artifact.read_text(encoding="utf-8").upper()
+            if "PASS" in cr_content and "FAIL" not in cr_content:
+                cr_has_pass = True
+        except Exception:
+            pass
+    phase5_complete = (
+        ("completed" in p5_status or "✅" in p5_status or "bypassed" in p5_status or "⏭️" in p5_status)
+        or cr_has_pass
+    )
+
+    p6_status = lifecycle_statuses.get(6, "").lower()
+    sa_artifact = f_dir / "security-audit.md" if f_dir else None
+    sa_has_pass = False
+    if sa_artifact and sa_artifact.is_file():
+        try:
+            sa_content = sa_artifact.read_text(encoding="utf-8").upper()
+            if "PASS" in sa_content and "FAIL" not in sa_content:
+                sa_has_pass = True
+        except Exception:
+            pass
+    phase6_complete = (
+        ("completed" in p6_status or "✅" in p6_status or "bypassed" in p6_status or "⏭️" in p6_status)
+        or sa_has_pass
+    )
+
+    missing: list[str] = []
+    is_security_audit = any(k in clean_phase for k in ("security", "audit"))
+    is_pr = clean_phase in ("pr", "pull-request", "ship")
+    is_code_review = any(k in clean_phase for k in ("code", "review"))
+    is_retro = any(k in clean_phase for k in ("retro", "retrospective"))
+
+    if is_code_review:
+        if not phase4_complete:
+            missing.append("Phase 4: Implementation Swarm")
+    elif is_security_audit:
+        if not phase4_complete:
+            missing.append("Phase 4: Implementation Swarm")
+        if not phase5_complete:
+            missing.append("Phase 5: Two-Axis Code Review")
+    elif is_pr:
+        if not phase4_complete:
+            missing.append("Phase 4: Implementation Swarm")
+        if not phase5_complete:
+            missing.append("Phase 5: Two-Axis Code Review")
+        if not phase6_complete:
+            missing.append("Phase 6: Semantic Security Audit")
+    elif is_retro:
+        if not phase4_complete:
+            missing.append("Phase 4: Implementation Swarm")
+        if not phase5_complete:
+            missing.append("Phase 5: Two-Axis Code Review")
+        if not phase6_complete:
+            missing.append("Phase 6: Semantic Security Audit")
+
+    if missing:
+        missing_str = ", ".join(missing)
+        diagnostic = (
+            f"❌ [ERR-EXCL-02] Prerequisite phase clearance missing for '/{clean_phase}': "
+            f"Prior phase completion ({missing_str}) not recorded in task graph. "
+            f"Out-of-sequence invocation blocked. Return to Command Center to obtain a contextual evaluation brief."
+        )
+        return PhasePrerequisiteResult(
+            False,
+            diagnostic=diagnostic,
+            phase=clean_phase,
+            missing_prerequisites=missing,
+            target_failing=target_tg,
+        )
+
+    diagnostic = f"✅ Prerequisite phase clearance verified for '/{clean_phase}'."
+    return PhasePrerequisiteResult(
+        True,
+        diagnostic=diagnostic,
+        phase=clean_phase,
+        missing_prerequisites=[],
+        target_failing=target_tg,
+    )
+
+
+validate_phase_prerequisites = _validate_phase_prerequisites
+
+
+def _validate_ticket_concurrency(
+    ticket_ref: str,
+    feature_dir: Path | str | None = None,
+    tracker_dir: Path | str | None = None,
+    root_dir: Path | str | None = None,
+    validator: ManifestValidator | None = None,
+) -> TicketConcurrencyResult:
+    """
+    [ERR-EXCL-03] Validates ticket concurrency protection for worker sessions (/implement <ticket>).
+    Rejects execution if ticket frontmatter status is already 'in-progress' (claimed by another session)
+    or 'resolved', directing the operator to return to Command Center to refresh the active frontier.
+    """
+    if not ticket_ref or not str(ticket_ref).strip():
+        return TicketConcurrencyResult(
+            False,
+            diagnostic="Error: ticket-id must be a non-empty string.",
+            ticket_id="",
+            is_conflict=False,
+        )
+
+    clean_ref = str(ticket_ref).strip()
+    v = validator or ManifestValidator()
+
+    if tracker_dir and str(tracker_dir).strip():
+        search_dir = Path(tracker_dir).resolve()
+    elif feature_dir and str(feature_dir).strip():
+        f_path = Path(feature_dir).resolve()
+        search_dir = f_path / "issues" if (f_path / "issues").is_dir() else f_path
+    elif root_dir and str(root_dir).strip():
+        search_dir = Path(root_dir).resolve()
+    else:
+        cwd = Path.cwd().resolve()
+        if (cwd / ".scratch").is_dir() or (cwd / "issues").is_dir() or cwd.name == "issues":
+            search_dir = cwd
+        elif (REPO_ROOT / ".scratch").is_dir() or (REPO_ROOT / "issues").is_dir():
+            search_dir = REPO_ROOT
+        else:
+            search_dir = cwd
+
+    if not search_dir.exists():
+        return TicketConcurrencyResult(
+            False,
+            diagnostic=f"Error: Search directory does not exist: {search_dir}",
+            ticket_id=clean_ref,
+            is_conflict=False,
+        )
+
+    try:
+        ticket_path = v.resolve_ticket_shorthand(search_dir, clean_ref)
+    except FileNotFoundError as fnf_err:
+        return TicketConcurrencyResult(
+            False,
+            diagnostic=f"Error: Ticket '{clean_ref}' not found in {search_dir}: {fnf_err}",
+            ticket_id=clean_ref,
+            is_conflict=False,
+        )
+    except Exception as exc:
+        return TicketConcurrencyResult(
+            False,
+            diagnostic=f"Error resolving ticket shorthand '{clean_ref}': {exc}",
+            ticket_id=clean_ref,
+            is_conflict=False,
+        )
+
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", ticket_path.stem)
+    canonical_id = f"{int(m.group(1)):02d}" if m else ticket_path.stem
+
+    try:
+        raw_ticket_text = ticket_path.read_text(encoding="utf-8")
+        meta = v._parse_ticket_markdown(raw_ticket_text, ticket_path.stem)
+        existing_status = meta.get("Status", meta.get("status", "")).strip()
+    except Exception:
+        existing_status = ""
+
+    if v._is_status_in_progress(existing_status):
+        diagnostic = (
+            f"⚠️ [ERR-EXCL-03] Concurrency Advisory: Ticket '{canonical_id}' is already 'in-progress' "
+            f"(claimed by another session). Worker execution rejected. "
+            f"Do not proceed with code modifications or test generation. "
+            f"Return to the Command Center to refresh the active frontier."
+        )
+        return TicketConcurrencyResult(
+            False,
+            diagnostic=diagnostic,
+            ticket_id=canonical_id,
+            status=existing_status,
+            ticket_path=ticket_path,
+            is_conflict=True,
+        )
+
+    if v._is_status_resolved(existing_status):
+        diagnostic = (
+            f"⚠️ [ERR-EXCL-03] Concurrency Advisory: Ticket '{canonical_id}' is already 'resolved'. "
+            f"Worker execution rejected. "
+            f"Do not proceed with code modifications or test generation. "
+            f"Return to the Command Center to refresh the active frontier."
+        )
+        return TicketConcurrencyResult(
+            False,
+            diagnostic=diagnostic,
+            ticket_id=canonical_id,
+            status=existing_status,
+            ticket_path=ticket_path,
+            is_conflict=True,
+        )
+
+    diagnostic = f"✅ Ticket '{canonical_id}' is available for implementation (status: '{existing_status}')."
+    return TicketConcurrencyResult(
+        True,
+        diagnostic=diagnostic,
+        ticket_id=canonical_id,
+        status=existing_status,
+        ticket_path=ticket_path,
+        is_conflict=False,
+    )
+
+
+validate_ticket_concurrency = _validate_ticket_concurrency
+
+
 def _migrate_clustered_subgraph_node(
     text: str,
     canonical_id: str,
@@ -6741,6 +7158,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--dashboard", "--render-dashboard", dest="render_dashboard", action="store_true", help="Render Command Center visual task dashboard and contextual stream ([DASH-01], [DASH-02])")
     parser.add_argument("--recover-dashboard", "--heal-dashboard", dest="recover_dashboard", action="store_true", help="Self-heal corrupted task-graph.md directly from issues/ ([ERR-DASH-01])")
     parser.add_argument("--validate-flags-only", action="store_true", help="Validate CLI flags mutual exclusion and exit")
+    parser.add_argument("--validate-phase-prerequisites", "--check-phase", dest="validate_phase", nargs="?", const="security-audit", default=None, help="Validate phase boundary preconditions ([ERR-EXCL-02])")
+    parser.add_argument("--validate-concurrency", "--check-concurrency", dest="validate_concurrency", nargs="?", const="", default=None, help="Validate ticket concurrency protection ([ERR-EXCL-03])")
     parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
     parser.add_argument("--claim", action="store_true", help="Claim a ticket atomically (mark in-progress on disk)")
@@ -6847,6 +7266,44 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         sys.stdout.write(doc_res.format_notice() + "\n")
         return 0
+
+    if getattr(args, "validate_phase", None) is not None:
+        raw_phase = args.validate_phase or (args.ticket_id if args.ticket_id and not args.ticket_id.isdigit() else "security-audit")
+        search_target = tracker_arg or root_arg or REPO_ROOT
+        phase_res = _validate_phase_prerequisites(
+            raw_phase,
+            feature_dir=search_target,
+            root_dir=root_arg,
+            tracker_dir=tracker_arg,
+            validator=validator,
+        )
+        if phase_res.is_valid:
+            sys.stdout.write(phase_res.diagnostic + "\n")
+            return 0
+        else:
+            sys.stderr.write(phase_res.diagnostic + "\n")
+            return 1
+
+    if getattr(args, "validate_concurrency", None) is not None:
+        target_ref = args.validate_concurrency or args.ticket_id
+        if not target_ref:
+            parser.print_usage(sys.stderr)
+            sys.stderr.write("Error: <ticket-id> is required for --validate-concurrency.\n")
+            return 1
+        search_target = tracker_arg or root_arg or REPO_ROOT
+        conc_res = _validate_ticket_concurrency(
+            target_ref,
+            feature_dir=search_target,
+            root_dir=root_arg,
+            tracker_dir=tracker_arg,
+            validator=validator,
+        )
+        if conc_res.is_valid:
+            sys.stdout.write(conc_res.diagnostic + "\n")
+            return 0
+        else:
+            sys.stderr.write(conc_res.diagnostic + "\n")
+            return 1
 
     if getattr(args, "circuit_breaker", None) is not None:
         raw_cb = args.circuit_breaker

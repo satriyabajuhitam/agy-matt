@@ -136,10 +136,13 @@ When invoking `/security-audit`, developers and agents can invoke without argume
 ## Execution Runbook
 
 ### Step 1: Scoping & Attack Surface Identification
-1. **Determine Target Scope ([AUTO-02], [DUDO-01])**:
+1. **Phase Boundary Precondition Validation ([ERR-EXCL-02])**:
+   - When `/security-audit` is invoked in a fresh session tab without prior phase completion recorded in the task graph, the evaluation skill MUST inspect on-disk state (`task-graph.md` and prerequisite phase artifacts) via `./scripts/resolve-ticket.sh --validate-phase-prerequisites security-audit`.
+   - If prerequisite phase clearance (prior completion of Implementation Swarm Phase 4 and Two-Axis Code Review Phase 5) is absent, the skill MUST halt execution immediately with an actionable diagnostic notice directing the operator to return to the Command Center to obtain a contextual evaluation brief.
+2. **Determine Target Scope ([AUTO-02], [DUDO-01])**:
    - If arguments are omitted on a feature branch: autonomously determine the base ref using `git merge-base main HEAD` and evaluate against the 5 full-stack threat vectors (Domain A) and CLI/infrastructure vectors (Domain B) without prompting for scoping flags.
    - If user explicitly passed `--staged`, `--branch <base>`, `--range <range>`, or `--all`, respect those flags.
-2. Gather changed files:
+3. Gather changed files:
    ```bash
    # For zero-argument feature branch diff against merge base:
    git diff $(git merge-base main HEAD)...HEAD --name-only
