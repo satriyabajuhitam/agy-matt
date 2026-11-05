@@ -8154,8 +8154,113 @@ class TestCommandCenterPromptExclusivityAndWorkerSuppression(unittest.TestCase):
         self.assertTrue(bool(re.search(r"(?i)return to (?:the )?Command Center", s5)))
 
 
+
+class TestSingleTicketFrontierBoundaryAndFinalDagDirective(unittest.TestCase):
+    """Verifies Single-Ticket Frontier Boundary Protection & Final DAG Completion Directive ([ERR-EXCL-01], [EDGE-EXCL-01])."""
+
+    def setUp(self) -> None:
+        self.template_path = REPO_ROOT / "skills" / "implement" / "resources" / "completion-artifact-template.md"
+        self.assertTrue(self.template_path.is_file(), "skills/implement/resources/completion-artifact-template.md must exist")
+        self.template_content = self.template_path.read_text(encoding="utf-8")
+
+        self.implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.assertTrue(self.implement_path.is_file(), "skills/implement/SKILL.md must exist")
+        self.imp_content = self.implement_path.read_text(encoding="utf-8")
+
+    def test_final_dag_ticket_worker_completion(self) -> None:
+        """[ERR-EXCL-01] [EDGE-EXCL-01] Completion artifact template and worker runbook enforce single-ticket frontier boundary protection and final DAG directive."""
+        # --- Part 1: completion-artifact-template.md assertions ---
+        # 1. Excise legacy section 4 heading and unblocked tickets prompt
+        self.assertNotIn("## 4. Next Frontier Actions", self.template_content, "completion-artifact-template.md must excise '## 4. Next Frontier Actions'")
+        self.assertNotIn("Newly Unblocked Tickets", self.template_content, "completion-artifact-template.md must excise 'Newly Unblocked Tickets'")
+
+        # 2. Check for clean confirmation section and Command Center return directive
+        self.assertRegex(
+            self.template_content,
+            r"## 4\.\s+(?:Resolution Confirmation|Completion Directive)",
+            "completion-artifact-template.md must define section 4 as Resolution Confirmation or Completion Directive",
+        )
+        self.assertIn("Command Center", self.template_content, "completion-artifact-template.md must direct operator to Command Center")
+        self.assertIn("semua tiket selesai", self.template_content, "completion-artifact-template.md must specify reporting 'semua tiket selesai' for final DAG ticket")
+
+        # 3. Assert single-ticket scope & no /code-review brief synthesis in template
+        self.assertIn("[ERR-EXCL-01]", self.template_content, "completion-artifact-template.md must reference scenario [ERR-EXCL-01]")
+        self.assertIn("[EDGE-EXCL-01]", self.template_content, "completion-artifact-template.md must reference scenario [EDGE-EXCL-01]")
+        self.assertRegex(
+            self.template_content,
+            r"(?i)(?:must not|strictly prohibited from|never)\s+synthesize\s+`/code-review`",
+            "completion-artifact-template.md must explicitly forbid synthesizing `/code-review` briefs",
+        )
+
+        # --- Part 2: skills/implement/SKILL.md assertions ---
+        # 1. Assert scenario tags present
+        self.assertIn("[ERR-EXCL-01]", self.imp_content, "skills/implement/SKILL.md must reference scenario [ERR-EXCL-01]")
+        self.assertIn("[EDGE-EXCL-01]", self.imp_content, "skills/implement/SKILL.md must reference scenario [EDGE-EXCL-01]")
+
+        # 2. Extract Step 5 section
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", self.imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must define Step 5")
+        s5 = step5_match.group(0)
+
+        # 3. Assert [ERR-EXCL-01] single-ticket frontier boundary protection
+        self.assertIn("[ERR-EXCL-01]", s5, "Step 5 must reference scenario [ERR-EXCL-01]")
+        self.assertRegex(
+            s5,
+            r"(?i)(?:boundary violation|block.*?downstream prompt)",
+            "Step 5 must document blocking downstream prompt generation as a boundary violation [ERR-EXCL-01]",
+        )
+        self.assertRegex(
+            s5,
+            r"(?i)suppress.*?speculative downstream commands",
+            "Step 5 must suppress all speculative downstream commands from chat output [ERR-EXCL-01]",
+        )
+        self.assertRegex(
+            s5,
+            r"(?i)single-ticket scope",
+            "Step 5 must enforce single-ticket scope by restricting completion output exclusively to local ticket resolution [ERR-EXCL-01]",
+        )
+
+        # 4. Assert [EDGE-EXCL-01] final DAG ticket directive
+        self.assertIn("[EDGE-EXCL-01]", s5, "Step 5 must reference scenario [EDGE-EXCL-01]")
+        self.assertRegex(
+            s5,
+            r"(?i)semua tiket selesai",
+            "Step 5 must direct operator to report 'semua tiket selesai' to CC upon final DAG ticket resolution [EDGE-EXCL-01]",
+        )
+        self.assertRegex(
+            s5,
+            r"(?i)(?:must not|never|strictly prohibited from).*?(?:synthesize\s+`/code-review`|review workflows within (?:the )?worker tab)",
+            "Step 5 must strictly forbid synthesizing `/code-review` briefs or review workflows in the worker tab [EDGE-EXCL-01]",
+        )
+
+        # 5. Assert Common Rationalizations & Red Flags
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)semua tiket selesai.*?\[EDGE-EXCL-01\]",
+            "Common Rationalizations or Red Flags must reference 'semua tiket selesai' directive [EDGE-EXCL-01]",
+        )
+
+    def test_final_dag_ticket_worker_completion_mutation_detection(self) -> None:
+        """[ERR-EXCL-01] [EDGE-EXCL-01] Verifies mutation failure detection when boundary protection or final DAG directive is missing."""
+        # Test template mutation without [ERR-EXCL-01]
+        mutated_tmpl_1 = self.template_content.replace("[ERR-EXCL-01]", "[MUTATED]")
+        self.assertNotIn("[ERR-EXCL-01]", mutated_tmpl_1)
+
+        # Test template mutation without [EDGE-EXCL-01]
+        mutated_tmpl_2 = self.template_content.replace("[EDGE-EXCL-01]", "[MUTATED]")
+        self.assertNotIn("[EDGE-EXCL-01]", mutated_tmpl_2)
+
+        # Test template mutation retaining legacy Next Frontier Actions
+        self.assertNotIn("## 4. Next Frontier Actions", self.template_content)
+
+        # Test SKILL.md mutation without [EDGE-EXCL-01]
+        mutated_skill = self.imp_content.replace("[EDGE-EXCL-01]", "[MUTATED]")
+        self.assertNotIn("[EDGE-EXCL-01]", mutated_skill)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

@@ -113,9 +113,11 @@ flowchart TD
      `[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`
    - Document session.json resolution and state teardown in `execution-state.json`.
 3. **Render Completion Artifact**: Render [Completion Artifact](./resources/completion-artifact-template.md).
-4. **Phase Boundary Transition, Single-Ticket Termination & Prompt Suppression Invariant ([TERM-01], [TERM-02], [EXCL-01], [EXCL-02])**:
+4. **Phase Boundary Transition, Single-Ticket Termination & Prompt Suppression Invariant ([TERM-01], [TERM-02], [EXCL-01], [EXCL-02], [ERR-EXCL-01], [EDGE-EXCL-01])**:
    - **Command Center Prompt Exclusivity ([EXCL-01])**: The Command Center session retains exclusive ownership of phase routing decisions and generating authoritative, copy-pasteable execution briefs for all downstream phases (`/implement`, `/code-review`, `/security-audit`, `/pr`, `/retro`).
    - **Worker Downstream Prompt Suppression ([EXCL-02])**: Fresh worker sessions (`/implement <ticket>`) are strictly forbidden from outputting `/implement <next-ticket>`, `/code-review`, or any subsequent phase commands.
+   - **Single-Ticket Frontier Boundary Protection ([ERR-EXCL-01])**: Worker agent execution policy MUST block downstream prompt generation as a boundary violation when attempting to inspect peer ticket dependencies or draft downstream starter prompts for unassigned tickets. The agent MUST suppress all speculative downstream commands from chat output and enforce single-ticket scope by restricting its completion output exclusively to local ticket resolution.
+   - **Final DAG Ticket Resolution Worker Completion ([EDGE-EXCL-01])**: When a fresh worker session executes the final remaining ticket in a task graph DAG where all peer tickets are resolved, passes verification, commits code, and completes local resolution, the worker MUST emit its ultra-lean status confirmation directing the operator to report final completion (`"semua tiket selesai"`) to CC. The worker MUST NOT synthesize `/code-review` briefs or initiate review workflows within the worker tab.
    - **Ultra-Lean Status Confirmation & Return Directive ([EXCL-02], [BIFUR-02])**: When execution concludes after passing the Double-Verification Gate and creating a verified slice commit, the worker runbook MUST instruct the worker to emit an ultra-lean status confirmation containing task identity, commit SHA, and report path, and explicitly instruct the operator to return to the Command Center to report completion.
    - **Single-Ticket Termination Invariant and Anti-Frontier-Draining ([TERM-01], [TERM-02])**: Coordinator immediately concludes its turn under Recommend-and-Stop. Strictly prohibited from recalculating the DAG frontier in the same session; frontier draining is exclusively reserved for `/implement-spec` ([TERM-02]).
    - **Lean Summary & Immediate Halt**: Emit Lean 3-Line Summary confirming on-disk update of `task-graph.md` with zero references to Brain UI Artifact mirroring. Prohibition of transcript diagram dumps ([SUMM-02]). Conclude immediately under Recommend-and-Stop.
@@ -133,6 +135,8 @@ When executing assigned tickets, models frequently rationalize shortcuts. Recogn
 - *"I can mark resolved as soon as Stage 1 reports green."* — Stage-Gated Single-Dispatch ([GATE-01]).
 - *"Now that this ticket is done, I should recalculate DAG and do next ticket."* — Single-Ticket Termination / Anti-Frontier-Draining: frontier draining is exclusively reserved for `/implement-spec` ([TERM-01], [TERM-02]).
 - *"I should tell the operator what command or ticket to run next."* — Command Center retains exclusive ownership of phase routing decisions and generating execution briefs ([EXCL-01]). Worker sessions must suppress downstream commands ([EXCL-02]).
+- *"I should check peer dependencies or draft prompts for next tickets."* — Blocked as a boundary violation; worker sessions must enforce single-ticket scope exclusively ([ERR-EXCL-01]).
+- *"Since this is the final ticket in the DAG, I should synthesize the `/code-review` brief or prompt."* — Rejection of downstream phase hopping. Direct operator to report `"semua tiket selesai"` to CC and conclude under Recommend-and-Stop ([EDGE-EXCL-01]).
 
 See [Rationalizations and Red Flags](references/rationalizations-and-red-flags.md) for full catalogue.
 
@@ -158,6 +162,8 @@ Halt implementation immediately if any of these red flags are detected:
 - Updating ticket status to `resolved` on disk before Double-Verification Gate exits code 0 ([GATE-01]).
 - Subagents attempting git commits or ticket resolution on disk ([PRUNE-01], [GATE-01]).
 - Outputting `/implement <next-ticket>`, `/code-review`, or any subsequent phase commands from worker session instead of directing operator return to Command Center ([EXCL-01], [EXCL-02]).
+- Inspecting peer ticket dependencies or drafting downstream starter prompts for unassigned tickets ([ERR-EXCL-01]).
+- Synthesizing `/code-review` briefs or review workflows within the worker tab upon final DAG ticket completion instead of directing operator to report `"semua tiket selesai"` to CC ([EDGE-EXCL-01]).
 
 See [Rationalizations and Red Flags](references/rationalizations-and-red-flags.md) for full red flags catalogue.
 
