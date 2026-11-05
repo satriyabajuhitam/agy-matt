@@ -858,11 +858,11 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`10-polyglot-subagent-regression-integrity-gate.md`**](./.scratch/track-46-audit-quick-wins/issues/10-polyglot-subagent-regression-integrity-gate.md) *(Completed & Verified)*: Hardened and verified the mechanical Polyglot Subagent Verification Invariant gate in `ManifestValidator` and wired it into `run_integrity_check()` in `scripts/internal/verify_integrity.py` ([POLY-01], [ERR-POLY-01]). Validates that `agents/spec-implementer.md`, `agents/bug-diagnoser.md`, and `agents/code-reviewer.md` enforce ticket-first `Verification:` contract priority and 4-tier polyglot fallback, rejecting any regression to hardcoded unconditional TypeScript-only compiler mandates with exit code `1` and explicit `POLYGLOT_VERIFICATION_VIOLATION` diagnostics. Verified with negative regression tests in `tests/test_polyglot_subagents.py` and 100% clean exit code 0 on `./scripts/verify-plugin-integrity.sh`. Verified commit `31b6611`.
 
 #### Track 51: Token and Context Hygiene — Subagent Orchestration Modularization, Progressive Disclosure Ceiling, and Local Resource Harmonization (ADR 0043) 🚀
-- **Status**: 🏁 Phase 7 Complete (Pull Request Published). Ready for Merge & Phase 8 Retrospective (`/retro`).
-- **Pull Request**: [PR #46 (`feat/track-51-token-and-context-hygiene`)](https://github.com/satriyabajuhitam/agy-matt/pull/46)
+- **Status**: 🎉 Track 51 Complete & Merged ([PR #46](https://github.com/satriyabajuhitam/agy-matt/pull/46) merged to `main` at `1802b65`).
+- **Pull Request**: [PR #46 (`feat/track-51-token-and-context-hygiene`)](https://github.com/satriyabajuhitam/agy-matt/pull/46) (Merged)
 - **Issue Tracker**: [`.scratch/track-51-token-and-context-hygiene/issues/`](./.scratch/track-51-token-and-context-hygiene/issues/) (8 tracer-bullet tickets resolved)
-- **Active Branch**: `feat/track-51-token-and-context-hygiene`
-- **Active Phase**: Phase 8 Retrospective (`/retro`)
+- **Active Branch**: `main`
+- **Active Phase**: Phase 8 Retrospective (`/retro`) or Inception on Track 52
 - **Active Frontier**: (None - 100% DAG Resolved, PR #46 Published)
 - **Two-Axis Code Review**: [`.scratch/track-51-token-and-context-hygiene/code-review.md`](./.scratch/track-51-token-and-context-hygiene/code-review.md) (**PASS** / **CONFORMANT**)
 - **Semantic Security Audit**: [`.scratch/track-51-token-and-context-hygiene/security-audit.md`](./.scratch/track-51-token-and-context-hygiene/security-audit.md) (**PASSED (ADVISORY)** — 0 Critical/High findings, Gate: UNBLOCKED)
