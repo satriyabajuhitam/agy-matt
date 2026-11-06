@@ -202,7 +202,6 @@ class PythonASTTransformer(ast.NodeTransformer):
                     arg_node.arg = new_id
                     self.modified = True
 
-                    # Rename identifier occurrences inside function body
                     class ScopeParamRenamer(ast.NodeTransformer):
                         def visit_Name(self, name_node: ast.Name) -> ast.AST:
                             if name_node.id == old_id:
@@ -261,7 +260,6 @@ class PythonASTTransformer(ast.NodeTransformer):
                     continue
 
                 dummy_args = dummy_func.args
-                # Standard args
                 for idx, new_arg in enumerate(dummy_args.args):
                     has_default = idx < len(dummy_args.defaults)
                     if has_default:
@@ -276,7 +274,6 @@ class PythonASTTransformer(ast.NodeTransformer):
                             node.args.args.append(new_arg)
                     self.modified = True
 
-                # Kwonly args
                 for idx, new_kwarg in enumerate(dummy_args.kwonlyargs):
                     node.args.kwonlyargs.append(new_kwarg)
                     node.args.kw_defaults.append(
@@ -563,7 +560,6 @@ def parse_cli_args(argv: Sequence[str]) -> Tuple[Optional[TransformOptions], int
             )
         )
 
-    # Resolve target files
     resolved_files: List[Path] = []
     if args.files:
         for f in args.files:
@@ -581,7 +577,6 @@ def parse_cli_args(argv: Sequence[str]) -> Tuple[Optional[TransformOptions], int
             elif p.is_dir():
                 resolved_files.extend(f.resolve() for f in p.glob("**/*.py") if f.is_file())
 
-    # De-duplicate file list
     unique_files = sorted(set(resolved_files))
 
     options = TransformOptions(

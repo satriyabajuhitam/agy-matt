@@ -20,6 +20,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Protocol,
     Sequence,
     Set,
     Tuple,
@@ -102,14 +103,14 @@ def reset_sequences() -> None:
 # 2. Attribute Merging & Value Resolution Utilities
 # ============================================================================
 
-def deep_merge(target: Any, source: Any) -> Any:
+def deep_merge(target: object, source: object) -> object:
     """Recursively merges source values or dictionaries into target without in-place mutation.
 
     If target is a Pydantic model instance, its attribute dictionary is extracted
     prior to merging to support partial nested updates.
     """
-    if hasattr(target, "model_dump") and callable(target.model_dump):
-        target = target.model_dump()
+    if hasattr(target, "model_dump") and callable(getattr(target, "model_dump", None)):
+        target = getattr(target, "model_dump")()
 
     if isinstance(target, dict) and isinstance(source, dict):
         merged: Dict[str, Any] = target.copy()
@@ -122,10 +123,11 @@ def deep_merge(target: Any, source: Any) -> Any:
     return source
 
 
-def resolve_value(val: Any) -> Any:
+def resolve_value(val: object) -> object:
     """Recursively resolves callables, sequences, and factory builders in nested structures."""
     if callable(val) and not isinstance(val, type):
-        return resolve_value(val())
+        fn = cast(Callable[..., object], val)
+        return resolve_value(fn())
     if isinstance(val, dict):
         return {k: resolve_value(v) for k, v in val.items()}
     if isinstance(val, list):
@@ -161,8 +163,9 @@ class Factory(Generic[TModel]):
         merged_defaults = deep_merge(base_attributes, self.defaults)
         merged_payload = deep_merge(merged_defaults, overrides)
         resolved_payload = resolve_value(merged_payload)
+        payload_dict = cast(Dict[str, Any], resolved_payload) if isinstance(resolved_payload, dict) else {}
 
-        return cast(TModel, self.model_cls(**resolved_payload))
+        return cast(TModel, self.model_cls(**payload_dict))
 
 
     def __call__(self, **overrides: Any) -> TModel:
@@ -192,7 +195,7 @@ def define_factory(
         if callable(default_builder_fn):
             builder_fn = default_builder_fn
         elif isinstance(default_builder_fn, dict):
-            defaults = deep_merge(default_builder_fn, defaults)
+            defaults = cast(Dict[str, Any], deep_merge(default_builder_fn, defaults))
         else:
             raise TypeError(
                 f"default_builder_fn must be callable or dict, got {type(default_builder_fn).__name__}"
@@ -298,6 +301,28 @@ class TopologicalPlan(List[Type[Any]]):
         self.cycles_detected: List[List[Type[Any]]] = cycles_detected or []
 
 
+def _extract_fk_descriptor(fk: object) -> tuple[str, str, str, bool]:
+    """Extracts target table, foreign key column, target column, and nullability from an FK descriptor.
+
+    Returns:
+        tuple[str, str, str, bool]: (target_table_name, fk_col, target_col, is_nullable)
+    """
+    col = getattr(fk, "column", None)
+    col_table = getattr(col, "table", None)
+    if col_table is not None and hasattr(col_table, "name"):
+        target_table_name = str(col_table.name)
+    else:
+        colspec = getattr(fk, "_colspec", "")
+        target_table_name = str(colspec).split(".")[0]
+
+    parent = getattr(fk, "parent", None)
+    fk_col = str(parent.name) if parent is not None and hasattr(parent, "name") else ""
+    target_col = str(col.name) if col is not None and hasattr(col, "name") else "id"
+    is_nullable = bool(getattr(parent, "nullable", True))
+
+    return target_table_name, fk_col, target_col, is_nullable
+
+
 def topological_sort_models(
     models: Sequence[Type[Any]],
     handle_cycles: bool = True,
@@ -327,13 +352,7 @@ def topological_sort_models(
     for m in model_list:
         if hasattr(m, "__table__") and hasattr(m.__table__, "foreign_keys"):
             for fk in m.__table__.foreign_keys:
-                target_table_name = (
-                    fk.column.table.name if hasattr(fk, "column") and hasattr(fk.column, "table")
-                    else str(fk._colspec).split(".")[0]
-                )
-                fk_col = fk.parent.name if hasattr(fk, "parent") and hasattr(fk.parent, "name") else ""
-                target_col = fk.column.name if hasattr(fk, "column") and hasattr(fk.column, "name") else "id"
-                is_nullable = bool(getattr(fk.parent, "nullable", True))
+                target_table_name, fk_col, target_col, is_nullable = _extract_fk_descriptor(fk)
 
                 target_model = table_to_model.get(target_table_name)
                 if target_model and target_model in model_set:
@@ -455,15 +474,24 @@ def topological_sort_models(
     )
 
 
+class DbSessionProtocol(Protocol):
+    """Structural protocol defining standard relational database session transaction lifecycle methods."""
+
+    def add(self, instance: object) -> None: ...
+    def flush(self) -> None: ...
+    def commit(self) -> None: ...
+    def rollback(self) -> None: ...
+
+
 class DatabaseSeeder:
     """Relational database seeder with topological foreign-key ordering and transaction safety."""
 
     def __init__(
         self,
-        session: Any,
-        models: Optional[Sequence[Type[Any]]] = None,
+        session: DbSessionProtocol | object,
+        models: Optional[Sequence[Type[object]]] = None,
     ) -> None:
-        self.session = session
+        self.session: Any = session
         self.models: List[Type[Any]] = list(models) if models else []
         self._seeded_instances: Dict[Type[Any], List[Any]] = {}
         self._table_to_model: Dict[str, Type[Any]] = {}
@@ -486,17 +514,11 @@ class DatabaseSeeder:
             return
 
         for fk in model_cls.__table__.foreign_keys:
-            fk_col = fk.parent.name if hasattr(fk, "parent") and hasattr(fk.parent, "name") else ""
+            target_table, fk_col, target_col, _ = _extract_fk_descriptor(fk)
             if not fk_col:
                 continue
 
             if fk_col not in attrs or attrs[fk_col] is None:
-                target_table = (
-                    fk.column.table.name if hasattr(fk, "column") and hasattr(fk.column, "table")
-                    else str(fk._colspec).split(".")[0]
-                )
-                target_col = fk.column.name if hasattr(fk, "column") and hasattr(fk.column, "name") else "id"
-
                 target_model = self._table_to_model.get(target_table)
                 if not target_model:
                     for seeded_cls in self._seeded_instances:
@@ -626,8 +648,8 @@ class DatabaseSeeder:
 
 
 def create_db_seeder(
-    session: Any,
-    models: Optional[Sequence[Type[Any]]] = None,
+    session: DbSessionProtocol | object,
+    models: Optional[Sequence[Type[object]]] = None,
 ) -> DatabaseSeeder:
     """Creates a relational DatabaseSeeder instance bound to an active database session."""
     return DatabaseSeeder(session=session, models=models)
