@@ -10,7 +10,8 @@ SCRIPT_PATH=""
 TARGET_GLOB="**/*.{ts,tsx}"
 DRY_RUN=false
 VERBOSE=false
-COMPILER_CMD="npx tsc --noEmit"
+COMPILER_CMD=""
+COMPILER_CHECK_EXPLICIT=false
 RUNNER=""
 
 show_usage() {
@@ -26,14 +27,14 @@ Optional Arguments:
   -t, --target <glob>         File glob or path pattern to transform (default: "**/*.{ts,tsx}")
   -d, --dry-run               Execute transform, display git diff --stat, and automatically rollback
   -v, --verbose               Enable detailed diagnostic output
-      --compiler-check <cmd>  Command for post-transform verification (default: "npx tsc --noEmit")
+      --compiler-check <cmd>  Command for post-transform verification (overrides 4-tier compiler cascade)
       --runner <cmd>          Custom runner to invoke script (e.g. "python3", "npx tsx", "node", "go run")
   -h, --help                  Show this help message and exit
 
 Auto-Rollback Gate Protocol:
   Step 1: Pre-flight Clean Git Status Check (rejects dirty working tree)
   Step 2: Deterministic AST Execution (<2s transform execution)
-  Step 3: Verification & Auto-Rollback Gate (git checkout -- . on error or dry-run)
+  Step 3: Verification & Auto-Rollback Gate (4-tier compiler cascade, git checkout -- . on error or dry-run)
 EOF
 }
 
@@ -113,11 +114,143 @@ validate_runtime() {
     fi
 }
 
+# -----------------------------------------------------------------------------
+# Rollback Protocol
+# -----------------------------------------------------------------------------
+execute_rollback() {
+    local reason="${1:-Compiler verification failed!}"
+    echo "[AUTO-ROLLBACK] $reason" >&2
+    echo "[AUTO-ROLLBACK] Reverting all file modifications across working tree..." >&2
+    git checkout -- . 2>/dev/null || true
+    git clean -fd 2>/dev/null || true
+    echo "[AUTO-ROLLBACK] Workspace successfully restored to clean state." >&2
+}
+
+# -----------------------------------------------------------------------------
+# Polyglot Compiler Auto-Rollback Cascade
+# -----------------------------------------------------------------------------
+resolve_compiler_check() {
+    # Tier 1: Explicit CLI flag (--compiler-check)
+    if [[ "$COMPILER_CHECK_EXPLICIT" == "true" ]]; then
+        if [[ "$VERBOSE" == "true" ]]; then
+            echo "[VERBOSE] Resolved compiler check (Tier 1 - CLI argument): $COMPILER_CMD"
+        fi
+        return 0
+    fi
+
+    local repo_root
+    repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+
+    # Tier 2: Workspace root script (./scripts/verify-build.sh)
+    if [[ -x "./scripts/verify-build.sh" ]]; then
+        COMPILER_CMD="./scripts/verify-build.sh"
+        if [[ "$VERBOSE" == "true" ]]; then
+            echo "[VERBOSE] Resolved compiler check (Tier 2 - ./scripts/verify-build.sh): $COMPILER_CMD"
+        fi
+        return 0
+    elif [[ -x "${repo_root}/scripts/verify-build.sh" ]]; then
+        COMPILER_CMD="${repo_root}/scripts/verify-build.sh"
+        if [[ "$VERBOSE" == "true" ]]; then
+            echo "[VERBOSE] Resolved compiler check (Tier 2 - ${repo_root}/scripts/verify-build.sh): $COMPILER_CMD"
+        fi
+        return 0
+    fi
+
+    # Tier 3: Manifest heuristics
+    # Language match heuristic for polyglot monorepos [EDGE-CASCADE-01]
+    case "$SCRIPT_PATH" in
+        *.py)
+            if [[ -f "pyproject.toml" || -f "mypy.ini" || -f "setup.cfg" || \
+                  -f "${repo_root}/pyproject.toml" || -f "${repo_root}/mypy.ini" || -f "${repo_root}/setup.cfg" ]]; then
+                if command -v mypy >/dev/null 2>&1 || python3 -m mypy --version >/dev/null 2>&1; then
+                    COMPILER_CMD="python3 -m mypy ."
+                elif command -v ruff >/dev/null 2>&1; then
+                    COMPILER_CMD="ruff check ."
+                else
+                    COMPILER_CMD="python3 -m mypy ."
+                fi
+                if [[ "$VERBOSE" == "true" ]]; then
+                    echo "[VERBOSE] Resolved compiler check (Tier 3 - Script language match Python): $COMPILER_CMD"
+                fi
+                return 0
+            fi
+            ;;
+        *.rs)
+            if [[ -f "Cargo.toml" || -f "${repo_root}/Cargo.toml" ]]; then
+                COMPILER_CMD="cargo check"
+                if [[ "$VERBOSE" == "true" ]]; then
+                    echo "[VERBOSE] Resolved compiler check (Tier 3 - Script language match Rust): $COMPILER_CMD"
+                fi
+                return 0
+            fi
+            ;;
+        *.go)
+            if [[ -f "go.mod" || -f "${repo_root}/go.mod" ]]; then
+                COMPILER_CMD="go vet ./..."
+                if [[ "$VERBOSE" == "true" ]]; then
+                    echo "[VERBOSE] Resolved compiler check (Tier 3 - Script language match Go): $COMPILER_CMD"
+                fi
+                return 0
+            fi
+            ;;
+        *.ts|*.tsx|*.js)
+            if [[ -f "tsconfig.json" || -f "package.json" || \
+                  -f "${repo_root}/tsconfig.json" || -f "${repo_root}/package.json" ]]; then
+                COMPILER_CMD="npx tsc --noEmit"
+                if [[ "$VERBOSE" == "true" ]]; then
+                    echo "[VERBOSE] Resolved compiler check (Tier 3 - Script language match TypeScript/Node): $COMPILER_CMD"
+                fi
+                return 0
+            fi
+            ;;
+    esac
+
+    # Standard Tier 3 manifest precedence order [CASCADE-02]
+    if [[ -f "pyproject.toml" || -f "mypy.ini" || -f "setup.cfg" || \
+          -f "${repo_root}/pyproject.toml" || -f "${repo_root}/mypy.ini" || -f "${repo_root}/setup.cfg" ]]; then
+        if command -v mypy >/dev/null 2>&1 || python3 -m mypy --version >/dev/null 2>&1; then
+            COMPILER_CMD="python3 -m mypy ."
+        elif command -v ruff >/dev/null 2>&1; then
+            COMPILER_CMD="ruff check ."
+        else
+            COMPILER_CMD="python3 -m mypy ."
+        fi
+        if [[ "$VERBOSE" == "true" ]]; then
+            echo "[VERBOSE] Resolved compiler check (Tier 3 - Python manifest): $COMPILER_CMD"
+        fi
+        return 0
+    elif [[ -f "Cargo.toml" || -f "${repo_root}/Cargo.toml" ]]; then
+        COMPILER_CMD="cargo check"
+        if [[ "$VERBOSE" == "true" ]]; then
+            echo "[VERBOSE] Resolved compiler check (Tier 3 - Rust manifest Cargo.toml): $COMPILER_CMD"
+        fi
+        return 0
+    elif [[ -f "go.mod" || -f "${repo_root}/go.mod" ]]; then
+        COMPILER_CMD="go vet ./..."
+        if [[ "$VERBOSE" == "true" ]]; then
+            echo "[VERBOSE] Resolved compiler check (Tier 3 - Go manifest go.mod): $COMPILER_CMD"
+        fi
+        return 0
+    elif [[ -f "tsconfig.json" || -f "package.json" || \
+            -f "${repo_root}/tsconfig.json" || -f "${repo_root}/package.json" ]]; then
+        COMPILER_CMD="npx tsc --noEmit"
+        if [[ "$VERBOSE" == "true" ]]; then
+            echo "[VERBOSE] Resolved compiler check (Tier 3 - TypeScript/Node manifest): $COMPILER_CMD"
+        fi
+        return 0
+    fi
+
+    # Tier 4: Advisory fallback (no matching manifest detected)
+    echo "Warning: No compiler manifest or verification script detected. Skipping compiler verification (Tier 4 advisory fallback)." >&2
+    COMPILER_CMD=""
+    return 0
+}
+
 # Parse CLI options
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -s|--script)
-            if [[ -z "${2:-}" || "$2" == -* ]]; then
+            if [[ -z "${2:-}" || -z "${2//[[:space:]]/}" || "$2" == -* ]]; then
                 echo "Error: --script requires a file path argument." >&2
                 exit 1
             fi
@@ -125,7 +258,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         -t|--target)
-            if [[ -z "${2:-}" || "$2" == -* ]]; then
+            if [[ -z "${2:-}" || -z "${2//[[:space:]]/}" || "$2" == -* ]]; then
                 echo "Error: --target requires a glob pattern argument." >&2
                 exit 1
             fi
@@ -141,15 +274,16 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --compiler-check)
-            if [[ -z "${2:-}" || "$2" == -* ]]; then
+            if [[ -z "${2:-}" || -z "${2//[[:space:]]/}" || "$2" == -* ]]; then
                 echo "Error: --compiler-check requires a command string." >&2
                 exit 1
             fi
             COMPILER_CMD="$2"
+            COMPILER_CHECK_EXPLICIT=true
             shift 2
             ;;
         --runner)
-            if [[ -z "${2:-}" || "$2" == -* ]]; then
+            if [[ -z "${2:-}" || -z "${2//[[:space:]]/}" || "$2" == -* ]]; then
                 echo "Error: --runner requires a command string." >&2
                 exit 1
             fi
@@ -236,9 +370,7 @@ set -e
 
 if [[ $TRANSFORM_EXIT_CODE -ne 0 ]]; then
     echo "Error: Codemod transformer script execution failed with exit code $TRANSFORM_EXIT_CODE." >&2
-    echo "[AUTO-ROLLBACK] Reverting any uncommitted file changes..." >&2
-    git checkout -- . 2>/dev/null || true
-    git clean -fd 2>/dev/null || true
+    execute_rollback "Reverting any uncommitted file changes..."
     exit "$TRANSFORM_EXIT_CODE"
 fi
 
@@ -260,6 +392,13 @@ if [[ "$DRY_RUN" == "true" ]]; then
     exit 0
 fi
 
+resolve_compiler_check
+
+if [[ -z "$COMPILER_CMD" ]]; then
+    echo "[SUCCESS] Codemod applied successfully (compiler verification skipped by Tier 4 advisory fallback)."
+    exit 0
+fi
+
 if [[ "$VERBOSE" == "true" ]]; then
     echo "[VERBOSE] Step 3: Running compiler verification: $COMPILER_CMD"
 fi
@@ -270,11 +409,7 @@ COMPILER_EXIT_CODE=$?
 set -e
 
 if [[ $COMPILER_EXIT_CODE -ne 0 ]]; then
-    echo "[AUTO-ROLLBACK] TypeScript compiler verification failed! (Command: '$COMPILER_CMD')" >&2
-    echo "[AUTO-ROLLBACK] Reverting all file modifications across working tree..." >&2
-    git checkout -- .
-    git clean -fd
-    echo "[AUTO-ROLLBACK] Workspace successfully restored to clean state." >&2
+    execute_rollback "Compiler verification failed! (Command: '$COMPILER_CMD')"
     exit 1
 fi
 
