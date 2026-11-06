@@ -24,7 +24,13 @@ from factory_template import (
     Factory,
     create_scenario,
     deep_merge,
+    topological_sort_models,
+    create_db_seeder,
+    DatabaseSeeder,
+    TopologicalSortError,
+    SeedingError,
 )
+
 
 
 class UserModel(BaseModel):
@@ -320,5 +326,191 @@ class TestFileConventionsAndSymlink(unittest.TestCase):
         self.assertTrue(alias_file.exists(), f"Missing alias {alias_file}")
 
 
+# ============================================================================
+# SQLAlchemy 2.0 Test Models for Topological Sorting & Seeding
+# ============================================================================
+
+from sqlalchemy import ForeignKey, Integer, String, create_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+
+
+class SqlTestBase(DeclarativeBase):
+    pass
+
+
+class SqlTenant(SqlTestBase):
+    __tablename__ = "sql_tenants"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(50), unique=True)
+
+
+class SqlUser(SqlTestBase):
+    __tablename__ = "sql_users"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(Integer, ForeignKey("sql_tenants.id"))
+    manager_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("sql_users.id"), nullable=True)
+    email: Mapped[str] = mapped_column(String(100), unique=True)
+
+
+class SqlProject(SqlTestBase):
+    __tablename__ = "sql_projects"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(Integer, ForeignKey("sql_tenants.id"))
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("sql_users.id"))
+    title: Mapped[str] = mapped_column(String(100))
+
+
+class SqlNodeA(SqlTestBase):
+    __tablename__ = "sql_node_a"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    b_id: Mapped[int] = mapped_column(Integer, ForeignKey("sql_node_b.id"), nullable=False)
+
+
+class SqlNodeB(SqlTestBase):
+    __tablename__ = "sql_node_b"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    a_id: Mapped[int] = mapped_column(Integer, ForeignKey("sql_node_a.id"), nullable=False)
+
+
+class SqlCompany(SqlTestBase):
+    __tablename__ = "sql_companies"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(50))
+    ceo_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("sql_employees.id"), nullable=True)
+
+
+class SqlEmployee(SqlTestBase):
+    __tablename__ = "sql_employees"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(Integer, ForeignKey("sql_companies.id"))
+    name: Mapped[str] = mapped_column(String(50))
+
+
+class TestTopologicalSortModels(unittest.TestCase):
+    """Verifies [PY-SCEN-03] and [EDGE-PY-SCEN-01] model dependency analysis and topological sorting."""
+
+    def test_topological_sort_linear_and_dag_hierarchy(self):
+        """[PY-SCEN-03]: Sorts table insertions in topological foreign-key order (parent before child)."""
+        # Given arbitrary order: Project depends on Tenant and User; User depends on Tenant.
+        models = [SqlProject, SqlUser, SqlTenant]
+        sorted_models = topological_sort_models(models)
+
+        # Tenant must precede User, and User must precede Project
+        self.assertEqual(list(sorted_models), [SqlTenant, SqlUser, SqlProject])
+
+    def test_topological_sort_detects_self_referential_dependency(self):
+        """[EDGE-PY-SCEN-01]: Detects self-referential relationships and enables two-pass insertion."""
+        # SqlUser has manager_id -> SqlUser.id
+        sorted_models = topological_sort_models([SqlUser, SqlTenant])
+
+        self.assertEqual(list(sorted_models), [SqlTenant, SqlUser])
+        # Two-pass field metadata recorded for self-referential manager_id
+        two_pass_fields = getattr(sorted_models, "two_pass_fields", [])
+        self.assertTrue(any(f.fk_column == "manager_id" for f in two_pass_fields))
+
+    def test_topological_sort_unresolvable_circular_dependency_raises_error(self):
+        """[EDGE-PY-SCEN-01]: Non-nullable mutual dependencies raise descriptive TopologicalSortError."""
+        with self.assertRaises(TopologicalSortError) as ctx:
+            topological_sort_models([SqlNodeA, SqlNodeB])
+
+        err_msg = str(ctx.exception)
+        self.assertTrue("Circular" in err_msg or "cycle" in err_msg.lower())
+        self.assertTrue("SqlNodeA" in err_msg or "sql_node_a" in err_msg)
+
+    def test_topological_sort_resolves_circular_with_nullable_fk(self):
+        """[EDGE-PY-SCEN-01]: Resolves mutual cycle with nullable FK via two-pass insertion strategy."""
+        plan = topological_sort_models([SqlCompany, SqlEmployee])
+
+        # Both models included in plan
+        self.assertEqual(len(plan), 2)
+        # Deferred FK recorded for two-pass insertion
+        two_pass_fields = getattr(plan, "two_pass_fields", [])
+        self.assertTrue(any(f.fk_column == "ceo_id" for f in two_pass_fields))
+
+
+class TestRelationalDatabaseSeeder(unittest.TestCase):
+    """Verifies [PY-SCEN-03], [ERR-PY-SCEN-03], and [EDGE-PY-SCEN-01] database seeding and rollback."""
+
+    def setUp(self):
+        self.engine = create_engine("sqlite:///:memory:")
+        SqlTestBase.metadata.create_all(self.engine)
+        self.session_factory = sessionmaker(bind=self.engine)
+        reset_sequences()
+
+    def tearDown(self):
+        self.engine.dispose()
+
+    def test_seeder_persists_in_topological_order_and_propagates_fks(self):
+        """[PY-SCEN-03]: Seeds entities in topological order and dynamically propagates foreign keys."""
+        with self.session_factory() as session:
+            seeder = create_db_seeder(session)
+
+            # Passed in non-topological order: Project, User, Tenant
+            results = seeder.seed([
+                (SqlProject, {"title": "Lunar Launch"}),
+                (SqlUser, {"email": "commander@lunar.corp"}),
+                (SqlTenant, {"name": "Lunar Operations"}),
+            ])
+
+            seeded_tenant = results[SqlTenant][0]
+            seeded_user = results[SqlUser][0]
+            seeded_project = results[SqlProject][0]
+
+            self.assertIsNotNone(seeded_tenant.id)
+            self.assertIsNotNone(seeded_user.id)
+            self.assertIsNotNone(seeded_project.id)
+
+            # Parent entity (Tenant) was seeded before User, and PK propagated to user.tenant_id
+            self.assertEqual(seeded_user.tenant_id, seeded_tenant.id)
+            # Primary keys propagated to child foreign keys
+            self.assertEqual(seeded_project.tenant_id, seeded_tenant.id)
+            self.assertEqual(seeded_project.user_id, seeded_user.id)
+
+            # Verify records exist in DB
+            db_user = session.get(SqlUser, seeded_user.id)
+            self.assertIsNotNone(db_user)
+            self.assertEqual(db_user.email, "commander@lunar.corp")
+
+    def test_seeder_transaction_rollback_on_constraint_failure(self):
+        """[ERR-PY-SCEN-03]: Database insert constraint violation triggers session.rollback() and re-raises."""
+        with self.session_factory() as session:
+            seeder = create_db_seeder(session)
+
+            # Seed an initial valid tenant and user
+            seeder.seed_entity(SqlTenant, name="Alpha Corp")
+            seeder.seed_entity(SqlUser, email="unique@alpha.com")
+
+            # Attempt to seed an entity with duplicate email (unique constraint violation)
+            with self.assertRaises(SeedingError) as ctx:
+                seeder.seed_entity(SqlUser, email="unique@alpha.com")
+
+            err_msg = str(ctx.exception)
+            self.assertIn("SqlUser", err_msg)
+
+            # Verify transaction was rolled back and session has no uncommitted pending objects
+            self.assertEqual(len(session.new), 0)
+
+    def test_seeder_two_pass_circular_and_self_referential_resolution(self):
+        """[EDGE-PY-SCEN-01]: Executes two-pass insertion for circular and self-referential relationships."""
+        with self.session_factory() as session:
+            seeder = create_db_seeder(session)
+
+            # Seed circular models: SqlCompany and SqlEmployee
+            results = seeder.seed([
+                (SqlCompany, {"name": "Apex Holdings"}),
+                (SqlEmployee, {"name": "Alice CEO"}),
+            ])
+
+            company = results[SqlCompany][0]
+            employee = results[SqlEmployee][0]
+
+            self.assertIsNotNone(company.id)
+            self.assertIsNotNone(employee.id)
+            # Two-pass insertion resolved: company.ceo_id points to employee.id, employee.company_id points to company.id
+            self.assertEqual(employee.company_id, company.id)
+            self.assertEqual(company.ceo_id, employee.id)
+
+
 if __name__ == "__main__":
     unittest.main()
+

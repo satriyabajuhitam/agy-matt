@@ -114,6 +114,9 @@ The canonical Python factory blueprint is located at [`resources/factory_templat
 2. **`reset_sequences()`**: Global reset registry for test isolation.
 3. **`define_factory(model_cls, default_builder_fn=None, **defaults)`**: Produces validated Pydantic v2 `BaseModel` instances with deep partial override merging and boundary schema validation.
 4. **`create_scenario(name, registry, *args, **kwargs)`**: Scenario composer with registration error reporting.
+5. **`topological_sort_models(models, handle_cycles=True)`**: Analyzes model foreign-key dependencies, sorting tables in topological order (parent before child) while detecting self-referential and circular relationships with two-pass insertion metadata or raising `TopologicalSortError`.
+6. **`create_db_seeder(session, models=None)`**: Relational database seeder executing insertions in topological order, dynamically propagating primary keys to child foreign-key columns, resolving two-pass cycles, and executing `session.rollback()` on persistence constraint failure (`SeedingError`).
+
 
 ---
 
