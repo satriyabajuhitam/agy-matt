@@ -3462,6 +3462,89 @@ class TestCliJsonAndIntegrity(unittest.TestCase):
         )
 
 
+class TestSwarmOrchestration(unittest.TestCase):
+    """
+    [SWARM-01] / [SWARM-02] acceptance tests for the Two-Stage Ephemeral Boost Swarm.
+
+    These tests inspect the authoritative skill and agent markdown documents to
+    confirm that the two-stage orchestration lifecycle and Three-Tag Handoff Contract
+    are formally defined at their canonical seams.
+    """
+
+    REPO_ROOT = os.path.join(os.path.dirname(__file__), "..")
+    SKILL_PATH = os.path.join(REPO_ROOT, "skills", "research", "SKILL.md")
+    AGENT_PATH = os.path.join(REPO_ROOT, "agents", "primary-researcher.md")
+
+    def _read(self, path: str) -> str:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # ------------------------------------------------------------------
+    # [SWARM-01] Stage 1 output path definition
+    # ------------------------------------------------------------------
+
+    def test_swarm_orchestration_stage1_output_path(self) -> None:
+        """
+        [SWARM-01]: skills/research/SKILL.md must define Stage 1 writing
+        the thesis buffer to .scratch/research/<slug>.stage1.md.
+        """
+        content = self._read(self.SKILL_PATH)
+
+        self.assertIn(
+            ".stage1.md",
+            content,
+            "SKILL.md must reference the Stage 1 buffer path ending in .stage1.md",
+        )
+        self.assertIn(
+            ".scratch/research/",
+            content,
+            "SKILL.md must reference the .scratch/research/ directory for Stage 1 output",
+        )
+        self.assertIn(
+            "Stage 1",
+            content,
+            "SKILL.md must explicitly define a 'Stage 1' phase in the Two-Stage Swarm section",
+        )
+        self.assertIn(
+            "Stage 2",
+            content,
+            "SKILL.md must explicitly define a 'Stage 2' phase in the Two-Stage Swarm section",
+        )
+
+    # ------------------------------------------------------------------
+    # [SWARM-02] Three-Tag Handoff Contract definition
+    # ------------------------------------------------------------------
+
+    def test_swarm_orchestration_three_tag_contract(self) -> None:
+        """
+        [SWARM-02]: skills/research/SKILL.md must define the Three-Tag Contract
+        with <original_task>, <prior_attempt>, and <instructions> XML tags
+        for the Stage 2 dispatch prompt.
+        """
+        content = self._read(self.SKILL_PATH)
+
+        self.assertIn(
+            "<original_task>",
+            content,
+            "SKILL.md must include the <original_task> XML tag in the Three-Tag Contract",
+        )
+        self.assertIn(
+            "<prior_attempt>",
+            content,
+            "SKILL.md must include the <prior_attempt> XML tag in the Three-Tag Contract",
+        )
+        self.assertIn(
+            "<instructions>",
+            content,
+            "SKILL.md must include the <instructions> XML tag in the Three-Tag Contract",
+        )
+        self.assertIn(
+            "Three-Tag",
+            content,
+            "SKILL.md must name the 'Three-Tag' Handoff Contract for Stage 2 dispatch",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 

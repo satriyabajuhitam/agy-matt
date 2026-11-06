@@ -113,3 +113,71 @@ When the subagent completes, notify the primary conversation thread with a conci
 
 - [Source Hierarchy Guide](references/SOURCE-HIERARCHY.md): Clear Tier 1, Tier 2, and Forbidden source definitions.
 - [Research Note Template](resources/research-note-template.md): Standardized Markdown template for cited research notes.
+
+---
+
+## Two-Stage Ephemeral Boost Swarm {#two_stage_swarm}
+
+The `/research` skill orchestrates a **dialectical Two-Stage Ephemeral Boost Swarm** to separate the fact-finding legwork from adversarial cross-examination, keeping both phases isolated in pristine subagent context windows and the primary Pipeline Coordinator session lean (< 15,000 tokens).
+
+### Stage 1: Thesis Builder (Primary Fact-Finder)
+
+**Dispatch parameters:**
+```json
+{
+  "TypeName": "primary-researcher",
+  "Role": "Primary Fact-Finder",
+  "Workspace": "inherit",
+  "Model": "flash"
+}
+```
+
+**Stage 1 responsibilities:**
+1. Trace all technical assertions to Tier 1 / Tier 2 primary sources.
+2. Persist the initial thesis buffer to **`.scratch/research/<slug>.stage1.md`** before reporting completion.
+3. Report completion to the coordinator with a structured `send_message` including the buffer path.
+
+**[SWARM-01] invariant**: The coordinator validates that `.scratch/research/<slug>.stage1.md` exists and has a non-zero byte size before advancing to Stage 2. If the buffer is missing or empty, the coordinator logs `STAGE1_BUFFER_MISSING`, aborts Stage 2 dispatch, and prompts Stage 1 for buffer regeneration.
+
+**[ERR-SWARM-01] invariant**: The coordinator is strictly barred from calling `search_web`, `read_url_content`, or executing monolithic research directly in the primary session. All external reading legwork is delegated exclusively to ephemeral subagents.
+
+### Stage 2: Adversarial Fact-Checker (Fresh Context Window)
+
+Stage 2 is dispatched as a **brand-new subagent** (`invoke_subagent`) with a fresh conversation ID and zero prior conversational tokens. The coordinator MUST NOT send instructions via `send_message` to the Stage 1 conversation ID ([EPHM-02]).
+
+**[SWARM-02] Three-Tag Handoff Contract — Stage 2 dispatch prompt template:**
+
+````markdown
+<original_task>
+<research_question>The original research question and version/framework constraints.</research_question>
+<target_note>The final synthesized note must be written to `.scratch/research/<slug>.md`.</target_note>
+</original_task>
+
+<prior_attempt>
+<stage1_buffer>.scratch/research/<slug>.stage1.md</stage1_buffer>
+<stage1_claims>
+  <!-- Provide a focused excerpt of Stage 1 key claims and finding headlines only.
+       Do NOT dump raw web scrapes or intermediate tool logs here. -->
+</stage1_claims>
+</prior_attempt>
+
+<instructions>
+You are the Stage 2 Adversarial Fact-Checker. Your mandate is to attack and cross-examine the
+Stage 1 thesis buffer at `.scratch/research/<slug>.stage1.md`. Specifically:
+
+1. Read the Stage 1 buffer from disk via the path in `<prior_attempt>`.
+2. Probe for deprecations, breaking API changes, and missing version constraints.
+3. Inspect local repository manifests (`package.json`, `pyproject.toml`, `go.mod`, etc.)
+   to validate version compatibility against the project's actual dependency tree.
+4. Annotate any invalidated claim in a `## Invalidation & Antithesis Audit` section.
+5. Write the finalized, synthesized research note to `.scratch/research/<slug>.md`
+   following the [Research Note Template](resources/research-note-template.md).
+6. Send a structured completion message to the coordinator with status and the final note path.
+</instructions>
+````
+
+**Handoff hygiene**: The `<prior_attempt>` block must pass explicit disk paths only. Raw web scrapes, HTML dumps, or intermediate tool logs MUST NOT appear in the chat transcript.
+
+### Stage 2 Completion
+
+Upon receiving the Stage 2 completion message, the coordinator double-verifies that `.scratch/research/<slug>.md` exists on disk before surfacing findings to the developer or piping into the next phase (`/to-spec`, `/prototype`, or `/grilling`).
