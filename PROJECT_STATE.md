@@ -946,7 +946,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 ---
 
 ### Track 54: Thesis-Antithesis Fact Verification & Bounded Citation Engine (`thesis-antithesis-fact-verification`)
-- **Status**: 🟡 **Implementation Swarm in Progress** (4/15 tickets resolved)
+- **Status**: 🟡 **Implementation Swarm in Progress** (5/15 tickets resolved)
 - **Active Branch**: `feat/thesis-antithesis-fact-verification`
 - **Active Phase**: Stage II — Implementation Swarm
 - **Feature Specification**: [`.scratch/thesis-antithesis-fact-verification/spec.md`](./.scratch/thesis-antithesis-fact-verification/spec.md)
@@ -955,6 +955,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`02-citation-note-schema-and-evidence-table.md`**](./.scratch/thesis-antithesis-fact-verification/issues/02-citation-note-schema-and-evidence-table.md) *(Resolved in `e463820`)*: Citation Note Schema and Evidence Table Validator.
 - [x] [**`07-native-discovery-provider-and-cache-acceleration.md`**](./.scratch/thesis-antithesis-fact-verification/issues/07-native-discovery-provider-and-cache-acceleration.md) *(Resolved in `54be24b`)*: Native Discovery Provider and Cache Acceleration.
 - [x] [**`09-validator-cli-json-and-integrity-integration.md`**](./.scratch/thesis-antithesis-fact-verification/issues/09-validator-cli-json-and-integrity-integration.md) *(Resolved in `56298fe`)*: Validator CLI JSON and Integrity Integration. Implemented zero-dependency `scripts/verify-research.sh` CLI wrapper, enhanced `scripts/internal/verify_research.py` with structured `--json`, `--strict`, and `--self-test` flags, integrated note validation into `scripts/verify-plugin-integrity.sh` with 100% compliance, and added comprehensive integration tests in `tests/test_research_swarm.py`.
+- [x] [**`11-swarm-context-isolation-and-buffer-validation.md`**](./.scratch/thesis-antithesis-fact-verification/issues/11-swarm-context-isolation-and-buffer-validation.md) *(Resolved in `ba256f0`)*: Swarm Context Isolation and Buffer Validation (`[ERR-SWARM-01]`, `[ERR-SWARM-02]`). Codified prohibition of primary coordinator session web browsing in `skills/research/SKILL.md#buffer_validation` and enforced physical existence and non-zero non-whitespace byte size validation for `.scratch/research/<slug>.stage1.md` with `STAGE1_BUFFER_MISSING` interception in `scripts/internal/verify_research.py` and `tests/test_research_swarm.py`.
 
 
 
