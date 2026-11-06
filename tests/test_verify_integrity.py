@@ -2961,6 +2961,106 @@ class TestRuleSizeCeilingAndCircularIncludeProtection(unittest.TestCase):
                 trigger_unreadable.chmod(0o644)
 
 
+class TestModularPolyglotStandardsRules(unittest.TestCase):
+    """
+    Test suite for Ticket 01: Modular Polyglot Standards Rule and Include Composition.
+    Verifies scenarios [POLY-RULE-01] and [ERR-POLY-RULE-01].
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator() if ManifestValidator is not None else None
+        self.assertTrue(self.validator is not None, "ManifestValidator must be importable")
+
+    def test_rules_poly_rule_01_dynamic_inclusion_of_polyglot_standards_in_master_composer(self):
+        """[POLY-RULE-01] Dynamic inclusion of polyglot standards in Master Composer."""
+        master_composer = REPO_ROOT / "rules" / "AGENTS.md"
+        self.assertTrue(master_composer.is_file(), "rules/AGENTS.md must exist")
+        composer_content = master_composer.read_text(encoding="utf-8")
+
+        # Must include @[polyglot-standards](polyglot-standards.md)
+        self.assertIn("@[polyglot-standards](polyglot-standards.md)", composer_content)
+
+        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
+        self.assertTrue(polyglot_rule.is_file(), "rules/polyglot-standards.md must exist")
+        polyglot_content = polyglot_rule.read_text(encoding="utf-8")
+
+        # Python: strict mypy compliance, Pydantic v2 / schema boundary validation, bracketed type ignore codes, no unchecked Any
+        self.assertIn("mypy", polyglot_content)
+        self.assertIn("--strict", polyglot_content)
+        self.assertIn("Pydantic", polyglot_content)
+        self.assertIn("# type: ignore[", polyglot_content)
+        self.assertIn("Any", polyglot_content)
+
+        # Go: minimal consumer-defined interfaces, fmt.Errorf("...: %w", err) wrapping, comma-ok assertions, table-driven tests with t.Parallel()
+        self.assertIn("interface", polyglot_content.lower())
+        self.assertIn("%w", polyglot_content)
+        self.assertIn("comma-ok", polyglot_content)
+        self.assertIn("t.Parallel()", polyglot_content)
+
+        # Rust: ownership/borrow discipline, ban unneeded .clone(), exhaustive Result/Option with ?, ban blind .unwrap()/.expect(), Serde boundary deserialization
+        self.assertIn(".clone()", polyglot_content)
+        self.assertIn("Result", polyglot_content)
+        self.assertIn("Option", polyglot_content)
+        self.assertIn(".unwrap()", polyglot_content)
+        self.assertIn("Serde", polyglot_content)
+
+    def test_rules_err_poly_rule_01_progressive_disclosure_line_ceiling_breach_rejection(self):
+        """[ERR-POLY-RULE-01] Progressive disclosure line ceiling breach rejection."""
+        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
+        if polyglot_rule.is_file():
+            content = polyglot_rule.read_text(encoding="utf-8")
+            line_count = len(content.splitlines())
+            byte_count = len(content.encode("utf-8"))
+            self.assertLessEqual(line_count, 150, f"rules/polyglot-standards.md exceeds 150 lines: {line_count}")
+            self.assertLess(byte_count, 8192, f"rules/polyglot-standards.md exceeds 8 KB: {byte_count} bytes")
+
+        # In mock directory: line count breach (> 150 lines) is rejected with RULE_SIZE_EXCEEDED
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            for tr in ("gemini-behavior-guardrails.md", "operational-invariants.md", "code-quality-invariants.md"):
+                (rules_dir / tr).write_text(f"# {tr}\n", encoding="utf-8")
+            (rules_dir / "AGENTS.md").write_text(
+                "# Master\n"
+                "@[behavior-guardrails](gemini-behavior-guardrails.md)\n"
+                "@[operational-invariants](operational-invariants.md)\n"
+                "@[code-quality-invariants](code-quality-invariants.md)\n"
+                "@[polyglot-standards](polyglot-standards.md)\n",
+                encoding="utf-8",
+            )
+            # Create a 155-line polyglot-standards.md
+            lines_content = "\n".join([f"# Line {i}" for i in range(155)]) + "\n"
+            (rules_dir / "polyglot-standards.md").write_text(lines_content, encoding="utf-8")
+
+            _, errors = self.validator.validate_rules(rules_dir)
+            size_errors = [e for e in errors if e.category == "RULE_SIZE_EXCEEDED"]
+            self.assertTrue(len(size_errors) >= 1, f"Expected RULE_SIZE_EXCEEDED for > 150 lines, got: {errors}")
+
+        # In mock directory: byte size breach (>= 8 KB / 8,192 bytes) is rejected with RULE_SIZE_EXCEEDED
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            for tr in ("gemini-behavior-guardrails.md", "operational-invariants.md", "code-quality-invariants.md"):
+                (rules_dir / tr).write_text(f"# {tr}\n", encoding="utf-8")
+            (rules_dir / "AGENTS.md").write_text(
+                "# Master\n"
+                "@[behavior-guardrails](gemini-behavior-guardrails.md)\n"
+                "@[operational-invariants](operational-invariants.md)\n"
+                "@[code-quality-invariants](code-quality-invariants.md)\n"
+                "@[polyglot-standards](polyglot-standards.md)\n",
+                encoding="utf-8",
+            )
+            # Create a file under 150 lines but >= 8192 bytes
+            heavy_content = ("# Heavy polyglot content\n" + ("A" * 100 + "\n") * 82)
+            (rules_dir / "polyglot-standards.md").write_text(heavy_content, encoding="utf-8")
+
+            _, errors = self.validator.validate_rules(rules_dir)
+            size_errors = [e for e in errors if e.category == "RULE_SIZE_EXCEEDED"]
+            self.assertTrue(len(size_errors) >= 1, f"Expected RULE_SIZE_EXCEEDED for >= 8 KB, got: {errors}")
+
+
 if __name__ == "__main__":
     filtered_args = []
     for arg in sys.argv:

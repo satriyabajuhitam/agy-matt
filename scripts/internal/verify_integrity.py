@@ -1499,6 +1499,25 @@ class ManifestValidator:
                     )
                 )
 
+        # Progressive disclosure ceiling validation for polyglot standards rule (<= 150 lines, < 8 KB / 8192 bytes)
+        polyglot_rule = rules_dir / "polyglot-standards.md"
+        if polyglot_rule.is_file():
+            try:
+                poly_content = polyglot_rule.read_text(encoding="utf-8")
+                poly_lines = len(poly_content.splitlines())
+                poly_bytes = len(poly_content.encode("utf-8"))
+                if poly_lines > 150 or poly_bytes >= 8192:
+                    errors.append(
+                        ValidationError(
+                            polyglot_rule,
+                            "RULE_SIZE_EXCEEDED",
+                            f"Rule 'rules/polyglot-standards.md' exceeds progressive disclosure ceiling "
+                            f"({poly_lines} lines > 150, or {poly_bytes} bytes >= 8192 bytes)",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(ValidationError(polyglot_rule, "FILE_READ_ERROR", f"Could not read polyglot-standards.md: {exc}"))
+
         # Validate referential integrity for Antigravity include directives across all rule files
         for rule_file in sorted(rules_dir.glob("**/*.md")):
             if rule_file == master_composer:
