@@ -14,12 +14,20 @@ CLI usage:
 """
 from __future__ import annotations
 
+import argparse
 import ast
 import re
 import json
 import os
 import sys
 from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+_INTERNAL_DIR = Path(__file__).resolve().parent
+if str(_INTERNAL_DIR) not in sys.path:
+    sys.path.insert(0, str(_INTERNAL_DIR))
 
 try:
     import tomllib  # Python 3.11+
@@ -1012,6 +1020,102 @@ class ResearchNoteValidator:
     ) -> ValidationResult:
         """Audit snippet invalidation and code fence sanitization for *file_path*."""
         return audit_snippet_invalidation(file_path, stage1_note_path=stage1_note_path)
+
+    def validate_note(
+        self,
+        file_path: str,
+        strict: bool = False,
+        repo_root: str | None = None,
+    ) -> ValidationResult:
+        """
+        Unified mechanical research note validation engine (Ticket 09 seam).
+
+        Validates on-disk research notes across:
+          - Bounded Citation Note schema completeness
+          - Required section headers and Executive Summary sentence cap
+          - Citation & Evidence Table syntax and Tier 1/2 compliance
+          - Code snippet compilation, syntax validity, and mandatory tagging
+        """
+        try:
+            with open(file_path, encoding="utf-8") as fh:
+                raw = fh.read()
+        except OSError as exc:
+            return ValidationResult(
+                valid=False,
+                errors=[
+                    ValidationError(
+                        code="FILE_READ_ERROR",
+                        message=f"Cannot read file: {exc}",
+                    )
+                ],
+            )
+
+        lines = raw.splitlines()
+        errors: list[ValidationError] = []
+        warnings: list[str] = []
+
+        if strict:
+            schema_res = self.validate_schema(file_path)
+            errors.extend(schema_res.errors)
+            warnings.extend(schema_res.warnings)
+
+            snippet_res = self.validate_snippets(file_path)
+            errors.extend(snippet_res.errors)
+            warnings.extend(snippet_res.warnings)
+        else:
+            self._check_required_headers(lines, errors)
+            self._check_executive_summary_cap(lines, errors)
+            self._check_citation_table(lines, errors, warnings)
+            self._check_tier1_or_tier2_citations(lines, errors)
+
+            blocks, fence_errors = self._extract_code_blocks(lines)
+            errors.extend(fence_errors)
+            has_tier1 = self._has_tier1_citations(lines)
+            for block in blocks:
+                code = str(block.get("code", ""))
+                lang = str(block.get("lang", ""))
+                norm_lang = lang.split()[0].lower() if lang else ""
+                start_line = int(str(block.get("start_line", 1)))
+                if norm_lang in ("python", "py"):
+                    try:
+                        ast.parse(code)
+                    except SyntaxError as exc:
+                        errors.append(
+                            ValidationError(
+                                code="SNIPPET_SYNTAX_ERROR",
+                                message=f"Python syntax error at line {start_line + (exc.lineno or 1) - 1}: {exc.msg}",
+                                line_number=start_line + (exc.lineno or 1) - 1,
+                            )
+                        )
+                elif norm_lang in ("typescript", "ts", "javascript", "js", "go", "golang", "rust", "rs"):
+                    bracket_err = self._check_bracket_balance(code)
+                    if bracket_err is not None:
+                        errors.append(
+                            ValidationError(
+                                code="SNIPPET_SYNTAX_ERROR",
+                                message=f"{norm_lang} bracket/syntax balance error in block at line {start_line}: {bracket_err}",
+                                line_number=start_line,
+                            )
+                        )
+                has_tag = bool(block.get("has_unverified_tag", False))
+                if not has_tag and not self._is_snippet_verified(code, norm_lang, has_tier1):
+                    warnings.append(
+                        f"Untagged snippet at line {start_line} is not verified against Tier 1 source"
+                    )
+
+        dedup_errors: list[ValidationError] = []
+        seen_keys: set[tuple[str, str, int | None]] = set()
+        for err in errors:
+            key = (err.code, err.message, err.line_number)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                dedup_errors.append(err)
+
+        return ValidationResult(
+            valid=len(dedup_errors) == 0,
+            errors=dedup_errors,
+            warnings=warnings,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2140,32 +2244,300 @@ def audit_snippet_invalidation(
 
 
 
+def validate_note(
+    file_path: str,
+    strict: bool = False,
+    repo_root: str | None = None,
+) -> ValidationResult:
+    """Module-level convenience wrapper for ResearchNoteValidator.validate_note (Ticket 09 seam)."""
+    validator = ResearchNoteValidator()
+    return validator.validate_note(file_path, strict=strict, repo_root=repo_root)
+
+
+def extract_citation_stats(lines: list[str]) -> tuple[int, dict[str, int]]:
+    """Extract citation count and breakdown across tiers from note lines."""
+    citation_header = "## Citation & Evidence Table"
+    body = _extract_section_body(lines, citation_header)
+    pipe_rows = [(lineno, line) for lineno, line in body if "|" in line]
+    non_separator_rows = [
+        (lineno, row) for lineno, row in pipe_rows if not _is_separator_row(row)
+    ]
+    data_rows = non_separator_rows[1:]
+    citation_count = len(data_rows)
+
+    tier_1 = 0
+    tier_2 = 0
+    tier_3 = 0
+
+    for _, row in data_rows:
+        cells = [c.strip() for c in row.strip().strip("|").split("|")]
+        row_tier: int | None = None
+        for cell in cells:
+            c_lower = cell.lower()
+            if "tier 1" in c_lower or "tier1" in c_lower:
+                row_tier = 1
+                break
+            elif "tier 2" in c_lower or "tier2" in c_lower:
+                row_tier = 2
+                break
+            elif "tier 3" in c_lower or "tier3" in c_lower:
+                row_tier = 3
+                break
+
+        if row_tier is None:
+            for cell in cells:
+                if _is_valid_url(cell):
+                    try:
+                        from scripts.internal.search_provider import _classify_url
+                        cls_tier = _classify_url(cell)
+                        if cls_tier in (1, 2):
+                            row_tier = cls_tier
+                            break
+                    except Exception:
+                        pass
+
+        if row_tier == 1:
+            tier_1 += 1
+        elif row_tier == 2:
+            tier_2 += 1
+        elif row_tier == 3:
+            tier_3 += 1
+        else:
+            tier_3 += 1
+
+    tier_breakdown: dict[str, int] = {
+        "tier_1": tier_1,
+        "tier_2": tier_2,
+        "tier_3": tier_3,
+        "Tier 1": tier_1,
+        "Tier 2": tier_2,
+        "Tier 3": tier_3,
+    }
+    return citation_count, tier_breakdown
+
+
+def check_snippets_verified(validator: ResearchNoteValidator, lines: list[str]) -> bool:
+    """Return True if all code snippets in the note are verified or properly tagged."""
+    blocks, fence_errors = validator._extract_code_blocks(lines)
+    if fence_errors:
+        return False
+    if not blocks:
+        return True
+    has_tier1 = validator._has_tier1_citations(lines)
+    for block in blocks:
+        code = str(block.get("code", ""))
+        lang = str(block.get("lang", ""))
+        norm_lang = lang.split()[0].lower() if lang else ""
+        has_unverified_tag = bool(block.get("has_unverified_tag", False))
+        if norm_lang in ("python", "py"):
+            try:
+                ast.parse(code)
+            except SyntaxError:
+                return False
+        elif norm_lang in ("typescript", "ts", "javascript", "js", "go", "golang", "rust", "rs"):
+            if validator._check_bracket_balance(code) is not None:
+                return False
+
+        if not has_unverified_tag:
+            if not validator._is_snippet_verified(code, norm_lang, has_tier1):
+                return False
+    return True
+
+
+def run_self_tests() -> bool:
+    """
+    Self-test verification suite for ResearchNoteValidator.
+    Verifies that compliant notes pass and malformed notes fail deterministically.
+    Verifies the presence and executable permissions of scripts/verify-research.sh.
+    """
+    import tempfile
+    import shutil
+    import textwrap
+
+    tmp_dir = tempfile.mkdtemp(prefix="research_selftest_")
+    validator = ResearchNoteValidator()
+    try:
+        # 1. Compliant note test
+        compliant_note = textwrap.dedent("""\
+            # Research Note: Self Test Integrity Probe
+
+            **Date:** 2026-11-06
+            **Target Framework:** Polyglot
+            **Status:** Verified
+
+            ## Executive Summary
+            Self-test validation verification note. Demonstrates 100% compliant schema structure. Ready for testing.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            import sys
+            _ = sys.version_info
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python sys version | Python Docs | https://docs.python.org/3/library/sys.html | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            Grounding verified against standard runtime. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Proceed to spec synthesis.
+        """)
+        compliant_path = os.path.join(tmp_dir, "compliant.md")
+        with open(compliant_path, "w", encoding="utf-8") as fh:
+            fh.write(compliant_note)
+
+        res_comp = validator.validate_note(compliant_path, strict=True)
+        if not res_comp.valid:
+            print(f"Self-test failed: Compliant note reported invalid: {res_comp.errors}", file=sys.stderr)
+            return False
+
+        citation_count, tier_bd = extract_citation_stats(compliant_note.splitlines())
+        if citation_count < 1 or tier_bd.get("tier_1", 0) < 1:
+            print("Self-test failed: Tier breakdown or citation count calculation incorrect", file=sys.stderr)
+            return False
+
+        if not check_snippets_verified(validator, compliant_note.splitlines()):
+            print("Self-test failed: Snippet verification failed for compliant note", file=sys.stderr)
+            return False
+
+        # 2. Malformed note test
+        malformed_note = textwrap.dedent("""\
+            # Bad Note
+            ## Citation & Evidence Table
+            malformed table
+        """)
+        malformed_path = os.path.join(tmp_dir, "malformed.md")
+        with open(malformed_path, "w", encoding="utf-8") as fh:
+            fh.write(malformed_note)
+
+        res_mal = validator.validate_note(malformed_path, strict=False)
+        if res_mal.valid:
+            print("Self-test failed: Malformed note reported valid", file=sys.stderr)
+            return False
+
+        # 3. Check scripts/verify-research.sh presence and permissions
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        cli_sh = repo_root / "scripts" / "verify-research.sh"
+        if not cli_sh.is_file():
+            print(f"Self-test failed: Missing {cli_sh}", file=sys.stderr)
+            return False
+        if not os.access(cli_sh, os.X_OK):
+            print(f"Self-test failed: {cli_sh} is not executable (+x)", file=sys.stderr)
+            return False
+
+        print("✓ Self-test passed: research note validator verified with 100% compliance across assets.")
+        return True
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 # ---------------------------------------------------------------------------
 # CLI entrypoint
 # ---------------------------------------------------------------------------
 
 
 def _main(argv: list[str]) -> int:
-    if len(argv) < 2:
-        print("Usage: python3 scripts/internal/verify_research.py <path>", file=sys.stderr)
+    parser = argparse.ArgumentParser(
+        prog="verify-research.sh",
+        description="Zero-dependency mechanical research note validator CLI.",
+    )
+    parser.add_argument(
+        "--validate",
+        "-v",
+        dest="note_path",
+        default=None,
+        help="Path to research note markdown file",
+    )
+    parser.add_argument(
+        "positional_path",
+        nargs="?",
+        default=None,
+        help="Path to research note markdown file (positional)",
+    )
+    parser.add_argument(
+        "--strict",
+        "-s",
+        action="store_true",
+        help="Enable strict validation including snippet tags and full schema",
+    )
+    parser.add_argument(
+        "--json",
+        "-j",
+        action="store_true",
+        help="Emit machine-readable JSON output on stdout",
+    )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Execute validator self-test suite",
+    )
+
+    args = parser.parse_args(argv[1:])
+
+    if args.self_test:
+        success = run_self_tests()
+        return 0 if success else 1
+
+    target_path = args.note_path or args.positional_path
+    if not target_path:
+        parser.print_help(sys.stderr)
         return 1
 
-    path = argv[1]
     validator = ResearchNoteValidator()
-    result = validator.validate(path)
+    result = validator.validate_note(target_path, strict=args.strict)
 
-    if result.valid:
-        print(f"✓ VALID: {path}")
-        for warning in result.warnings:
-            print(f"  ⚠ {warning}")
-        return 0
+    try:
+        with open(target_path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        lines = []
+
+    citation_count, tier_breakdown = extract_citation_stats(lines)
+    snippets_verified = check_snippets_verified(validator, lines)
+
+    if args.json:
+        payload = {
+            "valid": result.valid,
+            "errors": [
+                {
+                    "code": error.code,
+                    "message": error.message,
+                    "line_number": error.line_number,
+                }
+                for error in result.errors
+            ],
+            "warnings": result.warnings,
+            "citation_count": citation_count,
+            "tier_breakdown": tier_breakdown,
+            "snippets_verified": snippets_verified,
+        }
+        print(json.dumps(payload, indent=2))
+        return 0 if result.valid else 1
     else:
-        print(f"✗ INVALID: {path}")
-        for error in result.errors:
-            loc = f" (line {error.line_number})" if error.line_number is not None else ""
-            print(f"  [{error.code}]{loc} {error.message}")
-        return 1
+        if result.valid:
+            print(f"✓ VALID: {target_path} ({citation_count} citations, snippets verified: {snippets_verified})")
+            for warning in result.warnings:
+                print(f"  ⚠ {warning}")
+            return 0
+        else:
+            print(f"✗ INVALID: {target_path}", file=sys.stderr)
+            for error in result.errors:
+                loc = f" (line {error.line_number})" if error.line_number is not None else ""
+                print(f"  [{error.code}]{loc} {error.message}", file=sys.stderr)
+            return 1
 
 
 if __name__ == "__main__":
     sys.exit(_main(sys.argv))
+

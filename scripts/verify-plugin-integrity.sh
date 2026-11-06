@@ -43,6 +43,10 @@ if [[ "$SKIP_ROUTING" == "false" ]]; then
         --evals-dir "${REPO_ROOT}/evals/cases"
 fi
 
+# Execute research note validator self-test suite
+python3 "${SCRIPT_DIR}/internal/verify_research.py" --self-test
+
+
 # Execute automated test suites if requested
 if [[ "$RUN_TESTS" == "true" ]]; then
     echo ""

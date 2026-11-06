@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import sys
+import subprocess
 import tempfile
 import textwrap
 import unittest
@@ -3200,5 +3201,267 @@ class TestLockfileConflicts(unittest.TestCase):
 
 
 
+
+class TestCliJsonAndIntegrity(unittest.TestCase):
+    """
+    Acceptance tests for Validator CLI JSON and Integrity Integration (Ticket 09).
+
+    Scenarios:
+      - [CLI-01]: CLI verification of compliant research note exiting with code 0.
+      - [CLI-02]: Integration of research note verification into plugin integrity suite.
+      - [ERR-CLI-01]: CLI detection and diagnostic error reporting for missing sections.
+      - [ERR-CLI-02]: CLI rejection of unverified untagged code snippets with --strict.
+      - [ERR-CLI-03]: CLI rejection on malformed citation table markdown.
+      - [EDGE-CLI-01]: Idempotent CLI re-validation with structured JSON output flag.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        self.cli_script = os.path.join(self.repo_root, "scripts", "verify-research.sh")
+        self.internal_script = os.path.join(self.repo_root, "scripts", "internal", "verify_research.py")
+        self.integrity_script = os.path.join(self.repo_root, "scripts", "verify-plugin-integrity.sh")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp)
+
+    def _write_file(self, filename: str, content: str) -> str:
+        path = os.path.join(self.tmp, filename)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        return path
+
+    def _create_valid_note(self) -> str:
+        return textwrap.dedent("""\
+            # Research Note: Memory Management in Go and Python
+
+            **Date:** 2026-11-06
+            **Target Framework:** Polyglot
+            **Status:** Verified
+
+            ## Executive Summary
+            Memory models differ between GC and manual systems. Go uses an escape analysis compiler. Python relies on reference counting and cyclic GC.
+
+            ## Technical Findings & Verified Behavior
+
+            Verified Python memory inspect snippet:
+            ```python
+            import sys
+            size = sys.getsizeof(42)
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python sys.getsizeof | Python Docs | https://docs.python.org/3/library/sys.html | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            No invalidating evidence discovered. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            Standard interpreter limits apply.
+
+            ## Recommended Next Step
+
+            Proceed to spec synthesis.
+        """)
+
+    def _create_invalid_note_missing_section(self) -> str:
+        return textwrap.dedent("""\
+            # Research Note: Incomplete
+
+            **Date:** 2026-11-06
+            **Target Framework:** Polyglot
+            **Status:** Draft
+
+            ## Executive Summary
+            Incomplete note without audit section.
+
+            ## Technical Findings & Verified Behavior
+            Findings.
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python Docs | Python Docs | https://docs.python.org/3/ | Tier 1 |
+        """)
+
+    def test_cli_json_and_integrity_valid_note_json_output(self) -> None:
+        """
+        [EDGE-CLI-01] & [CLI-01]: CLI outputs valid structured JSON on stdout and exits 0.
+        """
+        note_path = self._write_file("valid_note.md", self._create_valid_note())
+        proc = subprocess.run(
+            [self.cli_script, "--validate", note_path, "--json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Expected exit code 0 for valid note, got {proc.returncode}. stderr: {proc.stderr}, stdout: {proc.stdout}",
+        )
+        try:
+            data = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            self.fail(f"CLI stdout was not valid JSON: {exc}\nstdout:\n{proc.stdout}")
+
+        for required_key in ("valid", "errors", "warnings", "citation_count", "tier_breakdown", "snippets_verified"):
+            self.assertIn(required_key, data, f"Missing required key '{required_key}' in JSON output")
+
+        self.assertTrue(data["valid"])
+        self.assertEqual(data["errors"], [])
+        self.assertEqual(data["citation_count"], 1)
+        self.assertTrue(
+            data["tier_breakdown"].get("tier_1") == 1 or data["tier_breakdown"].get("Tier 1") == 1,
+            f"Expected 1 Tier 1 citation, got: {data['tier_breakdown']}",
+        )
+        self.assertTrue(data["snippets_verified"])
+
+    def test_cli_json_and_integrity_invalid_note_json_output(self) -> None:
+        """
+        [EDGE-CLI-01] & [ERR-CLI-01]: CLI outputs structured JSON on stdout with errors and exits 1.
+        """
+        note_path = self._write_file("invalid_note.md", self._create_invalid_note_missing_section())
+        proc = subprocess.run(
+            [self.cli_script, "--validate", note_path, "--json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            proc.returncode,
+            1,
+            f"Expected exit code 1 for invalid note, got {proc.returncode}. stdout: {proc.stdout}",
+        )
+        try:
+            data = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            self.fail(f"CLI stdout was not valid JSON: {exc}\nstdout:\n{proc.stdout}")
+
+        self.assertFalse(data["valid"])
+        self.assertGreater(len(data["errors"]), 0)
+
+    def test_cli_json_and_integrity_executable_permissions(self) -> None:
+        """
+        [CLI-02]: Verify scripts/verify-research.sh exists and is marked executable (+x).
+        """
+        self.assertTrue(
+            os.path.isfile(self.cli_script),
+            f"Expected {self.cli_script} to exist on disk",
+        )
+        self.assertTrue(
+            os.access(self.cli_script, os.X_OK),
+            f"Expected {self.cli_script} to be executable (+x)",
+        )
+        mode = os.stat(self.cli_script).st_mode & 0o777
+        self.assertEqual(
+            mode,
+            0o755,
+            f"Expected {self.cli_script} mode to be 0755, got {oct(mode)}",
+        )
+
+    def test_cli_json_and_integrity_self_test_mode(self) -> None:
+        """
+        [CLI-02]: scripts/internal/verify_research.py in --self-test mode exits 0 with confirmation.
+        """
+        proc = subprocess.run(
+            [sys.executable, self.internal_script, "--self-test"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Expected self-test to exit 0, got {proc.returncode}. stderr: {proc.stderr}\nstdout: {proc.stdout}",
+        )
+        self.assertIn("self-test", proc.stdout.lower())
+
+    def test_cli_json_and_integrity_strict_flag(self) -> None:
+        """
+        [ERR-CLI-02]: CLI with --strict rejects untagged unverified code snippets with exit code 1.
+        """
+        note_content = textwrap.dedent("""\
+            # Research Note: Untagged Snippet Test
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python
+            **Status:** Draft
+
+            ## Executive Summary
+            Note with untagged unverified snippet.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            import hypothetical_package
+            hypothetical_package.execute()
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Base claim | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            None.
+        """)
+        note_path = self._write_file("strict_untagged.md", note_content)
+        proc = subprocess.run(
+            [self.cli_script, "--validate", note_path, "--strict"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("UNTAGGED_UNVERIFIED_SNIPPET", proc.stderr + proc.stdout)
+
+    def test_cli_json_and_integrity_seam_method(self) -> None:
+        """
+        Verify validate_note seam on ResearchNoteValidator and in verify_research module.
+        """
+        from scripts.internal.verify_research import ResearchNoteValidator, validate_note
+        validator = ResearchNoteValidator()
+        self.assertTrue(hasattr(validator, "validate_note"))
+        self.assertTrue(callable(validate_note))
+
+        valid_note = self._write_file("seam_valid.md", self._create_valid_note())
+        result = validator.validate_note(valid_note)
+        self.assertTrue(result.valid, f"Expected valid note to pass validate_note: {result.errors}")
+
+        invalid_note = self._write_file("seam_invalid.md", self._create_invalid_note_missing_section())
+        result = validator.validate_note(invalid_note)
+        self.assertFalse(result.valid, "Expected invalid note to fail validate_note")
+
+    def test_cli_json_and_integrity_plugin_integrity_suite(self) -> None:
+        """
+        [CLI-02]: Running ./scripts/verify-plugin-integrity.sh passes with 100% compliance.
+        """
+        proc = subprocess.run(
+            [self.integrity_script],
+            capture_output=True,
+            text=True,
+            cwd=self.repo_root,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Plugin integrity suite failed with code {proc.returncode}:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
+
