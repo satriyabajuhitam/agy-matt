@@ -2900,6 +2900,293 @@ class TestLockfileConflicts(unittest.TestCase):
         result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
         self.assertTrue(result.valid, f"Expected compatible peer dep to pass, got: {result.errors}")
 
+    def test_lockfile_conflicts_err_ground01_node_open_ended_min_runtime_passes(self) -> None:
+        """
+        [ERR-GROUND-01] When host package.json specifies an open-ended minimum constraint
+        like 'node': '>=18.0.0' without upper bound, higher runtime Node 20 is compatible and passes.
+        """
+        self._write_file(
+            self.repo_dir,
+            "package.json",
+            json.dumps({"name": "app", "engines": {"node": ">=18.0.0"}}),
+        )
+        note_content = self._create_base_note(
+            findings_extra="Recommends leveraging Node 20 features for streaming responses.",
+            invalidation_extra="All external claims grounded.",
+            caveats_extra="Open-ended Node engine constraint.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected open-ended runtime to pass, got: {result.errors}")
+
+    def test_lockfile_conflicts_err_ground01_node_syntax_variants_quarantined(self) -> None:
+        """
+        [ERR-GROUND-01] Node version mentions with diverse syntax (Node.js 22, NodeJS 22, Node v22)
+        are properly detected and quarantined when host specifies upper constraint.
+        """
+        self._write_file(
+            self.repo_dir,
+            "package.json",
+            json.dumps({"name": "app", "engines": {"node": "<19"}}),
+        )
+        # Unquarantined note with 'Node.js 22'
+        unquarantined_content = self._create_base_note(
+            findings_extra="Recommends adopting Node.js 22 native features for HTTP transport.",
+            invalidation_extra="All external claims grounded.",
+            caveats_extra="Host package.json verified.",
+        )
+        unquarantined_path = self._write_file(self.tmp, "unquarantined.md", unquarantined_content)
+        res_fail = detect_runtime_and_lockfile_conflicts(unquarantined_path, repo_root=self.repo_dir)
+        self.assertFalse(res_fail.valid)
+        self.assertIn("RUNTIME_INCOMPATIBILITY_UNQUARANTINED", [e.code for e in res_fail.errors])
+
+        # Quarantined note with 'Node.js 22' and polyfill
+        quarantined_content = self._create_base_note(
+            findings_extra="Recommends adopting Node.js 22 native features for HTTP transport.",
+            invalidation_extra=(
+                "Runtime version incompatibility: Node.js 22 is incompatible with host Node <19.\n"
+                "Adapted alternative: Use undici polyfill to maintain compatibility with Node 18."
+            ),
+            caveats_extra="Host node <19 observed.",
+        )
+        quarantined_path = self._write_file(self.tmp, "quarantined.md", quarantined_content)
+        res_pass = detect_runtime_and_lockfile_conflicts(quarantined_path, repo_root=self.repo_dir)
+        self.assertTrue(res_pass.valid, f"Expected quarantined Node.js 22 to pass, got: {res_pass.errors}")
+
+    def test_lockfile_conflicts_err_ground01_go_runtime_incompatible_fails_when_unquarantined(self) -> None:
+        """
+        [ERR-GROUND-01] When host go.mod specifies go 1.20, and note recommends Go 1.22
+        without flagging runtime incompatibility in audit, validation fails.
+        """
+        go_mod = "module example.com/app\n\ngo 1.20\n"
+        self._write_file(self.repo_dir, "go.mod", go_mod)
+
+        note_content = self._create_base_note(
+            findings_extra="Recommends leveraging Go 1.22 enhanced routing primitives.",
+            invalidation_extra="Go patterns grounded.",
+            caveats_extra="Host go.mod verified.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        self.assertIn("RUNTIME_INCOMPATIBILITY_UNQUARANTINED", [e.code for e in result.errors])
+
+    def test_lockfile_conflicts_err_ground01_go_runtime_quarantined_passes(self) -> None:
+        """
+        [ERR-GROUND-01] When host go.mod specifies go 1.20, and note recommends Go 1.22,
+        flags version incompatibility and provides net/http routing alternative, validation succeeds.
+        """
+        go_mod = "module example.com/app\n\ngo 1.20\n"
+        self._write_file(self.repo_dir, "go.mod", go_mod)
+
+        note_content = self._create_base_note(
+            findings_extra="Recommends leveraging Go 1.22 enhanced routing primitives.",
+            invalidation_extra=(
+                "Runtime version incompatibility: Go 1.22 routing cannot run on host target Go 1.20.\n"
+                "Adapted alternative: Use gorilla/mux or chi routing library as a fallback alternative for Go 1.20."
+            ),
+            caveats_extra="Go 1.20 compatibility preserved.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected quarantined Go note to pass, got: {result.errors}")
+
+    def test_lockfile_conflicts_err_ground01_rust_runtime_incompatible_fails_when_unquarantined(self) -> None:
+        """
+        [ERR-GROUND-01] When host Cargo.toml specifies rust-version = '1.70', and note recommends
+        Rust 1.78 without audit flag, validation fails.
+        """
+        cargo_toml = textwrap.dedent("""\
+            [package]
+            name = "my-crate"
+            version = "0.1.0"
+            rust-version = "1.70"
+        """)
+        self._write_file(self.repo_dir, "Cargo.toml", cargo_toml)
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending Rust 1.78 standard library async fn in trait features.",
+            invalidation_extra="Rust async patterns verified.",
+            caveats_extra="Host Cargo.toml verified.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        self.assertIn("RUNTIME_INCOMPATIBILITY_UNQUARANTINED", [e.code for e in result.errors])
+
+    def test_lockfile_conflicts_err_ground01_rust_runtime_quarantined_passes(self) -> None:
+        """
+        [ERR-GROUND-01] When host specifies rust-version = '1.70', and note recommends Rust 1.78,
+        flags version incompatibility and provides async-trait macro fallback alternative, validation succeeds.
+        """
+        cargo_toml = textwrap.dedent("""\
+            [package]
+            name = "my-crate"
+            version = "0.1.0"
+            rust-version = "1.70"
+        """)
+        self._write_file(self.repo_dir, "Cargo.toml", cargo_toml)
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending Rust 1.78 standard library async fn in trait features.",
+            invalidation_extra=(
+                "Runtime version incompatibility: Rust 1.78 features cannot compile on host rust-version 1.70.\n"
+                "Adapted alternative: Use async-trait proc-macro crate as a polyfill fallback alternative for 1.70."
+            ),
+            caveats_extra="Rust 1.70 target compatibility preserved.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected quarantined Rust note to pass, got: {result.errors}")
+
+    def test_lockfile_conflicts_err_ground02_package_lock_v1_nested_dependency(self) -> None:
+        """
+        [ERR-GROUND-02] package-lock.json v1 format with nested dependencies tree is recursively
+        traversed and pinned versions are quarantined if conflicting with peer requirements.
+        """
+        v1_lock = {
+            "name": "my-app",
+            "version": "1.0.0",
+            "lockfileVersion": 1,
+            "dependencies": {
+                "intermediate-pkg": {
+                    "version": "1.0.0",
+                    "dependencies": {
+                        "react": {
+                            "version": "17.0.2"
+                        }
+                    }
+                }
+            }
+        }
+        self._write_file(self.repo_dir, "package-lock.json", json.dumps(v1_lock))
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending @tanstack/react-query (peer dependency: react >= 18.0.0).",
+            invalidation_extra="No issues found.",
+            caveats_extra="Modern setup.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        self.assertIn("PEER_DEPENDENCY_COLLISION_UNQUARANTINED", [e.code for e in result.errors])
+
+    def test_lockfile_conflicts_err_ground02_package_lock_v3_format(self) -> None:
+        """
+        [ERR-GROUND-02] package-lock.json v3 format (packages dict only, no dependencies key)
+        is correctly inspected and pinned versions quarantined on collision.
+        """
+        v3_lock = {
+            "name": "my-app",
+            "version": "1.0.0",
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "my-app", "version": "1.0.0"},
+                "node_modules/react": {"version": "17.0.2"},
+            }
+        }
+        self._write_file(self.repo_dir, "package-lock.json", json.dumps(v3_lock))
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending @tanstack/react-query (peer dependency: react >= 18.0.0).",
+            invalidation_extra="No issues found.",
+            caveats_extra="Modern setup.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        self.assertIn("PEER_DEPENDENCY_COLLISION_UNQUARANTINED", [e.code for e in result.errors])
+
+    def test_lockfile_conflicts_err_ground02_poetry_lock_reverse_key_order(self) -> None:
+        """
+        [ERR-GROUND-02] poetry.lock with 'version' declared before 'name' inside [[package]]
+        is correctly parsed and quarantined on peer conflict.
+        """
+        poetry_lock = textwrap.dedent("""\
+            [[package]]
+            version = "1.10.8"
+            name = "pydantic"
+            description = "Data validation"
+
+            [package.dependencies]
+            typing-extensions = ">=4.2.0"
+        """)
+        self._write_file(self.repo_dir, "poetry.lock", poetry_lock)
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending pydantic-settings (peer dependency: pydantic >= 2.0.0).",
+            invalidation_extra="All sources verified.",
+            caveats_extra="Host poetry environment.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        self.assertIn("PEER_DEPENDENCY_COLLISION_UNQUARANTINED", [e.code for e in result.errors])
+
+    def test_lockfile_conflicts_err_ground02_peer_syntax_variants(self) -> None:
+        """
+        [ERR-GROUND-02] Peer dependencies declared with backticks (`react`), trailing `@` (react@>=18.0.0),
+        or plural syntax ('peer dependencies:') are correctly parsed and checked.
+        """
+        lock_data = {
+            "packages": {
+                "node_modules/react": {"version": "17.0.2"},
+            },
+        }
+        self._write_file(self.repo_dir, "package-lock.json", json.dumps(lock_data))
+
+        # Variant 1: backtick package name
+        note_backticks = self._create_base_note(
+            findings_extra="Recommending @tanstack/react-query (peer dependencies: `react` >= 18.0.0).",
+            invalidation_extra="No issues found.",
+            caveats_extra="Requires modern client setup.",
+        )
+        p1 = self._write_file(self.tmp, "note1.md", note_backticks)
+        r1 = detect_runtime_and_lockfile_conflicts(p1, repo_root=self.repo_dir)
+        self.assertFalse(r1.valid)
+        self.assertIn("PEER_DEPENDENCY_COLLISION_UNQUARANTINED", [e.code for e in r1.errors])
+
+        # Variant 2: trailing @ syntax
+        note_at = self._create_base_note(
+            findings_extra="Requires peer: react@>=18.0.0 for client state hydration.",
+            invalidation_extra="No issues found.",
+            caveats_extra="Requires modern client setup.",
+        )
+        p2 = self._write_file(self.tmp, "note2.md", note_at)
+        r2 = detect_runtime_and_lockfile_conflicts(p2, repo_root=self.repo_dir)
+        self.assertFalse(r2.valid)
+        self.assertIn("PEER_DEPENDENCY_COLLISION_UNQUARANTINED", [e.code for e in r2.errors])
+
+    def test_lockfile_conflicts_err_ground02_next_word_false_positive_prevented(self) -> None:
+        """
+        [ERR-GROUND-02] Prose containing the standard English word 'next' (e.g. 'In the next phase')
+        does NOT falsely trigger a peer dependency collision for Next.js when locked react is 17.0.2.
+        """
+        lock_data = {
+            "packages": {
+                "node_modules/react": {"version": "17.0.2"},
+            },
+        }
+        self._write_file(self.repo_dir, "package-lock.json", json.dumps(lock_data))
+
+        note_content = self._create_base_note(
+            findings_extra="In the next phase we will optimize Postgres database indexing and pooling.",
+            invalidation_extra="Postgres configuration validated against engine specifications.",
+            caveats_extra="Standard database constraints.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected no false positive for English word 'next', got: {result.errors}")
+
     def test_lockfile_conflicts_validator_class_method(self) -> None:
         """
         Verify ResearchNoteValidator has detect_runtime_and_lockfile_conflicts method.

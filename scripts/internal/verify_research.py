@@ -1316,10 +1316,11 @@ def _parse_version_tuple(ver_str: str) -> tuple[int, ...]:
 
 
 def _normalize_version_tuple(tup: tuple[int, ...], length: int = 3) -> tuple[int, ...]:
-    """Normalize numeric version tuple to minimum length with trailing zeroes."""
-    if len(tup) < length:
-        return tup + (0,) * (length - len(tup))
-    return tup
+    """Normalize numeric version tuple to standard length (default 3) with trailing zeroes."""
+    sliced = tup[:length]
+    if len(sliced) < length:
+        return sliced + (0,) * (length - len(sliced))
+    return sliced
 
 
 def _extract_runtime_constraints(repo_root: Path) -> dict[str, tuple[int, ...]]:
@@ -1352,17 +1353,20 @@ def _extract_runtime_constraints(repo_root: Path) -> dict[str, tuple[int, ...]]:
                 data = json.loads(content)
                 engines = data.get("engines", {})
                 if isinstance(engines, dict) and "node" in engines:
-                    node_spec = str(engines["node"])
+                    node_spec = str(engines["node"]).strip()
+                    # Check upper bound specifications
                     lt_match = re.search(r"<\s*(\d+)", node_spec)
                     lte_match = re.search(r"<=\s*(\d+)", node_spec)
                     if lt_match:
                         constraints["node"] = (int(lt_match.group(1)) - 1,)
                     elif lte_match:
                         constraints["node"] = (int(lte_match.group(1)),)
-                    else:
+                    elif not re.search(r">=", node_spec):
+                        # Bounded exact, caret, tilde, or .x (e.g. "18.x", "^18", "~18", "=18")
                         m = re.search(r"(\d+)", node_spec)
                         if m:
                             constraints["node"] = (int(m.group(1)),)
+                    # Note: Open-ended `>=18` with no upper bound imposes no maximum constraint
             except Exception:
                 pass
 
@@ -1373,36 +1377,69 @@ def _extract_runtime_constraints(repo_root: Path) -> dict[str, tuple[int, ...]]:
                     data = tomllib.loads(content)
                     for tool_name in ("ruff", "black", "mypy"):
                         tool_cfg = data.get("tool", {}).get(tool_name, {})
-                        if isinstance(tool_cfg, dict) and "target-version" in tool_cfg:
-                            tv = tool_cfg["target-version"]
-                            if isinstance(tv, list) and tv:
-                                tv = tv[0]
-                            if isinstance(tv, str):
-                                parsed_py = _parse_version_tuple(tv)
-                                break
+                        if isinstance(tool_cfg, dict):
+                            if "target-version" in tool_cfg:
+                                tv = tool_cfg["target-version"]
+                                if isinstance(tv, list) and tv:
+                                    tv = tv[0]
+                                if isinstance(tv, str):
+                                    parsed_py = _parse_version_tuple(tv)
+                                    break
+                            elif "python_version" in tool_cfg:
+                                pv = tool_cfg["python_version"]
+                                if isinstance(pv, str):
+                                    parsed_py = _parse_version_tuple(pv)
+                                    break
+
                     if not parsed_py:
                         req_py = data.get("project", {}).get("requires-python")
                         if isinstance(req_py, str):
-                            lt_m = re.search(r"<3\.(\d+)", req_py)
+                            lt_m = re.search(r"<\s*3\.(\d+)", req_py)
+                            lte_m = re.search(r"<=\s*3\.(\d+)", req_py)
+                            tilde_m = re.search(r"~=\s*3\.(\d+)", req_py)
+                            eq_m = re.search(r"==\s*3\.(\d+)", req_py)
                             if lt_m:
                                 parsed_py = (3, int(lt_m.group(1)) - 1)
-                            else:
+                            elif lte_m:
+                                parsed_py = (3, int(lte_m.group(1)))
+                            elif tilde_m:
+                                parsed_py = (3, int(tilde_m.group(1)))
+                            elif eq_m:
+                                parsed_py = (3, int(eq_m.group(1)))
+                            elif not re.search(r">=", req_py):
                                 parsed_py = _parse_version_tuple(req_py)
+
                     if not parsed_py:
                         poetry_py = data.get("tool", {}).get("poetry", {}).get("dependencies", {}).get("python")
                         if isinstance(poetry_py, str):
-                            parsed_py = _parse_version_tuple(poetry_py)
+                            lt_m = re.search(r"<\s*3\.(\d+)", poetry_py)
+                            lte_m = re.search(r"<=\s*3\.(\d+)", poetry_py)
+                            tilde_m = re.match(r"^[\^~]\s*3\.(\d+)", poetry_py)
+                            if lt_m:
+                                parsed_py = (3, int(lt_m.group(1)) - 1)
+                            elif lte_m:
+                                parsed_py = (3, int(lte_m.group(1)))
+                            elif tilde_m:
+                                parsed_py = (3, int(tilde_m.group(1)))
+                            elif not re.search(r">=", poetry_py):
+                                parsed_py = _parse_version_tuple(poetry_py)
                 except Exception:
                     pass
 
             if not parsed_py:
                 m_tv = re.search(r'target-version\s*=\s*["\']?py3(\d+)', content)
+                m_pv = re.search(r'python_version\s*=\s*["\']3\.(\d+)', content)
                 if m_tv:
                     parsed_py = (3, int(m_tv.group(1)))
+                elif m_pv:
+                    parsed_py = (3, int(m_pv.group(1)))
                 else:
-                    m_req = re.search(r'requires-python\s*=\s*["\'][^"\']*<3\.(\d+)', content)
-                    if m_req:
-                        parsed_py = (3, int(m_req.group(1)) - 1)
+                    m_req_lt = re.search(r'requires-python\s*=\s*["\'][^"\']*<\s*3\.(\d+)', content)
+                    m_req_lte = re.search(r'requires-python\s*=\s*["\'][^"\']*<=\s*3\.(\d+)', content)
+                    if m_req_lt:
+                        parsed_py = (3, int(m_req_lt.group(1)) - 1)
+                    elif m_req_lte:
+                        parsed_py = (3, int(m_req_lte.group(1)))
 
             if parsed_py:
                 constraints["python"] = parsed_py
@@ -1448,6 +1485,7 @@ def _extract_lockfile_packages(repo_root: Path) -> dict[str, str]:
         if filename == "package-lock.json":
             try:
                 data = json.loads(content)
+                # npm v2 / v3 packages block
                 pkgs = data.get("packages", {})
                 if isinstance(pkgs, dict):
                     for k, v in pkgs.items():
@@ -1455,31 +1493,87 @@ def _extract_lockfile_packages(repo_root: Path) -> dict[str, str]:
                             pkg_name = k.split("node_modules/")[-1].strip().lower()
                             if pkg_name and pkg_name not in locked:
                                 locked[pkg_name] = str(v["version"])
-                deps = data.get("dependencies", {})
-                if isinstance(deps, dict):
-                    for k, v in deps.items():
-                        if isinstance(v, dict) and "version" in v:
-                            pkg_name = k.strip().lower()
-                            if pkg_name not in locked:
-                                locked[pkg_name] = str(v["version"])
+
+                # npm v1 / v2 dependencies tree (recursive traversal)
+                def _collect_npm_deps(deps_map: object) -> None:
+                    if not isinstance(deps_map, dict):
+                        return
+                    for k, v in deps_map.items():
+                        if isinstance(v, dict):
+                            name_str = str(k).strip().lower()
+                            if "version" in v and name_str and name_str not in locked:
+                                locked[name_str] = str(v["version"])
+                            nested = v.get("dependencies")
+                            if isinstance(nested, dict):
+                                _collect_npm_deps(nested)
+
+                _collect_npm_deps(data.get("dependencies", {}))
             except Exception:
                 pass
 
         elif filename in ("poetry.lock", "Cargo.lock"):
-            current_name: str | None = None
-            for line in content.splitlines():
-                stripped = line.strip()
-                if stripped == "[[package]]":
-                    current_name = None
-                elif stripped.startswith("name = ") and current_name is None:
-                    current_name = stripped.split("=", 1)[1].strip().strip('"').strip("'").lower()
-                elif stripped.startswith("version = ") and current_name:
-                    ver = stripped.split("=", 1)[1].strip().strip('"').strip("'")
-                    if current_name not in locked:
-                        locked[current_name] = ver
-                    current_name = None
+            parsed_toml = False
+            if tomllib is not None:
+                try:
+                    data = tomllib.loads(content)
+                    pkgs = data.get("package", [])
+                    if isinstance(pkgs, list):
+                        for pkg in pkgs:
+                            if isinstance(pkg, dict):
+                                name = str(pkg.get("name", "")).strip().lower()
+                                ver = str(pkg.get("version", "")).strip()
+                                if name and ver and name not in locked:
+                                    locked[name] = ver
+                        parsed_toml = True
+                except Exception:
+                    pass
+
+            if not parsed_toml:
+                current_name: str | None = None
+                current_ver: str | None = None
+                in_subtable = False
+
+                for line in content.splitlines():
+                    stripped = line.strip()
+                    if stripped == "[[package]]":
+                        if current_name and current_ver and current_name not in locked:
+                            locked[current_name] = current_ver
+                        current_name = None
+                        current_ver = None
+                        in_subtable = False
+                    elif stripped.startswith("[") and not stripped.startswith("[["):
+                        in_subtable = True
+                    elif not in_subtable:
+                        if re.match(r"^name\s*=", stripped):
+                            val = stripped.split("=", 1)[1].strip().strip('"').strip("'").lower()
+                            if val:
+                                current_name = val
+                        elif re.match(r"^version\s*=", stripped):
+                            val = stripped.split("=", 1)[1].strip().strip('"').strip("'")
+                            if val:
+                                current_ver = val
+
+                if current_name and current_ver and current_name not in locked:
+                    locked[current_name] = current_ver
 
     return locked
+
+
+def _has_runtime_incompat_flag(invalidation_text_lower: str, runtime_name: str, req_ver_str: str) -> bool:
+    """Check if Invalidation section contains explicit incompatibility flag targeting runtime."""
+    has_flag_keyword = bool(
+        re.search(
+            r"\b(?:incompatible|incompatibility|mismatch|conflict|unsupported|higher\s+runtime|invalid)\b",
+            invalidation_text_lower,
+        )
+    )
+    has_target_keyword = bool(
+        re.search(
+            r"\b(?:" + re.escape(runtime_name) + r"|runtime|engine|version|" + re.escape(req_ver_str) + r")\b",
+            invalidation_text_lower,
+        )
+    )
+    return has_flag_keyword and has_target_keyword
 
 
 def detect_runtime_and_lockfile_conflicts(
@@ -1492,7 +1586,7 @@ def detect_runtime_and_lockfile_conflicts(
       [ERR-GROUND-01]
         - Host repository specifies runtime constraint (e.g. Node 18 in package.json, py310 in pyproject.toml).
         - When note recommends higher runtime API/library, asserts note flags runtime version
-          incompatibility in '## Invalidation & Antithesis Audit' and provides adapted alternative or polyfill.
+        - incompatibility in '## Invalidation & Antithesis Audit' and provides adapted alternative or polyfill.
       [ERR-GROUND-02]
         - Host repository contains lockfile (package-lock.json, poetry.lock, Cargo.lock) with pinned versions.
         - When note evaluates library whose peer dependencies conflict with locked versions, asserts collision
@@ -1528,7 +1622,7 @@ def detect_runtime_and_lockfile_conflicts(
     if "node" in runtime_constraints:
         host_node_max = runtime_constraints["node"]
         node_matches = re.findall(
-            r"\bNode\s*(?:(?:native\s+fetch\s+(?:features\s+)?)?features\s+)?(?:>=|>|\^)?\s*(\d+)",
+            r"\b(?:Node(?:\.js|js)?)\s*(?:runtime|engine|version)?\s*(?:>=|>|\^|~|v)?\s*(\d+)",
             pre_invalidation_text,
             re.IGNORECASE,
         )
@@ -1536,10 +1630,7 @@ def detect_runtime_and_lockfile_conflicts(
         if node_versions:
             req_node_max = max(node_versions)
             if (req_node_max,) > host_node_max:
-                has_incompat_flag = (
-                    any(kw in invalidation_lower for kw in ("incompatib", "mismatch", "conflict", "invalid", "unsupported", "higher runtime"))
-                    and any(kw in invalidation_lower for kw in ("node", "runtime", "version", str(req_node_max)))
-                )
+                has_incompat_flag = _has_runtime_incompat_flag(invalidation_lower, "node", str(req_node_max))
                 if not has_incompat_flag:
                     errors.append(
                         ValidationError(
@@ -1567,7 +1658,7 @@ def detect_runtime_and_lockfile_conflicts(
     if "python" in runtime_constraints:
         host_py_max = runtime_constraints["python"]
         py_matches = re.findall(
-            r"\bPython\s*(?:(?:type\s+parameter\s+syntax|features|version|runtime)\s*)*(?:>=|>|\^)?\s*(3\.\d+)",
+            r"\bPython\s*(?:runtime|engine|version)?\s*(?:>=|>|\^|~|v)?\s*(3\.\d+)",
             pre_invalidation_text,
             re.IGNORECASE,
         )
@@ -1575,10 +1666,7 @@ def detect_runtime_and_lockfile_conflicts(
         if py_versions:
             req_py_max = max(py_versions)
             if req_py_max > host_py_max:
-                has_incompat_flag = (
-                    any(kw in invalidation_lower for kw in ("incompatib", "mismatch", "conflict", "invalid", "unsupported", "higher runtime"))
-                    and any(kw in invalidation_lower for kw in ("python", "runtime", "version", f"{req_py_max[0]}.{req_py_max[1]}"))
-                )
+                has_incompat_flag = _has_runtime_incompat_flag(invalidation_lower, "python", f"{req_py_max[0]}.{req_py_max[1]}")
                 if not has_incompat_flag:
                     errors.append(
                         ValidationError(
@@ -1602,30 +1690,126 @@ def detect_runtime_and_lockfile_conflicts(
                         )
                     )
 
+    # Check Go constraint
+    if "go" in runtime_constraints:
+        host_go_max = runtime_constraints["go"]
+        go_matches = re.findall(
+            r"\bGo\s*(?:runtime|engine|version)?\s*(?:>=|>|\^|~|v)?\s*(1\.\d+)",
+            pre_invalidation_text,
+            re.IGNORECASE,
+        )
+        go_versions = [_parse_version_tuple(m) for m in go_matches]
+        if go_versions:
+            req_go_max = max(go_versions)
+            if req_go_max > host_go_max:
+                has_incompat_flag = _has_runtime_incompat_flag(invalidation_lower, "go", f"{req_go_max[0]}.{req_go_max[1]}")
+                if not has_incompat_flag:
+                    errors.append(
+                        ValidationError(
+                            code="RUNTIME_INCOMPATIBILITY_UNQUARANTINED",
+                            message=(
+                                f"Host repository specifies runtime constraint 'go {host_go_max[0]}.{host_go_max[1]}', "
+                                f"but note recommends higher runtime Go {req_go_max[0]}.{req_go_max[1]} without flagging "
+                                "runtime version incompatibility in '## Invalidation & Antithesis Audit'."
+                            ),
+                        )
+                    )
+                has_polyfill_or_alt = any(kw in note_lower for kw in ("alternative", "polyfill", "fallback", "adapted", "shim", "backport"))
+                if not has_polyfill_or_alt:
+                    errors.append(
+                        ValidationError(
+                            code="MISSING_RUNTIME_POLYFILL_OR_ALTERNATIVE",
+                            message=(
+                                f"Runtime version incompatibility for Go {req_go_max[0]}.{req_go_max[1]} flagged, "
+                                "but note fails to document an adapted alternative or polyfill."
+                            ),
+                        )
+                    )
+
+    # Check Rust constraint
+    if "rust" in runtime_constraints:
+        host_rust_max = runtime_constraints["rust"]
+        rust_matches = re.findall(
+            r"\bRust\s*(?:runtime|engine|edition|version)?\s*(?:>=|>|\^|~|v)?\s*(1\.\d+)",
+            pre_invalidation_text,
+            re.IGNORECASE,
+        )
+        rust_versions = [_parse_version_tuple(m) for m in rust_matches]
+        if rust_versions:
+            req_rust_max = max(rust_versions)
+            if req_rust_max > host_rust_max:
+                has_incompat_flag = _has_runtime_incompat_flag(invalidation_lower, "rust", f"{req_rust_max[0]}.{req_rust_max[1]}")
+                if not has_incompat_flag:
+                    errors.append(
+                        ValidationError(
+                            code="RUNTIME_INCOMPATIBILITY_UNQUARANTINED",
+                            message=(
+                                f"Host repository specifies runtime constraint 'rust {host_rust_max[0]}.{host_rust_max[1]}', "
+                                f"but note recommends higher runtime Rust {req_rust_max[0]}.{req_rust_max[1]} without flagging "
+                                "runtime version incompatibility in '## Invalidation & Antithesis Audit'."
+                            ),
+                        )
+                    )
+                has_polyfill_or_alt = any(kw in note_lower for kw in ("alternative", "polyfill", "fallback", "adapted", "shim", "backport"))
+                if not has_polyfill_or_alt:
+                    errors.append(
+                        ValidationError(
+                            code="MISSING_RUNTIME_POLYFILL_OR_ALTERNATIVE",
+                            message=(
+                                f"Runtime version incompatibility for Rust {req_rust_max[0]}.{req_rust_max[1]} flagged, "
+                                "but note fails to document an adapted alternative or polyfill."
+                            ),
+                        )
+                    )
+
     # --- [ERR-GROUND-02] Lockfile Collision Check ---
     locked_packages = _extract_lockfile_packages(root_path)
 
     if locked_packages:
         peer_requirements: dict[str, str] = {}
 
-        explicit_peers = re.findall(
-            r"(?:peer\s+dependenc(?:y|ies)|requires\s+peer)\s*[:\-]?\s*([a-zA-Z0-9@/_-]+)\s*(?:>=|>|\^|~|@|version\s*)*\s*([0-9]+(?:\.[0-9]+)*)",
-            pre_invalidation_text,
-            re.IGNORECASE,
-        )
-        for pkg, ver in explicit_peers:
-            peer_requirements[pkg.lower()] = ver
-
-        peer_parens = re.findall(
-            r"([a-zA-Z0-9@/_-]+)\s*\(\s*peer\s+dependency:\s*([a-zA-Z0-9@/_-]+)\s*(?:>=|>|\^|~|@)*\s*([0-9]+(?:\.[0-9]+)*)\s*\)",
-            pre_invalidation_text,
-            re.IGNORECASE,
-        )
-        for _, peer_pkg, ver in peer_parens:
-            peer_requirements[peer_pkg.lower()] = ver
+        peer_patterns = [
+            r"(?:peer\s+dependenc(?:y|ies)|requires\s+peer)\s*[:\-]?\s*[`]?([a-zA-Z0-9@/_-]+)[`]?\s*(?:>=|>|\^|~|@|version\s*)*\s*([0-9]+(?:\.[0-9]+)*)",
+            r"([a-zA-Z0-9@/_-]+)\s*\(\s*peer\s+dependenc(?:y|ies):\s*[`]?([a-zA-Z0-9@/_-]+)[`]?\s*(?:>=|>|\^|~|@)*\s*([0-9]+(?:\.[0-9]+)*)\s*\)",
+        ]
+        for pattern in peer_patterns:
+            for match in re.findall(pattern, pre_invalidation_text, re.IGNORECASE):
+                if len(match) == 2:
+                    pkg_raw, ver = match
+                else:
+                    _, pkg_raw, ver = match
+                pkg_clean = pkg_raw.strip("`").rstrip("@").lower()
+                if pkg_clean and ver:
+                    peer_requirements[pkg_clean] = ver
 
         for lib_name, peer_dict in KNOWN_PEER_DEPENDENCIES.items():
-            if lib_name.lower() in pre_invalidation_text.lower():
+            matched_lib = False
+            if lib_name == "next":
+                matched_lib = bool(
+                    re.search(
+                        r"(?:\bnext\.js\b|\bnextjs\b|`next`|\"next\"|\x27next\x27|\bpackage\s+next\b|\bnext@\d+|\bnext/\w+|\bnext\s+(?:framework|app)\b)",
+                        pre_invalidation_text,
+                        re.IGNORECASE,
+                    )
+                )
+            elif lib_name.startswith("@"):
+                matched_lib = bool(
+                    re.search(
+                        r"(?:^|[^\w@])" + re.escape(lib_name) + r"\b",
+                        pre_invalidation_text,
+                        re.IGNORECASE,
+                    )
+                )
+            else:
+                matched_lib = bool(
+                    re.search(
+                        r"\b" + re.escape(lib_name) + r"\b",
+                        pre_invalidation_text,
+                        re.IGNORECASE,
+                    )
+                )
+
+            if matched_lib:
                 for peer_pkg, min_ver in peer_dict.items():
                     if peer_pkg.lower() not in peer_requirements:
                         peer_requirements[peer_pkg.lower()] = min_ver
@@ -1637,10 +1821,11 @@ def detect_runtime_and_lockfile_conflicts(
                 req_tuple = _normalize_version_tuple(_parse_version_tuple(req_ver_str))
 
                 if locked_tuple < req_tuple:
+                    short_name = peer_pkg.split("/")[-1]
                     has_collision_flag = (
                         "peer" in invalidation_lower
                         and any(kw in invalidation_lower for kw in ("collision", "conflict", "incompatib", "mismatch", "breaking"))
-                        and peer_pkg in invalidation_lower
+                        and (peer_pkg in invalidation_lower or short_name in invalidation_lower)
                     )
                     if not has_collision_flag:
                         errors.append(
