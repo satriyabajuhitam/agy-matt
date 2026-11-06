@@ -4761,7 +4761,77 @@ class TestDoubleVerificationGate(unittest.TestCase):
         self.assertIn("FILE_READ_ERROR", gate_res.stderr)
 
 
+class TestTriggerDGovernance(unittest.TestCase):
+    """
+    [ORCH-01] / [ORCH-02] / [ERR-ORCH-01] / [EDGE-ORCH-01] acceptance tests for
+    Subagent Orchestration Integration and Trigger D Governance.
+    """
+
+    REPO_ROOT = Path(__file__).resolve().parent.parent
+    TRIGGER_DF_PATH = REPO_ROOT / "rules" / "orchestration" / "trigger-d-f-research-and-spikes.md"
+    ORCH_MASTER_PATH = REPO_ROOT / "rules" / "subagent-orchestration.md"
+    AGENT_PATH = REPO_ROOT / "agents" / "primary-researcher.md"
+
+    def test_orch_01_trigger_d_activation_and_workflow_resumption(self) -> None:
+        """
+        [ORCH-01] When an ambiguous external dependency/API decision point is encountered,
+        Trigger D automatically pauses discussion, dispatches the two-stage research swarm,
+        and resumes the parent workflow with cited empirical findings.
+        """
+        self.assertTrue(self.TRIGGER_DF_PATH.is_file())
+        content = self.TRIGGER_DF_PATH.read_text(encoding="utf-8")
+        self.assertIn("[ORCH-01]", content)
+        self.assertIn("Two-Stage Ephemeral Boost Swarm", content)
+        self.assertIn("Stage 1", content)
+        self.assertIn("Thesis Builder", content)
+        self.assertIn("Stage 2", content)
+        self.assertIn("Adversarial Fact-Checker", content)
+        self.assertIn("Three-Tag", content)
+        self.assertIn("cited empirical findings", content)
+
+    def test_orch_02_tool_confinement_and_anti_nesting(self) -> None:
+        """
+        [ORCH-02] Research subagents are provisioned strictly with read-only tools,
+        deprived of invoke_subagent, define_subagent, and general production write access.
+        """
+        self.assertTrue(self.TRIGGER_DF_PATH.is_file())
+        content = self.TRIGGER_DF_PATH.read_text(encoding="utf-8")
+        self.assertIn("[ORCH-02]", content)
+        self.assertIn("read-only", content.lower())
+        self.assertIn("recursive", content.lower())
+
+        self.assertTrue(self.AGENT_PATH.is_file())
+        agent_text = self.AGENT_PATH.read_text(encoding="utf-8")
+        import re
+        tools_block = re.search(r"tools:\s*\n((?:\s*-\s*\S+\n)+)", agent_text)
+        self.assertIsNotNone(tools_block)
+        tools = [t.strip("- \n") for t in tools_block.group(1).splitlines() if t.strip()]
+        self.assertNotIn("invoke_subagent", tools)
+        self.assertNotIn("define_subagent", tools)
+        self.assertNotIn("run_command", tools)
+
+    def test_err_orch_01_violation_detection_recursive_subagent(self) -> None:
+        """
+        [ERR-ORCH-01] Attempting recursive subagent invocation or unauthorized tool access
+        is documented and treated as a permission violation.
+        """
+        content = self.TRIGGER_DF_PATH.read_text(encoding="utf-8")
+        self.assertIn("[ERR-ORCH-01]", content)
+        self.assertIn("permission violation", content.lower())
+
+    def test_edge_orch_01_timeout_handling_and_teardown(self) -> None:
+        """
+        [EDGE-ORCH-01] Subagent timeout triggers clean task termination, checks for partial
+        buffer in .scratch/research/, and preserves gathered citations.
+        """
+        content = self.TRIGGER_DF_PATH.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-ORCH-01]", content)
+        self.assertIn("timeout", content.lower())
+        self.assertIn(".scratch/research/", content)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 

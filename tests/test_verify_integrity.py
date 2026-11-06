@@ -2911,6 +2911,57 @@ class TestModularSubagentOrchestrationRules(unittest.TestCase):
             self.assertIn("broken-trigger", err_size.message)
             self.assertIn("orchestration/missing-trigger.md", err_size.message)
 
+    def test_rules_orch_01_trigger_d_activation_and_research_swarm_governance(self):
+        """[ORCH-01] Trigger D automatic activation on external dependency/API ambiguity and two-stage swarm governance."""
+        orch_dir = REPO_ROOT / "rules" / "orchestration"
+        trigger_df_file = orch_dir / "trigger-d-f-research-and-spikes.md"
+        self.assertTrue(trigger_df_file.is_file(), "trigger-d-f-research-and-spikes.md must exist")
+        trigger_df_text = trigger_df_file.read_text(encoding="utf-8")
+
+        # Must define Trigger D heading with explicit anchor #trigger_d
+        self.assertRegex(trigger_df_text, r"Trigger D:.*?(?:\{#trigger_d\}|<a id=\"trigger_d\">)", "Must include Trigger D with #trigger_d anchor")
+
+        # Must codify Scenario [ORCH-01]
+        self.assertIn("[ORCH-01]", trigger_df_text, "trigger-d-f-research-and-spikes.md must reference scenario [ORCH-01]")
+        self.assertIn("Two-Stage Ephemeral Boost Swarm", trigger_df_text)
+        self.assertIn("Stage 1", trigger_df_text)
+        self.assertIn("Thesis Builder", trigger_df_text)
+        self.assertIn("Stage 2", trigger_df_text)
+        self.assertIn("Adversarial Fact-Checker", trigger_df_text)
+        self.assertIn("Three-Tag", trigger_df_text)
+
+        # Must mention parent workflow resumption upon completion
+        self.assertIn("cited empirical findings", trigger_df_text)
+
+        # rules/subagent-orchestration.md must contain anchor #triggers and reference Trigger D governance
+        orch_master = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        master_text = orch_master.read_text(encoding="utf-8")
+        self.assertRegex(master_text, r"(?:\{#triggers\}|<a id=\"triggers\">)", "subagent-orchestration.md must include #triggers anchor")
+        self.assertIn("Trigger D", master_text)
+
+    def test_rules_orch_02_trigger_d_tool_confinement_and_anti_nesting(self):
+        """[ORCH-02] Confinement of research subagents to read-only tools and structural ban on recursive nesting."""
+        orch_dir = REPO_ROOT / "rules" / "orchestration"
+        trigger_df_file = orch_dir / "trigger-d-f-research-and-spikes.md"
+        trigger_df_text = trigger_df_file.read_text(encoding="utf-8")
+
+        # Must codify Scenario [ORCH-02]
+        self.assertIn("[ORCH-02]", trigger_df_text, "trigger-d-f-research-and-spikes.md must reference scenario [ORCH-02]")
+        self.assertIn("read-only", trigger_df_text.lower())
+        self.assertTrue(
+            "recursive subagent" in trigger_df_text.lower() or "anti-nesting" in trigger_df_text.lower(),
+            "trigger-d-f-research-and-spikes.md must enforce structural ban on recursive subagent nesting",
+        )
+
+        # Verify agents/primary-researcher.md has strictly confined read-only tools
+        agent_file = REPO_ROOT / "agents" / "primary-researcher.md"
+        self.assertTrue(agent_file.is_file(), "agents/primary-researcher.md must exist")
+        agent_frontmatter = parse_frontmatter(agent_file.read_text(encoding="utf-8"))
+        agent_tools = agent_frontmatter.get("tools", [])
+        self.assertNotIn("invoke_subagent", agent_tools, "primary-researcher must be deprived of invoke_subagent")
+        self.assertNotIn("define_subagent", agent_tools, "primary-researcher must be deprived of define_subagent")
+        self.assertNotIn("run_command", agent_tools, "primary-researcher must be deprived of run_command")
+
 
 class TestRuleSizeCeilingAndCircularIncludeProtection(unittest.TestCase):
     """
