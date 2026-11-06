@@ -1,0 +1,401 @@
+"""
+scripts/internal/search_provider.py
+
+Pluggable discovery provider architecture for the research subsystem.
+
+Implements:
+  - SearchResult typed dataclass with url, title, content, and tier fields.
+  - Abstract SearchProvider protocol with a search(query) -> list[SearchResult] seam.
+  - NativeSearchProvider: routes queries through native Antigravity tools and
+    integrates with hooks/research-cache.sh for HTTP 304 conditional caching.
+  - Strict Tier 1/2 source hierarchy gating — Tier 3 domains are rejected.
+
+Zero external dependencies — Python 3 stdlib only.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Protocol, TypeAlias, runtime_checkable
+from urllib.parse import urlparse
+
+
+# ---------------------------------------------------------------------------
+# Tier 1 & Tier 2 domain allow-lists
+# ---------------------------------------------------------------------------
+
+TIER_1_DOMAINS: frozenset[str] = frozenset(
+    {
+        # Official language and standard library docs
+        "docs.python.org",
+        "docs.rust-lang.org",
+        "go.dev",
+        "developer.mozilla.org",
+        # Standards bodies
+        "www.rfc-editor.org",
+        "datatracker.ietf.org",
+        "www.w3.org",
+        "tc39.es",
+        "www.ecma-international.org",
+        # Authoritative project documentation hosts
+        "docs.github.com",
+        "docs.gitlab.com",
+        "kubernetes.io",
+        "docs.docker.com",
+        # Official GitHub repositories (source of truth)
+        "github.com",
+        "raw.githubusercontent.com",
+        # Other canonical technical references
+        "peps.python.org",
+        "cppreference.com",
+        "en.cppreference.com",
+        "docs.rs",
+        "pkg.go.dev",
+        "nodejs.org",
+        "deno.land",
+        "bun.sh",
+    }
+)
+
+TIER_2_DOMAINS: frozenset[str] = frozenset(
+    {
+        # Major maintainer release notes and changelogs
+        "pypi.org",
+        "crates.io",
+        "npmjs.com",
+        "rubygems.org",
+        # Maintainer-controlled technical blogs or sub-domains
+        "blog.rust-lang.org",
+        "engineering.fb.com",
+        "engineering.atspotify.com",
+        "cloud.google.com",
+        "aws.amazon.com",
+        "azure.microsoft.com",
+        "learn.microsoft.com",
+        "devblogs.microsoft.com",
+        # Conference proceedings with peer review
+        "dl.acm.org",
+        "arxiv.org",
+        "proceedings.mlr.press",
+        # Major authoritative Q&A with high-signal answers
+        "stackoverflow.com",
+        # Official documentation mirrors / sub-domains
+        "readthedocs.io",
+        "readthedocs.org",
+        # Reputable technical reference communities
+        "wiki.archlinux.org",
+        "man7.org",
+        "curl.se",
+        "sqlite.org",
+        "www.postgresql.org",
+        "mariadb.com",
+        "redis.io",
+    }
+)
+
+
+# ---------------------------------------------------------------------------
+# Domain types
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SearchResult:
+    """A single search result returned by a provider."""
+
+    url: str
+    title: str
+    content: str
+    tier: int  # 1, 2, or 0 when tier is unknown / unclassified before filtering
+
+
+@dataclass
+class CacheEntry:
+    """Deserialized on-disk cache entry produced by hooks/research-cache.sh."""
+
+    url: str
+    etag: str
+    body: str
+    cached_at: int = 0
+    url_hash: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Provider protocol (abstract seam)
+# ---------------------------------------------------------------------------
+
+
+@runtime_checkable
+class SearchProvider(Protocol):
+    """Minimal consumer-defined protocol for all discovery providers."""
+
+    def search(self, query: str) -> list[SearchResult]:
+        """Execute a search query and return filtered, tiered results."""
+        ...  # pragma: no cover
+
+
+# ---------------------------------------------------------------------------
+# Cache helpers
+# ---------------------------------------------------------------------------
+
+_SCRATCH_CACHE_DIR = os.path.join(
+    os.environ.get("REPO_ROOT", os.getcwd()), ".scratch", "cache"
+)
+
+
+def _query_hash(query: str) -> str:
+    """Return the SHA-256 hex digest of a query string."""
+    return hashlib.sha256(query.encode("utf-8")).hexdigest()
+
+
+def _cache_path(query_hash: str, cache_dir: str | None = None) -> str:
+    base = cache_dir if cache_dir is not None else _SCRATCH_CACHE_DIR
+    return os.path.join(base, f"{query_hash}.json")
+
+
+def _load_cache_entry(path: str) -> CacheEntry | None:
+    """
+    Load and parse a cache entry from disk.
+    Returns None if the file is missing or the JSON is malformed.
+    """
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw: object = json.load(fh)
+        if not isinstance(raw, dict):
+            return None
+        return CacheEntry(
+            url=str(raw.get("url", "")),
+            etag=str(raw.get("etag", "")),
+            body=str(raw.get("body", "")),
+            cached_at=int(raw.get("cached_at", 0)),
+            url_hash=str(raw.get("hash", "")),
+        )
+    except (json.JSONDecodeError, OSError, TypeError, ValueError):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return None
+
+
+def _save_cache_entry(path: str, entry: CacheEntry) -> None:
+    """Persist a cache entry to disk, creating parent directories as needed."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    payload = {
+        "url": entry.url,
+        "hash": entry.url_hash,
+        "etag": entry.etag,
+        "body": entry.body,
+        "cached_at": entry.cached_at,
+    }
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Source hierarchy gating
+# ---------------------------------------------------------------------------
+
+
+def _classify_url(url: str) -> int:
+    """
+    Classify a URL into its source tier.
+
+    Returns:
+        1  — canonical Tier 1 source
+        2  — authoritative Tier 2 source
+        0  — Tier 3 (unverified / blog farm) — rejected by filter
+    """
+    hostname = urlparse(url).hostname or ""
+    # Strip leading "www." for consistent matching
+    hostname = hostname.removeprefix("www.")
+    if hostname in TIER_1_DOMAINS or f"www.{hostname}" in TIER_1_DOMAINS:
+        return 1
+    # Allow sub-domains of tier-1 roots (e.g., docs.python.org already listed)
+    for domain in TIER_1_DOMAINS:
+        if hostname == domain or hostname.endswith(f".{domain}"):
+            return 1
+    if hostname in TIER_2_DOMAINS or f"www.{hostname}" in TIER_2_DOMAINS:
+        return 2
+    for domain in TIER_2_DOMAINS:
+        if hostname == domain or hostname.endswith(f".{domain}"):
+            return 2
+    return 0
+
+
+def filter_by_tier(results: list[SearchResult]) -> list[SearchResult]:
+    """
+    Filter search results by source tier.
+
+    Rejects any result whose URL resolves to Tier 3 (tier == 0).
+    Assigns the correct tier value to each retained result.
+    """
+    filtered: list[SearchResult] = []
+    for result in results:
+        tier = _classify_url(result.url)
+        if tier > 0:
+            result.tier = tier
+            filtered.append(result)
+    return filtered
+
+
+
+# ---------------------------------------------------------------------------
+# Callable type alias for the injected native search function
+# ---------------------------------------------------------------------------
+
+SearchCallable: TypeAlias = Callable[[str], list[SearchResult]]
+
+
+# ---------------------------------------------------------------------------
+# NativeSearchProvider
+# ---------------------------------------------------------------------------
+
+
+class NativeSearchProvider:
+    """
+    Default zero-dependency search provider using native Antigravity primitives.
+
+    Discovery flow:
+      1. Compute SHA-256 hash of the query string.
+      2. Check `.scratch/cache/<hash>.json` for a matching ETag cache entry.
+         If the entry is present and valid, return cached results immediately
+         without any network calls (HTTP 304 cache acceleration path).
+      3. On cache miss, delegate to the injected native_search callable
+         (simulating the `search_web` Antigravity tool).
+      4. Filter returned candidates through the Tier 1/2 source hierarchy.
+      5. Persist results to cache for future queries.
+
+    Integrates with hooks/research-cache.sh for per-URL ETag revalidation.
+    """
+
+    def __init__(
+        self,
+        *,
+        cache_dir: str | None = None,
+        native_search: SearchCallable | None = None,
+        hooks_dir: str | None = None,
+    ) -> None:
+        self._cache_dir = cache_dir
+        self._native_search = native_search or _default_native_search
+        self._hooks_dir = hooks_dir
+
+    def search(self, query: str) -> list[SearchResult]:
+        """
+        Execute a research query through the native tool transport.
+
+        Returns filtered Tier 1/2 results, using cache when available.
+        """
+        q_hash = _query_hash(query)
+        cache_path = _cache_path(q_hash, self._cache_dir)
+        cached = _load_cache_entry(cache_path)
+        if cached is not None and cached.etag:
+            # Cache hit: deserialise stored results without network calls
+            results = _deserialise_cached_results(cached.body)
+            if results is not None:
+                return filter_by_tier(results)
+
+        # Cache miss: invoke native search
+        raw_results = self._native_search(query)
+        tiered = filter_by_tier(raw_results)
+
+        # Persist results for subsequent queries
+        body = _serialise_results(tiered)
+        entry = CacheEntry(
+            url=f"query:{query}",
+            etag=f"query-hash-{q_hash}",
+            body=body,
+            cached_at=int(time.time()),
+            url_hash=q_hash,
+        )
+        try:
+            _save_cache_entry(cache_path, entry)
+        except OSError:
+            pass  # Cache writes are best-effort; never block research
+
+        return tiered
+
+    def invoke_cache_hook(self, url: str) -> int:
+        """
+        Invoke hooks/research-cache.sh for a specific URL.
+
+        Returns the hook exit code:
+          0 — cache miss or fresh fetch complete
+          2 — HTTP 304 Not Modified; cached body available
+        """
+        hooks_dir = self._hooks_dir or os.path.join(
+            os.environ.get("REPO_ROOT", os.getcwd()), "hooks"
+        )
+        hook_path = os.path.join(hooks_dir, "research-cache.sh")
+        if not os.path.isfile(hook_path):
+            return 0
+        try:
+            proc = subprocess.run(
+                ["bash", hook_path, url],
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            return proc.returncode
+        except (OSError, subprocess.TimeoutExpired):
+            return 0
+
+
+
+
+
+def _default_native_search(query: str) -> list[SearchResult]:
+    """
+    Fallback native search stub invoked when no injection is provided.
+
+    In production, the Antigravity orchestrator injects results obtained
+    via the `search_web` native tool.  This stub returns an empty list so
+    the provider remains functional without tool access.
+    """
+    return []
+
+
+# ---------------------------------------------------------------------------
+# Serialisation helpers for caching result lists
+# ---------------------------------------------------------------------------
+
+
+def _serialise_results(results: list[SearchResult]) -> str:
+    payload = [
+        {"url": r.url, "title": r.title, "content": r.content, "tier": r.tier}
+        for r in results
+    ]
+    return json.dumps(payload, indent=2)
+
+
+def _deserialise_cached_results(body: str) -> list[SearchResult] | None:
+    """
+    Parse a JSON body produced by _serialise_results back into SearchResult objects.
+
+    Returns None on any parse error to indicate corrupted cache payload.
+    """
+    try:
+        raw: object = json.loads(body)
+        if not isinstance(raw, list):
+            return None
+        results: list[SearchResult] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            results.append(
+                SearchResult(
+                    url=str(item.get("url", "")),
+                    title=str(item.get("title", "")),
+                    content=str(item.get("content", "")),
+                    tier=int(item.get("tier", 0)),
+                )
+            )
+        return results
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None

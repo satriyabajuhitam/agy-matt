@@ -432,6 +432,25 @@ def _discover_active_ticket_verification(repo_dir: Path) -> Optional[str]:
     if not scratch_dir.is_dir():
         return None
 
+    # Priority 1: Check execution-state.json in active feature directories
+    for feature_dir in sorted(scratch_dir.iterdir()):
+        if not feature_dir.is_dir():
+            continue
+        state_file = feature_dir / "execution-state.json"
+        if state_file.is_file():
+            try:
+                sdata = json.loads(state_file.read_text(encoding="utf-8"))
+                if isinstance(sdata, dict):
+                    tpath_val = sdata.get("ticketPath")
+                    if tpath_val:
+                        candidate_p = repo_dir / tpath_val if not Path(tpath_val).is_absolute() else Path(tpath_val)
+                        if candidate_p.is_file():
+                            cmd = extract_ticket_verification_command(candidate_p)
+                            if cmd and _referenced_local_paths_exist(repo_dir, cmd):
+                                return cmd
+            except Exception:
+                pass
+
     candidate_files: List[Path] = []
     for feature_dir in sorted(scratch_dir.iterdir()):
         if not feature_dir.is_dir():
@@ -921,6 +940,23 @@ def run_adaptive_gate(
         return {}
 
     target_dir = resolve_target_repo(repo_dir, payload)
+
+    # [DISARM-01] Active execution state disarms Stop quality gate during intermediate worker stages
+    scratch_dir = target_dir / ".scratch"
+    if scratch_dir.is_dir():
+        for feat_dir in scratch_dir.iterdir():
+            if not feat_dir.is_dir():
+                continue
+            sf = feat_dir / "execution-state.json"
+            if sf.is_file():
+                try:
+                    sdata = json.loads(sf.read_text(encoding="utf-8"))
+                    if isinstance(sdata, dict):
+                        stage = str(sdata.get("activeStage", "")).strip()
+                        if stage in ["STAGE_2_BUILDER", "STAGE_3_ADAPTIVE_REVIEW"]:
+                            return {}
+                except Exception:
+                    pass
 
     constraints = load_constraints(target_dir)
     if constraints and constraints.get("expired_exceptions"):
