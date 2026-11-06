@@ -260,6 +260,57 @@ SearchCallable: TypeAlias = Callable[[str], list[SearchResult]]
 
 
 # ---------------------------------------------------------------------------
+# Network timeout and retry backoff helper ([ERR-PROV-02])
+# ---------------------------------------------------------------------------
+
+
+def execute_with_network_retry(
+    search_fn: Callable[[str], list[SearchResult]],
+    query: str,
+    *,
+    max_retries: int = 2,
+    backoff_delays: tuple[float, ...] = (1.0, 2.0),
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> list[SearchResult]:
+    """
+    Execute discovery query with exponential backoff on transient network failures ([ERR-PROV-02]).
+
+    Catches connection timeouts, socket timeouts, and network errors without throwing unhandled exceptions.
+    Executes up to 2 retry attempts with exponential backoff (1s, 2s).
+    If all retries fail, logs NETWORK_DISCOVERY_TIMEOUT and returns an empty list.
+    """
+    attempts = 0
+    while True:
+        try:
+            return search_fn(query)
+        except (TimeoutError, OSError, ConnectionError) as exc:
+            if attempts < max_retries:
+                delay = backoff_delays[attempts] if attempts < len(backoff_delays) else backoff_delays[-1]
+                logger.warning(
+                    "NETWORK_DISCOVERY_RETRY: Transient network failure during discovery for query '%s' (%s: %s). "
+                    "Retrying attempt %d/%d after %.1fs backoff.",
+                    query,
+                    type(exc).__name__,
+                    exc,
+                    attempts + 1,
+                    max_retries,
+                    delay,
+                )
+                attempts += 1
+                sleep_fn(delay)
+            else:
+                logger.error(
+                    "NETWORK_DISCOVERY_TIMEOUT: Network connection timeout after %d retries for query '%s' (%s: %s). "
+                    "Target source is unreachable. Surface actionable warning to research worker.",
+                    max_retries,
+                    query,
+                    type(exc).__name__,
+                    exc,
+                )
+                return []
+
+
+# ---------------------------------------------------------------------------
 # NativeSearchProvider
 # ---------------------------------------------------------------------------
 
@@ -274,7 +325,7 @@ class NativeSearchProvider:
          If the entry is present and valid, return cached results immediately
          without any network calls (HTTP 304 cache acceleration path).
       3. On cache miss, delegate to the injected native_search callable
-         (simulating the `search_web` Antigravity tool).
+         (simulating the `search_web` Antigravity tool) protected by retry backoff.
       4. Filter returned candidates through the Tier 1/2 source hierarchy.
       5. Persist results to cache for future queries.
 
@@ -287,10 +338,12 @@ class NativeSearchProvider:
         cache_dir: str | None = None,
         native_search: SearchCallable | None = None,
         hooks_dir: str | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self._cache_dir = cache_dir
         self._native_search = native_search or _default_native_search
         self._hooks_dir = hooks_dir
+        self._sleep_fn = sleep_fn
 
     def search(self, query: str) -> list[SearchResult]:
         """
@@ -302,16 +355,17 @@ class NativeSearchProvider:
         cache_path = _cache_path(q_hash, self._cache_dir)
         cached = _load_cache_entry(cache_path)
         if cached is not None and cached.etag:
-            # Cache hit: deserialise stored results without network calls
             results = _deserialise_cached_results(cached.body)
             if results is not None:
                 return filter_by_tier(results)
 
-        # Cache miss: invoke native search
-        raw_results = self._native_search(query)
+        raw_results = execute_with_network_retry(
+            self._native_search,
+            query,
+            sleep_fn=self._sleep_fn,
+        )
         tiered = filter_by_tier(raw_results)
 
-        # Persist results for subsequent queries
         body = _serialise_results(tiered)
         entry = CacheEntry(
             url=f"query:{query}",
@@ -428,9 +482,11 @@ class NeuralSearchProvider:
         *,
         fallback_provider: SearchProvider,
         neural_search: SearchCallable | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self._fallback_provider = fallback_provider
         self._neural_search = neural_search or _default_native_search
+        self._sleep_fn = sleep_fn
 
     def search(self, query: str) -> list[SearchResult]:
         """

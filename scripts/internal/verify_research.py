@@ -16,11 +16,15 @@ from __future__ import annotations
 
 import argparse
 import ast
-import re
 import json
+import logging
 import os
+import re
 import sys
+import time
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -597,10 +601,24 @@ class ResearchNoteValidator:
             return  # Handled by _check_citation_table
 
         has_tier1_or_tier2 = False
-        for _, row in data_rows:
+        for lineno, row in data_rows:
             cells = [c.strip() for c in row.strip().strip("|").split("|")]
             for cell in cells:
                 c_lower = cell.lower()
+                if (
+                    "tier 3" in c_lower
+                    or "tier3" in c_lower
+                ):
+                    errors.append(
+                        ValidationError(
+                            code="UNTRUSTED_TIER3_CITATION",
+                            message=(
+                                "Tier 3 secondary source cited in Citation & Evidence Table without authoritative "
+                                "Tier 1/Tier 2 proof ([ERR-NOTE-01]). Untrusted claims must be downgraded and documented under Caveats."
+                            ),
+                            line_number=lineno,
+                        )
+                    )
                 if (
                     "tier 1" in c_lower
                     or "tier 2" in c_lower
@@ -608,17 +626,13 @@ class ResearchNoteValidator:
                     or "tier2" in c_lower
                 ):
                     has_tier1_or_tier2 = True
-                    break
                 if _is_valid_url(cell):
                     try:
                         from scripts.internal.search_provider import _classify_url
                         if _classify_url(cell) in (1, 2):
                             has_tier1_or_tier2 = True
-                            break
                     except ImportError:
                         pass
-            if has_tier1_or_tier2:
-                break
 
         if not has_tier1_or_tier2:
             errors.append(
@@ -2672,6 +2686,169 @@ def format_chat_summary(
         f"Full research note: [{filename}]({file_url})\n"
         f"Recommended next step: Run `{next_command}` to proceed."
     )
+
+
+# ---------------------------------------------------------------------------
+# Swarm conversation isolation & safety helpers ([ERR-SWARM-03], [ERR-SWARM-04])
+# ---------------------------------------------------------------------------
+
+
+def validate_swarm_conversation_isolation(
+    stage1_conversation_id: str | None,
+    stage2_conversation_id: str | None,
+) -> ValidationResult:
+    """
+    Enforce strict prohibition of cross-stage subagent conversation reuse ([ERR-SWARM-03], [EPHM-02]).
+    """
+    errors: list[ValidationError] = []
+    if not stage1_conversation_id or not str(stage1_conversation_id).strip():
+        errors.append(
+            ValidationError(
+                code="INVALID_SWARM_CONVERSATION_ID",
+                message="Stage 1 conversation ID must be a non-empty string",
+            )
+        )
+    if not stage2_conversation_id or not str(stage2_conversation_id).strip():
+        errors.append(
+            ValidationError(
+                code="INVALID_SWARM_CONVERSATION_ID",
+                message="Stage 2 conversation ID must be a non-empty string",
+            )
+        )
+    if stage1_conversation_id and stage2_conversation_id:
+        if stage1_conversation_id.strip() == stage2_conversation_id.strip():
+            errors.append(
+                ValidationError(
+                    code="EPHM-02_CONVERSATION_REUSE_DETECTED",
+                    message=(
+                        f"Cross-stage conversation reuse prohibited ([EPHM-02], [ERR-SWARM-03]). "
+                        f"Stage 1 and Stage 2 cannot share conversation ID '{stage1_conversation_id}'."
+                    ),
+                )
+            )
+    return ValidationResult(valid=len(errors) == 0, errors=errors)
+
+
+def safe_write_research_buffer(
+    path: str | Path,
+    content: str,
+) -> tuple[bool, str | None]:
+    """
+    Safely persist research buffer, catching filesystem errors gracefully ([ERR-SWARM-04]).
+
+    Logs SCRATCH_WRITE_ERROR and returns (False, error_message) on failure without crashing.
+    """
+    p = Path(path)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        return True, None
+    except (OSError, PermissionError) as exc:
+        err_msg = f"SCRATCH_WRITE_ERROR: Failed to write research buffer to {path}: {exc}"
+        logger.error(err_msg)
+        return False, err_msg
+
+
+def resolve_stage1_buffer_path(
+    slug: str,
+    base_dir: str | Path,
+    conversation_id: str | None = None,
+) -> Path:
+    """
+    Resolve slug-scoped buffer path for concurrent swarm isolation ([EDGE-SWARM-02]).
+    """
+    bdir = Path(base_dir)
+    clean_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", slug).strip("-").lower()
+    if conversation_id:
+        clean_id = re.sub(r"[^a-zA-Z0-9_-]+", "", conversation_id)[:32]
+        return bdir / f"{clean_slug}-{clean_id}.stage1.md"
+    return bdir / f"{clean_slug}.stage1.md"
+
+
+def atomic_write_research_note(target_path: str | Path, content: str) -> None:
+    """
+    Atomically write research note using temporary file replacement ([EDGE-SWARM-02]).
+    """
+    tp = Path(target_path)
+    tp.parent.mkdir(parents=True, exist_ok=True)
+    temp_file = tp.parent / f".tmp-{tp.name}-{os.getpid()}-{int(time.time() * 1000)}"
+    temp_file.write_text(content, encoding="utf-8")
+    os.replace(temp_file, tp)
+
+
+def resolve_incremental_research_note_path(
+    slug: str,
+    base_dir: str | Path,
+    *,
+    archive_existing: bool = False,
+) -> tuple[Path, Path | None]:
+    """
+    Resolve target research note path preventing accidental overwrites ([EDGE-NOTE-01]).
+
+    If <slug>.md exists on disk:
+      - If archive_existing=True, moves existing note to base_dir/archive/<slug>-<timestamp>.md
+        and returns (target_path, archive_path).
+      - If archive_existing=False, generates next revision path <base_dir>/<slug>-v{N}.md
+        and returns (revision_path, existing_path).
+    """
+    bdir = Path(base_dir)
+    bdir.mkdir(parents=True, exist_ok=True)
+    clean_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", slug).strip("-").lower()
+    target = bdir / f"{clean_slug}.md"
+
+    if not target.exists():
+        return target, None
+
+    if archive_existing:
+        archive_dir = bdir / "archive"
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = time.strftime("%Y%m%d-%H%M%S")
+        archived = archive_dir / f"{clean_slug}-{timestamp}.md"
+        os.replace(target, archived)
+        return target, archived
+
+    version = 2
+    while True:
+        candidate = bdir / f"{clean_slug}-v{version}.md"
+        if not candidate.exists():
+            return candidate, target
+        version += 1
+
+
+def validate_contradictory_sources_audit(raw_note: str) -> ValidationResult:
+    """
+    Validate that contradictory source findings annotate divergence and mark confidence as Medium ([EDGE-SWARM-01]).
+    """
+    errors: list[ValidationError] = []
+    lines = raw_note.splitlines()
+    note_lower = raw_note.lower()
+    has_conflict_terms = any(term in note_lower for term in ("contradict", "conflicting source", "divergen", "discrepan"))
+    if has_conflict_terms:
+        invalidation_body = _extract_section_body(lines, "## Invalidation & Antithesis Audit")
+        invalidation_text = " ".join(line.lower() for _, line in invalidation_body)
+        has_invalidation_divergence = any(
+            term in invalidation_text for term in ("divergence", "conflict", "contradict", "discrepan")
+        )
+        has_medium_confidence = (
+            "confidence: medium" in note_lower
+            or "medium confidence" in note_lower
+            or "confidence rating: medium" in note_lower
+        )
+        if not has_invalidation_divergence:
+            errors.append(
+                ValidationError(
+                    code="CONTRADICTORY_SOURCE_AUDIT_MISSING",
+                    message="Conflicting primary sources detected, but divergence is not documented in '## Invalidation & Antithesis Audit' ([EDGE-SWARM-01]).",
+                )
+            )
+        if not has_medium_confidence:
+            errors.append(
+                ValidationError(
+                    code="CONTRADICTORY_SOURCE_MEDIUM_CONFIDENCE_MISSING",
+                    message="Conflicting primary sources detected, but finding confidence is not marked as Medium with rationale ([EDGE-SWARM-01]).",
+                )
+            )
+    return ValidationResult(valid=len(errors) == 0, errors=errors)
 
 
 def run_self_tests() -> bool:

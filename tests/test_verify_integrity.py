@@ -2911,7 +2911,7 @@ class TestModularSubagentOrchestrationRules(unittest.TestCase):
             self.assertIn("broken-trigger", err_size.message)
             self.assertIn("orchestration/missing-trigger.md", err_size.message)
 
-    def test_rules_orch_01_trigger_d_activation_and_research_swarm_governance(self):
+    def test_rules_orch_01_trigger_d_activation_and_research_swarm_governance(self) -> None:
         """[ORCH-01] Trigger D automatic activation on external dependency/API ambiguity and two-stage swarm governance."""
         orch_dir = REPO_ROOT / "rules" / "orchestration"
         trigger_df_file = orch_dir / "trigger-d-f-research-and-spikes.md"
@@ -2939,7 +2939,7 @@ class TestModularSubagentOrchestrationRules(unittest.TestCase):
         self.assertRegex(master_text, r"(?:\{#triggers\}|<a id=\"triggers\">)", "subagent-orchestration.md must include #triggers anchor")
         self.assertIn("Trigger D", master_text)
 
-    def test_rules_orch_02_trigger_d_tool_confinement_and_anti_nesting(self):
+    def test_rules_orch_02_trigger_d_tool_confinement_and_anti_nesting(self) -> None:
         """[ORCH-02] Confinement of research subagents to read-only tools and structural ban on recursive nesting."""
         orch_dir = REPO_ROOT / "rules" / "orchestration"
         trigger_df_file = orch_dir / "trigger-d-f-research-and-spikes.md"

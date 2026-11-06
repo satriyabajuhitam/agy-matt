@@ -20,9 +20,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from scripts.internal.verify_research import (
     ResearchNoteValidator,
+    atomic_write_research_note,
     audit_snippet_invalidation,
     detect_runtime_and_lockfile_conflicts,
+    resolve_incremental_research_note_path,
+    resolve_stage1_buffer_path,
+    safe_write_research_buffer,
+    validate_contradictory_sources_audit,
     validate_stage1_buffer,
+    validate_swarm_conversation_isolation,
     verify_manifest_grounding,
 )  # noqa: E402
 try:
@@ -40,6 +46,7 @@ from scripts.internal.search_provider import (  # noqa: E402
     NativeSearchProvider,
     NeuralSearchProvider,
     SearchResult,
+    execute_with_network_retry,
     filter_by_tier,
     resolve_search_provider,
 )
@@ -4805,6 +4812,7 @@ class TestTriggerDGovernance(unittest.TestCase):
         import re
         tools_block = re.search(r"tools:\s*\n((?:\s*-\s*\S+\n)+)", agent_text)
         self.assertIsNotNone(tools_block)
+        assert tools_block is not None
         tools = [t.strip("- \n") for t in tools_block.group(1).splitlines() if t.strip()]
         self.assertNotIn("invoke_subagent", tools)
         self.assertNotIn("define_subagent", tools)
@@ -5227,6 +5235,273 @@ class TestResearchSwarmIntegration(unittest.TestCase):
             f"Plugin integrity validator failed with exit code {proc.returncode}.\nstdout: {proc.stdout}\nstderr: {proc.stderr}",
         )
         self.assertIn("CLEAN — All integrity invariants passed", proc.stdout)
+
+
+class TestSpecConformanceRemediation(unittest.TestCase):
+    """
+    Automated regression tests covering the 7 reviewed Tripartite Spec Conformance scenarios:
+      - [ERR-SWARM-03] Cross-stage subagent conversation reuse prohibition ([EPHM-02])
+      - [EDGE-SWARM-01] Stage 1 contradictory source deadlock escalation
+      - [ERR-SWARM-04] Graceful disk write failure handling on protected scratch partition
+      - [EDGE-SWARM-02] Concurrent swarm isolation and unique staging buffer locking
+      - [ERR-NOTE-01] Strict ban on untrusted Tier 3 secondary sources without Tier 1 verification
+      - [EDGE-NOTE-01] Slug collision prevention and incremental research note versioning
+      - [ERR-PROV-02] Discovery provider network timeout and transient retry backoff
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix="test_remediation_")
+        self.repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        self.skill_path = os.path.join(self.repo_root, "skills", "research", "SKILL.md")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_err_swarm_03_cross_stage_conversation_reuse_prohibited(self) -> None:
+        """[ERR-SWARM-03] Enforce strict prohibition of cross-stage conversation reuse ([EPHM-02])."""
+        # Same conversation ID across stages is rejected
+        res = validate_swarm_conversation_isolation("conv-stage1-xyz", "conv-stage1-xyz")
+        self.assertFalse(res.valid)
+        error_codes = [e.code for e in res.errors]
+        self.assertIn("EPHM-02_CONVERSATION_REUSE_DETECTED", error_codes)
+
+        # Distinct conversation IDs pass
+        res_ok = validate_swarm_conversation_isolation("conv-stage1-xyz", "conv-stage2-abc")
+        self.assertTrue(res_ok.valid)
+
+        # Empty conversation IDs are rejected
+        res_empty = validate_swarm_conversation_isolation("", "conv-stage2-abc")
+        self.assertFalse(res_empty.valid)
+
+        # Invariant codified in skills/research/SKILL.md
+        with open(self.skill_path, encoding="utf-8") as fh:
+            skill_text = fh.read()
+        self.assertIn("EPHM-02", skill_text)
+        self.assertIn("send_message", skill_text)
+
+    def test_edge_swarm_01_contradictory_sources_deadlock_and_medium_confidence(self) -> None:
+        """[EDGE-SWARM-01] Assert targeted adversarial cross-check and Medium confidence annotation on conflicting primary sources."""
+        # Note with conflicting sources but lacking divergence documentation
+        note_missing_divergence = textwrap.dedent("""\
+            # Research Note: Contradictory API Probe
+            **Date:** 2026-11-06
+            **Target Framework:** Node.js
+            **Status:** Verified
+            ## Executive Summary
+            Contradictory findings observed between official docs.
+            ## Technical Findings & Verified Behavior
+            Conflicting source behavior observed across v18 and v20.
+            ## Citation & Evidence Table
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | API behavior | Node Docs | https://nodejs.org/api/fs.html | Tier 1 |
+            ## Invalidation & Antithesis Audit
+            Standard checks run cleanly. [GROUNDED]
+            ## Caveats, Constraints & Breaking Changes
+            Confidence: Medium
+            ## Recommended Next Step
+            Proceed to prototype.
+        """)
+        res_missing_div = validate_contradictory_sources_audit(note_missing_divergence)
+        self.assertFalse(res_missing_div.valid)
+        self.assertIn("CONTRADICTORY_SOURCE_AUDIT_MISSING", [e.code for e in res_missing_div.errors])
+
+        # Note with conflicting sources and divergence documented but missing Medium confidence
+        note_missing_conf = textwrap.dedent("""\
+            # Research Note: Contradictory API Probe
+            **Date:** 2026-11-06
+            **Target Framework:** Node.js
+            **Status:** Verified
+            ## Executive Summary
+            Contradictory findings observed between official docs.
+            ## Technical Findings & Verified Behavior
+            Conflicting source behavior observed across v18 and v20.
+            ## Citation & Evidence Table
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | API behavior | Node Docs | https://nodejs.org/api/fs.html | Tier 1 |
+            ## Invalidation & Antithesis Audit
+            Divergence between vendor docs and GitHub issue tracker identified.
+            ## Caveats, Constraints & Breaking Changes
+            High confidence.
+            ## Recommended Next Step
+            Proceed to prototype.
+        """)
+        res_missing_conf = validate_contradictory_sources_audit(note_missing_conf)
+        self.assertFalse(res_missing_conf.valid)
+        self.assertIn("CONTRADICTORY_SOURCE_MEDIUM_CONFIDENCE_MISSING", [e.code for e in res_missing_conf.errors])
+
+        # Note with both divergence and Medium confidence passes
+        note_valid_divergence = textwrap.dedent("""\
+            # Research Note: Contradictory API Probe
+            **Date:** 2026-11-06
+            **Target Framework:** Node.js
+            **Status:** Verified
+            ## Executive Summary
+            Contradictory findings observed between official docs.
+            ## Technical Findings & Verified Behavior
+            Conflicting source behavior observed across v18 and v20.
+            ## Citation & Evidence Table
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | API behavior | Node Docs | https://nodejs.org/api/fs.html | Tier 1 |
+            ## Invalidation & Antithesis Audit
+            Divergence between vendor docs and GitHub issue tracker identified.
+            ## Caveats, Constraints & Breaking Changes
+            Confidence: Medium (requires verification in isolated prototype).
+            ## Recommended Next Step
+            Proceed to prototype.
+        """)
+        res_ok = validate_contradictory_sources_audit(note_valid_divergence)
+        self.assertTrue(res_ok.valid)
+
+    def test_err_swarm_04_graceful_disk_write_failure_handling(self) -> None:
+        """[ERR-SWARM-04] Catch filesystem write failures gracefully, logging SCRATCH_WRITE_ERROR without crashing."""
+        # Test normal write succeeds
+        valid_path = os.path.join(self.tmp, "sub", "buffer.stage1.md")
+        ok, err = safe_write_research_buffer(valid_path, "sample thesis content")
+        self.assertTrue(ok)
+        self.assertIsNone(err)
+        self.assertTrue(os.path.isfile(valid_path))
+
+        # Test write to invalid destination (directory existing as file path)
+        conflict_dir = os.path.join(self.tmp, "conflict")
+        os.makedirs(conflict_dir, exist_ok=True)
+        ok_fail, err_fail = safe_write_research_buffer(conflict_dir, "content")
+        self.assertFalse(ok_fail)
+        self.assertIsNotNone(err_fail)
+        assert err_fail is not None
+        self.assertIn("SCRATCH_WRITE_ERROR", err_fail)
+
+    def test_edge_swarm_02_concurrent_swarm_isolation_and_atomic_locking(self) -> None:
+        """[EDGE-SWARM-02] Assert slug-scoped buffer names and atomic replacement for concurrent swarm execution."""
+        slug = "cache-revalidation"
+        buf1 = resolve_stage1_buffer_path(slug, self.tmp, conversation_id="conv-session-1")
+        buf2 = resolve_stage1_buffer_path(slug, self.tmp, conversation_id="conv-session-2")
+        buf_default = resolve_stage1_buffer_path(slug, self.tmp)
+
+        self.assertNotEqual(buf1, buf2)
+        self.assertTrue(str(buf1).endswith("cache-revalidation-conv-session-1.stage1.md"))
+        self.assertTrue(str(buf2).endswith("cache-revalidation-conv-session-2.stage1.md"))
+        self.assertTrue(str(buf_default).endswith("cache-revalidation.stage1.md"))
+
+        # Atomic replacement writes cleanly
+        target_file = os.path.join(self.tmp, "note.md")
+        atomic_write_research_note(target_file, "final content line")
+        self.assertTrue(os.path.isfile(target_file))
+        with open(target_file, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "final content line")
+
+    def test_err_note_01_tier3_secondary_sources_quarantined_under_caveats(self) -> None:
+        """[ERR-NOTE-01] Reject untrusted Tier 3 secondary sources cited as authoritative proof."""
+        validator = ResearchNoteValidator()
+        note_with_tier3 = textwrap.dedent("""\
+            # Research Note: Redis Pipeline Performance
+            **Date:** 2026-11-06
+            **Target Framework:** Redis
+            **Status:** Verified
+            ## Executive Summary
+            Pipelining commands reduces roundtrip latency. Verified via official documentation.
+            ## Technical Findings & Verified Behavior
+            Pipelining buffers client requests before flushing.
+            ## Citation & Evidence Table
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Pipelining latency | Redis Tutorial | https://medium.com/some-blog | Tier 3 |
+            ## Invalidation & Antithesis Audit
+            Evaluated against official Redis specification. [GROUNDED]
+            ## Caveats, Constraints & Breaking Changes
+            None.
+            ## Recommended Next Step
+            Run /to-spec.
+        """)
+        note_path = os.path.join(self.tmp, "tier3_note.md")
+        with open(note_path, "w", encoding="utf-8") as fh:
+            fh.write(note_with_tier3)
+
+        res = validator.validate_schema(note_path)
+        self.assertFalse(res.valid)
+        error_codes = [e.code for e in res.errors]
+        self.assertIn("UNTRUSTED_TIER3_CITATION", error_codes)
+
+    def test_edge_note_01_slug_collision_prevention_and_incremental_versioning(self) -> None:
+        """[EDGE-NOTE-01] Slug collision resolution creates incremental revisions or archives existing note."""
+        slug = "auth-tokens"
+        base_dir = Path(self.tmp) / "research"
+        base_dir.mkdir(parents=True, exist_ok=True)
+        orig_file = base_dir / f"{slug}.md"
+        orig_file.write_text("v1 content", encoding="utf-8")
+
+        # Incremental versioning generates -v2.md
+        cand_path, orig_ref = resolve_incremental_research_note_path(slug, base_dir, archive_existing=False)
+        self.assertEqual(cand_path, base_dir / f"{slug}-v2.md")
+        self.assertEqual(orig_ref, orig_file)
+        self.assertTrue(orig_file.is_file(), "Original file must not be modified or overwritten")
+
+        # Archive mode archives existing file to archive/
+        target_path, archived_ref = resolve_incremental_research_note_path(slug, base_dir, archive_existing=True)
+        self.assertEqual(target_path, orig_file)
+        self.assertIsNotNone(archived_ref)
+        assert archived_ref is not None
+        self.assertTrue(archived_ref.is_file(), "Archived file must exist on disk")
+        self.assertIn("archive", str(archived_ref))
+
+    def test_err_prov_02_network_timeout_and_exponential_backoff(self) -> None:
+        """[ERR-PROV-02] Execute network retry with exponential backoff on transient connection failures."""
+        call_count = 0
+        sleep_delays: list[float] = []
+
+        def mock_sleep(delay: float) -> None:
+            sleep_delays.append(delay)
+
+        def failing_search(query: str) -> list[SearchResult]:
+            nonlocal call_count
+            call_count += 1
+            if call_count < 3:
+                raise TimeoutError("Simulated connection timeout (10s)")
+            return [SearchResult(url="https://docs.python.org/3/", title="Python Docs", content="Docs", tier=1)]
+
+        # Fails twice, succeeds on 3rd attempt (after 2 retries)
+        results = execute_with_network_retry(
+            failing_search,
+            "python sys",
+            max_retries=2,
+            backoff_delays=(0.01, 0.02),
+            sleep_fn=mock_sleep,
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(call_count, 3)
+        self.assertEqual(sleep_delays, [0.01, 0.02])
+
+        # Persistent failure: retries 2 times and returns empty list without crashing
+        call_count_persistent = 0
+
+        def persistent_failing_search(query: str) -> list[SearchResult]:
+            nonlocal call_count_persistent
+            call_count_persistent += 1
+            raise TimeoutError("Persistent connection failure")
+
+        with self.assertLogs("scripts.internal.search_provider", level="ERROR") as log_cm:
+            results_fail = execute_with_network_retry(
+                persistent_failing_search,
+                "unreachable query",
+                max_retries=2,
+                backoff_delays=(0.01, 0.02),
+                sleep_fn=mock_sleep,
+            )
+        self.assertEqual(results_fail, [])
+        self.assertEqual(call_count_persistent, 3)
+        self.assertTrue(any("NETWORK_DISCOVERY_TIMEOUT" in msg for msg in log_cm.output))
+
+        # NativeSearchProvider integrates retry seamlessly
+        native = NativeSearchProvider(
+            cache_dir=self.tmp,
+            native_search=failing_search,
+            sleep_fn=mock_sleep,
+        )
+        call_count = 2  # Will succeed on first call inside NativeSearchProvider
+        res_native = native.search("test retry query")
+        self.assertEqual(len(res_native), 1)
 
 
 if __name__ == "__main__":
