@@ -15,7 +15,10 @@ import unittest
 # Ensure repo root is importable when run via `python3 -m unittest`
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from scripts.internal.verify_research import ResearchNoteValidator  # noqa: E402
+from scripts.internal.verify_research import (
+    ResearchNoteValidator,
+    verify_manifest_grounding,
+)  # noqa: E402
 from scripts.internal.search_provider import (  # noqa: E402
     NativeSearchProvider,
     NeuralSearchProvider,
@@ -1371,6 +1374,286 @@ class TestNeuralSearchFallback(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0].url, "https://peps.python.org/pep-0484/")
         self.assertEqual(results[0].tier, 1)
+
+
+
+
+class TestManifestGrounding(unittest.TestCase):
+    """
+    BDD Scenarios for Physical Dependency Grounding Engine:
+      [GROUND-01] Physical inspection of host package manifests and version compatibility validation
+      [GROUND-02] Conflicting dependency primitive and duplicate capability detection
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.repo_dir = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo_dir, exist_ok=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp)
+
+    def _write_file(self, base_dir: str, rel_path: str, content: str) -> str:
+        full_path = os.path.join(base_dir, rel_path)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        with open(full_path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        return full_path
+
+    def _create_base_note(
+        self,
+        invalidation_extra: str = "",
+        caveats_extra: str = "",
+        findings_extra: str = "",
+    ) -> str:
+        lines = [
+            "# Research Note: State Management Evaluation",
+            "",
+            "**Date:** 2026-11-06",
+            "**Target Framework:** TypeScript Node",
+            "**Status:** Verified",
+            "",
+            "## Executive Summary",
+            "Evaluating modern state management libraries. Focus is on bundle size and ergonomics. Ready for integration.",
+            "",
+            "## Technical Findings & Verified Behavior",
+            "",
+            "Recommending valibot schema validation and zustand state management.",
+        ]
+        if findings_extra:
+            lines.append(findings_extra)
+        lines.extend([
+            "",
+            "## Citation & Evidence Table",
+            "",
+            "| Claim | Primary Source | Exact URL Anchor | Source Tier |",
+            "| --- | --- | --- | --- |",
+            "| zustand is lightweight | Zustand Docs | https://docs.pmnd.rs/zustand | Tier 1 |",
+            "",
+            "## Invalidation & Antithesis Audit",
+            "",
+            "No direct invalidations identified. [GROUNDED]",
+        ])
+        if invalidation_extra:
+            lines.append(invalidation_extra)
+        lines.extend([
+            "",
+            "## Caveats, Constraints & Breaking Changes",
+            "",
+            "Requires Node 18 or above.",
+        ])
+        if caveats_extra:
+            lines.append(caveats_extra)
+        lines.extend([
+            "",
+            "## Recommended Next Step",
+            "",
+            "Proceed with /to-spec.",
+            "",
+        ])
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # [GROUND-01] Physical inspection of manifests & version compatibility
+    # ------------------------------------------------------------------
+
+    def test_manifest_grounding_ground01_package_json_compatibility_documented(self) -> None:
+        """
+        [GROUND-01] When host repo has package.json and note documents compatibility
+        in both Invalidation & Antithesis Audit and Caveats sections, validation succeeds.
+        """
+        self._write_file(
+            self.repo_dir,
+            "package.json",
+            json.dumps({"dependencies": {"react": "^18.2.0"}, "engines": {"node": ">=18.0.0"}}),
+        )
+
+        note_content = self._create_base_note(
+            invalidation_extra="Host environment compatibility verified: Node runtime >=18.0.0 satisfies target environment.",
+            caveats_extra="Compatibility confirmed with host package.json engines constraint (node >=18.0.0).",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = verify_manifest_grounding(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected valid grounding, got errors: {result.errors}")
+
+    def test_manifest_grounding_ground01_pyproject_toml_compatibility(self) -> None:
+        """
+        [GROUND-01] When host repo has pyproject.toml, compatibility with declared
+        dependencies/runtime must be documented in required sections.
+        """
+        pyproject = textwrap.dedent("""\
+            [project]
+            name = "my-app"
+            version = "0.1.0"
+            dependencies = ["requests>=2.28.0"]
+            requires-python = ">=3.10"
+        """)
+        self._write_file(self.repo_dir, "pyproject.toml", pyproject)
+
+        note_content = self._create_base_note(
+            invalidation_extra="Host dependency compatibility verified: requires-python >=3.10 aligns with Python 3.11 features.",
+            caveats_extra="Host pyproject.toml compatibility verified.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = verify_manifest_grounding(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected valid grounding, got errors: {result.errors}")
+
+    def test_manifest_grounding_ground01_cargo_toml_compatibility(self) -> None:
+        """
+        [GROUND-01] When host repo has Cargo.toml, manifests are detected and verified.
+        """
+        cargo = textwrap.dedent("""\
+            [package]
+            name = "my-crate"
+            version = "0.1.0"
+            edition = "2021"
+
+            [dependencies]
+            serde = "1.0"
+        """)
+        self._write_file(self.repo_dir, "Cargo.toml", cargo)
+
+        note_content = self._create_base_note(
+            invalidation_extra="Host compatibility verified against Cargo.toml.",
+            caveats_extra="Rust 2021 edition compatible.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = verify_manifest_grounding(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected valid grounding, got errors: {result.errors}")
+
+    def test_manifest_grounding_ground01_missing_compatibility_documentation_fails(self) -> None:
+        """
+        [GROUND-01] When manifests exist but compatibility status is NOT documented
+        in Invalidation & Antithesis Audit, validation fails.
+        """
+        self._write_file(
+            self.repo_dir,
+            "package.json",
+            json.dumps({"dependencies": {"typescript": "^5.0.0"}}),
+        )
+
+        note_content = self._create_base_note()  # omits compatibility documentation
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = verify_manifest_grounding(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("MISSING_MANIFEST_COMPATIBILITY_AUDIT", error_codes)
+
+    # ------------------------------------------------------------------
+    # [GROUND-02] Duplicate capability detection & trade-off analysis
+    # ------------------------------------------------------------------
+
+    def test_manifest_grounding_ground02_duplicate_primitive_detected_and_warned(self) -> None:
+        """
+        [GROUND-02] When manifest already declares zod, and note recommends valibot,
+        the validator confirms duplicate capability warning and architectural trade-off analysis.
+        """
+        self._write_file(
+            self.repo_dir,
+            "package.json",
+            json.dumps({"dependencies": {"zod": "^3.22.0"}}),
+        )
+
+        # Note mentions valibot and provides duplicate capability warning & architectural trade-off analysis
+        note_content = self._create_base_note(
+            findings_extra="Recommending valibot as a lightweight schema validator.",
+            invalidation_extra=(
+                "Host environment compatibility verified: Node 18+.\n"
+                "Duplicate capability warning: Host manifest declares existing zod primitive. "
+                "Architectural trade-off analysis: valibot offers 90% smaller bundle footprint "
+                "at the cost of migrating existing zod schemas."
+            ),
+            caveats_extra="Compatibility confirmed with host package.json.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = verify_manifest_grounding(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected valid duplicate trade-off, got: {result.errors}")
+
+    def test_manifest_grounding_ground02_duplicate_primitive_missing_tradeoff_fails(self) -> None:
+        """
+        [GROUND-02] When manifest declares zod, and note recommends valibot without
+        recording duplicate capability warning / architectural trade-off analysis, validation fails.
+        """
+        self._write_file(
+            self.repo_dir,
+            "package.json",
+            json.dumps({"dependencies": {"zod": "^3.22.0"}}),
+        )
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending valibot as schema validator.",
+            invalidation_extra="Host environment compatibility verified.",
+            caveats_extra="Host package.json verified.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = verify_manifest_grounding(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("DUPLICATE_CAPABILITY_UNADDRESSED", error_codes)
+
+
+    def test_manifest_grounding_ground01_go_mod_compatibility(self) -> None:
+        """
+        [GROUND-01] When host repo has go.mod, manifests are detected and verified.
+        """
+        go_mod = textwrap.dedent("""\
+            module github.com/example/myapp
+
+            go 1.21
+
+            require (
+                github.com/gin-gonic/gin v1.9.1
+            )
+        """)
+        self._write_file(self.repo_dir, "go.mod", go_mod)
+
+        note_content = self._create_base_note(
+            invalidation_extra="Host environment compatibility verified against go.mod Go 1.21.",
+            caveats_extra="Host go.mod compatibility verified.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = verify_manifest_grounding(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected valid grounding, got errors: {result.errors}")
+
+    def test_manifest_grounding_edge_greenfield_no_manifest_detected(self) -> None:
+        """
+        [EDGE-GROUND-01] When no manifest is discovered in repo, note must record
+        NO_LOCAL_MANIFEST_DETECTED or state that compatibility is ungrounded.
+        """
+        note_content = self._create_base_note(
+            invalidation_extra="NO_LOCAL_MANIFEST_DETECTED: Target project has no root manifest.",
+            caveats_extra="Version compatibility is ungrounded until project manifests are initialized.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = verify_manifest_grounding(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected valid ungrounded handling, got errors: {result.errors}")
+
+    def test_manifest_grounding_validator_class_method(self) -> None:
+        """
+        Verify ResearchNoteValidator has verify_manifest_grounding method delegating properly.
+        """
+        validator = ResearchNoteValidator()
+        self.assertTrue(hasattr(validator, "verify_manifest_grounding"))
+        self._write_file(
+            self.repo_dir,
+            "package.json",
+            json.dumps({"dependencies": {"react": "^18.2.0"}}),
+        )
+        note_content = self._create_base_note(
+            invalidation_extra="Host environment compatibility verified: Node 18+.",
+            caveats_extra="Compatibility confirmed with host package.json.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+        result = validator.verify_manifest_grounding(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid)
 
 
 if __name__ == "__main__":

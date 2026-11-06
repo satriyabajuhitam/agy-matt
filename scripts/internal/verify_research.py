@@ -16,7 +16,15 @@ from __future__ import annotations
 
 import ast
 import re
+import json
+import os
 import sys
+from pathlib import Path
+
+try:
+    import tomllib  # Python 3.11+
+except ImportError:
+    tomllib = None  # type: ignore[assignment]
 import urllib.parse
 from dataclasses import dataclass, field
 
@@ -913,6 +921,285 @@ class ResearchNoteValidator:
         # For polyglot snippets, if not explicitly tagged and not pure stdlib/standard syntax,
         # require verification or tags.
         return False
+
+
+
+    def verify_manifest_grounding(
+        self, file_path: str, repo_root: str | None = None
+    ) -> ValidationResult:
+        """Physical dependency manifest grounding check for *file_path*."""
+        return verify_manifest_grounding(file_path, repo_root=repo_root)
+
+
+# ---------------------------------------------------------------------------
+# Physical dependency grounding engine (Ticket 05 seam)
+# ---------------------------------------------------------------------------
+
+# Canonical duplicate capability equivalency clusters
+# Key: canonical primitive category name
+# Value: set of lowercase package/library names offering overlapping capability
+DUPLICATE_CAPABILITY_CLUSTERS: list[set[str]] = [
+    # Schema validation
+    {"zod", "valibot", "yup", "joi", "arktype", "typebox", "superstruct"},
+    # State management
+    {"zustand", "redux", "@reduxjs/toolkit", "mobx", "recoil", "jotai", "xstate"},
+    # HTTP client
+    {"axios", "got", "node-fetch", "ky", "superagent"},
+    # Python validation
+    {"pydantic", "marshmallow", "attrs", "cattrs", "msgspec"},
+    # Python HTTP client
+    {"requests", "httpx", "aiohttp", "urllib3"},
+    # Python testing
+    {"pytest", "unittest", "nose2"},
+    # Python CLI
+    {"click", "typer", "argparse"},
+    # Rust serialization
+    {"serde", "miniserde", "nanoserde"},
+    # Rust async runtime
+    {"tokio", "async-std", "smol"},
+    # Go HTTP router
+    {"gin", "echo", "chi", "fiber", "gorilla/mux"},
+]
+
+
+def _extract_manifest_packages(file_path: Path) -> set[str]:
+    """Inspect a manifest file and extract declared dependency / package names."""
+    packages: set[str] = set()
+    filename = file_path.name
+
+    try:
+        content = file_path.read_text(encoding="utf-8")
+    except OSError:
+        return packages
+
+    if filename == "package.json":
+        try:
+            data = json.loads(content)
+            for section in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+                deps = data.get(section, {})
+                if isinstance(deps, dict):
+                    packages.update(k.lower() for k in deps.keys())
+        except Exception:
+            pass
+
+    elif filename == "pyproject.toml":
+        if tomllib is not None:
+            try:
+                data = tomllib.loads(content)
+                # [project.dependencies]
+                proj_deps = data.get("project", {}).get("dependencies", [])
+                if isinstance(proj_deps, list):
+                    for dep in proj_deps:
+                        name = re.split(r"[=<>!~; \[]", dep)[0].strip()
+                        if name:
+                            packages.add(name.lower())
+                # [project.optional-dependencies]
+                opt_deps = data.get("project", {}).get("optional-dependencies", {})
+                if isinstance(opt_deps, dict):
+                    for group_deps in opt_deps.values():
+                        if isinstance(group_deps, list):
+                            for dep in group_deps:
+                                name = re.split(r"[=<>!~; \[]", dep)[0].strip()
+                                if name:
+                                    packages.add(name.lower())
+                # [tool.poetry.dependencies]
+                poetry_deps = data.get("tool", {}).get("poetry", {}).get("dependencies", {})
+                if isinstance(poetry_deps, dict):
+                    packages.update(k.lower() for k in poetry_deps.keys())
+            except Exception:
+                pass
+        else:
+            # Fallback regex parsing if tomllib not available
+            for line in content.splitlines():
+                m = re.match(r'^\s*"?([a-zA-Z0-9_-]+)"?\s*=', line)
+                if m:
+                    packages.add(m.group(1).lower())
+
+    elif filename == "Cargo.toml":
+        if tomllib is not None:
+            try:
+                data = tomllib.loads(content)
+                for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    deps = data.get(section, {})
+                    if isinstance(deps, dict):
+                        packages.update(k.lower() for k in deps.keys())
+            except Exception:
+                pass
+        else:
+            # Simple line parsing fallback
+            in_deps = False
+            for line in content.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("[") and "dependencies" in stripped:
+                    in_deps = True
+                    continue
+                elif stripped.startswith("["):
+                    in_deps = False
+                    continue
+                if in_deps and "=" in stripped:
+                    pkg_name = stripped.split("=")[0].strip().strip('"').strip("'")
+                    if pkg_name:
+                        packages.add(pkg_name.lower())
+
+    elif filename == "go.mod":
+        in_require = False
+        for line in content.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("require ("):
+                in_require = True
+                continue
+            elif in_require and stripped == ")":
+                in_require = False
+                continue
+            elif stripped.startswith("require "):
+                parts = stripped.split()
+                if len(parts) >= 2:
+                    mod_path = parts[1].split("/")[-1].lower()
+                    packages.add(mod_path)
+            elif in_require and stripped:
+                parts = stripped.split()
+                if parts:
+                    mod_path = parts[0].split("/")[-1].lower()
+                    packages.add(mod_path)
+
+    return packages
+
+
+def verify_manifest_grounding(note_path: str, repo_root: str | None = None) -> ValidationResult:
+    """
+    Physical inspection of host repository dependency manifests and duplicate capability check.
+
+    Verifies:
+      [GROUND-01]
+        - Physically inspects host package manifests (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`).
+        - Verifies compatibility status is documented in `## Invalidation & Antithesis Audit`
+          and `## Caveats, Constraints & Breaking Changes`.
+        - If no manifest is discovered, verifies `NO_LOCAL_MANIFEST_DETECTED` is recorded.
+      [GROUND-02]
+        - Detects conflicting dependency primitives or duplicate capabilities between declared
+          manifest dependencies and recommended libraries in the research note.
+        - Verifies that a duplicate capability warning and architectural trade-off analysis
+          are recorded in the research note when an overlap exists.
+    """
+    errors: list[ValidationError] = []
+    warnings: list[str] = []
+
+    try:
+        with open(note_path, encoding="utf-8") as fh:
+            raw_note = fh.read()
+    except OSError as exc:
+        return ValidationResult(
+            valid=False,
+            errors=[ValidationError(code="FILE_READ_ERROR", message=f"Cannot read note: {exc}")],
+        )
+
+    lines = raw_note.splitlines()
+
+    # Determine repo root
+    root_path = Path(repo_root) if repo_root else Path(os.getcwd())
+
+    # Discover manifests
+    manifest_names = ("package.json", "pyproject.toml", "Cargo.toml", "go.mod")
+    discovered_manifests: list[Path] = []
+
+    for name in manifest_names:
+        p = root_path / name
+        if p.is_file():
+            discovered_manifests.append(p)
+
+    # If none at root, search subdirectories (up to depth 2)
+    if not discovered_manifests:
+        for p in root_path.rglob("*"):
+            if p.name in manifest_names and p.is_file():
+                # Avoid hidden directories or build caches like node_modules, target, .git
+                parts = p.relative_to(root_path).parts
+                if not any(part.startswith(".") or part in ("node_modules", "target", "vendor") for part in parts[:-1]):
+                    discovered_manifests.append(p)
+
+    # Extract sections
+    invalidation_body_lines = [line for _, line in _extract_section_body(lines, "## Invalidation & Antithesis Audit")]
+    invalidation_text = "\n".join(invalidation_body_lines)
+
+    caveats_body_lines = [line for _, line in _extract_section_body(lines, "## Caveats, Constraints & Breaking Changes")]
+    caveats_text = "\n".join(caveats_body_lines)
+
+    combined_audit_text = f"{invalidation_text}\n{caveats_text}"
+
+    # [EDGE-GROUND-01] No local manifest detected
+    if not discovered_manifests:
+        if "NO_LOCAL_MANIFEST_DETECTED" not in invalidation_text and "ungrounded" not in combined_audit_text.lower():
+            errors.append(
+                ValidationError(
+                    code="NO_LOCAL_MANIFEST_UNACKNOWLEDGED",
+                    message=(
+                        "No package manifest detected in repository, but note does not record "
+                        "NO_LOCAL_MANIFEST_DETECTED or state that version compatibility is ungrounded."
+                    ),
+                )
+            )
+        return ValidationResult(valid=len(errors) == 0, errors=errors, warnings=warnings)
+
+    # [GROUND-01] Manifests exist: verify compatibility status is documented
+    # Must mention compatibility in both Invalidation & Antithesis Audit AND Caveats, Constraints & Breaking Changes
+    compat_keywords = ("compatib", "environment", "runtime", "manifest", "node", "python", "rust", "go", "version")
+    
+    invalidation_has_compat = any(kw in invalidation_text.lower() for kw in compat_keywords)
+    caveats_has_compat = any(kw in caveats_text.lower() for kw in compat_keywords)
+
+    if not invalidation_has_compat or not caveats_has_compat:
+        errors.append(
+            ValidationError(
+                code="MISSING_MANIFEST_COMPATIBILITY_AUDIT",
+                message=(
+                    "Host dependency manifest(s) detected, but compatibility status is not documented in "
+                    "both '## Invalidation & Antithesis Audit' and '## Caveats, Constraints & Breaking Changes'."
+                ),
+            )
+        )
+
+    # [GROUND-02] Conflicting dependency primitive & duplicate capability detection
+    manifest_packages: set[str] = set()
+    for manifest_path in discovered_manifests:
+        manifest_packages.update(_extract_manifest_packages(manifest_path))
+
+    # Check for overlapping clusters
+    note_lower = raw_note.lower()
+    for cluster in DUPLICATE_CAPABILITY_CLUSTERS:
+        installed_in_manifest = cluster.intersection(manifest_packages)
+        if installed_in_manifest:
+            # Check if note mentions any OTHER package from the same cluster
+            recommended_in_note = {pkg for pkg in cluster if pkg not in installed_in_manifest and re.search(r'\b' + re.escape(pkg) + r'\b', note_lower)}
+            if recommended_in_note:
+                # Note recommends an overlapping library while manifest has an existing primitive
+                # Must record duplicate capability warning and architectural trade-off analysis
+                has_duplicate_warning = (
+                    "duplicate capability" in note_lower
+                    or "redundant" in note_lower
+                    or "overlapping" in note_lower
+                )
+                has_tradeoff_analysis = (
+                    "trade-off" in note_lower
+                    or "tradeoff" in note_lower
+                    or "architectural trade-off" in note_lower
+                )
+
+                if not (has_duplicate_warning and has_tradeoff_analysis):
+                    errors.append(
+                        ValidationError(
+                            code="DUPLICATE_CAPABILITY_UNADDRESSED",
+                            message=(
+                                f"Host manifest declares existing primitive(s) {sorted(installed_in_manifest)} while "
+                                f"note recommends overlapping library {sorted(recommended_in_note)}, but note fails to "
+                                "document a 'duplicate capability' warning and 'architectural trade-off' analysis."
+                            ),
+                        )
+                    )
+
+    return ValidationResult(
+        valid=len(errors) == 0,
+        errors=errors,
+        warnings=warnings,
+    )
 
 
 # ---------------------------------------------------------------------------
