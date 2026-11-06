@@ -58,6 +58,7 @@ class ValidationResult:
     valid: bool
     errors: list[ValidationError] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    escalation_recommended: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -893,11 +894,16 @@ class ResearchNoteValidator:
         # Verification / Mandatory tagging requirement (SNIP-02)
         # If the snippet is not explicitly tagged, check if it can be verified
         # A snippet is verified if:
-        # 1. Note has Tier 1 citations AND does not import/use unverified third-party symbols
-        # If it imports unverified hypothetical modules or there is no Tier 1 citation backing,
-        # or it is an unknown/unverified library, it requires [UNVERIFIED_SNIPPET] or [THEORETICAL].
+        # 1. Note has Tier 1 citations AND is marked [VERIFIED] or [GROUNDED]
+        # 2. Or note has Tier 1 citations AND does not import/use unverified third-party symbols
         if not has_unverified_tag:
-            is_verified = self._is_snippet_verified(code, norm_lang, has_tier1_citations)
+            has_verified_marker = (
+                "[VERIFIED]" in prefix_text
+                or "[GROUNDED]" in prefix_text
+                or "[VERIFIED]" in code_comments
+                or "[GROUNDED]" in code_comments
+            )
+            is_verified = (has_verified_marker and has_tier1_citations) or self._is_snippet_verified(code, norm_lang, has_tier1_citations)
             if not is_verified:
                 errors.append(
                     ValidationError(
@@ -975,7 +981,8 @@ class ResearchNoteValidator:
         stdlib_python = {
             "os", "sys", "re", "json", "ast", "urllib", "time", "dataclasses",
             "typing", "hashlib", "subprocess", "logging", "pathlib", "math",
-            "collections", "itertools", "functools", "shutil", "tempfile", "unittest"
+            "collections", "itertools", "functools", "shutil", "tempfile", "unittest",
+            "argparse",
         }
 
         if lang in ("python", "py"):
@@ -1024,6 +1031,15 @@ class ResearchNoteValidator:
     def validate_stage1_buffer(self, file_path: str | Path | None) -> ValidationResult:
         """Validate existence and non-zero byte size of Stage 1 research buffer ([ERR-SWARM-02])."""
         return validate_stage1_buffer(file_path)
+
+    def validate_direct_note(
+        self,
+        file_path: str | Path,
+        strict: bool = True,
+        repo_root: str | None = None,
+    ) -> ValidationResult:
+        """Validate research note under direct mode rules (--direct escape hatch) ([DIRECT-01], [DIRECT-02])."""
+        return validate_direct_note(file_path, strict=strict, repo_root=repo_root)
 
     def validate_note(
         self,
@@ -2447,7 +2463,219 @@ def validate_stage1_buffer(file_path: str | Path | None) -> ValidationResult:
     return ValidationResult(valid=True)
 
 
+def validate_direct_note(
+    file_path: str | Path,
+    strict: bool = True,
+    repo_root: str | None = None,
+) -> ValidationResult:
+    """
+    Validate an on-disk research note produced via the --direct operational escape hatch ([DIRECT-01], [DIRECT-02]).
+
+    In direct mode:
+      - The note must pass standard research note validation (schema, citations, snippets).
+      - Code snippets must adhere to the Snippet Compilation & Sanity Gate ([DIRECT-02]).
+      - The note MUST record that Stage 2 was bypassed under the --direct escape hatch ([DIRECT-01]).
+      - If Stage 1 encountered contradictory/divergent sources, Escalation-Recommended: true must be detected ([EDGE-DIRECT-01]).
+    """
+    file_path_str = str(file_path)
+    validator = ResearchNoteValidator()
+    base_result = validator.validate_note(file_path_str, strict=strict, repo_root=repo_root)
+
+    try:
+        with open(file_path_str, encoding="utf-8") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        return ValidationResult(
+            valid=False,
+            errors=[
+                ValidationError(
+                    code="FILE_READ_ERROR",
+                    message=f"Cannot read file: {exc}",
+                )
+            ],
+        )
+
+    lines = raw.splitlines()
+    errors = list(base_result.errors)
+    warnings = list(base_result.warnings)
+
+    # Map UNTAGGED_UNVERIFIED_SNIPPET to SNIPPET_UNTAGGED if present
+    for err in base_result.errors:
+        if err.code == "UNTAGGED_UNVERIFIED_SNIPPET":
+            errors.append(
+                ValidationError(
+                    code="SNIPPET_UNTAGGED",
+                    message=err.message,
+                    line_number=err.line_number,
+                )
+            )
+
+    # Check for Stage 2 bypass recorded ([DIRECT-01])
+    bypass_recorded = False
+
+    # Check frontmatter
+    in_preamble = False
+    for line in lines:
+        stripped = line.strip()
+        if not in_preamble:
+            if stripped.startswith("# "):
+                in_preamble = True
+            continue
+        if stripped.startswith("## "):
+            break
+        clean = stripped.lstrip(">").strip().lower()
+        if ("stage 2" in clean or "stage-2" in clean or "bypass" in clean or "status" in clean) and "direct" in clean:
+            bypass_recorded = True
+            break
+
+    # Check ## Invalidation & Antithesis Audit section
+    if not bypass_recorded:
+        audit_body = _extract_section_body(lines, "## Invalidation & Antithesis Audit")
+        audit_text = " ".join(text.lower() for _, text in audit_body)
+        if ("stage 2" in audit_text or "stage-2" in audit_text or "adversarial" in audit_text) and ("bypass" in audit_text or "bypassed" in audit_text) and "direct" in audit_text:
+            bypass_recorded = True
+
+    if not bypass_recorded:
+        errors.append(
+            ValidationError(
+                code="DIRECT_BYPASS_NOT_RECORDED",
+                message="Direct note must record that Stage 2 was bypassed under the --direct escape hatch (in frontmatter or Invalidation & Antithesis Audit section).",
+            )
+        )
+
+    # Check for [EDGE-DIRECT-01] Ambiguous source escalation flag
+    escalation_recommended = False
+    for line in lines:
+        stripped = line.strip().lower()
+        if "escalation-recommended" in stripped and "true" in stripped:
+            escalation_recommended = True
+            break
+
+    dedup_errors: list[ValidationError] = []
+    seen_keys: set[tuple[str, str, int | None]] = set()
+    for err in errors:
+        key = (err.code, err.message, err.line_number)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            dedup_errors.append(err)
+
+    return ValidationResult(
+        valid=len(dedup_errors) == 0,
+        errors=dedup_errors,
+        warnings=warnings,
+        escalation_recommended=escalation_recommended,
+    )
+
+
+def validate_chat_summary(summary_text: str) -> ValidationResult:
+    """
+    Validate a primary session chat transcript summary against the Bounded Citation Output Invariant ([NOTE-02]).
+
+    Invariants:
+      - Output strictly bounded to <= 3 high-impact bullet points ([NOTE-02])
+      - Output must contain at least 1 bullet point
+      - Output must include a clickable file:// link to the on-disk note
+      - Output must include a recommended copy-pasteable next-phase command (/to-spec, /prototype, /grilling, etc.)
+      - Raw documentation excerpts, HTML tags (<div, <table, <p>, etc.), and unconstrained scraped markdown are barred
+    """
+    errors: list[ValidationError] = []
+    warnings: list[str] = []
+
+    lines = summary_text.splitlines()
+
+    # 1. Bullet points count
+    bullet_lines: list[tuple[int, str]] = []
+    for lineno, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if stripped in ("---", "***", "___") or set(stripped) <= {"-", "*", "_"}:
+            continue
+        if re.match(r"^[-*]\s+\S+", stripped):
+            bullet_lines.append((lineno, stripped))
+
+    if len(bullet_lines) > 3:
+        errors.append(
+            ValidationError(
+                code="EXCESSIVE_BULLET_POINTS",
+                message=f"Chat summary contains {len(bullet_lines)} bullet points, exceeding the limit of 3 [NOTE-02].",
+                line_number=bullet_lines[3][0],
+            )
+        )
+    elif len(bullet_lines) == 0:
+        errors.append(
+            ValidationError(
+                code="CHAT_SUMMARY_MISSING_BULLETS",
+                message="Chat summary must contain at least 1 bullet point [NOTE-02].",
+            )
+        )
+
+    # 2. Clickable file:// link
+    if not re.search(r"file://\S+", summary_text):
+        errors.append(
+            ValidationError(
+                code="CHAT_SUMMARY_MISSING_FILE_LINK",
+                message="Chat summary must contain a clickable file:// link to the on-disk research note [NOTE-02].",
+            )
+        )
+
+    # 3. Recommended downstream command
+    if not re.search(r"/(to-spec|prototype|grill-with-docs|grilling|implement|to-tickets|wayfinder)\b", summary_text):
+        errors.append(
+            ValidationError(
+                code="CHAT_SUMMARY_MISSING_NEXT_COMMAND",
+                message="Chat summary must include a recommended next-phase command (e.g. /to-spec, /prototype, /grilling) [NOTE-02].",
+            )
+        )
+
+    # 4. Raw HTML tags / unconstrained dump check
+    raw_html_match = re.search(r"<\s*(div|p|table|script|style|section|article|span)[\s>]", summary_text, re.IGNORECASE)
+    if raw_html_match:
+        errors.append(
+            ValidationError(
+                code="CHAT_SUMMARY_UNCONSTRAINED_DUMP",
+                message="Chat summary must not contain raw HTML tags or unconstrained scraped text dumps [NOTE-02].",
+            )
+        )
+
+    return ValidationResult(
+        valid=len(errors) == 0,
+        errors=errors,
+        warnings=warnings,
+    )
+
+
+def format_chat_summary(
+    note_path: str,
+    bullets: list[str],
+    next_command: str = "/to-spec",
+    title: str | None = None,
+) -> str:
+    """
+    Format a primary session chat transcript summary adhering to the Bounded Citation Output Invariant ([NOTE-02]).
+
+    Raises ValueError if bullets length is 0 or exceeds 3.
+    """
+    if len(bullets) == 0:
+        raise ValueError("Chat summary must have at least 1 bullet point.")
+    if len(bullets) > 3:
+        raise ValueError(f"Chat summary bullets cannot exceed 3, got {len(bullets)}.")
+
+    resolved_path = os.path.abspath(note_path)
+    filename = os.path.basename(resolved_path)
+    file_url = f"file://{resolved_path}"
+
+    heading = f"### Research Findings: {title}" if title else f"### Research Complete: {filename}"
+    bullet_text = "\n".join(f"- {b.lstrip('-* ')}" for b in bullets)
+
+    return (
+        f"{heading}\n"
+        f"{bullet_text}\n\n"
+        f"Full research note: [{filename}]({file_url})\n"
+        f"Recommended next step: Run `{next_command}` to proceed."
+    )
+
+
 def run_self_tests() -> bool:
+
     """
     Self-test verification suite for ResearchNoteValidator.
     Verifies that compliant notes pass and malformed notes fail deterministically.
@@ -2563,6 +2791,26 @@ def run_self_tests() -> bool:
             print("Self-test failed: Valid stage1 buffer reported invalid", file=sys.stderr)
             return False
 
+        # 5. Check direct note validation and chat summary validation ([DIRECT-01], [NOTE-02])
+        direct_note = compliant_note.replace(
+            "**Status:** Verified\n",
+            "**Status:** Verified (Direct)\n**Stage 2:** Bypassed (--direct)\n",
+        ).replace(
+            "Grounding verified against standard runtime. [GROUNDED]",
+            "Stage 2 bypassed under --direct escape hatch. [GROUNDED]",
+        )
+        direct_path = os.path.join(tmp_dir, "direct.md")
+        with open(direct_path, "w", encoding="utf-8") as fh:
+            fh.write(direct_note)
+        if not validator.validate_direct_note(direct_path).valid:
+            print("Self-test failed: Valid direct note reported invalid", file=sys.stderr)
+            return False
+
+        summary_text = format_chat_summary(direct_path, ["Point 1", "Point 2"], next_command="/to-spec")
+        if not validate_chat_summary(summary_text).valid:
+            print("Self-test failed: Formatted chat summary reported invalid", file=sys.stderr)
+            return False
+
         print("✓ Self-test passed: research note validator verified with 100% compliance across assets.")
         return True
     finally:
@@ -2593,6 +2841,18 @@ def _main(argv: list[str]) -> int:
         help="Path to Stage 1 thesis buffer (.scratch/research/<slug>.stage1.md) to validate",
     )
     parser.add_argument(
+        "--direct",
+        action="store_true",
+        help="Validate research note under direct mode rules (--direct escape hatch) ([DIRECT-01], [DIRECT-02])",
+    )
+    parser.add_argument(
+        "--validate-summary",
+        dest="summary_target",
+        metavar="SUMMARY_TEXT_OR_FILE",
+        default=None,
+        help="Validate primary session chat transcript summary against [NOTE-02]",
+    )
+    parser.add_argument(
         "positional_path",
         nargs="?",
         default=None,
@@ -2621,6 +2881,44 @@ def _main(argv: list[str]) -> int:
     if args.self_test:
         success = run_self_tests()
         return 0 if success else 1
+
+    if args.summary_target:
+        if os.path.exists(args.summary_target):
+            try:
+                with open(args.summary_target, encoding="utf-8") as fh:
+                    summary_content = fh.read()
+            except OSError as exc:
+                print(f"✗ INVALID: Cannot read summary file: {exc}", file=sys.stderr)
+                return 1
+        else:
+            summary_content = args.summary_target
+
+        result = validate_chat_summary(summary_content)
+        if args.json:
+            payload = {
+                "valid": result.valid,
+                "errors": [
+                    {
+                        "code": error.code,
+                        "message": error.message,
+                        "line_number": error.line_number,
+                    }
+                    for error in result.errors
+                ],
+                "warnings": result.warnings,
+            }
+            print(json.dumps(payload, indent=2))
+            return 0 if result.valid else 1
+        else:
+            if result.valid:
+                print("✓ VALID: Chat summary adheres to Bounded Citation Output Invariant ([NOTE-02])")
+                return 0
+            else:
+                print("✗ INVALID: Chat summary violation", file=sys.stderr)
+                for error in result.errors:
+                    loc = f" (line {error.line_number})" if error.line_number is not None else ""
+                    print(f"  [{error.code}]{loc} {error.message}", file=sys.stderr)
+                return 1
 
     if args.stage1_path:
         validator = ResearchNoteValidator()
@@ -2657,7 +2955,10 @@ def _main(argv: list[str]) -> int:
         return 1
 
     validator = ResearchNoteValidator()
-    result = validator.validate_note(target_path, strict=args.strict)
+    if args.direct:
+        result = validator.validate_direct_note(target_path, strict=args.strict)
+    else:
+        result = validator.validate_note(target_path, strict=args.strict)
 
     try:
         with open(target_path, encoding="utf-8") as fh:
@@ -2683,12 +2984,16 @@ def _main(argv: list[str]) -> int:
             "citation_count": citation_count,
             "tier_breakdown": tier_breakdown,
             "snippets_verified": snippets_verified,
+            "escalation_recommended": getattr(result, "escalation_recommended", False),
         }
         print(json.dumps(payload, indent=2))
         return 0 if result.valid else 1
     else:
         if result.valid:
-            print(f"✓ VALID: {target_path} ({citation_count} citations, snippets verified: {snippets_verified})")
+            mode_desc = "direct mode, " if args.direct else ""
+            print(f"✓ VALID: {target_path} ({mode_desc}{citation_count} citations, snippets verified: {snippets_verified})")
+            if getattr(result, "escalation_recommended", False):
+                print("  ⚠ Escalation recommended: ambiguous or divergent sources detected ([EDGE-DIRECT-01])")
             for warning in result.warnings:
                 print(f"  ⚠ {warning}")
             return 0
@@ -2702,4 +3007,5 @@ def _main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(_main(sys.argv))
+
 

@@ -202,3 +202,50 @@ Stage 1 thesis buffer at `.scratch/research/<slug>.stage1.md`. Specifically:
 ### Stage 2 Completion
 
 Upon receiving the Stage 2 completion message, the coordinator double-verifies that `.scratch/research/<slug>.md` exists on disk before surfacing findings to the developer or piping into the next phase (`/to-spec`, `/prototype`, or `/grilling`).
+
+---
+
+## Direct Research Escape Hatch (`--direct`) {#direct_mode}
+
+The `/research` skill provides a `--direct` operational escape hatch (`/research <query> --direct`) for low-risk factual lookups, single-parameter clarifications, and CLI syntax checks.
+
+### Single-Stage Direct Execution ([DIRECT-01])
+When `--direct` is passed:
+1. **Stage 2 Bypass**: The Pipeline Coordinator skips the Stage 2 Adversarial Fact-Checker dispatch.
+2. **Stage 1 Fact-Finder Dispatch**: The coordinator dispatches only Stage 1:
+   ```json
+   {
+     "TypeName": "primary-researcher",
+     "Role": "Primary Fact-Finder",
+     "Workspace": "inherit",
+     "Model": "flash"
+   }
+   ```
+3. **Direct Note Persistence**: Stage 1 writes the cited research note directly to `.scratch/research/<slug>.md`.
+4. **Bypass Record**: The note explicitly records that Stage 2 was bypassed under the `--direct` escape hatch (e.g. `**Stage 2:** Bypassed (--direct)` in frontmatter and in `## Invalidation & Antithesis Audit`).
+
+### Snippet Tagging & Citation Preservation ([DIRECT-02])
+Direct mode bypasses adversarial cross-examination, but never compromises empirical verification integrity:
+- **Snippet Sanity Gate**: All code snippets MUST still adhere to the Snippet Compilation & Sanity Gate. Untagged snippets not backed by Tier 1 citations or stdlib imports are strictly banned; unverified code must be tagged with `[UNVERIFIED_SNIPPET]` or `[THEORETICAL]`.
+- **Authoritative Citations**: The Citation & Evidence Table MUST still contain >= 1 Tier 1 or Tier 2 authoritative citation.
+- **Double-Verification Gate**: The coordinator executes mechanical validation (`./scripts/verify-research.sh --direct <note>`) before concluding under Recommend-and-Stop.
+
+### Architectural Decision Safeguards ([ERR-DIRECT-01])
+- **Prohibition on High-Risk Topics**: Direct mode bypass is prohibited for major library selection, security-critical authentication primitives, or complex architectural trade-offs.
+- **Warning & Swarm Recommendation**: If `--direct` is invoked on an architectural decision, the coordinator warns the operator that `--direct` bypasses adversarial dependency grounding and deprecation audits, recommending a full Two-Stage Swarm unless explicitly reconfirmed.
+
+### Ambiguous Source Escalation ([EDGE-DIRECT-01])
+- **Ambiguity Detection**: If Stage 1 uncovers conflicting Tier 1 sources, diverging version behaviors, or project compatibility cannot be ascertained, Stage 1 documents the ambiguity and sets `**Escalation-Recommended:** true` in note metadata.
+- **Swarm Re-Run Recommendation**: The coordinator alerts the operator in chat that `--direct` is insufficient and recommends re-running a full Two-Stage Swarm.
+
+---
+
+## Primary Chat Summary & Bounded Citation Output ([NOTE-02]) {#bounded_output}
+
+To prevent conversational context bloat and ensure crisp handoffs across engineering phases, research findings in the primary session chat transcript MUST observe the **Bounded Citation Output Invariant**:
+
+1. **Strictly Capped Bullets**: Coordinator output is strictly capped at <= 3 concise bullet points summarizing the core factual conclusions.
+2. **Clickable Link**: The output includes a clickable `file://` link to the on-disk note (e.g. `[<slug>.md](file:///srv/agy-workspaces/booster/agy-matt/.scratch/research/<slug>.md)`).
+3. **Downstream Command**: The output provides the recommended next-phase command (`/to-spec`, `/prototype`, `/grilling`, or `/grill-with-docs`).
+4. **Prohibition of Dumps**: Raw documentation excerpts, multi-paragraph prose, HTML tags, and scraped markdown are strictly barred from the chat transcript.
+

@@ -24,6 +24,17 @@ from scripts.internal.verify_research import (
     validate_stage1_buffer,
     verify_manifest_grounding,
 )  # noqa: E402
+try:
+    from scripts.internal.verify_research import (
+        format_chat_summary,
+        validate_chat_summary,
+        validate_direct_note,
+    )
+except ImportError:
+    format_chat_summary = None  # type: ignore[assignment]
+    validate_chat_summary = None  # type: ignore[assignment]
+    validate_direct_note = None  # type: ignore[assignment]
+
 from scripts.internal.search_provider import (  # noqa: E402
     NativeSearchProvider,
     NeuralSearchProvider,
@@ -3879,6 +3890,456 @@ class TestSwarmContextIsolation(unittest.TestCase):
         self.assertIn("VALID", proc_valid.stdout)
 
 
+class TestDirectModeAndBoundedOutput(unittest.TestCase):
+    """
+    [DIRECT-01], [DIRECT-02], [ERR-DIRECT-01], [EDGE-DIRECT-01], [NOTE-02]:
+    Acceptance tests for Direct Research Escape Hatch (--direct) and Bounded Chat Output.
+    """
+
+    REPO_ROOT = os.path.join(os.path.dirname(__file__), "..")
+    SKILL_PATH = os.path.join(REPO_ROOT, "skills", "research", "SKILL.md")
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.validator = ResearchNoteValidator()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp)
+
+    def _read(self, path: str) -> str:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # ------------------------------------------------------------------
+    # 1. Seam and Invariants Codified in SKILL.md
+    # ------------------------------------------------------------------
+
+    def test_direct_mode_and_bounded_output_seam_and_invariants_codified(self) -> None:
+        """
+        [DIRECT-01] / [NOTE-02]: skills/research/SKILL.md must define the #direct_mode seam,
+        codify --direct single-stage execution, and enforce bounded chat summary output (<= 3 bullets).
+        """
+        content = self._read(self.SKILL_PATH)
+
+        self.assertIn(
+            "direct_mode",
+            content,
+            "SKILL.md must contain the #direct_mode seam anchor",
+        )
+        self.assertIn(
+            "DIRECT-01",
+            content,
+            "SKILL.md must explicitly reference invariant [DIRECT-01]",
+        )
+        self.assertIn(
+            "DIRECT-02",
+            content,
+            "SKILL.md must explicitly reference invariant [DIRECT-02]",
+        )
+        self.assertIn(
+            "ERR-DIRECT-01",
+            content,
+            "SKILL.md must explicitly reference invariant [ERR-DIRECT-01]",
+        )
+        self.assertIn(
+            "EDGE-DIRECT-01",
+            content,
+            "SKILL.md must explicitly reference invariant [EDGE-DIRECT-01]",
+        )
+        self.assertIn(
+            "NOTE-02",
+            content,
+            "SKILL.md must explicitly reference invariant [NOTE-02]",
+        )
+        self.assertIn(
+            "--direct",
+            content,
+            "SKILL.md must document the --direct command line flag",
+        )
+        self.assertIn(
+            "Primary Fact-Finder",
+            content,
+            "SKILL.md must specify Stage 1 Primary Fact-Finder dispatch parameters",
+        )
+        self.assertIn(
+            "file://",
+            content,
+            "SKILL.md must specify clickable file:// link requirement in chat summary",
+        )
+
+    # ------------------------------------------------------------------
+    # 2. Direct Note Validation
+    # ------------------------------------------------------------------
+
+    def test_direct_mode_and_bounded_output_direct_note_validation(self) -> None:
+        """
+        [DIRECT-01] / [DIRECT-02]: validate_direct_note must verify that Stage 2 bypass
+        is recorded in the note, while still enforcing snippet tagging and Tier 1 citations.
+        """
+        self.assertIsNotNone(validate_direct_note, "validate_direct_note must be implemented")
+
+        # Valid direct note
+        valid_direct_note = textwrap.dedent("""\
+            # Research Note: CLI Flags Lookup
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python
+            **Status:** Verified (Direct)
+            **Stage 2:** Bypassed (--direct)
+
+            ## Executive Summary
+            Direct research lookup for CLI flags.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            # [VERIFIED]
+            import argparse
+            parser = argparse.ArgumentParser()
+            ```
+
+            ## Citation & Evidence Table
+
+            | # | Claim | Primary Source | Exact URL Anchor | Source Tier | Notes |
+            | --- | --- | --- | --- | --- | --- |
+            | 1 | Argparse is in stdlib | Python Docs | https://docs.python.org/3/library/argparse.html | Tier 1 | Stdlib docs |
+
+            ## Invalidation & Antithesis Audit
+
+            Stage 2 Adversarial Fact-Checker bypassed under --direct operational escape hatch. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Run `/to-spec` to proceed.
+        """)
+        note_path = os.path.join(self.tmp, "valid_direct.md")
+        with open(note_path, "w", encoding="utf-8") as fh:
+            fh.write(valid_direct_note)
+
+        result = validate_direct_note(note_path)
+        self.assertTrue(result.valid, f"Expected valid=True, got errors: {[e.message for e in result.errors]}")
+
+        # Note missing Stage 2 bypass record
+        missing_bypass_note = textwrap.dedent("""\
+            # Research Note: CLI Flags Lookup
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python
+            **Status:** Verified
+
+            ## Executive Summary
+            Lookup without bypass noted.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            # [VERIFIED]
+            import argparse
+            ```
+
+            ## Citation & Evidence Table
+
+            | # | Claim | Primary Source | Exact URL Anchor | Source Tier | Notes |
+            | --- | --- | --- | --- | --- | --- |
+            | 1 | Argparse is in stdlib | Python Docs | https://docs.python.org/3/library/argparse.html | Tier 1 | Stdlib docs |
+
+            ## Invalidation & Antithesis Audit
+
+            Standard audit performed. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Run `/to-spec`.
+        """)
+        missing_path = os.path.join(self.tmp, "missing_bypass.md")
+        with open(missing_path, "w", encoding="utf-8") as fh:
+            fh.write(missing_bypass_note)
+
+        result_missing = validate_direct_note(missing_path)
+        self.assertFalse(result_missing.valid)
+        self.assertIn("DIRECT_BYPASS_NOT_RECORDED", [e.code for e in result_missing.errors])
+
+        # Direct note with untagged snippet -> fails [DIRECT-02]
+        untagged_snippet_note = valid_direct_note.replace(
+            "# [VERIFIED]\nimport argparse\nparser = argparse.ArgumentParser()",
+            "import ungrounded_external_lib\nungrounded_external_lib.run()",
+        )
+        untagged_path = os.path.join(self.tmp, "untagged_snippet.md")
+        with open(untagged_path, "w", encoding="utf-8") as fh:
+            fh.write(untagged_snippet_note)
+
+        result_untagged = validate_direct_note(untagged_path)
+        self.assertFalse(result_untagged.valid)
+        self.assertIn("SNIPPET_UNTAGGED", [e.code for e in result_untagged.errors])
+
+    # ------------------------------------------------------------------
+    # 3. Ambiguous Source Escalation Detection
+    # ------------------------------------------------------------------
+
+    def test_direct_mode_and_bounded_output_ambiguous_escalation_detection(self) -> None:
+        """
+        [EDGE-DIRECT-01]: When Stage 1 discovers ambiguous or contradictory sources,
+        Escalation-Recommended: true must be detected in note metadata.
+        """
+        self.assertIsNotNone(validate_direct_note, "validate_direct_note must be implemented")
+
+        escalation_note = textwrap.dedent("""\
+            # Research Note: Ambiguous Library Spec
+
+            **Date:** 2026-11-06
+            **Target Framework:** Node.js
+            **Status:** Escalation Recommended
+            **Stage 2:** Bypassed (--direct)
+            **Escalation-Recommended:** true
+
+            ## Executive Summary
+            Contradictory behavior discovered between versions.
+
+            ## Technical Findings & Verified Behavior
+
+            ```javascript
+            // [THEORETICAL]
+            const lib = require('ambiguous-pkg');
+            ```
+
+            ## Citation & Evidence Table
+
+            | # | Claim | Primary Source | Exact URL Anchor | Source Tier | Notes |
+            | --- | --- | --- | --- | --- | --- |
+            | 1 | V1 behavior | GitHub Release | https://github.com/org/repo/releases/tag/v1 | Tier 1 | Release note |
+
+            ## Invalidation & Antithesis Audit
+
+            Stage 2 bypassed under --direct, but ambiguity requires full swarm escalation. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            Divergent behaviors between v1 and v2.
+
+            ## Recommended Next Step
+
+            Re-run `/research` with full Two-Stage Swarm.
+        """)
+        esc_path = os.path.join(self.tmp, "escalation.md")
+        with open(esc_path, "w", encoding="utf-8") as fh:
+            fh.write(escalation_note)
+
+        result = validate_direct_note(esc_path)
+        self.assertTrue(result.valid)
+        self.assertTrue(getattr(result, "escalation_recommended", False), "Expected escalation_recommended=True")
+
+    # ------------------------------------------------------------------
+    # 4. Chat Summary Validation
+    # ------------------------------------------------------------------
+
+    def test_direct_mode_and_bounded_output_chat_summary_validation(self) -> None:
+        """
+        [NOTE-02]: validate_chat_summary must strictly enforce <= 3 bullet points,
+        a clickable file:// link, and a recommended downstream command, while banning raw dumps.
+        """
+        self.assertIsNotNone(validate_chat_summary, "validate_chat_summary must be implemented")
+
+        # Compliant chat summary
+        compliant = textwrap.dedent("""\
+            ### Research Findings: CLI Arguments
+            - The `--direct` option bypasses Stage 2 for low-risk lookups.
+            - Notes are written directly to `.scratch/research/<slug>.md`.
+            - Full snippet tagging and Tier 1 citation integrity are preserved.
+
+            Full research note: [cli-args.md](file:///srv/agy-workspaces/booster/agy-matt/.scratch/research/cli-args.md)
+            Recommended next step: Run `/to-spec` to proceed with specification.
+        """)
+        res = validate_chat_summary(compliant)
+        self.assertTrue(res.valid, f"Expected valid=True, got errors: {[e.message for e in res.errors]}")
+
+        # Excessive bullets (> 3)
+        excessive = textwrap.dedent("""\
+            ### Research Findings
+            - Bullet 1
+            - Bullet 2
+            - Bullet 3
+            - Bullet 4
+
+            Full research note: [note.md](file:///path/to/note.md)
+            Recommended next step: Run `/to-spec`.
+        """)
+        res_excessive = validate_chat_summary(excessive)
+        self.assertFalse(res_excessive.valid)
+        self.assertIn("EXCESSIVE_BULLET_POINTS", [e.code for e in res_excessive.errors])
+
+        # Missing bullets (0 bullets)
+        no_bullets = textwrap.dedent("""\
+            ### Research Findings
+            Everything is fine and working as expected.
+
+            Full research note: [note.md](file:///path/to/note.md)
+            Recommended next step: Run `/to-spec`.
+        """)
+        res_no_bullets = validate_chat_summary(no_bullets)
+        self.assertFalse(res_no_bullets.valid)
+        self.assertIn("CHAT_SUMMARY_MISSING_BULLETS", [e.code for e in res_no_bullets.errors])
+
+        # Missing file:// link
+        no_link = textwrap.dedent("""\
+            ### Research Findings
+            - Bullet 1
+            - Bullet 2
+
+            Recommended next step: Run `/to-spec`.
+        """)
+        res_no_link = validate_chat_summary(no_link)
+        self.assertFalse(res_no_link.valid)
+        self.assertIn("CHAT_SUMMARY_MISSING_FILE_LINK", [e.code for e in res_no_link.errors])
+
+        # Missing next command
+        no_cmd = textwrap.dedent("""\
+            ### Research Findings
+            - Bullet 1
+            - Bullet 2
+
+            Full research note: [note.md](file:///path/to/note.md)
+        """)
+        res_no_cmd = validate_chat_summary(no_cmd)
+        self.assertFalse(res_no_cmd.valid)
+        self.assertIn("CHAT_SUMMARY_MISSING_NEXT_COMMAND", [e.code for e in res_no_cmd.errors])
+
+        # Raw HTML / dumped text
+        raw_dump = textwrap.dedent("""\
+            ### Research Findings
+            - Bullet 1
+            <div class="scraped-content">
+            <p>Raw unconstrained documentation scrape dump...</p>
+            </div>
+
+            Full research note: [note.md](file:///path/to/note.md)
+            Recommended next step: Run `/to-spec`.
+        """)
+        res_dump = validate_chat_summary(raw_dump)
+        self.assertFalse(res_dump.valid)
+        self.assertIn("CHAT_SUMMARY_UNCONSTRAINED_DUMP", [e.code for e in res_dump.errors])
+
+    # ------------------------------------------------------------------
+    # 5. Chat Summary Formatting
+    # ------------------------------------------------------------------
+
+    def test_direct_mode_and_bounded_output_chat_summary_formatting(self) -> None:
+        """
+        [NOTE-02]: format_chat_summary must generate a strictly compliant summary string,
+        and reject attempts to provide > 3 bullets.
+        """
+        self.assertIsNotNone(format_chat_summary, "format_chat_summary must be implemented")
+
+        bullets = [
+            "Argparse is included in standard Python 3.10+ library.",
+            "Flags --direct and --validate-summary are supported.",
+        ]
+        note_path = "/srv/agy-workspaces/booster/agy-matt/.scratch/research/cli-args.md"
+        summary = format_chat_summary(note_path, bullets, next_command="/to-spec")
+
+        self.assertIn("- Argparse is included", summary)
+        self.assertIn("file:///srv/agy-workspaces/booster/agy-matt/.scratch/research/cli-args.md", summary)
+        self.assertIn("/to-spec", summary)
+
+        # Validate that the formatted summary passes validation
+        res = validate_chat_summary(summary)
+        self.assertTrue(res.valid)
+
+        # > 3 bullets raises ValueError
+        too_many = ["B1", "B2", "B3", "B4"]
+        with self.assertRaises(ValueError):
+            format_chat_summary(note_path, too_many, next_command="/to-spec")
+
+    # ------------------------------------------------------------------
+    # 6. CLI Integration: --direct and --validate-summary
+    # ------------------------------------------------------------------
+
+    def test_direct_mode_and_bounded_output_cli_direct_and_summary_flags(self) -> None:
+        """
+        CLI invocation with --direct and --validate-summary must exit 0 for compliant inputs
+        and exit 1 with descriptive errors for non-compliant inputs.
+        """
+        script_path = os.path.join(self.REPO_ROOT, "scripts", "internal", "verify_research.py")
+
+        # Create valid direct note
+        valid_direct = textwrap.dedent("""\
+            # Direct Note
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python
+            **Status:** Verified (Direct)
+            **Stage 2:** Bypassed (--direct)
+
+            ## Executive Summary
+            Summary text.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            # [VERIFIED]
+            x = 1
+            ```
+
+            ## Citation & Evidence Table
+
+            | # | Claim | Primary Source | Exact URL Anchor | Source Tier | Notes |
+            | --- | --- | --- | --- | --- | --- |
+            | 1 | Python | Python Docs | https://docs.python.org/3/ | Tier 1 | Docs |
+
+            ## Invalidation & Antithesis Audit
+
+            Stage 2 bypassed under --direct. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Run `/to-spec`.
+        """)
+        direct_path = os.path.join(self.tmp, "cli_direct.md")
+        with open(direct_path, "w", encoding="utf-8") as fh:
+            fh.write(valid_direct)
+
+        proc = subprocess.run(
+            [sys.executable, script_path, "--direct", direct_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"Expected 0, stderr: {proc.stderr}")
+        self.assertIn("VALID", proc.stdout)
+
+        # Create summary file
+        summary_content = textwrap.dedent("""\
+            ### Summary
+            - Point 1
+            - Point 2
+
+            Full note: [cli_direct.md](file:///srv/agy-workspaces/booster/agy-matt/.scratch/research/cli_direct.md)
+            Recommended next step: Run `/to-spec`.
+        """)
+        summary_path = os.path.join(self.tmp, "cli_summary.md")
+        with open(summary_path, "w", encoding="utf-8") as fh:
+            fh.write(summary_content)
+
+        proc_sum = subprocess.run(
+            [sys.executable, script_path, "--validate-summary", summary_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_sum.returncode, 0, f"Expected 0, stderr: {proc_sum.stderr}")
+        self.assertIn("VALID", proc_sum.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
