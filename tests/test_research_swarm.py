@@ -18,8 +18,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from scripts.internal.verify_research import ResearchNoteValidator  # noqa: E402
 from scripts.internal.search_provider import (  # noqa: E402
     NativeSearchProvider,
+    NeuralSearchProvider,
     SearchResult,
     filter_by_tier,
+    resolve_search_provider,
 )
 
 
@@ -941,6 +943,434 @@ class TestNativeSearchProvider(unittest.TestCase):
         )
         code_missing = missing_provider.invoke_cache_hook("https://docs.python.org/3/")
         self.assertEqual(code_missing, 0)
+
+
+class TestSnippetValidation(unittest.TestCase):
+    """
+    Acceptance tests for Code Snippet Compilation & Sanity Gate Validator (Ticket 03).
+
+    Scenarios:
+      - [SNIP-01]: Syntax verification and typing validation for supported polyglot snippets
+      - [SNIP-02]: Explicit mandatory tagging for unverified and theoretical snippets
+      - [EDGE-SNIP-01]: Multi-language polyglot snippet blocks in single research note
+      - [ERR-SNIP-02]: Rejection of malformed code fences and unparseable syntax blocks
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.validator = ResearchNoteValidator()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp)
+
+    def _write_note(self, filename: str, content: str) -> str:
+        path = os.path.join(self.tmp, filename)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        return path
+
+    def test_snippet_validation_valid_python_and_tagged_theoretical(self) -> None:
+        """
+        [SNIP-01] & [SNIP-02]: Valid Python syntax and tagged theoretical snippet pass validation.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Polyglot Snippet Testing
+
+            **Date:** 2026-11-06
+            **Target Framework:** Polyglot
+            **Status:** Verified
+
+            ## Executive Summary
+            Executive summary of snippets.
+
+            ## Technical Findings & Verified Behavior
+
+            Python snippet verified by Tier 1 standard:
+            ```python
+            import os
+
+            def get_path(name: str) -> str:
+                return os.path.join("/tmp", name)
+            ```
+
+            Theoretical upcoming draft syntax:
+            [THEORETICAL]
+            ```python
+            # Theoretical draft feature syntax
+            def draft_feature() -> None:
+                pass
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python os.path | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Proceed to implement.
+        ''')
+        path = self._write_note("valid_snippets.md", note)
+        result = self.validator.validate_snippets(path)
+        self.assertTrue(result.valid, f"Expected valid=True but got errors: {result.errors}")
+        self.assertEqual(len(result.errors), 0)
+
+    def test_snippet_validation_unverified_snippet_missing_tag_rejected(self) -> None:
+        """
+        [SNIP-02]: Code snippet that cannot be verified and lacks [UNVERIFIED_SNIPPET]
+        or [THEORETICAL] prefix tag must be rejected with UNTAGGED_UNVERIFIED_SNIPPET.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Untagged Snippet
+
+            **Date:** 2026-11-06
+            **Target Framework:** Custom Lib
+            **Status:** Draft
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            Here is an example using an unverified third party library without citations:
+            ```python
+            import hypothetical_future_lib
+
+            client = hypothetical_future_lib.connect()
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Basic claim | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next steps.
+        ''')
+        path = self._write_note("untagged_snippet.md", note)
+        result = self.validator.validate_snippets(path)
+        self.assertFalse(result.valid, "Expected valid=False when unverified snippet lacks mandatory tag")
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("UNTAGGED_UNVERIFIED_SNIPPET", error_codes)
+
+    def test_snippet_validation_syntax_error_in_code_block_rejected(self) -> None:
+        """
+        [SNIP-01] & [ERR-SNIP-01]: Snippet with invalid syntax must be rejected with SNIPPET_SYNTAX_ERROR.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Syntax Error
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            Broken python snippet:
+            ```python
+            def invalid_syntax(
+                # Missing closing parenthesis and colon
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        path = self._write_note("syntax_error.md", note)
+        result = self.validator.validate_snippets(path)
+        self.assertFalse(result.valid, "Expected valid=False when snippet has syntax error")
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("SNIPPET_SYNTAX_ERROR", error_codes)
+
+    def test_snippet_validation_polyglot_languages_balanced_delimiters(self) -> None:
+        """
+        [EDGE-SNIP-01] & [SNIP-01]: Supported polyglot languages (typescript, javascript, go, rust)
+        are checked for bracket/token balance.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Polyglot Support
+
+            **Date:** 2026-11-06
+            **Target Framework:** Polyglot
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            Valid TS snippet:
+            [UNVERIFIED_SNIPPET]
+            ```typescript
+            interface Config {
+                port: number;
+                host: string;
+            }
+            ```
+
+            Valid Go snippet:
+            [UNVERIFIED_SNIPPET]
+            ```go
+            package main
+
+            func Add(a, b int) int {
+                return a + b
+            }
+            ```
+
+            Valid Rust snippet:
+            [UNVERIFIED_SNIPPET]
+            ```rust
+            fn calculate_sum(val: u32) -> u32 {
+                val + 10
+            }
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Basic claim | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        path = self._write_note("polyglot.md", note)
+        result = self.validator.validate_snippets(path)
+        self.assertTrue(result.valid, f"Expected valid=True but got: {result.errors}")
+
+    def test_snippet_validation_polyglot_unbalanced_brackets_rejected(self) -> None:
+        """
+        [EDGE-SNIP-01] & [SNIP-01]: Polyglot snippet with unbalanced brackets must be rejected.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Unbalanced TS
+
+            **Date:** 2026-11-06
+            **Target Framework:** TypeScript
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            [THEORETICAL]
+            ```typescript
+            function test() {
+                if (true) {
+                    console.log("unclosed");
+            }
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | TS claim | TypeScript Docs | https://www.typescriptlang.org/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        path = self._write_note("unbalanced_ts.md", note)
+        result = self.validator.validate_snippets(path)
+        self.assertFalse(result.valid, "Expected valid=False for unbalanced TS brackets")
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("SNIPPET_SYNTAX_ERROR", error_codes)
+
+    def test_snippet_validation_unclosed_code_fence_rejected(self) -> None:
+        """
+        [ERR-SNIP-02]: Unclosed code fence must produce MALFORMED_CODE_FENCE error.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Unclosed Fence
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            import sys
+            # missing closing fence
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        path = self._write_note("unclosed_fence.md", note)
+        result = self.validator.validate_snippets(path)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("MALFORMED_CODE_FENCE", error_codes)
+
+
+class TestNeuralSearchFallback(unittest.TestCase):
+    """
+    Acceptance tests for NeuralSearchProvider and graceful fallback degradation.
+    Tagged for execution via -k 'test_neural_search_fallback'.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.cache_dir = os.path.join(self.tmp, "cache")
+        os.makedirs(self.cache_dir, exist_ok=True)
+        self._orig_env = os.environ.copy()
+
+    def tearDown(self) -> None:
+        os.environ.clear()
+        os.environ.update(self._orig_env)
+        shutil.rmtree(self.tmp)
+
+    def test_neural_search_fallback_opt_in_activation(self) -> None:
+        """
+        [PROV-02] When EXA_API_KEY or CONTEXT7_TOKEN is present,
+        resolve_search_provider returns a NeuralSearchProvider instance.
+        When executed, it returns candidate Tier 1/2 URLs.
+        """
+        os.environ["EXA_API_KEY"] = "test-exa-key"
+
+        def mock_neural_backend(query: str) -> list[SearchResult]:
+            return [
+                SearchResult(
+                    url="https://docs.python.org/3/library/typing.html",
+                    title="typing — Support for type hints",
+                    content="# typing module docs",
+                    tier=0,
+                ),
+                SearchResult(
+                    url="https://seo-spam-content-farm.com/python-typing",
+                    title="SEO Content Farm",
+                    content="Ads and spam",
+                    tier=0,
+                ),
+            ]
+
+        provider = resolve_search_provider(
+            cache_dir=self.cache_dir,
+            neural_search=mock_neural_backend,
+        )
+        self.assertIsInstance(provider, NeuralSearchProvider)
+
+        results = provider.search("python typing")
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].url, "https://docs.python.org/3/library/typing.html")
+        self.assertEqual(results[0].tier, 1)
+
+    def test_neural_search_fallback_degrades_to_native_on_error(self) -> None:
+        """
+        [ERR-PROV-01] When external endpoint raises an error (HTTP 401/429/timeout),
+        NeuralSearchProvider intercepts it, logs NEURAL_DISCOVERY_FALLBACK,
+        and seamlessly falls back to NativeSearchProvider.
+        """
+        os.environ["CONTEXT7_TOKEN"] = "test-c7-token"
+
+        def failing_neural_backend(query: str) -> list[SearchResult]:
+            raise TimeoutError("Connection to neural search timed out (10s)")
+
+        native_called: list[str] = []
+
+        def fallback_native(query: str) -> list[SearchResult]:
+            native_called.append(query)
+            return [
+                SearchResult(
+                    url="https://peps.python.org/pep-0484/",
+                    title="PEP 484 – Type Hints",
+                    content="PEP 484 specification",
+                    tier=1,
+                )
+            ]
+
+        provider = resolve_search_provider(
+            cache_dir=self.cache_dir,
+            neural_search=failing_neural_backend,
+            native_search=fallback_native,
+        )
+        self.assertIsInstance(provider, NeuralSearchProvider)
+
+        with self.assertLogs("scripts.internal.search_provider", level="WARNING") as log_ctx:
+            results = provider.search("PEP 484")
+
+        self.assertTrue(
+            any("NEURAL_DISCOVERY_FALLBACK" in output for output in log_ctx.output),
+            f"Expected NEURAL_DISCOVERY_FALLBACK in logs, got: {log_ctx.output}",
+        )
+        self.assertEqual(native_called, ["PEP 484"])
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].url, "https://peps.python.org/pep-0484/")
+        self.assertEqual(results[0].tier, 1)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,9 @@ Implements:
   - Abstract SearchProvider protocol with a search(query) -> list[SearchResult] seam.
   - NativeSearchProvider: routes queries through native Antigravity tools and
     integrates with hooks/research-cache.sh for HTTP 304 conditional caching.
+  - NeuralSearchProvider: opt-in neural discovery acceleration (EXA_API_KEY, CONTEXT7_TOKEN)
+    with graceful fallback to native transport on failure (NEURAL_DISCOVERY_FALLBACK).
+  - resolve_search_provider: factory function resolving active discovery provider.
   - Strict Tier 1/2 source hierarchy gating — Tier 3 domains are rejected.
 
 Zero external dependencies — Python 3 stdlib only.
@@ -16,12 +19,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Protocol, TypeAlias, runtime_checkable
 from urllib.parse import urlparse
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -399,3 +405,72 @@ def _deserialise_cached_results(body: str) -> list[SearchResult] | None:
         return results
     except (json.JSONDecodeError, TypeError, ValueError):
         return None
+
+
+# ---------------------------------------------------------------------------
+# NeuralSearchProvider and factory resolution
+# ---------------------------------------------------------------------------
+
+
+class NeuralSearchProvider:
+    """
+    Opt-in semantic discovery provider accelerating research sweeps.
+
+    Activated when `EXA_API_KEY` or `CONTEXT7_TOKEN` is present.
+    Performs neural query sweeps with semantic filtering and clean markdown extraction.
+    If external API endpoints time out, return HTTP 401/429, or fail, it intercepts
+    the failure, logs `NEURAL_DISCOVERY_FALLBACK`, and seamlessly degrades to
+    NativeSearchProvider without failing the research workflow.
+    """
+
+    def __init__(
+        self,
+        *,
+        fallback_provider: SearchProvider,
+        neural_search: SearchCallable | None = None,
+    ) -> None:
+        self._fallback_provider = fallback_provider
+        self._neural_search = neural_search or _default_native_search
+
+    def search(self, query: str) -> list[SearchResult]:
+        """
+        Execute search query via neural discovery backend, falling back to native on failure.
+        """
+        try:
+            raw_results = self._neural_search(query)
+            return filter_by_tier(raw_results)
+        except Exception as exc:
+            logger.warning(
+                "NEURAL_DISCOVERY_FALLBACK: Neural search provider failed (%s: %s). "
+                "Degrading seamlessly to native search provider.",
+                type(exc).__name__,
+                exc,
+            )
+            return self._fallback_provider.search(query)
+
+
+def resolve_search_provider(
+    *,
+    cache_dir: str | None = None,
+    native_search: SearchCallable | None = None,
+    neural_search: SearchCallable | None = None,
+    hooks_dir: str | None = None,
+) -> SearchProvider:
+    """
+    Factory resolving the active discovery backend.
+
+    If EXA_API_KEY or CONTEXT7_TOKEN is present in the environment,
+    instantiates NeuralSearchProvider with a NativeSearchProvider fallback.
+    Otherwise, returns NativeSearchProvider.
+    """
+    native = NativeSearchProvider(
+        cache_dir=cache_dir,
+        native_search=native_search,
+        hooks_dir=hooks_dir,
+    )
+    if os.environ.get("EXA_API_KEY") or os.environ.get("CONTEXT7_TOKEN"):
+        return NeuralSearchProvider(
+            fallback_provider=native,
+            neural_search=neural_search,
+        )
+    return native

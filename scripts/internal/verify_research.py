@@ -14,6 +14,8 @@ CLI usage:
 """
 from __future__ import annotations
 
+import ast
+import re
 import sys
 import urllib.parse
 from dataclasses import dataclass, field
@@ -609,6 +611,308 @@ class ResearchNoteValidator:
                     line_number=header_lineno,
                 )
             )
+
+    # ------------------------------------------------------------------
+    # Snippet validation gate (Ticket 03 seam) — validate_snippets
+    # ------------------------------------------------------------------
+
+    def validate_snippets(self, file_path: str) -> ValidationResult:
+        """
+        Validate code snippets within a research note markdown file.
+
+        Enforces:
+          - Valid markdown code fence delimiters (ERR-SNIP-02, MALFORMED_CODE_FENCE)
+          - Supported languages (python, typescript, javascript, go, rust) checked for syntax (SNIP-01)
+          - Unverified or theoretical snippets must have [UNVERIFIED_SNIPPET] or [THEORETICAL] tag (SNIP-02)
+        """
+        try:
+            with open(file_path, encoding="utf-8") as fh:
+                raw = fh.read()
+        except OSError as exc:
+            return ValidationResult(
+                valid=False,
+                errors=[
+                    ValidationError(
+                        code="FILE_READ_ERROR",
+                        message=f"Cannot read file: {exc}",
+                    )
+                ],
+            )
+
+        lines = raw.splitlines()
+        errors: list[ValidationError] = []
+        warnings: list[str] = []
+
+        # First extract code blocks
+        blocks, fence_errors = self._extract_code_blocks(lines)
+        errors.extend(fence_errors)
+
+        # Check citation table claims to see if verified APIs are backed by Tier 1 citations
+        has_tier1_citations = self._has_tier1_citations(lines)
+
+        for block in blocks:
+            self._validate_single_block(
+                block=block,
+                lines=lines,
+                errors=errors,
+                has_tier1_citations=has_tier1_citations,
+            )
+
+        return ValidationResult(
+            valid=len(errors) == 0,
+            errors=errors,
+            warnings=warnings,
+        )
+
+    def _has_tier1_citations(self, lines: list[str]) -> bool:
+        """Return True if Citation & Evidence Table has at least one Tier 1 source."""
+        citation_header = "## Citation & Evidence Table"
+        body = _extract_section_body(lines, citation_header)
+        pipe_rows = [(lineno, line) for lineno, line in body if "|" in line]
+        non_separator_rows = [
+            (lineno, row) for lineno, row in pipe_rows if not _is_separator_row(row)
+        ]
+        data_rows = non_separator_rows[1:]
+        for _, row in data_rows:
+            cells = [c.strip() for c in row.strip().strip("|").split("|")]
+            for cell in cells:
+                c_lower = cell.lower()
+                if "tier 1" in c_lower or "tier1" in c_lower:
+                    return True
+        return False
+
+    def _extract_code_blocks(
+        self, lines: list[str]
+    ) -> tuple[list[dict[str, object]], list[ValidationError]]:
+        """
+        Extract code blocks from markdown lines.
+        Returns extracted blocks and any MALFORMED_CODE_FENCE errors.
+        """
+        blocks: list[dict[str, object]] = []
+        errors: list[ValidationError] = []
+
+        in_block = False
+        start_lineno: int = 0
+        lang: str = ""
+        fence_char: str = ""
+        fence_len: int = 0
+        code_lines: list[str] = []
+
+        for lineno, line in enumerate(lines, start=1):
+            stripped = line.strip()
+            fence_match = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
+            if fence_match and not in_block:
+                fence_char = fence_match.group(1)[0]
+                fence_len = len(fence_match.group(1))
+                lang = fence_match.group(2).strip().lower()
+                in_block = True
+                start_lineno = lineno
+                code_lines = []
+            elif in_block:
+                closing_match = re.match(r"^(`{3,}|~{3,})\s*$", stripped)
+                if (
+                    closing_match
+                    and closing_match.group(1)[0] == fence_char
+                    and len(closing_match.group(1)) >= fence_len
+                ):
+                    # Closed block
+                    blocks.append(
+                        {
+                            "lang": lang,
+                            "start_line": start_lineno,
+                            "end_line": lineno,
+                            "code": "\n".join(code_lines),
+                            "raw_lines": list(code_lines),
+                        }
+                    )
+                    in_block = False
+                    start_lineno = 0
+                    lang = ""
+                    fence_char = ""
+                    fence_len = 0
+                    code_lines = []
+                else:
+                    code_lines.append(line)
+
+        if in_block:
+            errors.append(
+                ValidationError(
+                    code="MALFORMED_CODE_FENCE",
+                    message=f"Unclosed code fence starting at line {start_lineno}.",
+                    line_number=start_lineno,
+                )
+            )
+
+        return blocks, errors
+
+    def _validate_single_block(
+        self,
+        block: dict[str, object],
+        lines: list[str],
+        errors: list[ValidationError],
+        has_tier1_citations: bool,
+    ) -> None:
+        """Validate syntax and tag requirements for a single extracted code block."""
+        lang = str(block.get("lang", ""))
+        start_line = int(str(block.get("start_line", 0)))
+        code = str(block.get("code", ""))
+
+        supported_langs = {
+            "python", "py",
+            "typescript", "ts",
+            "javascript", "js",
+            "go", "golang",
+            "rust", "rs",
+        }
+
+        # Check for mandatory tag prefix: inspect preceding 5 lines before the code block
+        prefix_lines = lines[max(0, start_line - 6): start_line - 1]
+        prefix_text = " ".join(prefix_lines)
+        code_comments = "\n".join(
+            line for line in code.splitlines()
+            if line.strip().startswith(("#", "//", "/*", "*"))
+        )
+        has_unverified_tag = (
+            "[UNVERIFIED_SNIPPET]" in prefix_text
+            or "[THEORETICAL]" in prefix_text
+            or "[UNVERIFIED_SNIPPET]" in code_comments
+            or "[THEORETICAL]" in code_comments
+        )
+
+        # Syntax validation
+        norm_lang = lang.split()[0] if lang else ""
+        if norm_lang in ("python", "py"):
+            try:
+                ast.parse(code)
+            except SyntaxError as exc:
+                errors.append(
+                    ValidationError(
+                        code="SNIPPET_SYNTAX_ERROR",
+                        message=f"Python syntax error at line {start_line + (exc.lineno or 1) - 1}: {exc.msg}",
+                        line_number=start_line + (exc.lineno or 1) - 1,
+                    )
+                )
+        elif norm_lang in ("typescript", "ts", "javascript", "js", "go", "golang", "rust", "rs"):
+            bracket_err = self._check_bracket_balance(code)
+            if bracket_err is not None:
+                errors.append(
+                    ValidationError(
+                        code="SNIPPET_SYNTAX_ERROR",
+                        message=f"{norm_lang} bracket/syntax balance error in block at line {start_line}: {bracket_err}",
+                        line_number=start_line,
+                    )
+                )
+
+        # Verification / Mandatory tagging requirement (SNIP-02)
+        # If the snippet is not explicitly tagged, check if it can be verified
+        # A snippet is verified if:
+        # 1. Note has Tier 1 citations AND does not import/use unverified third-party symbols
+        # If it imports unverified hypothetical modules or there is no Tier 1 citation backing,
+        # or it is an unknown/unverified library, it requires [UNVERIFIED_SNIPPET] or [THEORETICAL].
+        if not has_unverified_tag:
+            is_verified = self._is_snippet_verified(code, norm_lang, has_tier1_citations)
+            if not is_verified:
+                errors.append(
+                    ValidationError(
+                        code="UNTAGGED_UNVERIFIED_SNIPPET",
+                        message=(
+                            f"Code block starting at line {start_line} is not verified against "
+                            "authoritative Tier 1 citations or host manifests and must be prefixed with "
+                            "[UNVERIFIED_SNIPPET] or [THEORETICAL]."
+                        ),
+                        line_number=start_line,
+                    )
+                )
+
+    def _check_bracket_balance(self, code: str) -> str | None:
+        """
+        Check that brackets, braces, and parentheses are balanced in polyglot snippet code.
+        Ignores brackets inside strings or comments where feasible.
+        """
+        stack: list[tuple[str, int]] = []
+        matching = {")": "(", "}": "{", "]": "["}
+        lines = code.splitlines()
+
+        for lineno, line in enumerate(lines, start=1):
+            # Strip comments for simple polyglot languages
+            clean_line = line
+            if "//" in clean_line:
+                clean_line = clean_line[:clean_line.index("//")]
+            elif "#" in clean_line:
+                clean_line = clean_line[:clean_line.index("#")]
+
+            # Scan characters outside quotes
+            in_quote: str | None = None
+            escaped = False
+            for ch in clean_line:
+                if escaped:
+                    escaped = False
+                    continue
+                if ch == "\\":
+                    escaped = True
+                    continue
+                if in_quote:
+                    if ch == in_quote:
+                        in_quote = None
+                    continue
+                else:
+                    if ch in ('"', "'", "`"):
+                        in_quote = ch
+                        continue
+
+                if ch in ("(", "{", "["):
+                    stack.append((ch, lineno))
+                elif ch in (")", "}", "]"):
+                    if not stack:
+                        return f"Unmatched closing bracket '{ch}' at line {lineno}"
+                    top, top_line = stack.pop()
+                    if top != matching[ch]:
+                        return f"Mismatched bracket: expected closing for '{top}' (from line {top_line}) but found '{ch}' at line {lineno}"
+
+        if stack:
+            top, top_line = stack[-1]
+            return f"Unclosed bracket '{top}' opened at line {top_line}"
+        return None
+
+    def _is_snippet_verified(self, code: str, lang: str, has_tier1_citations: bool) -> bool:
+        """
+        Determine if snippet is verified.
+        A snippet is verified if:
+          1. Tier 1 citations are present in the note
+          2. It does not reference unknown/unverified libraries (e.g. hypothetical_*, draft_*, or ungrounded external imports)
+        """
+        if not has_tier1_citations:
+            return False
+
+        # In Python, standard library imports are verified if note has Tier 1 citations
+        stdlib_python = {
+            "os", "sys", "re", "json", "ast", "urllib", "time", "dataclasses",
+            "typing", "hashlib", "subprocess", "logging", "pathlib", "math",
+            "collections", "itertools", "functools", "shutil", "tempfile", "unittest"
+        }
+
+        if lang in ("python", "py"):
+            try:
+                tree = ast.parse(code)
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            root_pkg = alias.name.split(".")[0]
+                            if root_pkg not in stdlib_python:
+                                return False
+                    elif isinstance(node, ast.ImportFrom):
+                        if node.module:
+                            root_pkg = node.module.split(".")[0]
+                            if root_pkg not in stdlib_python:
+                                return False
+                return True
+            except SyntaxError:
+                # Syntax errors will be reported separately by _validate_single_block
+                return True
+
+        # For polyglot snippets, if not explicitly tagged and not pure stdlib/standard syntax,
+        # require verification or tags.
+        return False
 
 
 # ---------------------------------------------------------------------------
