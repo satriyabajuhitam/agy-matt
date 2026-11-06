@@ -199,9 +199,47 @@ Stage 1 thesis buffer at `.scratch/research/<slug>.stage1.md`. Specifically:
 
 **Handoff hygiene**: The `<prior_attempt>` block must pass explicit disk paths only. Raw web scrapes, HTML dumps, or intermediate tool logs MUST NOT appear in the chat transcript.
 
-### Stage 2 Completion
+### Coordinator Double-Verification Gate & Remediation Circuit Breaker {#double_verification_gate}
 
-Upon receiving the Stage 2 completion message, the coordinator double-verifies that `.scratch/research/<slug>.md` exists on disk before surfacing findings to the developer or piping into the next phase (`/to-spec`, `/prototype`, or `/grilling`).
+Upon receiving the Stage 2 completion message, the Pipeline Coordinator MUST NOT assume completion solely from the subagent's message. Before concluding a research session under the **Recommend-and-Stop** invariant, the coordinator MUST execute an empirical Double-Verification Gate against the finalized research note on disk.
+
+#### Autonomous On-Disk Research Note Structure & Citation Verification ([GATE-01])
+- **Completion Signal Ingestion**: Stage 2 reports completion via `send_message` with target note path `.scratch/research/<slug>.md`.
+- **Mechanical Validation Execution**: The coordinator executes the repository's mechanical validator:
+  ```bash
+  ./scripts/verify-research.sh --validate .scratch/research/<slug>.md
+  ```
+- **Exit Code 0 Assertion**: The coordinator asserts that `./scripts/verify-research.sh --validate .scratch/research/<slug>.md` exits with status code 0 before presenting findings to the operator or proceeding downstream.
+- **Physical Verification**: Confirms that:
+  1. The research note physically exists on disk.
+  2. All mandatory schema sections (`## Executive Summary`, `## Technical Findings & Verified Behavior`, `## Citation & Evidence Table`, `## Invalidation & Antithesis Audit`, `## Caveats, Constraints & Breaking Changes`, `## Recommended Next Step`) are present.
+  3. The Citation & Evidence Table contains at least one valid Tier 1 or Tier 2 citation with an authoritative URL anchor.
+  4. All code snippets adhere to the Snippet Compilation & Sanity Gate (`[VERIFIED]`, `[GROUNDED]`, or marked `[UNVERIFIED_SNIPPET]` / `[THEORETICAL]`).
+
+#### Recommend-and-Stop Phase Boundary Enforcement & Downstream Routing ([GATE-02])
+- **Gate Clearance**: When the Double-Verification Gate passes with exit code 0:
+  1. The coordinator outputs the bounded primary chat summary adhering to [NOTE-02] (strictly $\le 3$ concise bullet points, clickable `file://` link to the on-disk note, and recommended next-phase command such as `/to-spec` or `/prototype`).
+  2. The coordinator concludes its turn immediately under the **Recommend-and-Stop** invariant.
+  3. The coordinator is strictly barred from modifying production source code, editing test files, or executing subsequent phase workflows autonomously.
+
+#### Double-Verification Rejection & Stage 2 Remediation ([ERR-GATE-01])
+- **Rejection Trigger**: If the note file is missing from disk or `./scripts/verify-research.sh --validate .scratch/research/<slug>.md` exits non-zero:
+  1. The verification script exits with a non-zero status code and outputs specific validation errors.
+  2. The coordinator rejects the completion, logs `RESEARCH_NOTE_VERIFICATION_FAILED` with the captured validation errors.
+  3. The coordinator re-dispatches Stage 2 for in-place remediation with targeted error feedback (`fixLoopCount = 1`).
+  4. The coordinator does NOT emit the completion summary until verification passes cleanly.
+
+#### Remediation Circuit Breaker on Repeated Verification Failure ([ERR-GATE-02])
+- **Circuit Breaker Activation**: If Stage 2 remediation has been attempted following a verification failure and verification fails a second consecutive time (`fixLoopCount >= 2`):
+  1. The coordinator immediately activates the research remediation circuit breaker.
+  2. Halts automated retries immediately to prevent infinite token-consuming loops.
+  3. Logs `RESEARCH_CIRCUIT_BREAKER_TRIGGERED`.
+  4. Surfaces the raw validation errors to the operator.
+  5. Requests operator guidance under **Recommend-and-Stop** rather than continuing automated remediation.
+
+#### Idempotent Gate Re-Execution on Updated Notes ([EDGE-GATE-01])
+- When an existing or refreshed research note at `.scratch/research/<slug>.md` is re-evaluated, the coordinator re-runs `./scripts/verify-research.sh --validate .scratch/research/<slug>.md`.
+- The gate executes idempotently from disk HEAD without stale cache interference or false negatives, re-evaluating all citations, snippet tags, and schema sections from scratch.
 
 ---
 

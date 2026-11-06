@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 
 # Ensure repo root is importable when run via `python3 -m unittest`
@@ -4337,6 +4338,427 @@ class TestDirectModeAndBoundedOutput(unittest.TestCase):
         )
         self.assertEqual(proc_sum.returncode, 0, f"Expected 0, stderr: {proc_sum.stderr}")
         self.assertIn("VALID", proc_sum.stdout)
+
+
+# ---------------------------------------------------------------------------
+# Coordinator Double-Verification Gate evaluation helper ([GATE-01], [ERR-GATE-02])
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class CoordinatorGateResult:
+    """Outcome of coordinator Double-Verification Gate evaluation."""
+
+    valid: bool
+    exit_code: int
+    circuit_breaker_tripped: bool = False
+    status_code: str = ""  # "PASS", "RESEARCH_NOTE_VERIFICATION_FAILED", "RESEARCH_CIRCUIT_BREAKER_TRIGGERED"
+    action: str = ""  # "RECOMMEND_AND_STOP", "RETRY_STAGE2", "HALT_CIRCUIT_BREAKER"
+    stdout: str = ""
+    stderr: str = ""
+    fix_loop_count: int = 0
+
+
+def evaluate_double_verification_gate(
+    note_path: str | Path,
+    fix_loop_count: int = 0,
+    script_path: str | Path | None = None,
+    strict: bool = False,
+) -> CoordinatorGateResult:
+    """
+    Simulates Pipeline Coordinator Double-Verification Gate execution ([GATE-01], [ERR-GATE-02]).
+    Executes ./scripts/verify-research.sh --validate <note_path>.
+    If exit_code == 0:
+        Returns valid=True, status_code="PASS", action="RECOMMEND_AND_STOP".
+    If exit_code != 0:
+        If fix_loop_count >= 2:
+            Trips circuit breaker: circuit_breaker_tripped=True,
+            status_code="RESEARCH_CIRCUIT_BREAKER_TRIGGERED", action="HALT_CIRCUIT_BREAKER".
+        Else:
+            status_code="RESEARCH_NOTE_VERIFICATION_FAILED", action="RETRY_STAGE2".
+    """
+    repo_root = Path(__file__).resolve().parent.parent
+    if script_path is None:
+        script = str(repo_root / "scripts" / "verify-research.sh")
+    else:
+        script = str(script_path)
+
+    cmd = [script, "--validate", str(note_path)]
+    if strict:
+        cmd.append("--strict")
+
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode == 0:
+        return CoordinatorGateResult(
+            valid=True,
+            exit_code=0,
+            circuit_breaker_tripped=False,
+            status_code="PASS",
+            action="RECOMMEND_AND_STOP",
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+            fix_loop_count=fix_loop_count,
+        )
+
+    # Verification failed
+    if fix_loop_count >= 2:
+        return CoordinatorGateResult(
+            valid=False,
+            exit_code=proc.returncode,
+            circuit_breaker_tripped=True,
+            status_code="RESEARCH_CIRCUIT_BREAKER_TRIGGERED",
+            action="HALT_CIRCUIT_BREAKER",
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+            fix_loop_count=fix_loop_count,
+        )
+
+    return CoordinatorGateResult(
+        valid=False,
+        exit_code=proc.returncode,
+        circuit_breaker_tripped=False,
+        status_code="RESEARCH_NOTE_VERIFICATION_FAILED",
+        action="RETRY_STAGE2",
+        stdout=proc.stdout,
+        stderr=proc.stderr,
+        fix_loop_count=fix_loop_count,
+    )
+
+
+class TestDoubleVerificationGate(unittest.TestCase):
+    """
+    [GATE-01] / [ERR-GATE-02] acceptance tests for Pipeline Coordinator Double-Verification Gate
+    and Remediation Circuit Breaker.
+    """
+
+    REPO_ROOT = os.path.join(os.path.dirname(__file__), "..")
+    SKILL_PATH = os.path.join(REPO_ROOT, "skills", "research", "SKILL.md")
+    VERIFY_SCRIPT = os.path.join(REPO_ROOT, "scripts", "verify-research.sh")
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.validator = ResearchNoteValidator()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp)
+
+    def _read_skill(self) -> str:
+        with open(self.SKILL_PATH, encoding="utf-8") as fh:
+            return fh.read()
+
+    def _create_valid_research_note(self, filename: str = "valid_note.md") -> str:
+        content = textwrap.dedent("""\
+            # Authentication Architecture Research Note
+
+            **Date:** 2026-11-06
+            **Target Framework:** TypeScript / Python
+            **Status:** Verified
+
+            ## Executive Summary
+
+            This note establishes multi-tenant organization scoping patterns. All claims
+            are empirically verified against official runtime specifications.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            # [VERIFIED]
+            tenant_id = "org_123"
+            assert tenant_id.startswith("org_")
+            ```
+
+            ## Citation & Evidence Table
+
+            | # | Claim | Primary Source | Exact URL Anchor | Source Tier | Notes |
+            | --- | --- | --- | --- | --- | --- |
+            | 1 | Python docs | Python Software Foundation | https://docs.python.org/3/ | Tier 1 | Official Python documentation |
+
+            ## Invalidation & Antithesis Audit
+
+            No deprecations or incompatible constraints detected across verified manifests. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            Ensure network sandboxing permits HTTPS calls to authoritative endpoints.
+
+            ## Recommended Next Step
+
+            Execute `/to-spec` to synthesize the architectural specification.
+        """)
+        path = os.path.join(self.tmp, filename)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        return path
+
+    def _create_invalid_research_note(self, filename: str = "invalid_note.md") -> str:
+        content = textwrap.dedent("""\
+            # Broken Research Note
+
+            Missing citation table and invalidation section entirely.
+        """)
+        path = os.path.join(self.tmp, filename)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        return path
+
+    # ------------------------------------------------------------------
+    # 1. Codified Seam & Contract in skills/research/SKILL.md
+    # ------------------------------------------------------------------
+
+    def test_double_verification_gate_codified_in_skill_md(self) -> None:
+        """
+        [GATE-01] / [ERR-GATE-02]: skills/research/SKILL.md must define the
+        #double_verification_gate seam anchor, specifying autonomous on-disk verification
+        via ./scripts/verify-research.sh --validate, the 2-failure circuit breaker
+        (fixLoopCount >= 2 / RESEARCH_CIRCUIT_BREAKER_TRIGGERED), and Recommend-and-Stop.
+        """
+        content = self._read_skill()
+
+        # Seam anchor check
+        self.assertIn(
+            "double_verification_gate",
+            content,
+            "SKILL.md must define the #double_verification_gate seam anchor",
+        )
+
+        # Scenarios
+        self.assertIn(
+            "[GATE-01]",
+            content,
+            "SKILL.md must codify scenario [GATE-01]",
+        )
+        self.assertIn(
+            "[ERR-GATE-02]",
+            content,
+            "SKILL.md must codify scenario [ERR-GATE-02]",
+        )
+        self.assertIn(
+            "[GATE-02]",
+            content,
+            "SKILL.md must codify scenario [GATE-02]",
+        )
+        self.assertIn(
+            "[ERR-GATE-01]",
+            content,
+            "SKILL.md must codify scenario [ERR-GATE-01]",
+        )
+        self.assertIn(
+            "[EDGE-GATE-01]",
+            content,
+            "SKILL.md must codify scenario [EDGE-GATE-01]",
+        )
+
+        # Commands and Error Codes
+        self.assertIn(
+            "verify-research.sh --validate",
+            content,
+            "SKILL.md must specify ./scripts/verify-research.sh --validate command",
+        )
+        self.assertIn(
+            "RESEARCH_CIRCUIT_BREAKER_TRIGGERED",
+            content,
+            "SKILL.md must document RESEARCH_CIRCUIT_BREAKER_TRIGGERED error code",
+        )
+        self.assertIn(
+            "fixLoopCount",
+            content,
+            "SKILL.md must reference fixLoopCount threshold",
+        )
+        self.assertIn(
+            "RESEARCH_NOTE_VERIFICATION_FAILED",
+            content,
+            "SKILL.md must document RESEARCH_NOTE_VERIFICATION_FAILED error code",
+        )
+        self.assertIn(
+            "Recommend-and-Stop",
+            content,
+            "SKILL.md must mandate Recommend-and-Stop invariant",
+        )
+
+    # ------------------------------------------------------------------
+    # 2. [GATE-01] Autonomous on-disk research note verification (Exit code 0)
+    # ------------------------------------------------------------------
+
+    def test_double_verification_gate_gate_01_autonomous_verification_exit_code_zero(self) -> None:
+        """
+        [GATE-01]: When Stage 2 reports completion, coordinator executes
+        ./scripts/verify-research.sh --validate <note_path>, asserting exit code 0
+        before presenting findings to the operator.
+        """
+        note_path = self._create_valid_research_note("auth_note.md")
+
+        # Direct CLI execution
+        proc = subprocess.run(
+            [self.VERIFY_SCRIPT, "--validate", note_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"Expected exit code 0, stderr: {proc.stderr}")
+        self.assertIn("VALID", proc.stdout)
+
+        # Coordinator gate evaluation simulation
+        gate_res = evaluate_double_verification_gate(note_path)
+        self.assertTrue(gate_res.valid)
+        self.assertEqual(gate_res.exit_code, 0)
+        self.assertFalse(gate_res.circuit_breaker_tripped)
+        self.assertEqual(gate_res.status_code, "PASS")
+        self.assertEqual(gate_res.action, "RECOMMEND_AND_STOP")
+
+    # ------------------------------------------------------------------
+    # 3. [ERR-GATE-01] Double-Verification Gate rejection on invalid note
+    # ------------------------------------------------------------------
+
+    def test_double_verification_gate_err_gate_01_rejection_on_invalid_note(self) -> None:
+        """
+        [ERR-GATE-01]: When the note fails verification, gate returns exit code 1,
+        logs RESEARCH_NOTE_VERIFICATION_FAILED, and initiates Stage 2 remediation
+        when fixLoopCount < 2.
+        """
+        note_path = self._create_invalid_research_note("broken_note.md")
+
+        # Direct CLI execution
+        proc = subprocess.run(
+            [self.VERIFY_SCRIPT, "--validate", note_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1, "Expected exit code 1 for invalid note")
+        self.assertIn("INVALID", proc.stderr)
+
+        # First failure (fix_loop_count = 0)
+        gate_res_0 = evaluate_double_verification_gate(note_path, fix_loop_count=0)
+        self.assertFalse(gate_res_0.valid)
+        self.assertEqual(gate_res_0.exit_code, 1)
+        self.assertFalse(gate_res_0.circuit_breaker_tripped)
+        self.assertEqual(gate_res_0.status_code, "RESEARCH_NOTE_VERIFICATION_FAILED")
+        self.assertEqual(gate_res_0.action, "RETRY_STAGE2")
+
+        # Second attempt before circuit breaker (fix_loop_count = 1)
+        gate_res_1 = evaluate_double_verification_gate(note_path, fix_loop_count=1)
+        self.assertFalse(gate_res_1.valid)
+        self.assertFalse(gate_res_1.circuit_breaker_tripped)
+        self.assertEqual(gate_res_1.status_code, "RESEARCH_NOTE_VERIFICATION_FAILED")
+        self.assertEqual(gate_res_1.action, "RETRY_STAGE2")
+
+    # ------------------------------------------------------------------
+    # 4. [ERR-GATE-02] Remediation circuit breaker on repeated failure
+    # ------------------------------------------------------------------
+
+    def test_double_verification_gate_err_gate_02_circuit_breaker_on_repeated_failure(self) -> None:
+        """
+        [ERR-GATE-02]: When verification fails a second consecutive time (fixLoopCount >= 2),
+        coordinator activates the circuit breaker, halts automated retries, logs
+        RESEARCH_CIRCUIT_BREAKER_TRIGGERED, and requests operator guidance under Recommend-and-Stop.
+        """
+        note_path = self._create_invalid_research_note("circuit_breaker_note.md")
+
+        # Consecutive failure threshold met: fix_loop_count = 2
+        gate_res_2 = evaluate_double_verification_gate(note_path, fix_loop_count=2)
+        self.assertFalse(gate_res_2.valid)
+        self.assertEqual(gate_res_2.exit_code, 1)
+        self.assertTrue(
+            gate_res_2.circuit_breaker_tripped,
+            "Expected circuit breaker to trip when fixLoopCount >= 2",
+        )
+        self.assertEqual(
+            gate_res_2.status_code,
+            "RESEARCH_CIRCUIT_BREAKER_TRIGGERED",
+            "Expected status RESEARCH_CIRCUIT_BREAKER_TRIGGERED",
+        )
+        self.assertEqual(
+            gate_res_2.action,
+            "HALT_CIRCUIT_BREAKER",
+            "Expected action HALT_CIRCUIT_BREAKER",
+        )
+
+        # Consecutive failure threshold exceeded: fix_loop_count = 3
+        gate_res_3 = evaluate_double_verification_gate(note_path, fix_loop_count=3)
+        self.assertTrue(gate_res_3.circuit_breaker_tripped)
+        self.assertEqual(gate_res_3.status_code, "RESEARCH_CIRCUIT_BREAKER_TRIGGERED")
+        self.assertEqual(gate_res_3.action, "HALT_CIRCUIT_BREAKER")
+
+    # ------------------------------------------------------------------
+    # 5. [EDGE-GATE-01] Idempotent Double-Verification Gate re-execution
+    # ------------------------------------------------------------------
+
+    def test_double_verification_gate_edge_gate_01_idempotent_reexecution(self) -> None:
+        """
+        [EDGE-GATE-01]: When a previously failing or updated note is repaired in-place,
+        re-running the Double-Verification Gate re-evaluates disk HEAD idempotently
+        without stale cache interference and exits 0.
+        """
+        note_path = os.path.join(self.tmp, "idempotent_note.md")
+
+        # Initial broken state
+        with open(note_path, "w", encoding="utf-8") as fh:
+            fh.write("# Broken\n\nNo required headers.\n")
+
+        res_fail = evaluate_double_verification_gate(note_path, fix_loop_count=0)
+        self.assertFalse(res_fail.valid)
+        self.assertEqual(res_fail.exit_code, 1)
+
+        # Repaired in-place by Stage 2 remediation
+        valid_content = textwrap.dedent("""\
+            # Repaired Note
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python
+            **Status:** Verified
+
+            ## Executive Summary
+            Repaired summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            # [VERIFIED]
+            val = 42
+            ```
+
+            ## Citation & Evidence Table
+
+            | # | Claim | Primary Source | Exact URL Anchor | Source Tier | Notes |
+            | --- | --- | --- | --- | --- | --- |
+            | 1 | Python | Python Docs | https://docs.python.org/3/ | Tier 1 | Docs |
+
+            ## Invalidation & Antithesis Audit
+
+            Audited and verified. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Proceed to `/to-spec`.
+        """)
+        with open(note_path, "w", encoding="utf-8") as fh:
+            fh.write(valid_content)
+
+        # Re-run gate idempotently
+        res_pass = evaluate_double_verification_gate(note_path, fix_loop_count=1)
+        self.assertTrue(res_pass.valid)
+        self.assertEqual(res_pass.exit_code, 0)
+        self.assertFalse(res_pass.circuit_breaker_tripped)
+        self.assertEqual(res_pass.status_code, "PASS")
+        self.assertEqual(res_pass.action, "RECOMMEND_AND_STOP")
+
+    # ------------------------------------------------------------------
+    # 6. Rejection of missing note path
+    # ------------------------------------------------------------------
+
+    def test_double_verification_gate_missing_file_rejection(self) -> None:
+        """
+        When the note path reported does not exist on disk, Double-Verification Gate
+        fails with exit code 1 and cannot pass.
+        """
+        missing_path = os.path.join(self.tmp, "nonexistent_research_note.md")
+        gate_res = evaluate_double_verification_gate(missing_path, fix_loop_count=0)
+
+        self.assertFalse(gate_res.valid)
+        self.assertEqual(gate_res.exit_code, 1)
+        self.assertIn("FILE_READ_ERROR", gate_res.stderr)
 
 
 if __name__ == "__main__":
