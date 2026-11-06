@@ -1862,6 +1862,87 @@ class TestTemplateValidator(unittest.TestCase):
         res2 = subprocess.run([str(codemod_sh), "--script", str(native_ts_template), "--help"], capture_output=True, text=True)
         self.assertEqual(res2.returncode, 0)
 
+    def test_python_template_ast_syntax_validation_integ_poly_01(self) -> None:
+        """[INTEG-POLY-01] Validates clean Python template assets parse cleanly via ast.parse()."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            valid_py = tmppath / "valid_template.py"
+            valid_py.write_text(
+                "from __future__ import annotations\n\n"
+                "class SampleFactory:\n"
+                "    def create(self) -> dict[str, str]:\n"
+                "        return {'status': 'ok'}\n",
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_python_template(valid_py)
+            self.assertEqual(errors, [], f"Expected zero errors for valid Python template, got: {errors}")
+
+        codemod_res = REPO_ROOT / "skills" / "codemod" / "resources"
+        scenario_res = REPO_ROOT / "skills" / "scenario" / "resources"
+
+        live_py_templates = [
+            codemod_res / "python-ast-transformer.py",
+            scenario_res / "factory_template.py",
+            scenario_res / "factory-template.py",
+        ]
+        tested_any = False
+        for tmpl in live_py_templates:
+            if tmpl.exists():
+                tested_any = True
+                errors = self.validator.validate_python_template(tmpl)
+                self.assertEqual(errors, [], f"Expected zero validation errors for live template {tmpl.name}, got: {errors}")
+        self.assertTrue(tested_any, "At least one live Python template must exist on the repository")
+
+    def test_python_template_syntax_error_and_empty_err_integ_poly_01(self) -> None:
+        """[ERR-INTEG-POLY-01] [ERR-INTEG-POLY-03] Rejects syntactically invalid or empty Python template assets."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+
+            # Case A: Syntax error (missing parenthesis)
+            bad_syntax = tmppath / "bad_syntax.py"
+            bad_syntax.write_text("def broken_syntax(:\n    return 42\n", encoding="utf-8")
+            errors_syntax = self.validator.validate_python_template(bad_syntax)
+            self.assertEqual(len(errors_syntax), 1, f"Expected 1 syntax error, got: {errors_syntax}")
+            self.assertEqual(errors_syntax[0].category, "TEMPLATE_PYTHON_SYNTAX_ERROR")
+            self.assertEqual(errors_syntax[0].line, 1)
+            self.assertEqual(errors_syntax[0].file_path, bad_syntax)
+            self.assertIn("bad_syntax.py:1", errors_syntax[0].message)
+
+            # Case B: Empty Python template
+            empty_py = tmppath / "empty.py"
+            empty_py.write_text("   \n\t  \n", encoding="utf-8")
+            errors_empty = self.validator.validate_python_template(empty_py)
+            self.assertEqual(len(errors_empty), 1, f"Expected 1 empty template error, got: {errors_empty}")
+            self.assertEqual(errors_empty[0].category, "TEMPLATE_EMPTY")
+            self.assertEqual(errors_empty[0].file_path, empty_py)
+            self.assertIn("empty.py", errors_empty[0].message)
+
+            # Case C: Unreadable file / invalid encoding
+            unreadable_py = tmppath / "unreadable.py"
+            unreadable_py.write_bytes(b"\xff\xfe\x00\x00\x80\x90")
+            errors_read = self.validator.validate_python_template(unreadable_py)
+            self.assertEqual(len(errors_read), 1, f"Expected 1 read error, got: {errors_read}")
+            self.assertEqual(errors_read[0].category, "FILE_READ_ERROR")
+            self.assertEqual(errors_read[0].file_path, unreadable_py)
+
+    def test_templates_discovery_includes_python_templates(self) -> None:
+        """[INTEG-POLY-01] Verifies validate_templates discovers and tallies .py templates across root and skills."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            templates_dir = tmppath / "templates"
+            templates_dir.mkdir(parents=True)
+            skills_dir = tmppath / "skills"
+            codemod_res = skills_dir / "codemod" / "resources"
+            codemod_res.mkdir(parents=True)
+
+            (templates_dir / "root_template.py").write_text("x = 1\n", encoding="utf-8")
+            (codemod_res / "custom_transformer.py").write_text("y = 2\n", encoding="utf-8")
+
+            count, errors = self.validator.validate_templates(templates_dir, root_dir=tmppath)
+            self.assertEqual(errors, [], f"Expected zero errors, got: {errors}")
+            self.assertEqual(count, 2, f"Expected 2 python templates discovered, got: {count}")
+
+
 
 
 

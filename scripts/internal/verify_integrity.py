@@ -9,6 +9,7 @@ and internal integrity using Python 3 standard library only.
 from __future__ import annotations
 
 import argparse
+import ast
 from datetime import datetime, timezone
 import json
 import logging
@@ -2053,6 +2054,7 @@ class ManifestValidator:
         css_files: list[Path] = []
         md_files: list[Path] = []
         ts_files: list[Path] = []
+        py_files: list[Path] = []
 
         for t_dir in template_dirs:
             json_files.extend(t_dir.rglob("*.json"))
@@ -2060,12 +2062,14 @@ class ManifestValidator:
             css_files.extend(t_dir.rglob("*.css"))
             md_files.extend(t_dir.rglob("*.md"))
             ts_files.extend(list(t_dir.rglob("*.ts")) + list(t_dir.rglob("*.tsx")))
+            py_files.extend(t_dir.rglob("*.py"))
 
         json_files = sorted(set(json_files))
         html_files = sorted(set(html_files))
         css_files = sorted(set(css_files))
         md_files = sorted(set(md_files))
         ts_files = sorted(set(ts_files))
+        py_files = sorted(set(py_files))
 
         for t_file in json_files:
             try:
@@ -2138,7 +2142,10 @@ class ManifestValidator:
         for ts_file in ts_files:
             errors.extend(self.validate_typescript_template(ts_file, check_contracts=check_core_assets))
 
-        total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files) + len(md_files)
+        for py_file in py_files:
+            errors.extend(self.validate_python_template(py_file))
+
+        total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files) + len(md_files) + len(py_files)
         return total_scanned, errors
 
     def _check_ts_delimiters_and_syntax(self, content: str) -> str | None:
@@ -2391,6 +2398,42 @@ class ManifestValidator:
                                 f"Scenario factory template missing required export contract '{sym}' in {ts_file.name}",
                             )
                         )
+
+        return errors
+
+    def validate_python_template(self, py_file: Path) -> list[ValidationError]:
+        """
+        [INTEG-POLY-01] [ERR-INTEG-POLY-01] Validates Python template assets in local skill resources and templates.
+        Parses source into AST via stdlib ast.parse(), rejects empty files with TEMPLATE_EMPTY,
+        and catches SyntaxError reporting TEMPLATE_PYTHON_SYNTAX_ERROR with exact line number.
+        """
+        errors: list[ValidationError] = []
+        try:
+            content = py_file.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [ValidationError(py_file, "FILE_READ_ERROR", f"Could not read {py_file.name}: {exc}")]
+
+        if not content.strip():
+            return [
+                ValidationError(
+                    py_file,
+                    "TEMPLATE_EMPTY",
+                    f"Template asset '{py_file.name}' is empty",
+                )
+            ]
+
+        try:
+            ast.parse(content, filename=str(py_file))
+        except SyntaxError as exc:
+            line_suffix = f":{exc.lineno}" if exc.lineno is not None else ""
+            errors.append(
+                ValidationError(
+                    py_file,
+                    "TEMPLATE_PYTHON_SYNTAX_ERROR",
+                    f"Python syntax error in {py_file.name}{line_suffix}: {exc.msg}",
+                    line=exc.lineno,
+                )
+            )
 
         return errors
 
