@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from pathlib import Path
 
 # Ensure repo root is importable when run via `python3 -m unittest`
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -20,6 +21,7 @@ from scripts.internal.verify_research import (
     ResearchNoteValidator,
     audit_snippet_invalidation,
     detect_runtime_and_lockfile_conflicts,
+    validate_stage1_buffer,
     verify_manifest_grounding,
 )  # noqa: E402
 from scripts.internal.search_provider import (  # noqa: E402
@@ -3543,6 +3545,338 @@ class TestSwarmOrchestration(unittest.TestCase):
             content,
             "SKILL.md must name the 'Three-Tag' Handoff Contract for Stage 2 dispatch",
         )
+
+
+class TestSwarmContextIsolation(unittest.TestCase):
+    """
+    [ERR-SWARM-01] / [ERR-SWARM-02] acceptance tests for context isolation and buffer validation.
+
+    Covers:
+      [ERR-SWARM-01] Prohibition of primary session monolithic browsing and context saturation.
+      [ERR-SWARM-02] Malformed handoff payload rejection and missing stage 1 buffer handling.
+    """
+
+    REPO_ROOT = os.path.join(os.path.dirname(__file__), "..")
+    SKILL_PATH = os.path.join(REPO_ROOT, "skills", "research", "SKILL.md")
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.validator = ResearchNoteValidator()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp)
+
+    def _read(self, path: str) -> str:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # ------------------------------------------------------------------
+    # [ERR-SWARM-01] Primary browsing ban & context isolation codified
+    # ------------------------------------------------------------------
+
+    def test_swarm_context_isolation_primary_browsing_prohibited(self) -> None:
+        """
+        [ERR-SWARM-01]: skills/research/SKILL.md must define the #buffer_validation seam,
+        explicitly barring the coordinator from calling search_web or read_url_content
+        directly in the primary session, and requiring delegation to ephemeral subagents.
+        """
+        content = self._read(self.SKILL_PATH)
+
+        self.assertIn(
+            "buffer_validation",
+            content,
+            "SKILL.md must contain the #buffer_validation seam anchor",
+        )
+        self.assertIn(
+            "ERR-SWARM-01",
+            content,
+            "SKILL.md must explicitly reference invariant [ERR-SWARM-01]",
+        )
+        self.assertIn(
+            "search_web",
+            content,
+            "SKILL.md must mention search_web in the primary browsing prohibition",
+        )
+        self.assertIn(
+            "read_url_content",
+            content,
+            "SKILL.md must mention read_url_content in the primary browsing prohibition",
+        )
+        self.assertIn(
+            "Anti-Monolithic Invariant",
+            content,
+            "SKILL.md must cite the Anti-Monolithic Invariant for context isolation",
+        )
+
+    # ------------------------------------------------------------------
+    # [ERR-SWARM-02] Stage 1 buffer validation codified in SKILL.md
+    # ------------------------------------------------------------------
+
+    def test_swarm_context_isolation_buffer_validation_codified(self) -> None:
+        """
+        [ERR-SWARM-02]: skills/research/SKILL.md must define pre-dispatch validation
+        of the Stage 1 buffer, enforcing non-zero byte size check on
+        .scratch/research/<slug>.stage1.md, catching missing buffers, and logging
+        STAGE1_BUFFER_MISSING.
+        """
+        content = self._read(self.SKILL_PATH)
+
+        self.assertIn(
+            "ERR-SWARM-02",
+            content,
+            "SKILL.md must explicitly reference invariant [ERR-SWARM-02]",
+        )
+        self.assertIn(
+            "STAGE1_BUFFER_MISSING",
+            content,
+            "SKILL.md must document STAGE1_BUFFER_MISSING as the logged error code",
+        )
+        self.assertIn(
+            ".stage1.md",
+            content,
+            "SKILL.md must specify .stage1.md as the buffer path pattern",
+        )
+
+    # ------------------------------------------------------------------
+    # [ERR-SWARM-02] Behavioral: Missing buffer rejected
+    # ------------------------------------------------------------------
+
+    def test_swarm_context_isolation_missing_buffer_rejected(self) -> None:
+        """
+        [ERR-SWARM-02]: If the Stage 1 buffer file does not exist on disk,
+        validate_stage1_buffer must return valid=False with STAGE1_BUFFER_MISSING.
+        """
+        missing_path = os.path.join(self.tmp, "nonexistent.stage1.md")
+        result = validate_stage1_buffer(missing_path)
+
+        self.assertFalse(result.valid, "Expected valid=False when stage1 buffer is missing")
+        error_codes = [e.code for e in result.errors]
+        self.assertIn(
+            "STAGE1_BUFFER_MISSING",
+            error_codes,
+            f"Expected STAGE1_BUFFER_MISSING in {error_codes}",
+        )
+
+    # ------------------------------------------------------------------
+    # [ERR-SWARM-02] Behavioral: Zero-byte buffer rejected
+    # ------------------------------------------------------------------
+
+    def test_swarm_context_isolation_zero_byte_buffer_rejected(self) -> None:
+        """
+        [ERR-SWARM-02]: If the Stage 1 buffer file exists but has 0 bytes,
+        validate_stage1_buffer must return valid=False with STAGE1_BUFFER_MISSING.
+        """
+        empty_path = os.path.join(self.tmp, "empty.stage1.md")
+        with open(empty_path, "w", encoding="utf-8") as fh:
+            pass  # 0 bytes
+
+        self.assertEqual(os.path.getsize(empty_path), 0)
+        result = validate_stage1_buffer(empty_path)
+
+        self.assertFalse(result.valid, "Expected valid=False when stage1 buffer has 0 bytes")
+        error_codes = [e.code for e in result.errors]
+        self.assertIn(
+            "STAGE1_BUFFER_MISSING",
+            error_codes,
+            f"Expected STAGE1_BUFFER_MISSING in {error_codes}",
+        )
+
+    # ------------------------------------------------------------------
+    # [ERR-SWARM-02] Behavioral: Whitespace-only buffer rejected
+    # ------------------------------------------------------------------
+
+    def test_swarm_context_isolation_whitespace_only_buffer_rejected(self) -> None:
+        """
+        [ERR-SWARM-02]: If the Stage 1 buffer file contains only whitespace
+        characters (spaces, tabs, newlines), validate_stage1_buffer must return
+        valid=False with STAGE1_BUFFER_MISSING.
+        """
+        ws_path = os.path.join(self.tmp, "whitespace.stage1.md")
+        with open(ws_path, "w", encoding="utf-8") as fh:
+            fh.write("   \n\t  \r\n \n")
+
+        self.assertGreater(os.path.getsize(ws_path), 0)
+        result = validate_stage1_buffer(ws_path)
+
+        self.assertFalse(result.valid, "Expected valid=False when stage1 buffer contains only whitespace")
+        error_codes = [e.code for e in result.errors]
+        self.assertIn(
+            "STAGE1_BUFFER_MISSING",
+            error_codes,
+            f"Expected STAGE1_BUFFER_MISSING in {error_codes}",
+        )
+        self.assertIn("whitespace only", result.errors[0].message)
+
+    # ------------------------------------------------------------------
+    # [ERR-SWARM-02] Behavioral: Directory path rejected
+    # ------------------------------------------------------------------
+
+    def test_swarm_context_isolation_directory_path_rejected(self) -> None:
+        """
+        [ERR-SWARM-02]: If the Stage 1 buffer path points to a directory rather than a file,
+        validate_stage1_buffer must return valid=False with STAGE1_BUFFER_MISSING.
+        """
+        dir_path = os.path.join(self.tmp, "directory.stage1.md")
+        os.makedirs(dir_path, exist_ok=True)
+
+        result = validate_stage1_buffer(dir_path)
+
+        self.assertFalse(result.valid, "Expected valid=False when stage1 buffer is a directory")
+        error_codes = [e.code for e in result.errors]
+        self.assertIn(
+            "STAGE1_BUFFER_MISSING",
+            error_codes,
+            f"Expected STAGE1_BUFFER_MISSING in {error_codes}",
+        )
+        self.assertIn("directory", result.errors[0].message)
+
+    # ------------------------------------------------------------------
+    # [ERR-SWARM-02] Behavioral: None or empty path rejected gracefully
+    # ------------------------------------------------------------------
+
+    def test_swarm_context_isolation_none_or_empty_path_rejected(self) -> None:
+        """
+        [ERR-SWARM-02]: If None, empty string, or whitespace string is passed,
+        validate_stage1_buffer must return valid=False with STAGE1_BUFFER_MISSING
+        without raising unhandled exceptions (such as TypeError).
+        """
+        for bad_path in [None, "", "   "]:
+            with self.subTest(bad_path=bad_path):
+                result = validate_stage1_buffer(bad_path)
+                self.assertFalse(result.valid)
+                self.assertIn(
+                    "STAGE1_BUFFER_MISSING",
+                    [e.code for e in result.errors],
+                )
+
+    # ------------------------------------------------------------------
+    # [ERR-SWARM-02] Behavioral: pathlib.Path object supported
+    # ------------------------------------------------------------------
+
+    def test_swarm_context_isolation_pathlib_path_supported(self) -> None:
+        """
+        [ERR-SWARM-02]: validate_stage1_buffer must accept pathlib.Path instances seamlessly.
+        """
+        valid_path = Path(self.tmp) / "pathlib_valid.stage1.md"
+        valid_path.write_text("# Valid Content\n", encoding="utf-8")
+
+        result_valid = validate_stage1_buffer(valid_path)
+        self.assertTrue(result_valid.valid)
+
+        missing_path = Path(self.tmp) / "pathlib_missing.stage1.md"
+        result_missing = validate_stage1_buffer(missing_path)
+        self.assertFalse(result_missing.valid)
+        self.assertIn("STAGE1_BUFFER_MISSING", [e.code for e in result_missing.errors])
+
+    # ------------------------------------------------------------------
+    # [ERR-SWARM-02] Behavioral: Non-empty buffer accepted
+    # ------------------------------------------------------------------
+
+    def test_swarm_context_isolation_valid_buffer_passes(self) -> None:
+        """
+        [ERR-SWARM-02]: If the Stage 1 buffer file exists and contains content (>0 bytes),
+        validate_stage1_buffer must return valid=True with no errors.
+        """
+        valid_path = os.path.join(self.tmp, "valid.stage1.md")
+        with open(valid_path, "w", encoding="utf-8") as fh:
+            fh.write("# Thesis Buffer\n\nSubstantive content here.\n")
+
+        result = validate_stage1_buffer(valid_path)
+
+        self.assertTrue(result.valid, f"Expected valid=True for non-empty buffer, got: {result.errors}")
+        self.assertEqual(result.errors, [])
+
+    # ------------------------------------------------------------------
+    # [ERR-SWARM-02] Behavioral: ResearchNoteValidator instance method parity
+    # ------------------------------------------------------------------
+
+    def test_swarm_context_isolation_validator_instance_method(self) -> None:
+        """
+        [ERR-SWARM-02]: ResearchNoteValidator must also expose validate_stage1_buffer
+        with identical behavior.
+        """
+        empty_path = os.path.join(self.tmp, "empty2.stage1.md")
+        with open(empty_path, "w", encoding="utf-8") as fh:
+            pass
+
+        result = self.validator.validate_stage1_buffer(empty_path)
+        self.assertFalse(result.valid)
+        self.assertIn("STAGE1_BUFFER_MISSING", [e.code for e in result.errors])
+
+        valid_path = os.path.join(self.tmp, "valid2.stage1.md")
+        with open(valid_path, "w", encoding="utf-8") as fh:
+            fh.write("# Content\n")
+
+        valid_result = self.validator.validate_stage1_buffer(valid_path)
+        self.assertTrue(valid_result.valid)
+
+    # ------------------------------------------------------------------
+    # [ERR-SWARM-02] CLI: --validate-stage1 integration
+    # ------------------------------------------------------------------
+
+    def test_swarm_context_isolation_cli_stage1_validation(self) -> None:
+        """
+        [ERR-SWARM-02]: CLI invocation with --validate-stage1 must exit 0 for valid
+        buffer, and exit 1 with STAGE1_BUFFER_MISSING for missing or empty buffers.
+        """
+        script_path = os.path.join(self.REPO_ROOT, "scripts", "internal", "verify_research.py")
+
+        # Missing buffer -> exit 1
+        missing_path = os.path.join(self.tmp, "cli_missing.stage1.md")
+        proc_missing = subprocess.run(
+            [sys.executable, script_path, "--validate-stage1", missing_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_missing.returncode, 1)
+        self.assertIn("STAGE1_BUFFER_MISSING", proc_missing.stderr)
+
+        # Empty buffer -> exit 1
+        empty_path = os.path.join(self.tmp, "cli_empty.stage1.md")
+        with open(empty_path, "w", encoding="utf-8") as fh:
+            pass
+        proc_empty = subprocess.run(
+            [sys.executable, script_path, "--validate-stage1", empty_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_empty.returncode, 1)
+        self.assertIn("STAGE1_BUFFER_MISSING", proc_empty.stderr)
+
+        # Whitespace-only buffer -> exit 1
+        ws_path = os.path.join(self.tmp, "cli_ws.stage1.md")
+        with open(ws_path, "w", encoding="utf-8") as fh:
+            fh.write("   \n\t  \n")
+        proc_ws = subprocess.run(
+            [sys.executable, script_path, "--validate-stage1", ws_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_ws.returncode, 1)
+        self.assertIn("STAGE1_BUFFER_MISSING", proc_ws.stderr)
+
+        # Directory path -> exit 1
+        dir_path = os.path.join(self.tmp, "cli_dir.stage1.md")
+        os.makedirs(dir_path, exist_ok=True)
+        proc_dir = subprocess.run(
+            [sys.executable, script_path, "--validate-stage1", dir_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_dir.returncode, 1)
+        self.assertIn("STAGE1_BUFFER_MISSING", proc_dir.stderr)
+
+        # Valid buffer -> exit 0
+        valid_path = os.path.join(self.tmp, "cli_valid.stage1.md")
+        with open(valid_path, "w", encoding="utf-8") as fh:
+            fh.write("# Stage 1 Thesis\n\nContent.\n")
+        proc_valid = subprocess.run(
+            [sys.executable, script_path, "--validate-stage1", valid_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_valid.returncode, 0)
+        self.assertIn("VALID", proc_valid.stdout)
 
 
 if __name__ == "__main__":

@@ -1021,6 +1021,10 @@ class ResearchNoteValidator:
         """Audit snippet invalidation and code fence sanitization for *file_path*."""
         return audit_snippet_invalidation(file_path, stage1_note_path=stage1_note_path)
 
+    def validate_stage1_buffer(self, file_path: str | Path | None) -> ValidationResult:
+        """Validate existence and non-zero byte size of Stage 1 research buffer ([ERR-SWARM-02])."""
+        return validate_stage1_buffer(file_path)
+
     def validate_note(
         self,
         file_path: str,
@@ -2344,6 +2348,105 @@ def check_snippets_verified(validator: ResearchNoteValidator, lines: list[str]) 
     return True
 
 
+def validate_stage1_buffer(file_path: str | Path | None) -> ValidationResult:
+    """
+    Validate existence, non-zero byte size, and non-empty content of Stage 1 research buffer.
+
+    Enforces scenario [ERR-SWARM-02]:
+      If .scratch/research/<slug>.stage1.md is missing, 0 bytes, or whitespace-only,
+      intercept the error, record STAGE1_BUFFER_MISSING, and return valid=False.
+    """
+    if file_path is None or not str(file_path).strip():
+        return ValidationResult(
+            valid=False,
+            errors=[
+                ValidationError(
+                    code="STAGE1_BUFFER_MISSING",
+                    message="Stage 1 buffer path is empty or unspecified",
+                )
+            ],
+        )
+
+    file_path_str = str(file_path)
+
+    if not os.path.exists(file_path_str):
+        return ValidationResult(
+            valid=False,
+            errors=[
+                ValidationError(
+                    code="STAGE1_BUFFER_MISSING",
+                    message=f"Stage 1 buffer does not exist on disk: {file_path_str}",
+                )
+            ],
+        )
+
+    if os.path.isdir(file_path_str):
+        return ValidationResult(
+            valid=False,
+            errors=[
+                ValidationError(
+                    code="STAGE1_BUFFER_MISSING",
+                    message=f"Stage 1 buffer path is a directory, not a file: {file_path_str}",
+                )
+            ],
+        )
+
+    try:
+        size = os.path.getsize(file_path_str)
+    except OSError as exc:
+        return ValidationResult(
+            valid=False,
+            errors=[
+                ValidationError(
+                    code="STAGE1_BUFFER_MISSING",
+                    message=f"Cannot inspect Stage 1 buffer size for {file_path_str}: {exc}",
+                )
+            ],
+        )
+
+    if size == 0:
+        return ValidationResult(
+            valid=False,
+            errors=[
+                ValidationError(
+                    code="STAGE1_BUFFER_MISSING",
+                    message=f"Stage 1 buffer is empty (0 bytes): {file_path_str}",
+                )
+            ],
+        )
+
+    try:
+        has_non_whitespace = False
+        with open(file_path_str, "r", encoding="utf-8", errors="replace") as fh:
+            while chunk := fh.read(8192):
+                if chunk.strip():
+                    has_non_whitespace = True
+                    break
+    except OSError as exc:
+        return ValidationResult(
+            valid=False,
+            errors=[
+                ValidationError(
+                    code="STAGE1_BUFFER_MISSING",
+                    message=f"Cannot read Stage 1 buffer for {file_path_str}: {exc}",
+                )
+            ],
+        )
+
+    if not has_non_whitespace:
+        return ValidationResult(
+            valid=False,
+            errors=[
+                ValidationError(
+                    code="STAGE1_BUFFER_MISSING",
+                    message=f"Stage 1 buffer contains whitespace only ({size} bytes): {file_path_str}",
+                )
+            ],
+        )
+
+    return ValidationResult(valid=True)
+
+
 def run_self_tests() -> bool:
     """
     Self-test verification suite for ResearchNoteValidator.
@@ -2436,6 +2539,30 @@ def run_self_tests() -> bool:
             print(f"Self-test failed: {cli_sh} is not executable (+x)", file=sys.stderr)
             return False
 
+        # 4. Check Stage 1 buffer validation ([ERR-SWARM-02])
+        s1_empty = os.path.join(tmp_dir, "test.stage1.md")
+        with open(s1_empty, "w", encoding="utf-8") as fh:
+            pass
+        if validator.validate_stage1_buffer(s1_empty).valid:
+            print("Self-test failed: Empty stage1 buffer reported valid", file=sys.stderr)
+            return False
+        s1_ws = os.path.join(tmp_dir, "test_ws.stage1.md")
+        with open(s1_ws, "w", encoding="utf-8") as fh:
+            fh.write("   \n\t  \n")
+        if validator.validate_stage1_buffer(s1_ws).valid:
+            print("Self-test failed: Whitespace-only stage1 buffer reported valid", file=sys.stderr)
+            return False
+        s1_dir = os.path.join(tmp_dir, "test_dir.stage1.md")
+        os.makedirs(s1_dir, exist_ok=True)
+        if validator.validate_stage1_buffer(s1_dir).valid:
+            print("Self-test failed: Directory stage1 buffer reported valid", file=sys.stderr)
+            return False
+        with open(s1_empty, "w", encoding="utf-8") as fh:
+            fh.write("# Stage 1 Content\n")
+        if not validator.validate_stage1_buffer(s1_empty).valid:
+            print("Self-test failed: Valid stage1 buffer reported invalid", file=sys.stderr)
+            return False
+
         print("✓ Self-test passed: research note validator verified with 100% compliance across assets.")
         return True
     finally:
@@ -2458,6 +2585,12 @@ def _main(argv: list[str]) -> int:
         dest="note_path",
         default=None,
         help="Path to research note markdown file",
+    )
+    parser.add_argument(
+        "--validate-stage1",
+        dest="stage1_path",
+        default=None,
+        help="Path to Stage 1 thesis buffer (.scratch/research/<slug>.stage1.md) to validate",
     )
     parser.add_argument(
         "positional_path",
@@ -2488,6 +2621,35 @@ def _main(argv: list[str]) -> int:
     if args.self_test:
         success = run_self_tests()
         return 0 if success else 1
+
+    if args.stage1_path:
+        validator = ResearchNoteValidator()
+        result = validator.validate_stage1_buffer(args.stage1_path)
+        if args.json:
+            payload = {
+                "valid": result.valid,
+                "errors": [
+                    {
+                        "code": error.code,
+                        "message": error.message,
+                        "line_number": error.line_number,
+                    }
+                    for error in result.errors
+                ],
+                "warnings": result.warnings,
+            }
+            print(json.dumps(payload, indent=2))
+            return 0 if result.valid else 1
+        else:
+            if result.valid:
+                size = os.path.getsize(args.stage1_path) if os.path.exists(args.stage1_path) else 0
+                print(f"✓ VALID: Stage 1 buffer {args.stage1_path} ({size} bytes)")
+                return 0
+            else:
+                print(f"✗ INVALID: Stage 1 buffer {args.stage1_path}", file=sys.stderr)
+                for error in result.errors:
+                    print(f"  [{error.code}] {error.message}", file=sys.stderr)
+                return 1
 
     target_path = args.note_path or args.positional_path
     if not target_path:

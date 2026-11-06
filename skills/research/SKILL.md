@@ -137,9 +137,30 @@ The `/research` skill orchestrates a **dialectical Two-Stage Ephemeral Boost Swa
 2. Persist the initial thesis buffer to **`.scratch/research/<slug>.stage1.md`** before reporting completion.
 3. Report completion to the coordinator with a structured `send_message` including the buffer path.
 
-**[SWARM-01] invariant**: The coordinator validates that `.scratch/research/<slug>.stage1.md` exists and has a non-zero byte size before advancing to Stage 2. If the buffer is missing or empty, the coordinator logs `STAGE1_BUFFER_MISSING`, aborts Stage 2 dispatch, and prompts Stage 1 for buffer regeneration.
+### Buffer Validation & Context Isolation {#buffer_validation}
 
-**[ERR-SWARM-01] invariant**: The coordinator is strictly barred from calling `search_web`, `read_url_content`, or executing monolithic research directly in the primary session. All external reading legwork is delegated exclusively to ephemeral subagents.
+To preserve primary session token budget and guarantee handoff integrity across swarm stages, the Pipeline Coordinator strictly enforces the following boundary invariants:
+
+#### Prohibition of Primary Browsing & Context Saturation ([ERR-SWARM-01])
+- **Anti-Monolithic Invariant**: When handling `/research`, the primary coordinator session is strictly barred from invoking `search_web`, `read_url_content`, or performing monolithic browsing and document scraping directly in the primary session.
+- **Context Saturation Prevention**: Direct web fetching saturates the coordinator conversation context with raw markup, large text dumps, and unverified prose, quickly breaching the operational context ceiling.
+- **Mandatory Delegation**: All external web discovery, documentation browsing, and source fetching must be delegated exclusively to ephemeral subagents (`primary-researcher`, `Role: "Primary Fact-Finder"`).
+- **Self-Correction Guard**: If a monolithic browsing attempt is initiated in the primary session, the coordinator self-correction guard halts the tool call immediately and redirects execution to Stage 1 subagent dispatch.
+
+#### Stage 1 Buffer Pre-Dispatch Validation ([ERR-SWARM-02])
+- **Physical Buffer Validation**: Before advancing to Stage 2 (`invoke_subagent`), the coordinator MUST physically validate the existence, non-zero byte size, and non-empty content of the Stage 1 thesis buffer at `.scratch/research/<slug>.stage1.md`.
+- **Malformed Payload Interception**: If Stage 1 reports completion but `.scratch/research/<slug>.stage1.md` is missing on disk, has a file size of 0 bytes, or contains whitespace only:
+  1. Intercept the missing payload error before calling `invoke_subagent`.
+  2. Log `STAGE1_BUFFER_MISSING` with the target file path.
+  3. Abort Stage 2 dispatch immediately.
+  4. Prompt Stage 1 for buffer regeneration before retrying handoff.
+- **Verification Command**: The coordinator verifies buffer integrity via:
+  ```bash
+  python3 scripts/internal/verify_research.py --validate-stage1 .scratch/research/<slug>.stage1.md
+  # or via wrapper script:
+  ./scripts/verify-research.sh --validate-stage1 .scratch/research/<slug>.stage1.md
+  ```
+  Stage 2 dispatch proceeds only when the command exits code 0.
 
 ### Stage 2: Adversarial Fact-Checker (Fresh Context Window)
 
