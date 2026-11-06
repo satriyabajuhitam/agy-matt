@@ -39,6 +39,7 @@ except ImportError:  # pragma: no cover
 
 T = TypeVar("T")
 TModel = TypeVar("TModel", bound=Any)
+TEntity = TypeVar("TEntity")
 
 
 # ============================================================================
@@ -214,10 +215,10 @@ def define_factory(
 
 def create_scenario(
     name: str,
-    registry: Mapping[str, Callable[..., Any]],
-    *args: Any,
-    **kwargs: Any,
-) -> Any:
+    registry: Mapping[str, Callable[..., object]],
+    *args: object,
+    **kwargs: object,
+) -> object:
     """Executes a registered scenario composer function by name.
 
     Raises:
@@ -534,7 +535,7 @@ class DatabaseSeeder:
                         if pk_val is not None:
                             attrs[fk_col] = pk_val
 
-    def seed_entity(self, model: Type[Any], **attributes: Any) -> Any:
+    def seed_entity(self, model: Type[TEntity], **attributes: object) -> TEntity:
         """Seeds a single entity instance, dynamically propagating foreign keys and ensuring rollback on error."""
         self._register_model(model)
         attrs = dict(attributes)

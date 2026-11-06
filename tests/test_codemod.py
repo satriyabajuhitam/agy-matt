@@ -562,6 +562,41 @@ class TestCodemodPolyglotRunnerAutoDetection(unittest.TestCase):
             sample_content = (repo_dir / "sample.ts").read_text(encoding="utf-8")
             self.assertIn("direct hello", sample_content)
 
+    def test_runner_autodetect_bash(self):
+        """[CASCADE-01] Auto-detects bash runner for .sh/.bash scripts even without +x permissions."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            self._setup_git_repo(repo_dir)
+
+            # Transformer with .sh extension without +x permission
+            transformer = repo_dir / "transform.sh"
+            transformer.write_text(
+                "sed -i \"s/'original hello'/'bash hello'/g\" sample.ts\n",
+                encoding="utf-8",
+            )
+            transformer.chmod(0o644)
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add bash script"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            res = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(transformer),
+                    "--compiler-check",
+                    "true",
+                    "--verbose",
+                ],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"stderr: {res.stderr}")
+            self.assertIn("Executing AST transformer: bash", res.stdout)
+            sample_content = (repo_dir / "sample.ts").read_text(encoding="utf-8")
+            self.assertIn("bash hello", sample_content)
+
     def test_explicit_runner_override(self):
         """Overrides auto-detected runner when --runner is explicitly passed."""
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -21,7 +21,7 @@ Usage: ./scripts/codemod.sh --script <path> [options]
 Deterministic Polyglot AST Codemod Runner with 3-Step Auto-Rollback Gate.
 
 Required Arguments:
-  -s, --script <path>         Path to the AST transformer script (.ts, .tsx, .js, .py, .go, or executable)
+  -s, --script <path>         Path to the AST transformer script (.ts, .tsx, .js, .py, .go, .sh, or executable)
 
 Optional Arguments:
   -t, --target <glob>         File glob or path pattern to transform (default: "**/*.{ts,tsx}")
@@ -78,6 +78,9 @@ resolve_runner() {
             ;;
         *.go)
             RUNNER="go run"
+            ;;
+        *.sh|*.bash)
+            RUNNER="bash"
             ;;
         *)
             if [[ -x "$script" ]]; then

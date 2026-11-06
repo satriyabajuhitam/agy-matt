@@ -1925,6 +1925,20 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertEqual(errors_read[0].category, "FILE_READ_ERROR")
             self.assertEqual(errors_read[0].file_path, unreadable_py)
 
+            # Case D: Bare # type: ignore and unchecked Any on public function
+            bad_types_py = tmppath / "bad_types.py"
+            bad_types_py.write_text(
+                "from typing import Any\n\n"
+                "x = 10 # type: ignore\n\n"
+                "def bad_func(val: Any) -> Any:\n"
+                "    return val\n",
+                encoding="utf-8",
+            )
+            errors_types = self.validator.validate_python_template(bad_types_py)
+            categories = [e.category for e in errors_types]
+            self.assertIn("TEMPLATE_BARE_TYPE_IGNORE", categories)
+            self.assertIn("TEMPLATE_PYTHON_UNCHECKED_ANY", categories)
+
     def test_templates_discovery_includes_python_templates(self) -> None:
         """[INTEG-POLY-01] Verifies validate_templates discovers and tallies .py templates across root and skills."""
         with tempfile.TemporaryDirectory() as tmpdir:

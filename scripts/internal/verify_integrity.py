@@ -2406,6 +2406,9 @@ class ManifestValidator:
         [INTEG-POLY-01] [ERR-INTEG-POLY-01] Validates Python template assets in local skill resources and templates.
         Parses source into AST via stdlib ast.parse(), rejects empty files with TEMPLATE_EMPTY,
         and catches SyntaxError reporting TEMPLATE_PYTHON_SYNTAX_ERROR with exact line number.
+        Also enforces [POLY-RULE-02] and [ERR-POLY-RULE-03]:
+        - Bans bare '# type: ignore' without bracketed codes (TEMPLATE_BARE_TYPE_IGNORE).
+        - Bans unconstrained 'Any' on public function/method parameters and returns (TEMPLATE_PYTHON_UNCHECKED_ANY).
         """
         errors: list[ValidationError] = []
         try:
@@ -2422,8 +2425,20 @@ class ManifestValidator:
                 )
             ]
 
+        # Ban bare '# type: ignore' without bracketed error codes
+        for line_idx, line in enumerate(content.splitlines(), start=1):
+            if re.search(r"#\s*type:\s*ignore\s*(?:$|[^\[\w])", line):
+                errors.append(
+                    ValidationError(
+                        py_file,
+                        "TEMPLATE_BARE_TYPE_IGNORE",
+                        f"Bare '# type: ignore' without bracketed code prohibited on line {line_idx} in {py_file.name}",
+                        line=line_idx,
+                    )
+                )
+
         try:
-            ast.parse(content, filename=str(py_file))
+            tree = ast.parse(content, filename=str(py_file))
         except SyntaxError as exc:
             line_suffix = f":{exc.lineno}" if exc.lineno is not None else ""
             errors.append(
@@ -2434,6 +2449,35 @@ class ManifestValidator:
                     line=exc.lineno,
                 )
             )
+            return errors
+
+        # Public seam typing inspection
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                func_name = node.name
+                is_public = not func_name.startswith("_") or func_name in ("__init__", "__call__")
+                if is_public:
+                    for arg in node.args.args:
+                        if arg.arg in ("self", "cls"):
+                            continue
+                        if arg.annotation and isinstance(arg.annotation, ast.Name) and arg.annotation.id == "Any":
+                            errors.append(
+                                ValidationError(
+                                    py_file,
+                                    "TEMPLATE_PYTHON_UNCHECKED_ANY",
+                                    f"Unchecked 'Any' annotation on public parameter '{arg.arg}' of function '{func_name}' in {py_file.name}:{arg.lineno}",
+                                    line=arg.lineno,
+                                )
+                            )
+                    if node.returns and isinstance(node.returns, ast.Name) and node.returns.id == "Any":
+                        errors.append(
+                            ValidationError(
+                                py_file,
+                                "TEMPLATE_PYTHON_UNCHECKED_ANY",
+                                f"Unchecked 'Any' return annotation on public function '{func_name}' in {py_file.name}:{node.returns.lineno}",
+                                line=node.returns.lineno,
+                            )
+                        )
 
         return errors
 

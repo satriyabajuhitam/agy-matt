@@ -42,6 +42,19 @@ All subagents, code reviewers, and automated checks audit against these modular 
   - Context load budgeting and positive behavioral steering.
   - Structured 6-field brief schema for subagent delegations.
 
+- **Polyglot Quality Standards (Python, Go, & Rust Rigor)**: [`rules/polyglot-standards.md`](./rules/polyglot-standards.md)
+  - Strict typechecking mandate across Python (`mypy --strict`), Go, and Rust.
+  - Zero unchecked `Any` in public signatures; use `object`, constrained `TypeVar`, or `typing.Protocol`.
+  - Strict ban on bare `# type: ignore` without bracketed codes.
+  - Parse untrusted boundary data via runtime schemas (Pydantic v2, Serde).
+  - Minimal consumer interfaces in Go; comma-ok assertions; `%w` error wrapping.
+  - Ownership & borrow discipline in Rust; propagate errors via `?`; ban blind `.unwrap()`.
+
+- **Polyglot Fixture & Template Hygiene**:
+  - **Structural Protocols over Untyped Dependencies**: Encapsulate session and transaction boundaries using explicit structural protocols (`typing.Protocol`) rather than untyped third-party objects.
+  - **Cohesive Reflection Utilities**: Extract foreign-key and model attribute inspection into single-responsibility helper functions to eliminate duplication across topological sorting and dynamic propagation (ban Fowler Smell #2).
+  - **Generic Return Narrowing**: Use `TypeVar` (e.g., `TEntity = TypeVar("TEntity")`) for factory methods (`seed_entity(model: Type[TEntity]) -> TEntity`) to grant callers static type inference rather than degrading to `Any`.
+
 - **Shell & Hook Script Resilience Standards**:
   - **Fail-Fast Boundaries**: All bash scripts must begin with `set -euo pipefail`.
   - **Bounded Network Calls**: All network invocations (`curl`, `wget`) MUST declare explicit connection and execution time bounds (e.g., `curl -s --connect-timeout 3 --max-time 10`). Unbounded CLI network commands are rejected by `scripts/internal/verify_integrity.py`.
