@@ -448,7 +448,7 @@ def _discover_active_ticket_verification(repo_dir: Path) -> Optional[str]:
                             cmd = extract_ticket_verification_command(candidate_p)
                             if cmd and _referenced_local_paths_exist(repo_dir, cmd):
                                 return cmd
-            except Exception:
+            except (OSError, json.JSONDecodeError, KeyError, ValueError):
                 pass
 
     candidate_files: List[Path] = []
@@ -955,7 +955,7 @@ def run_adaptive_gate(
                         stage = str(sdata.get("activeStage", "")).strip()
                         if stage in ["STAGE_2_BUILDER", "STAGE_3_ADAPTIVE_REVIEW"]:
                             return {}
-                except Exception:
+                except (OSError, json.JSONDecodeError, KeyError, ValueError):
                     pass
 
     constraints = load_constraints(target_dir)

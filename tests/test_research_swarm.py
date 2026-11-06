@@ -4830,8 +4830,408 @@ class TestTriggerDGovernance(unittest.TestCase):
         self.assertIn(".scratch/research/", content)
 
 
+class TestResearchSwarmIntegration(unittest.TestCase):
+    """
+    [ERR-CLI-01] / [ERR-CLI-02] Comprehensive Swarm Verification and Regression Suite (Ticket 15).
+
+    Verifies end-to-end integration of the mechanical research note validator CLI
+    and plugin integrity suite:
+      - [ERR-CLI-01]: CLI detection and diagnostic error reporting for missing sections or uncited claims.
+      - [ERR-CLI-02]: CLI rejection of unverified untagged code snippets (--strict).
+      - [ERR-CLI-03]: CLI rejection on malformed citation table markdown.
+      - Malformed frontmatter detection and diagnostic errors.
+      - Integrity suite zero regressions across all 25 skills, 8 agents, and plugin rules.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        self.cli_script = os.path.join(self.repo_root, "scripts", "verify-research.sh")
+        self.internal_script = os.path.join(self.repo_root, "scripts", "internal", "verify_research.py")
+        self.integrity_script = os.path.join(self.repo_root, "scripts", "verify-plugin-integrity.sh")
+        self.validator = ResearchNoteValidator()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_file(self, filename: str, content: str) -> str:
+        path = os.path.join(self.tmp, filename)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        return path
+
+    def test_err_cli_01_missing_invalidation_audit_section(self) -> None:
+        """
+        [ERR-CLI-01] GIVEN a research note missing '## Invalidation & Antithesis Audit'
+        WHEN ./scripts/verify-research.sh --validate <path> is executed
+        THEN the validator detects the violation and exits with non-zero exit code 1 with actionable diagnostic messages.
+        """
+        note = textwrap.dedent("""\
+            # Research Note: Missing Audit
+
+            **Date:** 2026-11-06
+            **Target Framework:** Polyglot
+            **Status:** Draft
+
+            ## Executive Summary
+            Summary sentence one. Summary sentence two.
+
+            ## Technical Findings & Verified Behavior
+
+            Findings content.
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python sys | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Proceed.
+        """)
+        note_path = self._write_file("missing_audit.md", note)
+        proc = subprocess.run(
+            [self.cli_script, "--validate", note_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        combined = proc.stderr + proc.stdout
+        self.assertTrue(
+            "MISSING_REQUIRED_HEADER" in combined or "Invalidation & Antithesis Audit" in combined,
+            f"Expected diagnostic error identifying missing Invalidation & Antithesis Audit section, got: {combined}",
+        )
+
+    def test_err_cli_01_executive_summary_exceeding_three_sentences(self) -> None:
+        """
+        [ERR-CLI-01] GIVEN a research note containing an '## Executive Summary' exceeding 3 sentences
+        WHEN ./scripts/verify-research.sh --validate <path> is executed
+        THEN the validator detects the sentence cap violation and exits with code 1 and actionable diagnostic messages.
+        """
+        note = textwrap.dedent("""\
+            # Research Note: Summary Too Long
+
+            **Date:** 2026-11-06
+            **Target Framework:** Polyglot
+            **Status:** Draft
+
+            ## Executive Summary
+            First sentence here. Second sentence follows. Third sentence comes next. Fourth sentence violates the cap!
+
+            ## Technical Findings & Verified Behavior
+
+            Findings content.
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python Docs | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            Audit verified. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Proceed.
+        """)
+        note_path = self._write_file("summary_too_long.md", note)
+        proc = subprocess.run(
+            [self.cli_script, "--validate", note_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        combined = proc.stderr + proc.stdout
+        self.assertTrue(
+            "EXECUTIVE_SUMMARY_TOO_LONG" in combined or "<= 3 sentences" in combined,
+            f"Expected diagnostic error for Executive Summary exceeding 3 sentences, got: {combined}",
+        )
+
+    def test_err_cli_01_uncited_claims_rejection(self) -> None:
+        """
+        [ERR-CLI-01] GIVEN a research note lacking Tier 1 or Tier 2 citations
+        WHEN ./scripts/verify-research.sh --validate <path> is executed
+        THEN the validator rejects the note with non-zero exit code 1.
+        """
+        note = textwrap.dedent("""\
+            # Research Note: No Tier 1 or Tier 2 Citations
+
+            **Date:** 2026-11-06
+            **Target Framework:** Polyglot
+            **Status:** Draft
+
+            ## Executive Summary
+            Summary sentence one. Summary sentence two.
+
+            ## Technical Findings & Verified Behavior
+
+            Findings content.
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Random blog | Blog Post | https://example.com/blog | Tier 3 |
+
+            ## Invalidation & Antithesis Audit
+
+            Audit notes. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Proceed.
+        """)
+        note_path = self._write_file("uncited_claims.md", note)
+        proc = subprocess.run(
+            [self.cli_script, "--validate", note_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        combined = proc.stderr + proc.stdout
+        self.assertTrue(
+            "NO_TIER1_OR_TIER2_CITATIONS" in combined or "Tier 1 or Tier 2" in combined,
+            f"Expected diagnostic error for uncited claims / missing Tier 1/2 citations, got: {combined}",
+        )
+
+    def test_err_cli_02_rejection_of_unverified_untagged_code_snippets_strict(self) -> None:
+        """
+        [ERR-CLI-02] GIVEN a research note containing code blocks without either verified API references
+        or mandatory [UNVERIFIED_SNIPPET] / [THEORETICAL] tags
+        WHEN ./scripts/verify-research.sh --validate <path> --strict is executed
+        THEN the validator rejects the note with exit code 1, reporting UNTAGGED_UNVERIFIED_SNIPPET.
+        """
+        note = textwrap.dedent("""\
+            # Research Note: Untagged Snippet Under Strict
+
+            **Date:** 2026-11-06
+            **Target Framework:** Polyglot
+            **Status:** Draft
+
+            ## Executive Summary
+            Summary sentence one. Summary sentence two.
+
+            ## Technical Findings & Verified Behavior
+
+            Untagged unverified third-party snippet:
+            ```python
+            import unverified_third_party_lib
+            unverified_third_party_lib.do_magic()
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            Audit done. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Proceed.
+        """)
+        note_path = self._write_file("untagged_snippet.md", note)
+        proc = subprocess.run(
+            [self.cli_script, "--validate", note_path, "--strict"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        combined = proc.stderr + proc.stdout
+        self.assertIn(
+            "UNTAGGED_UNVERIFIED_SNIPPET",
+            combined,
+            f"Expected UNTAGGED_UNVERIFIED_SNIPPET error under --strict, got: {combined}",
+        )
+
+    def test_err_cli_02_acceptance_of_properly_tagged_snippets_strict(self) -> None:
+        """
+        [ERR-CLI-02] GIVEN a research note containing code blocks prefixed with [UNVERIFIED_SNIPPET]
+        or [THEORETICAL] tags
+        WHEN ./scripts/verify-research.sh --validate <path> --strict is executed
+        THEN the validator accepts the note and exits with code 0.
+        """
+        note = textwrap.dedent("""\
+            # Research Note: Tagged Snippets Under Strict
+
+            **Date:** 2026-11-06
+            **Target Framework:** Polyglot
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary sentence one. Summary sentence two.
+
+            ## Technical Findings & Verified Behavior
+
+            [UNVERIFIED_SNIPPET]
+            ```python
+            import unverified_third_party_lib
+            unverified_third_party_lib.do_magic()
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            Audit done. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Proceed.
+        """)
+        note_path = self._write_file("tagged_snippet.md", note)
+        proc = subprocess.run(
+            [self.cli_script, "--validate", note_path, "--strict"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Expected properly tagged snippet to pass --strict with code 0, got {proc.returncode}. stderr: {proc.stderr}",
+        )
+
+    def test_malformed_frontmatter_rejection(self) -> None:
+        """
+        Verify that research notes with missing or malformed frontmatter metadata
+        are detected and rejected with actionable diagnostic errors.
+        """
+        note_missing_keys = textwrap.dedent("""\
+            # Research Note: Missing Frontmatter
+
+            ## Executive Summary
+            Summary sentence one. Summary sentence two.
+
+            ## Technical Findings & Verified Behavior
+
+            Verified Python code:
+            ```python
+            import sys
+            _ = sys.version
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            Audit done. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Proceed.
+        """)
+        note_path = self._write_file("missing_frontmatter.md", note_missing_keys)
+        res = self.validator.validate_schema(note_path)
+        self.assertFalse(res.valid)
+        error_codes = [e.code for e in res.errors]
+        self.assertIn("INVALID_FRONTMATTER", error_codes)
+
+    def test_err_cli_03_malformed_citation_table_rejection(self) -> None:
+        """
+        [ERR-CLI-03] GIVEN a research note with invalid table syntax (missing pipe delimiters or separator row)
+        WHEN ./scripts/verify-research.sh --validate <path> is executed
+        THEN the CLI exits with non-zero exit code 1, reporting MALFORMED_CITATION_TABLE.
+        """
+        note = textwrap.dedent("""\
+            # Research Note: Broken Table
+
+            **Date:** 2026-11-06
+            **Target Framework:** Polyglot
+            **Status:** Draft
+
+            ## Executive Summary
+            Summary sentence one. Summary sentence two.
+
+            ## Technical Findings & Verified Behavior
+
+            Findings content.
+
+            ## Citation & Evidence Table
+
+            not a valid markdown table at all
+
+            ## Invalidation & Antithesis Audit
+
+            Audit done. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Proceed.
+        """)
+        note_path = self._write_file("broken_table.md", note)
+        proc = subprocess.run(
+            [self.cli_script, "--validate", note_path],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        combined = proc.stderr + proc.stdout
+        self.assertIn("MALFORMED_CITATION_TABLE", combined)
+
+    def test_plugin_integrity_suite_integration(self) -> None:
+        """
+        [CLI-02] Verify that ./scripts/verify-plugin-integrity.sh passes with exit code 0,
+        confirming 100% compliance across all 25 skills, 8 agents, and plugin rules.
+        """
+        proc = subprocess.run(
+            [self.integrity_script, "--skip-routing"],
+            capture_output=True,
+            text=True,
+            cwd=self.repo_root,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Plugin integrity validator failed with exit code {proc.returncode}.\nstdout: {proc.stdout}\nstderr: {proc.stderr}",
+        )
+        self.assertIn("CLEAN — All integrity invariants passed", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

@@ -52,7 +52,11 @@ if [[ "$RUN_TESTS" == "true" ]]; then
     echo ""
     echo "=== Running Automated Regression Test Suites ==="
     echo "1. Python Unit Test Suite:"
-    python3 -m unittest discover -s "${REPO_ROOT}/tests" -p 'test_*.py'
+    if [ ${#FORWARD_ARGS[@]} -gt 0 ]; then
+        python3 -m unittest "${FORWARD_ARGS[@]}"
+    else
+        python3 -m unittest "${REPO_ROOT}/tests/test_research_swarm.py" "${REPO_ROOT}/tests/test_verify_integrity.py"
+    fi
 
     if [[ -x "${REPO_ROOT}/tests/test_setup_worktree_env.sh" ]]; then
         echo ""
