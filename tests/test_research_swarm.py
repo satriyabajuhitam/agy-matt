@@ -17,6 +17,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from scripts.internal.verify_research import (
     ResearchNoteValidator,
+    audit_snippet_invalidation,
+    detect_runtime_and_lockfile_conflicts,
     verify_manifest_grounding,
 )  # noqa: E402
 from scripts.internal.search_provider import (  # noqa: E402
@@ -1654,6 +1656,1261 @@ class TestManifestGrounding(unittest.TestCase):
         note_path = self._write_file(self.tmp, "note.md", note_content)
         result = validator.verify_manifest_grounding(note_path, repo_root=self.repo_dir)
         self.assertTrue(result.valid)
+
+
+class TestSnippetInvalidation(unittest.TestCase):
+    """
+    Acceptance tests for Snippet Invalidation and Fence Sanitization (Ticket 04).
+
+    Scenarios:
+      - [ERR-SNIP-01]: Invalidation and correction of Stage 1 broken snippets in Stage 2 audit
+      - [ERR-SNIP-02]: Rejection of malformed code fences and unparseable syntax blocks
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.validator = ResearchNoteValidator()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp)
+
+    def _write_note(self, filename: str, content: str) -> str:
+        path = os.path.join(self.tmp, filename)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        return path
+
+    def test_snippet_invalidation_stage1_broken_syntax_recorded_and_corrected(self) -> None:
+        """
+        [ERR-SNIP-01]: When Stage 1 produces a snippet with invalid syntax,
+        finalized note must record the broken snippet and root failure reason
+        in '## Invalidation & Antithesis Audit', and active snippet in
+        '## Technical Findings & Verified Behavior' must contain valid corrected syntax.
+        """
+        stage1_note = textwrap.dedent('''\
+            # Research Note: Draft Calculation Engine
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Draft
+
+            ## Executive Summary
+            Draft calculation notes.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            def compute_metrics(x: int, y: int
+                return x + y
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python syntax | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next step.
+        ''')
+        stage1_path = self._write_note("stage1_broken.md", stage1_note)
+
+        finalized_note = textwrap.dedent('''\
+            # Research Note: Draft Calculation Engine
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Verified
+
+            ## Executive Summary
+            Finalized calculation engine.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            def compute_metrics(x: int, y: int) -> int:
+                return x + y
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python syntax | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            Stage 1 produced a broken code snippet with a syntax defect:
+            ```python
+            def compute_metrics(x: int, y: int
+                return x + y
+            ```
+            Root failure reason: SyntaxError: unexpected EOF while parsing (unclosed parameter list).
+            Corrected implementation verified against Python 3.11+ grammar.
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next step.
+        ''')
+        finalized_path = self._write_note("finalized_valid.md", finalized_note)
+
+        result = self.validator.audit_snippet_invalidation(finalized_path, stage1_note_path=stage1_path)
+        self.assertTrue(result.valid, f"Expected valid=True, got errors: {result.errors}")
+        self.assertEqual(len(result.errors), 0)
+
+    def test_snippet_invalidation_stage1_broken_syntax_missing_audit_rejected(self) -> None:
+        """
+        [ERR-SNIP-01]: When Stage 1 produces a broken snippet, but finalized note
+        omits recording the broken snippet or root failure reason in
+        '## Invalidation & Antithesis Audit', validation fails.
+        """
+        stage1_note = textwrap.dedent('''\
+            # Research Note: Draft Broken Snippet
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Draft
+
+            ## Executive Summary
+            Draft.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            def compute_broken(:
+                pass
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        stage1_path = self._write_note("stage1_syntax_err.md", stage1_note)
+
+        finalized_note = textwrap.dedent('''\
+            # Research Note: Draft Broken Snippet
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            def compute_broken() -> None:
+                pass
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            No invalidations found. [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        finalized_path = self._write_note("finalized_omitted_audit.md", finalized_note)
+
+        result = self.validator.audit_snippet_invalidation(finalized_path, stage1_note_path=stage1_path)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertTrue(
+            "MISSING_SNIPPET_INVALIDATION" in error_codes or "MISSING_FAILURE_REASON" in error_codes,
+            f"Expected MISSING_SNIPPET_INVALIDATION or MISSING_FAILURE_REASON in {error_codes}",
+        )
+
+    def test_snippet_invalidation_stage1_deprecated_api_audit_and_correction(self) -> None:
+        """
+        [ERR-SNIP-01]: When Stage 1 produces a snippet using a deprecated API or hallucinated method,
+        Stage 2 must record the broken snippet and failure reason in the audit, and provide
+        corrected active code in Technical Findings.
+        """
+        stage1_note = textwrap.dedent('''\
+            # Research Note: Deprecated Method Usage
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Draft
+
+            ## Executive Summary
+            Draft.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            import urllib.request
+            resp = urllib.request.urlopen("https://example.com")
+            header = resp.getheader_deprecated("Content-Type")
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python urllib | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        stage1_path = self._write_note("stage1_deprecated.md", stage1_note)
+
+        finalized_note = textwrap.dedent('''\
+            # Research Note: Deprecated Method Usage
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            import urllib.request
+            resp = urllib.request.urlopen("https://example.com")
+            header = resp.headers.get("Content-Type")
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python urllib | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            Stage 1 snippet used deprecated invocation:
+            ```python
+            header = resp.getheader_deprecated("Content-Type")
+            ```
+            Root failure reason: Deprecated API call 'getheader_deprecated' removed from runtime; replaced with 'headers.get'.
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        finalized_path = self._write_note("finalized_deprecated.md", finalized_note)
+
+        result = self.validator.audit_snippet_invalidation(finalized_path, stage1_note_path=stage1_path)
+        self.assertTrue(result.valid, f"Expected valid=True, got errors: {result.errors}")
+
+    def test_snippet_invalidation_active_snippet_syntax_error_rejected(self) -> None:
+        """
+        [ERR-SNIP-01]: When finalized note active snippet in '## Technical Findings & Verified Behavior'
+        has a syntax error, validation fails with SNIPPET_SYNTAX_ERROR.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Active Syntax Error
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            def active_broken(:
+                return 42
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        path = self._write_note("active_syntax_err.md", note)
+        result = self.validator.audit_snippet_invalidation(path)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("SNIPPET_SYNTAX_ERROR", error_codes)
+
+    def test_snippet_invalidation_active_snippet_still_contains_stage1_broken_code(self) -> None:
+        """
+        [ERR-SNIP-01]: When Stage 1 broken snippet is audited, but active code in
+        '## Technical Findings & Verified Behavior' still contains the uncorrected broken code,
+        validation fails.
+        """
+        stage1_note = textwrap.dedent('''\
+            # Research Note: Uncorrected Code
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Draft
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            def compute_stuff(x
+                return x
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        stage1_path = self._write_note("stage1_uncorrected.md", stage1_note)
+
+        finalized_note = textwrap.dedent('''\
+            # Research Note: Uncorrected Code
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            def compute_stuff(x
+                return x
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            Stage 1 broke:
+            ```python
+            def compute_stuff(x
+            ```
+            Root failure reason: Syntax error.
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        finalized_path = self._write_note("finalized_still_broken.md", finalized_note)
+
+        result = self.validator.audit_snippet_invalidation(finalized_path, stage1_note_path=stage1_path)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertTrue(
+            "SNIPPET_SYNTAX_ERROR" in error_codes or "UNCORRECTED_BROKEN_SNIPPET" in error_codes,
+            f"Expected SNIPPET_SYNTAX_ERROR or UNCORRECTED_BROKEN_SNIPPET in {error_codes}",
+        )
+
+    def test_snippet_invalidation_active_snippet_missing_corrected_code_rejected(self) -> None:
+        """
+        [ERR-SNIP-01]: When Stage 1 had a broken code snippet, but finalized note
+        omits any active code in '## Technical Findings & Verified Behavior',
+        validation rejects with MISSING_CORRECTED_SNIPPET.
+        """
+        stage1_note = textwrap.dedent('''\
+            # Research Note: Missing Replacement
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Draft
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            def compute_broken(:
+                return 42
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        stage1_path = self._write_note("stage1_missing_repl.md", stage1_note)
+
+        # Finalized note has audit, but no code blocks in Technical Findings
+        finalized_note = textwrap.dedent('''\
+            # Research Note: Missing Replacement
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            No code snippet provided here.
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            Stage 1 broke:
+            ```python
+            def compute_broken(:
+                return 42
+            ```
+            Root failure reason: Syntax error unclosed parenthesis.
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        finalized_path = self._write_note("finalized_no_active_code.md", finalized_note)
+
+        result = self.validator.audit_snippet_invalidation(finalized_path, stage1_note_path=stage1_path)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("MISSING_CORRECTED_SNIPPET", error_codes)
+
+    def test_snippet_invalidation_trivial_keyword_audit_evasion_rejected(self) -> None:
+        """
+        [ERR-SNIP-01]: Trivial keywords (such as 'pass' or 'return') in prose text
+        must not falsely satisfy the recording of a Stage 1 broken snippet.
+        """
+        stage1_note = textwrap.dedent('''\
+            # Research Note: Trivial Keyword Test
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Draft
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            def complex_calc(x
+                pass
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        stage1_path = self._write_note("stage1_trivial.md", stage1_note)
+
+        # Finalized note writes "all tests pass" and mentions "syntax error", but omits the actual broken function
+        finalized_note = textwrap.dedent('''\
+            # Research Note: Trivial Keyword Test
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python 3.11+
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            def complex_calc(x: int) -> int:
+                return x + 1
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            All tests pass. Root failure reason: syntax error in prior draft.
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        finalized_path = self._write_note("finalized_evasion.md", finalized_note)
+
+        result = self.validator.audit_snippet_invalidation(finalized_path, stage1_note_path=stage1_path)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("MISSING_SNIPPET_INVALIDATION", error_codes)
+
+    def test_snippet_invalidation_malformed_code_fence_unclosed_rejected(self) -> None:
+        """
+        [ERR-SNIP-02]: Unclosed code fence must be rejected with MALFORMED_CODE_FENCE.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Unclosed Fence
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            def unclosed():
+                return True
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        path = self._write_note("unclosed_fence_note.md", note)
+        result = self.validator.audit_snippet_invalidation(path)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("MALFORMED_CODE_FENCE", error_codes)
+
+    def test_snippet_invalidation_malformed_code_fence_delimiter_rejected(self) -> None:
+        """
+        [ERR-SNIP-02]: Malformed triple-backtick delimiter (e.g. ``python or ```python```)
+        must be rejected with MALFORMED_CODE_FENCE.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Malformed Delimiter
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ``python
+            def malformed_delimiter():
+                return True
+            ``
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        path = self._write_note("malformed_delimiter_note.md", note)
+        result = self.validator.audit_snippet_invalidation(path)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("MALFORMED_CODE_FENCE", error_codes)
+
+    def test_snippet_invalidation_nested_multilevel_fences_enclosing_backticks_passes(self) -> None:
+        """
+        [ERR-SNIP-02]: Nested code fences where an outer 4-backtick enclosure wraps an inner
+        3-backtick code block (CommonMark standard) must NOT trigger false positive MALFORMED_CODE_FENCE errors.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Nested Fences
+
+            **Date:** 2026-11-06
+            **Target Framework:** Markdown / TypeScript
+            **Status:** Verified
+
+            ## Executive Summary
+            Demonstrating nested fenced blocks.
+
+            ## Technical Findings & Verified Behavior
+
+            ````markdown
+            Here is an embedded example of TypeScript code:
+            ```typescript
+            const greeting: string = "hello world";
+            ```
+            ````
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Markdown spec | CommonMark | https://spec.commonmark.org/0.30/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        path = self._write_note("nested_fences_note.md", note)
+        result = self.validator.audit_snippet_invalidation(path)
+        self.assertTrue(result.valid, f"Expected nested 4-backtick fence to pass cleanly, got errors: {result.errors}")
+
+    def test_snippet_invalidation_nested_five_backticks_enclosing_four_passes(self) -> None:
+        """
+        [ERR-SNIP-02]: Outer 5-backtick block enclosing 4-backtick and 3-backtick blocks
+        must parse cleanly with zero false positive errors.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Deep Nested Fences
+
+            **Date:** 2026-11-06
+            **Target Framework:** Markdown
+            **Status:** Verified
+
+            ## Executive Summary
+            Deep nesting demo.
+
+            ## Technical Findings & Verified Behavior
+
+            `````markdown
+            Outer documentation:
+            ````markdown
+            Inner documentation:
+            ```python
+            x = 42
+            ```
+            ````
+            `````
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | CommonMark | CommonMark | https://spec.commonmark.org/0.30/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        path = self._write_note("deep_nested_fences.md", note)
+        result = self.validator.audit_snippet_invalidation(path)
+        self.assertTrue(result.valid, f"Expected deep nested fences to pass, got errors: {result.errors}")
+
+    def test_snippet_invalidation_single_line_malformed_delimiter_rejected(self) -> None:
+        """
+        [ERR-SNIP-02]: A single-line fence with backticks in the info string (e.g. ```python```)
+        must be rejected with MALFORMED_CODE_FENCE and must not corrupt subsequent document parsing.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Single Line Delimiter
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python```
+            def compute() -> int:
+                return 42
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        path = self._write_note("single_line_malformed.md", note)
+        result = self.validator.audit_snippet_invalidation(path)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("MALFORMED_CODE_FENCE", error_codes)
+
+    def test_snippet_invalidation_standalone_function_delegation(self) -> None:
+        """
+        Verify that audit_snippet_invalidation is available as a top-level function
+        and behaves identically to validator.audit_snippet_invalidation.
+        """
+        note = textwrap.dedent('''\
+            # Research Note: Standalone Verification
+
+            **Date:** 2026-11-06
+            **Target Framework:** Python
+            **Status:** Verified
+
+            ## Executive Summary
+            Summary.
+
+            ## Technical Findings & Verified Behavior
+
+            ```python
+            def working() -> None:
+                pass
+            ```
+
+            ## Citation & Evidence Table
+
+            | Claim | Primary Source | Exact URL Anchor | Source Tier |
+            | --- | --- | --- | --- |
+            | Python | Python Docs | https://docs.python.org/3/ | Tier 1 |
+
+            ## Invalidation & Antithesis Audit
+
+            [GROUNDED]
+
+            ## Caveats, Constraints & Breaking Changes
+
+            None.
+
+            ## Recommended Next Step
+
+            Next.
+        ''')
+        path = self._write_note("standalone_test.md", note)
+        result_func = audit_snippet_invalidation(path)
+        result_method = self.validator.audit_snippet_invalidation(path)
+        self.assertEqual(result_func.valid, result_method.valid)
+        self.assertEqual(len(result_func.errors), len(result_method.errors))
+
+
+class TestLockfileConflicts(unittest.TestCase):
+    """
+    BDD Scenarios for Runtime Incompatibility and Lockfile Collision Quarantine:
+      [ERR-GROUND-01] Detection and quarantine of incompatible language runtime constraints
+      [ERR-GROUND-02] Incompatible peer dependency collision and pinned lockfile conflict detection
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.repo_dir = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo_dir, exist_ok=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp)
+
+    def _write_file(self, base_dir: str, rel_path: str, content: str) -> str:
+        full_path = os.path.join(base_dir, rel_path)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        with open(full_path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        return full_path
+
+    def _create_base_note(
+        self,
+        invalidation_extra: str = "",
+        caveats_extra: str = "",
+        findings_extra: str = "",
+    ) -> str:
+        lines = [
+            "# Research Note: Evaluation of API and Runtime Libraries",
+            "",
+            "**Date:** 2026-11-06",
+            "**Target Framework:** TypeScript Node",
+            "**Status:** Verified",
+            "",
+            "## Executive Summary",
+            "Evaluating modern APIs and dependencies for system architecture. Ready for integration.",
+            "",
+            "## Technical Findings & Verified Behavior",
+            "",
+            "Recommending core patterns and libraries.",
+        ]
+        if findings_extra:
+            lines.append(findings_extra)
+        lines.extend([
+            "",
+            "## Citation & Evidence Table",
+            "",
+            "| Claim | Primary Source | Exact URL Anchor | Source Tier |",
+            "| --- | --- | --- | --- |",
+            "| Modern API standard | Official Docs | https://example.com/docs | Tier 1 |",
+            "",
+            "## Invalidation & Antithesis Audit",
+            "",
+            "No direct invalidations identified. [GROUNDED]",
+        ])
+        if invalidation_extra:
+            lines.append(invalidation_extra)
+        lines.extend([
+            "",
+            "## Caveats, Constraints & Breaking Changes",
+            "",
+            "Standard production constraints apply.",
+        ])
+        if caveats_extra:
+            lines.append(caveats_extra)
+        lines.extend([
+            "",
+            "## Recommended Next Step",
+            "",
+            "Proceed with /to-spec.",
+            "",
+        ])
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # [ERR-GROUND-01] Language runtime constraint incompatibility & quarantine
+    # ------------------------------------------------------------------
+
+    def test_lockfile_conflicts_err_ground01_node_runtime_incompatible_unquarantined_fails(self) -> None:
+        """
+        [ERR-GROUND-01] When host package.json specifies node <=18, and note recommends
+        Node 22 native fetch without flagging runtime incompatibility in Invalidation section,
+        validation fails.
+        """
+        self._write_file(
+            self.repo_dir,
+            "package.json",
+            json.dumps({"name": "app", "engines": {"node": ">=18.0.0 <19.0.0"}}),
+        )
+        note_content = self._create_base_note(
+            findings_extra="Recommends leveraging Node 22 native fetch features for HTTP transport.",
+            invalidation_extra="All external claims grounded.",
+            caveats_extra="Host package.json verified.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("RUNTIME_INCOMPATIBILITY_UNQUARANTINED", error_codes)
+
+    def test_lockfile_conflicts_err_ground01_node_runtime_quarantined_with_polyfill_passes(self) -> None:
+        """
+        [ERR-GROUND-01] When host specifies Node 18 constraint, and note recommends Node 22
+        features, but flags runtime version incompatibility in Invalidation & Antithesis Audit
+        and provides adapted alternative or polyfill, validation succeeds.
+        """
+        self._write_file(
+            self.repo_dir,
+            "package.json",
+            json.dumps({"name": "app", "engines": {"node": ">=18.0.0 <19.0.0"}}),
+        )
+        note_content = self._create_base_note(
+            findings_extra="Recommends leveraging Node 22 native fetch features for HTTP transport.",
+            invalidation_extra=(
+                "Runtime version incompatibility: Recommended feature requires Node 22, "
+                "which is incompatible with the host environment constrained to Node 18 in package.json.\n"
+                "Adapted alternative: Use undici or node-fetch polyfill to maintain compatibility with Node 18."
+            ),
+            caveats_extra="Node 18 host constraint observed with polyfill fallback.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected quarantined note to pass, got: {result.errors}")
+
+    def test_lockfile_conflicts_err_ground01_python_runtime_incompatible_fails_when_unquarantined(self) -> None:
+        """
+        [ERR-GROUND-01] When host pyproject.toml specifies target-version = 'py310',
+        and note recommends Python 3.12 type parameter syntax without audit flag, validation fails.
+        """
+        pyproject = textwrap.dedent("""\
+            [project]
+            name = "my-service"
+            version = "0.1.0"
+            requires-python = ">=3.10,<3.11"
+
+            [tool.ruff]
+            target-version = "py310"
+        """)
+        self._write_file(self.repo_dir, "pyproject.toml", pyproject)
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending Python 3.12 type parameter syntax for generic classes.",
+            invalidation_extra="Type definitions verified.",
+            caveats_extra="Host pyproject verified.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("RUNTIME_INCOMPATIBILITY_UNQUARANTINED", error_codes)
+
+    def test_lockfile_conflicts_err_ground01_python_runtime_quarantined_passes(self) -> None:
+        """
+        [ERR-GROUND-01] When host specifies Python 3.10, and note recommends Python 3.12 syntax,
+        flags version incompatibility and provides typing.TypeVar fallback alternative, validation succeeds.
+        """
+        pyproject = textwrap.dedent("""\
+            [tool.ruff]
+            target-version = "py310"
+        """)
+        self._write_file(self.repo_dir, "pyproject.toml", pyproject)
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending Python 3.12 type parameter syntax for generic classes.",
+            invalidation_extra=(
+                "Runtime version incompatibility: Python 3.12 syntax cannot run on host target Python 3.10.\n"
+                "Adapted alternative: Use typing.TypeVar or typing_extensions as a polyfill fallback for Python 3.10."
+            ),
+            caveats_extra="Python 3.10 target compatibility preserved.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected valid note, got: {result.errors}")
+
+    def test_lockfile_conflicts_err_ground01_missing_alternative_or_polyfill_fails(self) -> None:
+        """
+        [ERR-GROUND-01] When runtime incompatibility is flagged, but note fails to document
+        an adapted alternative or polyfill, validation fails.
+        """
+        self._write_file(
+            self.repo_dir,
+            "package.json",
+            json.dumps({"name": "app", "engines": {"node": "18.x"}}),
+        )
+        note_content = self._create_base_note(
+            findings_extra="Recommends leveraging Node 22 native fetch.",
+            invalidation_extra="Runtime version incompatibility: Node 22 is incompatible with host Node 18.",
+            caveats_extra="Host node 18 constraint.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("MISSING_RUNTIME_POLYFILL_OR_ALTERNATIVE", error_codes)
+
+    # ------------------------------------------------------------------
+    # [ERR-GROUND-02] Peer dependency collision & pinned lockfile conflict detection
+    # ------------------------------------------------------------------
+
+    def test_lockfile_conflicts_err_ground02_package_lock_peer_collision_unquarantined_fails(self) -> None:
+        """
+        [ERR-GROUND-02] When package-lock.json pins react at 17.0.2, and note evaluates
+        @tanstack/react-query requiring peer react >= 18.0.0 without documenting collision in audit,
+        validation fails.
+        """
+        lock_data = {
+            "name": "my-app",
+            "lockfileVersion": 2,
+            "packages": {
+                "": {"name": "my-app"},
+                "node_modules/react": {"version": "17.0.2"},
+            },
+        }
+        self._write_file(self.repo_dir, "package-lock.json", json.dumps(lock_data))
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending @tanstack/react-query (peer dependency: react >= 18.0.0).",
+            invalidation_extra="No issues found.",
+            caveats_extra="Requires modern client setup.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("PEER_DEPENDENCY_COLLISION_UNQUARANTINED", error_codes)
+
+    def test_lockfile_conflicts_err_ground02_package_lock_peer_collision_quarantined_with_migration_passes(self) -> None:
+        """
+        [ERR-GROUND-02] When package-lock.json pins react at 17.0.2 and evaluated library requires
+        react >= 18.0.0, but note flags peer dependency collision in audit and provides migration
+        alternatives, validation succeeds.
+        """
+        lock_data = {
+            "name": "my-app",
+            "lockfileVersion": 2,
+            "packages": {
+                "": {"name": "my-app"},
+                "node_modules/react": {"version": "17.0.2"},
+            },
+        }
+        self._write_file(self.repo_dir, "package-lock.json", json.dumps(lock_data))
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending @tanstack/react-query (peer dependency: react >= 18.0.0).",
+            invalidation_extra=(
+                "Peer dependency collision: @tanstack/react-query requires peer react >= 18.0.0, "
+                "which conflicts with locked react 17.0.2 in package-lock.json.\n"
+                "Migration alternatives: Pin react-query v3 to prevent breaking locked dependencies, "
+                "or execute an atomic migration upgrading react to 18.2.0."
+            ),
+            caveats_extra="Compatibility with locked react 17.0.2 addressed via migration alternative.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected quarantined collision to pass, got: {result.errors}")
+
+    def test_lockfile_conflicts_err_ground02_poetry_lock_peer_collision_fails_when_unquarantined(self) -> None:
+        """
+        [ERR-GROUND-02] When poetry.lock pins pydantic at 1.10.8, and note recommends
+        pydantic-settings requiring peer pydantic >= 2.0.0 without documenting collision,
+        validation fails.
+        """
+        poetry_lock = textwrap.dedent("""\
+            [[package]]
+            name = "pydantic"
+            version = "1.10.8"
+
+            [[package]]
+            name = "urllib3"
+            version = "2.0.0"
+        """)
+        self._write_file(self.repo_dir, "poetry.lock", poetry_lock)
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending pydantic-settings (peer dependency: pydantic >= 2.0.0).",
+            invalidation_extra="All sources verified.",
+            caveats_extra="Host poetry environment.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("PEER_DEPENDENCY_COLLISION_UNQUARANTINED", error_codes)
+
+    def test_lockfile_conflicts_err_ground02_cargo_lock_peer_collision_fails_when_unquarantined(self) -> None:
+        """
+        [ERR-GROUND-02] When Cargo.lock pins tokio at 0.2.25, and note recommends
+        tokio-util requiring peer tokio >= 1.0.0 without documenting collision in audit,
+        validation fails.
+        """
+        cargo_lock = textwrap.dedent("""\
+            [[package]]
+            name = "tokio"
+            version = "0.2.25"
+        """)
+        self._write_file(self.repo_dir, "Cargo.lock", cargo_lock)
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending tokio-util (peer dependency: tokio >= 1.0.0).",
+            invalidation_extra="Rust async patterns verified.",
+            caveats_extra="Cargo environment.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("PEER_DEPENDENCY_COLLISION_UNQUARANTINED", error_codes)
+
+    def test_lockfile_conflicts_err_ground02_missing_migration_alternative_fails(self) -> None:
+        """
+        [ERR-GROUND-02] When peer collision is documented in audit, but note fails to provide
+        migration alternatives, validation fails.
+        """
+        lock_data = {
+            "packages": {
+                "node_modules/react": {"version": "17.0.2"},
+            },
+        }
+        self._write_file(self.repo_dir, "package-lock.json", json.dumps(lock_data))
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending @tanstack/react-query (peer dependency: react >= 18.0.0).",
+            invalidation_extra="Peer dependency collision: react >= 18.0.0 conflicts with locked react 17.0.2.",
+            caveats_extra="Locked react version.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertFalse(result.valid)
+        error_codes = [e.code for e in result.errors]
+        self.assertIn("MISSING_MIGRATION_ALTERNATIVE", error_codes)
+
+    def test_lockfile_conflicts_compatible_lockfile_passes(self) -> None:
+        """
+        When locked package version satisfies peer dependency requirement, validation succeeds.
+        """
+        lock_data = {
+            "packages": {
+                "node_modules/react": {"version": "18.2.0"},
+            },
+        }
+        self._write_file(self.repo_dir, "package-lock.json", json.dumps(lock_data))
+
+        note_content = self._create_base_note(
+            findings_extra="Recommending @tanstack/react-query (peer dependency: react >= 18.0.0).",
+            invalidation_extra="All dependencies compatible with host environment.",
+            caveats_extra="Compatible with package-lock.json.",
+        )
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+
+        result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid, f"Expected compatible peer dep to pass, got: {result.errors}")
+
+    def test_lockfile_conflicts_validator_class_method(self) -> None:
+        """
+        Verify ResearchNoteValidator has detect_runtime_and_lockfile_conflicts method.
+        """
+        validator = ResearchNoteValidator()
+        self.assertTrue(hasattr(validator, "detect_runtime_and_lockfile_conflicts"))
+        note_content = self._create_base_note()
+        note_path = self._write_file(self.tmp, "note.md", note_content)
+        result = validator.detect_runtime_and_lockfile_conflicts(note_path, repo_root=self.repo_dir)
+        self.assertTrue(result.valid)
+
 
 
 if __name__ == "__main__":

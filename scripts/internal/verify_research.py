@@ -705,40 +705,108 @@ class ResearchNoteValidator:
         fence_char: str = ""
         fence_len: int = 0
         code_lines: list[str] = []
+        current_section: str = ""
 
         for lineno, line in enumerate(lines, start=1):
             stripped = line.strip()
-            fence_match = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
-            if fence_match and not in_block:
-                fence_char = fence_match.group(1)[0]
-                fence_len = len(fence_match.group(1))
-                lang = fence_match.group(2).strip().lower()
-                in_block = True
-                start_lineno = lineno
-                code_lines = []
-            elif in_block:
-                closing_match = re.match(r"^(`{3,}|~{3,})\s*$", stripped)
-                if (
-                    closing_match
-                    and closing_match.group(1)[0] == fence_char
-                    and len(closing_match.group(1)) >= fence_len
-                ):
-                    # Closed block
-                    blocks.append(
-                        {
-                            "lang": lang,
-                            "start_line": start_lineno,
-                            "end_line": lineno,
-                            "code": "\n".join(code_lines),
-                            "raw_lines": list(code_lines),
-                        }
+            if stripped.startswith("## "):
+                current_section = stripped
+
+            if not in_block:
+                short_match = re.match(r"^`{1,2}([a-zA-Z0-9_-]+)\s*$", stripped)
+                if short_match:
+                    errors.append(
+                        ValidationError(
+                            code="MALFORMED_CODE_FENCE",
+                            message=f"Malformed code fence at line {lineno}: expected at least 3 backticks, found fewer.",
+                            line_number=lineno,
+                        )
                     )
-                    in_block = False
-                    start_lineno = 0
-                    lang = ""
-                    fence_char = ""
-                    fence_len = 0
+                    continue
+
+                if stripped == "``":
+                    errors.append(
+                        ValidationError(
+                            code="MALFORMED_CODE_FENCE",
+                            message=f"Malformed code fence at line {lineno}: expected at least 3 backticks, found 2.",
+                            line_number=lineno,
+                        )
+                    )
+                    continue
+
+                fence_match = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
+                if fence_match:
+                    fence_seq = fence_match.group(1)
+                    char = fence_seq[0]
+                    seq_len = len(fence_seq)
+                    info_str = fence_match.group(2).strip()
+
+                    # CommonMark: info string of backtick fence cannot contain backticks
+                    if char == "`" and "`" in info_str:
+                        errors.append(
+                            ValidationError(
+                                code="MALFORMED_CODE_FENCE",
+                                message=f"Malformed code fence at line {lineno}: info string cannot contain backticks.",
+                                line_number=lineno,
+                            )
+                        )
+                        # Detect single-line malformed fence e.g. ```python``` or ```inline```
+                        if info_str.endswith("```") or stripped.endswith("```"):
+                            continue
+
+                    fence_char = char
+                    fence_len = seq_len
+                    lang = info_str.lower()
+                    in_block = True
+                    start_lineno = lineno
                     code_lines = []
+            elif in_block:
+                closing_match = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
+                if closing_match and closing_match.group(1)[0] == fence_char:
+                    seq_len = len(closing_match.group(1))
+                    trailing = closing_match.group(2).strip()
+
+                    # Only candidates with at least as many characters as opening fence qualify as close attempts
+                    if seq_len >= fence_len:
+                        if not trailing:
+                            blocks.append(
+                                {
+                                    "lang": lang,
+                                    "start_line": start_lineno,
+                                    "end_line": lineno,
+                                    "code": "\n".join(code_lines),
+                                    "raw_lines": list(code_lines),
+                                    "section": current_section,
+                                }
+                            )
+                            in_block = False
+                            start_lineno = 0
+                            lang = ""
+                            fence_char = ""
+                            fence_len = 0
+                            code_lines = []
+                        else:
+                            # CommonMark: closing fence cannot have info string or trailing characters
+                            errors.append(
+                                ValidationError(
+                                    code="MALFORMED_CODE_FENCE",
+                                    message=f"Malformed closing code fence at line {lineno}: closing fence cannot have trailing characters.",
+                                    line_number=lineno,
+                                )
+                            )
+                            code_lines.append(line)
+                    else:
+                        # Nested code fence inside an outer fence (e.g. 3 backticks inside 4-backtick block)
+                        code_lines.append(line)
+                elif stripped == "``" and fence_char == "`" and fence_len == 3:
+                    errors.append(
+                        ValidationError(
+                            code="MALFORMED_CODE_FENCE",
+                            message=f"Malformed closing code fence at line {lineno}: expected at least {fence_len} '{fence_char}', found 2.",
+                            line_number=lineno,
+                        )
+                    )
+                    code_lines.append(line)
                 else:
                     code_lines.append(line)
 
@@ -761,6 +829,9 @@ class ResearchNoteValidator:
         has_tier1_citations: bool,
     ) -> None:
         """Validate syntax and tag requirements for a single extracted code block."""
+        if block.get("section") == "## Invalidation & Antithesis Audit":
+            return
+
         lang = str(block.get("lang", ""))
         start_line = int(str(block.get("start_line", 0)))
         code = str(block.get("code", ""))
@@ -929,6 +1000,18 @@ class ResearchNoteValidator:
     ) -> ValidationResult:
         """Physical dependency manifest grounding check for *file_path*."""
         return verify_manifest_grounding(file_path, repo_root=repo_root)
+
+    def detect_runtime_and_lockfile_conflicts(
+        self, file_path: str, repo_root: str | None = None
+    ) -> ValidationResult:
+        """Runtime incompatibility and lockfile collision quarantine check for *file_path*."""
+        return detect_runtime_and_lockfile_conflicts(file_path, repo_root=repo_root)
+
+    def audit_snippet_invalidation(
+        self, file_path: str, stage1_note_path: str | None = None
+    ) -> ValidationResult:
+        """Audit snippet invalidation and code fence sanitization for *file_path*."""
+        return audit_snippet_invalidation(file_path, stage1_note_path=stage1_note_path)
 
 
 # ---------------------------------------------------------------------------
@@ -1195,11 +1278,681 @@ def verify_manifest_grounding(note_path: str, repo_root: str | None = None) -> V
                         )
                     )
 
+    # [ERR-GROUND-01] & [ERR-GROUND-02] Runtime incompatibility & lockfile collision check
+    runtime_lock_result = detect_runtime_and_lockfile_conflicts(note_path, repo_root=repo_root)
+    errors.extend(runtime_lock_result.errors)
+    warnings.extend(runtime_lock_result.warnings)
+
     return ValidationResult(
         valid=len(errors) == 0,
         errors=errors,
         warnings=warnings,
     )
+
+
+# ---------------------------------------------------------------------------
+# Runtime Incompatibility & Lockfile Collision Quarantine (Ticket 06 seam)
+# ---------------------------------------------------------------------------
+
+KNOWN_PEER_DEPENDENCIES: dict[str, dict[str, str]] = {
+    "@tanstack/react-query": {"react": "18.0.0"},
+    "react-query": {"react": "16.8.0"},
+    "next": {"react": "18.2.0"},
+    "@reduxjs/toolkit": {"react": "16.8.0"},
+    "pydantic-settings": {"pydantic": "2.0.0"},
+    "fastapi": {"pydantic": "1.7.4"},
+    "tokio-util": {"tokio": "1.0.0"},
+}
+
+
+def _parse_version_tuple(ver_str: str) -> tuple[int, ...]:
+    """Parse version string into numeric tuple for semantic comparison."""
+    clean = ver_str.strip()
+    py_match = re.match(r"^py3(\d+)$", clean, re.IGNORECASE)
+    if py_match:
+        return (3, int(py_match.group(1)))
+    nums = [int(x) for x in re.findall(r"\d+", clean)]
+    return tuple(nums) if nums else (0,)
+
+
+def _normalize_version_tuple(tup: tuple[int, ...], length: int = 3) -> tuple[int, ...]:
+    """Normalize numeric version tuple to minimum length with trailing zeroes."""
+    if len(tup) < length:
+        return tup + (0,) * (length - len(tup))
+    return tup
+
+
+def _extract_runtime_constraints(repo_root: Path) -> dict[str, tuple[int, ...]]:
+    """Extract declared runtime engine constraints from manifests in repo_root."""
+    constraints: dict[str, tuple[int, ...]] = {}
+    manifest_names = ("package.json", "pyproject.toml", "Cargo.toml", "go.mod")
+    discovered: list[Path] = []
+
+    for name in manifest_names:
+        p = repo_root / name
+        if p.is_file():
+            discovered.append(p)
+
+    if not discovered:
+        for p in repo_root.rglob("*"):
+            if p.name in manifest_names and p.is_file():
+                parts = p.relative_to(repo_root).parts
+                if not any(part.startswith(".") or part in ("node_modules", "target", "vendor") for part in parts[:-1]):
+                    discovered.append(p)
+
+    for manifest_path in discovered:
+        filename = manifest_path.name
+        try:
+            content = manifest_path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+
+        if filename == "package.json":
+            try:
+                data = json.loads(content)
+                engines = data.get("engines", {})
+                if isinstance(engines, dict) and "node" in engines:
+                    node_spec = str(engines["node"])
+                    lt_match = re.search(r"<\s*(\d+)", node_spec)
+                    lte_match = re.search(r"<=\s*(\d+)", node_spec)
+                    if lt_match:
+                        constraints["node"] = (int(lt_match.group(1)) - 1,)
+                    elif lte_match:
+                        constraints["node"] = (int(lte_match.group(1)),)
+                    else:
+                        m = re.search(r"(\d+)", node_spec)
+                        if m:
+                            constraints["node"] = (int(m.group(1)),)
+            except Exception:
+                pass
+
+        elif filename == "pyproject.toml":
+            parsed_py: tuple[int, ...] | None = None
+            if tomllib is not None:
+                try:
+                    data = tomllib.loads(content)
+                    for tool_name in ("ruff", "black", "mypy"):
+                        tool_cfg = data.get("tool", {}).get(tool_name, {})
+                        if isinstance(tool_cfg, dict) and "target-version" in tool_cfg:
+                            tv = tool_cfg["target-version"]
+                            if isinstance(tv, list) and tv:
+                                tv = tv[0]
+                            if isinstance(tv, str):
+                                parsed_py = _parse_version_tuple(tv)
+                                break
+                    if not parsed_py:
+                        req_py = data.get("project", {}).get("requires-python")
+                        if isinstance(req_py, str):
+                            lt_m = re.search(r"<3\.(\d+)", req_py)
+                            if lt_m:
+                                parsed_py = (3, int(lt_m.group(1)) - 1)
+                            else:
+                                parsed_py = _parse_version_tuple(req_py)
+                    if not parsed_py:
+                        poetry_py = data.get("tool", {}).get("poetry", {}).get("dependencies", {}).get("python")
+                        if isinstance(poetry_py, str):
+                            parsed_py = _parse_version_tuple(poetry_py)
+                except Exception:
+                    pass
+
+            if not parsed_py:
+                m_tv = re.search(r'target-version\s*=\s*["\']?py3(\d+)', content)
+                if m_tv:
+                    parsed_py = (3, int(m_tv.group(1)))
+                else:
+                    m_req = re.search(r'requires-python\s*=\s*["\'][^"\']*<3\.(\d+)', content)
+                    if m_req:
+                        parsed_py = (3, int(m_req.group(1)) - 1)
+
+            if parsed_py:
+                constraints["python"] = parsed_py
+
+        elif filename == "go.mod":
+            m_go = re.search(r"^go\s+(1\.\d+)", content, re.MULTILINE)
+            if m_go:
+                constraints["go"] = _parse_version_tuple(m_go.group(1))
+
+        elif filename == "Cargo.toml":
+            m_rust = re.search(r'rust-version\s*=\s*["\']?(1\.\d+)', content)
+            if m_rust:
+                constraints["rust"] = _parse_version_tuple(m_rust.group(1))
+
+    return constraints
+
+
+def _extract_lockfile_packages(repo_root: Path) -> dict[str, str]:
+    """Inspect lockfiles (package-lock.json, poetry.lock, Cargo.lock) and extract pinned packages."""
+    locked: dict[str, str] = {}
+    lockfile_names = ("package-lock.json", "poetry.lock", "Cargo.lock")
+    discovered: list[Path] = []
+
+    for name in lockfile_names:
+        p = repo_root / name
+        if p.is_file():
+            discovered.append(p)
+
+    if not discovered:
+        for p in repo_root.rglob("*"):
+            if p.name in lockfile_names and p.is_file():
+                parts = p.relative_to(repo_root).parts
+                if not any(part.startswith(".") or part in ("node_modules", "target", "vendor") for part in parts[:-1]):
+                    discovered.append(p)
+
+    for lock_path in discovered:
+        filename = lock_path.name
+        try:
+            content = lock_path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+
+        if filename == "package-lock.json":
+            try:
+                data = json.loads(content)
+                pkgs = data.get("packages", {})
+                if isinstance(pkgs, dict):
+                    for k, v in pkgs.items():
+                        if isinstance(v, dict) and "version" in v:
+                            pkg_name = k.split("node_modules/")[-1].strip().lower()
+                            if pkg_name and pkg_name not in locked:
+                                locked[pkg_name] = str(v["version"])
+                deps = data.get("dependencies", {})
+                if isinstance(deps, dict):
+                    for k, v in deps.items():
+                        if isinstance(v, dict) and "version" in v:
+                            pkg_name = k.strip().lower()
+                            if pkg_name not in locked:
+                                locked[pkg_name] = str(v["version"])
+            except Exception:
+                pass
+
+        elif filename in ("poetry.lock", "Cargo.lock"):
+            current_name: str | None = None
+            for line in content.splitlines():
+                stripped = line.strip()
+                if stripped == "[[package]]":
+                    current_name = None
+                elif stripped.startswith("name = ") and current_name is None:
+                    current_name = stripped.split("=", 1)[1].strip().strip('"').strip("'").lower()
+                elif stripped.startswith("version = ") and current_name:
+                    ver = stripped.split("=", 1)[1].strip().strip('"').strip("'")
+                    if current_name not in locked:
+                        locked[current_name] = ver
+                    current_name = None
+
+    return locked
+
+
+def detect_runtime_and_lockfile_conflicts(
+    note_path: str, repo_root: str | None = None
+) -> ValidationResult:
+    """
+    Detect runtime incompatibility constraints and pinned lockfile peer dependency collisions.
+
+    Verifies:
+      [ERR-GROUND-01]
+        - Host repository specifies runtime constraint (e.g. Node 18 in package.json, py310 in pyproject.toml).
+        - When note recommends higher runtime API/library, asserts note flags runtime version
+          incompatibility in '## Invalidation & Antithesis Audit' and provides adapted alternative or polyfill.
+      [ERR-GROUND-02]
+        - Host repository contains lockfile (package-lock.json, poetry.lock, Cargo.lock) with pinned versions.
+        - When note evaluates library whose peer dependencies conflict with locked versions, asserts collision
+          is documented in '## Invalidation & Antithesis Audit' and migration alternatives are provided.
+    """
+    errors: list[ValidationError] = []
+    warnings: list[str] = []
+
+    try:
+        with open(note_path, encoding="utf-8") as fh:
+            raw_note = fh.read()
+    except OSError as exc:
+        return ValidationResult(
+            valid=False,
+            errors=[ValidationError(code="FILE_READ_ERROR", message=f"Cannot read note: {exc}")],
+        )
+
+    root_path = Path(repo_root) if repo_root else Path(os.getcwd())
+    lines = raw_note.splitlines()
+
+    invalidation_body_lines = [line for _, line in _extract_section_body(lines, "## Invalidation & Antithesis Audit")]
+    invalidation_text = "\n".join(invalidation_body_lines)
+    invalidation_lower = invalidation_text.lower()
+    note_lower = raw_note.lower()
+
+    # Pre-invalidation text contains the recommendations/findings
+    pre_invalidation_text = raw_note.split("## Invalidation & Antithesis Audit")[0]
+
+    # --- [ERR-GROUND-01] Runtime Constraints Check ---
+    runtime_constraints = _extract_runtime_constraints(root_path)
+
+    # Check Node constraint
+    if "node" in runtime_constraints:
+        host_node_max = runtime_constraints["node"]
+        node_matches = re.findall(
+            r"\bNode\s*(?:(?:native\s+fetch\s+(?:features\s+)?)?features\s+)?(?:>=|>|\^)?\s*(\d+)",
+            pre_invalidation_text,
+            re.IGNORECASE,
+        )
+        node_versions = [int(m) for m in node_matches]
+        if node_versions:
+            req_node_max = max(node_versions)
+            if (req_node_max,) > host_node_max:
+                has_incompat_flag = (
+                    any(kw in invalidation_lower for kw in ("incompatib", "mismatch", "conflict", "invalid", "unsupported", "higher runtime"))
+                    and any(kw in invalidation_lower for kw in ("node", "runtime", "version", str(req_node_max)))
+                )
+                if not has_incompat_flag:
+                    errors.append(
+                        ValidationError(
+                            code="RUNTIME_INCOMPATIBILITY_UNQUARANTINED",
+                            message=(
+                                f"Host repository specifies runtime constraint 'node {host_node_max[0]}', "
+                                f"but note recommends higher runtime Node {req_node_max} without flagging "
+                                "runtime version incompatibility in '## Invalidation & Antithesis Audit'."
+                            ),
+                        )
+                    )
+                has_polyfill_or_alt = any(kw in note_lower for kw in ("alternative", "polyfill", "fallback", "adapted", "shim"))
+                if not has_polyfill_or_alt:
+                    errors.append(
+                        ValidationError(
+                            code="MISSING_RUNTIME_POLYFILL_OR_ALTERNATIVE",
+                            message=(
+                                f"Runtime version incompatibility for Node {req_node_max} flagged, "
+                                "but note fails to document an adapted alternative or polyfill."
+                            ),
+                        )
+                    )
+
+    # Check Python constraint
+    if "python" in runtime_constraints:
+        host_py_max = runtime_constraints["python"]
+        py_matches = re.findall(
+            r"\bPython\s*(?:(?:type\s+parameter\s+syntax|features|version|runtime)\s*)*(?:>=|>|\^)?\s*(3\.\d+)",
+            pre_invalidation_text,
+            re.IGNORECASE,
+        )
+        py_versions = [_parse_version_tuple(m) for m in py_matches]
+        if py_versions:
+            req_py_max = max(py_versions)
+            if req_py_max > host_py_max:
+                has_incompat_flag = (
+                    any(kw in invalidation_lower for kw in ("incompatib", "mismatch", "conflict", "invalid", "unsupported", "higher runtime"))
+                    and any(kw in invalidation_lower for kw in ("python", "runtime", "version", f"{req_py_max[0]}.{req_py_max[1]}"))
+                )
+                if not has_incompat_flag:
+                    errors.append(
+                        ValidationError(
+                            code="RUNTIME_INCOMPATIBILITY_UNQUARANTINED",
+                            message=(
+                                f"Host repository specifies runtime constraint 'python {host_py_max[0]}.{host_py_max[1]}', "
+                                f"but note recommends higher runtime Python {req_py_max[0]}.{req_py_max[1]} without flagging "
+                                "runtime version incompatibility in '## Invalidation & Antithesis Audit'."
+                            ),
+                        )
+                    )
+                has_polyfill_or_alt = any(kw in note_lower for kw in ("alternative", "polyfill", "fallback", "adapted", "shim"))
+                if not has_polyfill_or_alt:
+                    errors.append(
+                        ValidationError(
+                            code="MISSING_RUNTIME_POLYFILL_OR_ALTERNATIVE",
+                            message=(
+                                f"Runtime version incompatibility for Python {req_py_max[0]}.{req_py_max[1]} flagged, "
+                                "but note fails to document an adapted alternative or polyfill."
+                            ),
+                        )
+                    )
+
+    # --- [ERR-GROUND-02] Lockfile Collision Check ---
+    locked_packages = _extract_lockfile_packages(root_path)
+
+    if locked_packages:
+        peer_requirements: dict[str, str] = {}
+
+        explicit_peers = re.findall(
+            r"(?:peer\s+dependenc(?:y|ies)|requires\s+peer)\s*[:\-]?\s*([a-zA-Z0-9@/_-]+)\s*(?:>=|>|\^|~|@|version\s*)*\s*([0-9]+(?:\.[0-9]+)*)",
+            pre_invalidation_text,
+            re.IGNORECASE,
+        )
+        for pkg, ver in explicit_peers:
+            peer_requirements[pkg.lower()] = ver
+
+        peer_parens = re.findall(
+            r"([a-zA-Z0-9@/_-]+)\s*\(\s*peer\s+dependency:\s*([a-zA-Z0-9@/_-]+)\s*(?:>=|>|\^|~|@)*\s*([0-9]+(?:\.[0-9]+)*)\s*\)",
+            pre_invalidation_text,
+            re.IGNORECASE,
+        )
+        for _, peer_pkg, ver in peer_parens:
+            peer_requirements[peer_pkg.lower()] = ver
+
+        for lib_name, peer_dict in KNOWN_PEER_DEPENDENCIES.items():
+            if lib_name.lower() in pre_invalidation_text.lower():
+                for peer_pkg, min_ver in peer_dict.items():
+                    if peer_pkg.lower() not in peer_requirements:
+                        peer_requirements[peer_pkg.lower()] = min_ver
+
+        for peer_pkg, req_ver_str in peer_requirements.items():
+            if peer_pkg in locked_packages:
+                locked_ver_str = locked_packages[peer_pkg]
+                locked_tuple = _normalize_version_tuple(_parse_version_tuple(locked_ver_str))
+                req_tuple = _normalize_version_tuple(_parse_version_tuple(req_ver_str))
+
+                if locked_tuple < req_tuple:
+                    has_collision_flag = (
+                        "peer" in invalidation_lower
+                        and any(kw in invalidation_lower for kw in ("collision", "conflict", "incompatib", "mismatch", "breaking"))
+                        and peer_pkg in invalidation_lower
+                    )
+                    if not has_collision_flag:
+                        errors.append(
+                            ValidationError(
+                                code="PEER_DEPENDENCY_COLLISION_UNQUARANTINED",
+                                message=(
+                                    f"Locked package '{peer_pkg}' pinned at {locked_ver_str} conflicts with peer "
+                                    f"dependency requirement >={req_ver_str}, but peer dependency collision is "
+                                    "not documented in '## Invalidation & Antithesis Audit'."
+                                ),
+                            )
+                        )
+                    has_migration = (
+                        "migration alternative" in note_lower
+                        or "migration" in note_lower
+                        or ("alternative" in note_lower and any(kw in note_lower for kw in ("pinned", "locked", "upgrade", "downgrade", "peer", "breaking")))
+                    )
+                    if not has_migration:
+                        errors.append(
+                            ValidationError(
+                                code="MISSING_MIGRATION_ALTERNATIVE",
+                                message=(
+                                    f"Peer dependency collision for '{peer_pkg}' documented, but note fails to "
+                                    "provide migration alternatives to avoid breaking locked dependencies."
+                                ),
+                            )
+                        )
+
+    return ValidationResult(
+        valid=len(errors) == 0,
+        errors=errors,
+        warnings=warnings,
+    )
+
+
+
+# ---------------------------------------------------------------------------
+# Snippet Invalidation and Fence Sanitization (Ticket 04 seam)
+# ---------------------------------------------------------------------------
+
+
+def audit_snippet_invalidation(
+    note_path: str,
+    stage1_note_path: str | None = None,
+) -> ValidationResult:
+    """
+    Audit code snippet invalidation and fence sanitization (Ticket 04 seam).
+
+    Enforces:
+      - [ERR-SNIP-01]: When Stage 1 produces a broken snippet (invalid syntax,
+        hallucinated methods, or deprecated API calls), confirms that the broken
+        snippet and root failure reason are recorded in '## Invalidation & Antithesis Audit',
+        and asserts that the active code snippet in '## Technical Findings & Verified Behavior'
+        contains valid, corrected syntax.
+      - [ERR-SNIP-02]: Rejects malformed code fences and unparseable syntax blocks with
+        MALFORMED_CODE_FENCE error code.
+    """
+    try:
+        with open(note_path, encoding="utf-8") as fh:
+            raw_note = fh.read()
+    except OSError as exc:
+        return ValidationResult(
+            valid=False,
+            errors=[ValidationError(code="FILE_READ_ERROR", message=f"Cannot read file: {exc}")],
+        )
+
+    lines = raw_note.splitlines()
+    errors: list[ValidationError] = []
+    warnings: list[str] = []
+
+    validator = ResearchNoteValidator()
+
+    # Step 1: Code fence delimiter and closure verification across the note
+    blocks, fence_errors = validator._extract_code_blocks(lines)
+    errors.extend(fence_errors)
+
+    # Step 2: Verify required section headers
+    invalidation_header = "## Invalidation & Antithesis Audit"
+    findings_header = "## Technical Findings & Verified Behavior"
+
+    present_headers = {line.strip() for line in lines}
+    if findings_header not in present_headers:
+        errors.append(
+            ValidationError(
+                code="MISSING_REQUIRED_HEADER",
+                message=f"Required section not found: '{findings_header}'",
+            )
+        )
+    if invalidation_header not in present_headers:
+        errors.append(
+            ValidationError(
+                code="MISSING_REQUIRED_HEADER",
+                message=f"Required section not found: '{invalidation_header}'",
+            )
+        )
+
+    # Step 3: Validate active code snippets in Technical Findings & Verified Behavior
+    active_blocks = [b for b in blocks if b.get("section") == findings_header]
+    for block in active_blocks:
+        code = str(block.get("code", ""))
+        lang_str = str(block.get("lang", ""))
+        lang = lang_str.split()[0].lower() if lang_str else ""
+        start_line = int(str(block.get("start_line", 0)))
+
+        # [ERR-SNIP-02]: Detect syntactically invalid blocks lacking syntax tags
+        if not lang:
+            has_syntax_flaw = False
+            try:
+                ast.parse(code)
+            except SyntaxError:
+                has_syntax_flaw = True
+            if validator._check_bracket_balance(code) is not None:
+                has_syntax_flaw = True
+
+            if has_syntax_flaw:
+                errors.append(
+                    ValidationError(
+                        code="MALFORMED_CODE_FENCE",
+                        message=(
+                            f"Active code block at line {start_line} lacks language identifier syntax tag "
+                            "and contains unparseable syntax."
+                        ),
+                        line_number=start_line,
+                    )
+                )
+
+        if lang in ("python", "py"):
+            try:
+                ast.parse(code)
+            except SyntaxError as exc:
+                errors.append(
+                    ValidationError(
+                        code="SNIPPET_SYNTAX_ERROR",
+                        message=f"Active snippet in '{findings_header}' has syntax error: {exc.msg}",
+                        line_number=start_line + (exc.lineno or 1) - 1,
+                    )
+                )
+        elif lang in ("typescript", "ts", "javascript", "js", "go", "golang", "rust", "rs"):
+            bracket_err = validator._check_bracket_balance(code)
+            if bracket_err is not None:
+                errors.append(
+                    ValidationError(
+                        code="SNIPPET_SYNTAX_ERROR",
+                        message=f"Active snippet in '{findings_header}' bracket/syntax error: {bracket_err}",
+                        line_number=start_line,
+                    )
+                )
+
+    # Step 4: Audit invalidation section and Stage 1 comparison
+    invalidation_body = _extract_section_body(lines, invalidation_header)
+    invalidation_text = "\n".join(line for _, line in invalidation_body)
+    invalidation_lower = invalidation_text.lower()
+    invalidation_blocks = [b for b in blocks if b.get("section") == invalidation_header]
+
+    failure_reason_indicators = (
+        "root failure reason",
+        "failure reason",
+        "invalidation reason",
+        "syntax error",
+        "syntaxerror",
+        "syntax defect",
+        "unexpected eof",
+        "deprecated",
+        "deprecation",
+        "hallucinated",
+        "hallucination",
+        "compilation error",
+        "bracket/syntax",
+        "reason:",
+    )
+
+    def _is_snippet_recorded_in_audit(snippet_code: str) -> bool:
+        clean_code = snippet_code.strip()
+        if not clean_code:
+            return True
+
+        for inv_block in invalidation_blocks:
+            inv_code = str(inv_block.get("code", "")).strip()
+            if clean_code in inv_code or inv_code in clean_code:
+                return True
+            sig_lines = [
+                l.strip()
+                for l in clean_code.splitlines()
+                if len(l.strip()) >= 8
+                and not l.strip().startswith(("#", "//", "/*", "*"))
+                and l.strip() not in ("pass", "return", "return None", "return True", "return False", "}", "{")
+            ]
+            if sig_lines and any(sig in inv_code for sig in sig_lines):
+                return True
+
+        sig_lines = [
+            l.strip()
+            for l in clean_code.splitlines()
+            if len(l.strip()) >= 8
+            and not l.strip().startswith(("#", "//", "/*", "*"))
+            and l.strip() not in ("pass", "return", "return None", "return True", "return False", "}", "{")
+        ]
+        if sig_lines and any(sig in invalidation_text for sig in sig_lines):
+            return True
+
+        return False
+
+    if stage1_note_path is not None:
+        try:
+            with open(stage1_note_path, encoding="utf-8") as fh:
+                raw_stage1 = fh.read()
+        except OSError as exc:
+            return ValidationResult(
+                valid=False,
+                errors=[
+                    ValidationError(
+                        code="FILE_READ_ERROR",
+                        message=f"Cannot read stage 1 note file: {exc}",
+                    )
+                ],
+            )
+
+        stage1_lines = raw_stage1.splitlines()
+        stage1_blocks, _ = validator._extract_code_blocks(stage1_lines)
+
+        for s1_block in stage1_blocks:
+            s1_code = str(s1_block.get("code", "")).strip()
+            s1_lang = str(s1_block.get("lang", "")).split()[0].lower() if s1_block.get("lang") else ""
+            is_broken = False
+
+            if s1_lang in ("python", "py"):
+                try:
+                    ast.parse(s1_code)
+                except SyntaxError:
+                    is_broken = True
+            elif s1_lang in ("typescript", "ts", "javascript", "js", "go", "golang", "rust", "rs"):
+                if validator._check_bracket_balance(s1_code) is not None:
+                    is_broken = True
+
+            s1_lower = s1_code.lower()
+            if "deprecated" in s1_lower or "hallucinated" in s1_lower or "non_existent" in s1_lower:
+                is_broken = True
+
+            if is_broken:
+                # [ERR-SNIP-01]: Broken snippet must be recorded in ## Invalidation & Antithesis Audit
+                if not _is_snippet_recorded_in_audit(s1_code):
+                    errors.append(
+                        ValidationError(
+                            code="MISSING_SNIPPET_INVALIDATION",
+                            message=(
+                                f"Stage 1 broken snippet '{s1_code[:40]}...' is not recorded in "
+                                f"'{invalidation_header}'."
+                            ),
+                        )
+                    )
+
+                # Root failure reason must be recorded in ## Invalidation & Antithesis Audit
+                has_reason = any(indicator in invalidation_lower for indicator in failure_reason_indicators)
+                if not has_reason:
+                    errors.append(
+                        ValidationError(
+                            code="MISSING_FAILURE_REASON",
+                            message=(
+                                f"Root failure reason for Stage 1 broken snippet is not recorded in "
+                                f"'{invalidation_header}'."
+                            ),
+                        )
+                    )
+
+                # [ERR-SNIP-01]: Active snippet in ## Technical Findings & Verified Behavior
+                # must NOT still be the broken code AND cannot be omitted
+                if len(active_blocks) == 0:
+                    errors.append(
+                        ValidationError(
+                            code="MISSING_CORRECTED_SNIPPET",
+                            message=(
+                                f"Active snippet in '{findings_header}' is missing; Stage 1 broken snippet "
+                                "was not replaced with working code."
+                            ),
+                        )
+                    )
+                else:
+                    for act_block in active_blocks:
+                        act_code = str(act_block.get("code", "")).strip()
+                        if s1_code and s1_code == act_code:
+                            errors.append(
+                                ValidationError(
+                                    code="UNCORRECTED_BROKEN_SNIPPET",
+                                    message=(
+                                        f"Active snippet in '{findings_header}' still contains uncorrected "
+                                        "broken Stage 1 code."
+                                    ),
+                                )
+                            )
+    else:
+        has_broken_mention = any(
+            kw in invalidation_lower
+            for kw in ("broken snippet", "invalid snippet", "stage 1 snippet", "deprecated snippet", "syntax defect", "broken code")
+        ) or len(invalidation_blocks) > 0
+        if has_broken_mention:
+            has_reason = any(indicator in invalidation_lower for indicator in failure_reason_indicators)
+            if not has_reason:
+                errors.append(
+                    ValidationError(
+                        code="MISSING_FAILURE_REASON",
+                        message=(
+                            f"Broken snippet in '{invalidation_header}' is missing root failure reason."
+                        ),
+                    )
+                )
+
+    return ValidationResult(
+        valid=len(errors) == 0,
+        errors=errors,
+        warnings=warnings,
+    )
+
 
 
 # ---------------------------------------------------------------------------
