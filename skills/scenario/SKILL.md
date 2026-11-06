@@ -106,6 +106,18 @@ The canonical factory template is located at [`resources/factory-template.ts`](.
 4. **`createScenario(name, client, registry)`**:
    High-level scenario composer resolving multi-entity fixture sets.
 
+### Python Blueprint: `resources/factory_template.py`
+
+The canonical Python factory blueprint is located at [`resources/factory_template.py`](./resources/factory_template.py) (aliased to [`resources/factory-template.py`](./resources/factory-template.py)) and provides type-safe, in-memory fixture generation for Pydantic v2 domain models:
+
+1. **`sequence(generator_fn)`**: Thread-safe monotonic counter starting at 1 with reentrant locking.
+2. **`reset_sequences()`**: Global reset registry for test isolation.
+3. **`define_factory(model_cls, default_builder_fn=None, **defaults)`**: Produces validated Pydantic v2 `BaseModel` instances with deep partial override merging and boundary schema validation.
+4. **`create_scenario(name, registry, *args, **kwargs)`**: Scenario composer with registration error reporting.
+5. **`topological_sort_models(models, handle_cycles=True)`**: Analyzes model foreign-key dependencies, sorting tables in topological order (parent before child) while detecting self-referential and circular relationships with two-pass insertion metadata or raising `TopologicalSortError`.
+6. **`create_db_seeder(session, models=None)`**: Relational database seeder executing insertions in topological order, dynamically propagating primary keys to child foreign-key columns, resolving two-pass cycles, and executing `session.rollback()` on persistence constraint failure (`SeedingError`).
+
+
 ---
 
 ## Scenario Composer (`createScenario`)

@@ -345,6 +345,96 @@ class TestPolyglotSubagentVerification(unittest.TestCase):
             self.assertIn("tsc --noEmit", cmd_active_ts)
             self.assertIn("npx vitest run src/feature.test.ts", cmd_active_ts)
 
+    def test_polyglot_rule_02_python_strict_typing_and_boundary_schema_invariants(self) -> None:
+        """Scenario: [POLY-RULE-02] Python strict typing and boundary schema parsing enforcement."""
+        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
+        self.assertTrue(polyglot_rule.is_file(), "rules/polyglot-standards.md must exist")
+        content = polyglot_rule.read_text(encoding="utf-8")
+
+        self.assertIn(_marker("POLY-RULE-02"), content)
+        self.assertIn("mypy --strict", content)
+        self.assertIn("public function signatures", content)
+        self.assertIn("module boundaries", content)
+        self.assertIn("Pydantic v2", content)
+        self.assertIn("BaseModel", content)
+        self.assertIn("# type: ignore[", content)
+        self.assertIn("bracketed error code", content)
+        self.assertIn("object", content)
+        self.assertIn("TypeVar", content)
+        self.assertIn("typing.Protocol", content)
+
+    def test_polyglot_rule_03_go_minimal_consumer_interfaces_and_error_wrapping(self) -> None:
+        """Scenario: [POLY-RULE-03] Go minimal consumer interfaces and error wrapping enforcement."""
+        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
+        self.assertTrue(polyglot_rule.is_file(), "rules/polyglot-standards.md must exist")
+        content = polyglot_rule.read_text(encoding="utf-8")
+
+        self.assertIn(_marker("POLY-RULE-03"), content)
+        self.assertIn("consumer-defined interfaces", content)
+        self.assertIn("caller", content)
+        self.assertIn("%w", content)
+        self.assertIn("fmt.Errorf", content)
+        self.assertIn("comma-ok", content)
+        self.assertIn("t.Parallel()", content)
+
+    def test_polyglot_rule_04_rust_ownership_and_error_propagation(self) -> None:
+        """Scenario: [POLY-RULE-04] Rust ownership discipline and strict error propagation enforcement."""
+        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
+        self.assertTrue(polyglot_rule.is_file(), "rules/polyglot-standards.md must exist")
+        content = polyglot_rule.read_text(encoding="utf-8")
+
+        self.assertIn(_marker("POLY-RULE-04"), content)
+        self.assertIn(".clone()", content)
+        self.assertIn("hot", content)
+        self.assertIn("Result<T, E>", content)
+        self.assertIn("Option<T>", content)
+        self.assertIn(".unwrap()", content)
+        self.assertIn(".expect()", content)
+        self.assertIn("Serde", content)
+
+    def test_polyglot_err_01_progressive_disclosure_line_and_byte_ceiling(self) -> None:
+        """Scenario: [ERR-POLY-RULE-01] Progressive disclosure line ceiling breach rejection."""
+        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
+        self.assertTrue(polyglot_rule.is_file(), "rules/polyglot-standards.md must exist")
+        content = polyglot_rule.read_text(encoding="utf-8")
+
+        lines = len(content.splitlines())
+        raw_bytes = len(content.encode("utf-8"))
+        self.assertLessEqual(lines, 150, f"rules/polyglot-standards.md has {lines} lines, exceeding 150 limit")
+        self.assertLess(raw_bytes, 8192, f"rules/polyglot-standards.md has {raw_bytes} bytes, exceeding 8 KB limit")
+
+        # Verify expanded AGENTS.md complies with MAX_EXPANDED_RULE_BYTES (20,000)
+        expanded_size, size_errors = self.validator.validate_rule_size_limit(REPO_ROOT / "rules")
+        self.assertEqual(size_errors, [])
+        self.assertLessEqual(expanded_size, 20_000)
+
+    def test_polyglot_err_02_reviewer_rejects_bare_type_suppression(self) -> None:
+        """Scenario: [ERR-POLY-RULE-02] Detection and rejection of bare type suppression in polyglot codebases."""
+        reviewer_text = self.reviewer_path.read_text(encoding="utf-8")
+        self.assertIn(_marker("ERR-POLY-RULE-02"), reviewer_text)
+        self.assertIn("# type: ignore", reviewer_text)
+        self.assertIn("//nolint", reviewer_text)
+        self.assertIn("blocking violation", reviewer_text)
+
+    def test_polyglot_err_03_reviewer_rejects_unannotated_public_seams(self) -> None:
+        """Scenario: [ERR-POLY-RULE-03] Rejection of unannotated public function signatures on polyglot seams."""
+        reviewer_text = self.reviewer_path.read_text(encoding="utf-8")
+        self.assertIn(_marker("ERR-POLY-RULE-03"), reviewer_text)
+        self.assertIn(_marker("TYPE-01"), reviewer_text)
+        self.assertIn("public function signatures", reviewer_text)
+
+    def test_polyglot_edge_01_safe_boundary_adapter_isolation(self) -> None:
+        """Scenario: [EDGE-POLY-RULE-01] Safe boundary adapter isolation for untyped third-party dependencies."""
+        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
+        self.assertTrue(polyglot_rule.is_file(), "rules/polyglot-standards.md must exist")
+        content = polyglot_rule.read_text(encoding="utf-8")
+
+        self.assertIn(_marker("EDGE-POLY-RULE-01"), content)
+        self.assertIn("py.typed", content)
+        self.assertIn("adapter", content)
+        self.assertIn("typing.Protocol", content)
+
 
 if __name__ == "__main__":
     unittest.main()
+

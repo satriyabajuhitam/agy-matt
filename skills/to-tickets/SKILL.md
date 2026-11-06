@@ -82,51 +82,40 @@ Every ticket produced by `/to-tickets` must declare unambiguous, binding executi
      ```bash
      python3 scripts/internal/resolve_ticket.py --render-dashboard .scratch/<feature-slug>
      ```
-     The scaffolding engine scans ticket frontmatter from disk, validates topological acyclicity, and writes the canonical Dual-Layer Clustered Subgraph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem:
-     - **Layer 1: Macro Main Flow Lifecycle Tracker**: Phase 1, Phase 2, and Phase 3 marked as `✅ completed`, Phase 4 marked as `🟡 in-progress (0/N resolved)`, and downstream review phases (Phases 5-8) marked as `⬜ pending`.
-     - **Layer 2: Micro Ticket Dependency DAG (`graph TD`) & Status Progress Table**: Mapping all tickets, blocking edges, resolved states, and clustering tickets into native subgraphs (`subgraph S_RESOLVED`, `subgraph S_IN_PROGRESS`, `subgraph S_FRONTIER`, `subgraph S_BLOCKED`).
-     - **Zero Prompt Code Blocks**: Must remain purely visual and contain zero raw starter prompt code blocks or Layer 3 code fences ([TMPL-01]). Handoff execution commands are delivered exclusively via the Command Center chat stream ([DASH-02]).
+     The scaffolding engine scans ticket frontmatter from disk, validates topological acyclicity, and writes the canonical Modular Four-Stage Task Graph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem:
+     - **Stage I: Inception & Architecture (Command Center)**: Phases 1-3 (`/grill-with-docs`, `/to-spec`, `/to-tickets`) with commands, deliverables, and completion statuses.
+     - **Stage II: Implementation Swarm**: Real-time progress count, text-based Active Frontier with relative links (`[NN: Title](issues/NN-...md)`), and granular 5-column status progress table (`| Ticket | Title | Blockers | Status | Verified Commit |`) with direct links to issue markdown files.
+     - **Stage III: Verification & Delivery (Evaluation Pipeline)**: Phases 5-7 (`/code-review`, `/security-audit`, `/pr`) with status and explicit `(optional / attack-surface dependent)` indicator for Security Audit.
+     - **Stage IV: Retrospective**: Phase 8 (`/retro`) with automated checks & hooks deliverable.
+     - **Mermaid DAG Pruning & Zero Prompt Blocks ([MOD-COCKPIT-01], [DASH-01], [TMPL-01])**: Prunes the bulky Mermaid `graph TD` block by default for clean terminal rendering across all themes (while supporting interactive Mermaid `graph TD` subgraphs when explicitly enabled), and strictly prohibits raw starter prompt code blocks in artifacts. Handoff execution commands are delivered exclusively via the Command Center chat stream ([DASH-02]).
    - **Deterministic Scaffolding Rejection Gate ([ERR-SCAFFOLD-EMPTY])**:
      If `.scratch/<feature-slug>/issues/` does not exist or contains zero `.md` ticket files, the scaffolding engine strictly aborts with exit code 1, emitting diagnostic `[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/<feature-slug>/issues/. Deconstruct spec before rendering dashboard.`, strictly refusing to synthesize an empty or hallucinated `task-graph.md` file.
    - **Absolute Ban on Brain UI Artifact Mirroring ([DISK-02], [BAN-01])**:
      Per ADR 0035, mirroring task graphs into conversation brain artifact directories (`<appDataDir>/brain/<conversation-id>/task-graph.md`) is permanently deprecated and prohibited. Task graph state is maintained exclusively on the workspace filesystem at `.scratch/<feature-slug>/task-graph.md`. Sessions and scripts are strictly barred from invoking `write_file` or `edit_file` to create or update task graph files in `<appDataDir>/brain/`.
      Worker sessions running in separate conversation tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target on the workspace filesystem.
 
-2. **Render Clean Visual Task Dashboard Artifact [DASH-01]**:
-   Persist and render the canonical task graph cockpit directly to `.scratch/<feature-slug>/task-graph.md` on disk (banning raw starter prompt code blocks) containing exclusively the interactive visual roadmap:
-   - **Interactive Mermaid Dependency DAG (`graph TD`)**: Maps all tickets, dependencies, and clusters nodes into 4 native subgraphs (`subgraph S_RESOLVED`, `subgraph S_IN_PROGRESS`, `subgraph S_FRONTIER`, `subgraph S_BLOCKED`), highlighting all active frontier tickets (Multi-Frontier):
-     ```mermaid
-     graph TD
-       subgraph S_RESOLVED["✅ Completed & Verified"]
-         %% None
-       end
+2. **Render Clean Modular Four-Stage Task Cockpit Artifact [DASH-01], [MOD-COCKPIT-01]**:
+   Persist and render the canonical task graph cockpit directly to `.scratch/<feature-slug>/task-graph.md` on disk (banning raw starter prompt code blocks) containing exclusively the clean, terminal-friendly 4-stage modular cockpit:
+   - **Top-Level Feature Context & Mission Brief**:
+     ```markdown
+     # 🧭 Task Graph: <Feature Title>
 
-       subgraph S_IN_PROGRESS["🟡 In Progress"]
-         %% None
-       end
-
-       subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]
-         T01["01: [PRUNE] Eliminate Legacy Wrappers (Frontier)"]
-       end
-
-       subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]
-         T02["02: New Core Engine Slice"]
-         T03["03: Secondary Feature Slice"]
-         T04["04: End-to-End Integration"]
-       end
-
-       T01 --> T02
-       T01 --> T03
-       T02 --> T04
-       T03 --> T04
+     > **Mission**: <Feature description / core objective>
+     > **Current Stage**: Stage I — Inception & Architecture
      ```
-   - **Markdown Status Progress Table**: Renders an uncluttered 5-column status progress table mapping Ticket, Title, Blockers, Status, and Verified Commit:
-     | Ticket | Title | Blockers | Status | Verified Commit |
-     | :--- | :--- | :--- | :--- | :--- |
-     | 01 | [PRUNE] Eliminate Legacy Wrappers | None (Frontier) | ready-for-agent | - |
-     | 02 | New Core Engine Slice | 01 | blocked | - |
-     | 03 | Secondary Feature Slice | 01 | blocked | - |
-     | 04 | End-to-End Integration | 02, 03 | blocked | - |
+   - **Four Modular Stage Structure**:
+     - **Stage I: Inception & Architecture (Command Center)**: Phases 1-3 mapping commands and deliverables.
+     - **Stage II: Implementation Swarm**: Real-time progress count, Active Frontier list with relative links (`- [01: Title](issues/01-...md)`), and 5-column Markdown status progress table with direct issue links:
+       ```markdown
+       | Ticket | Title | Blockers | Status | Verified Commit |
+       | :--- | :--- | :--- | :--- | :--- |
+       | [01](issues/01-core.md) | [PRUNE] Eliminate Legacy Wrappers | None (Frontier) | ready-for-agent | - |
+       | [02](issues/02-engine.md) | New Core Engine Slice | 01 | blocked | - |
+       ```
+     - **Stage III: Verification & Delivery (Evaluation Pipeline)**: Phases 5-7.
+     - **Stage IV: Retrospective**: Phase 8.
+   - **Mermaid DAG Layout Pruning ([MOD-COCKPIT-01])**:
+     The bulky and layout-sensitive Mermaid `graph TD` code fence (with `subgraph S_RESOLVED`, `subgraph S_IN_PROGRESS`, `subgraph S_FRONTIER`, `subgraph S_BLOCKED`) is pruned by default from task graph artifacts to conserve context window budget and guarantee zero-glitch terminal readability. Interactive Mermaid `graph TD` diagrams remain supported when explicitly requested via `--render-dashboard --mermaid`.
    - **Strict Prohibition on Prompt Code Blocks in Artifacts**:
      - Do NOT duplicate or output raw starter prompt code blocks in the task graph artifact.
      - Eliminate all fenced `/implement` prompt blocks or `## Ready-to-Run Starter Prompt` sections from artifacts. Artifacts serve purely as high-level visual progress dashboards.
@@ -151,7 +140,7 @@ Write each ticket as a separate file under `.scratch/<feature-slug>/issues/<NN>-
   - `reviewedCommits`: Initialized to `[]`, tracking reviewed commit SHAs ([STATE-01]).
   *Individual ticket markdown files must remain clean domain specifications without hardcoded conversation identifiers.*
 - **Canonical On-Disk Task Graph Persistence ([DISK-01], [DISK-02], [BAN-01])**:
-  When task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`, the engine MUST persist the initial Dual-Layer Task Graph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem with zero Brain UI Artifact mirroring. This establishes the on-disk file as the single source of truth across all independent session tabs. The initial cockpit marks Phase 1, Phase 2, and Phase 3 as `✅ completed`, Phase 4 as `🟡 in-progress (0/N resolved)`, and downstream review phases as `⬜ pending`. Worker sessions running in separate tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target.
+  When task tickets are deconstructed and written to `.scratch/<feature-slug>/issues/`, the engine MUST persist the initial Modular Four-Stage Task Graph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem with zero Brain UI Artifact mirroring. This establishes the on-disk file as the single source of truth across all independent session tabs. The initial cockpit marks Stage I (Phase 1, Phase 2, and Phase 3 as `✅ completed`), Stage II (Phase 4 as `🟡 in-progress (0/N resolved)`), and downstream review phases (Stage III & Stage IV) as `⬜ pending`. Worker sessions running in separate tabs treat `.scratch/<feature-slug>/task-graph.md` as the authoritative persistence target.
 - **Enforce Execution Contract Metadata ([UP-01])**:
   - `Context`: Anchored spec reference (`spec.md#Lxx-Lyy`).
   - `Seam`: Concrete file path and exported symbol/handler (`path/to/file.ts#symbol_or_handler`). Broad directories strictly prohibited.
@@ -205,10 +194,10 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
     - **In-Place On-Disk Task Graph Refresh upon Operator Input ([REACT-01], [REFRESH-01], [BAN-01])**:
       - Whenever the user or worker indicates ticket completion, or when an operator returns to the Command Center session tab after executing a ticket in a worker session and provides input (or sends an update message/prompt), the Command Center agent MUST immediately autonomously re-scan `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard` ([REFRESH-01]).
       - The agent updates `.scratch/<feature-slug>/task-graph.md` directly on the workspace filesystem in-place with zero Brain UI Artifact mirroring ([REFRESH-01], [BAN-01]).
-      - The refreshed on-disk task graph immediately reflects newly resolved tickets, updated Mermaid graph (`(Resolved)` and `(Frontier)` nodes), and recalculated unblocked frontier tickets ([REFRESH-01]).
+      - The refreshed on-disk task graph immediately reflects newly resolved tickets, updated active stage progress, and recalculated unblocked frontier tickets ([REFRESH-01]).
     - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard file (`task-graph.md`) in place via `rescan_and_refresh_dashboard` (or `python3 scripts/internal/resolve_ticket.py --render-dashboard .scratch/<feature-slug>`):
       - Marks the completed ticket as `✅ resolved` with its verified commit SHA in the status progress table.
-      - Updates the interactive Mermaid DAG (`graph TD`) to reflect resolved states in `subgraph S_RESOLVED` and highlight newly unblocked frontier tickets in `subgraph S_FRONTIER`.
+      - Updates the active frontier list and active stage indicators.
       - Recalculates the active unblocked frontier tickets based on resolved blockers.
     - **Dynamic Frontier Handoff & Lean 3-Line Summary Protocol ([REACT-02], [REFRESH-02], [BRIEF-01], [SUMM-01], [SUMM-02])**:
       - Recalculates unblocked active frontier tickets from the refreshed on-disk state ([REFRESH-02]).

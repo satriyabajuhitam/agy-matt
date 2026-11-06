@@ -9,6 +9,7 @@ and internal integrity using Python 3 standard library only.
 from __future__ import annotations
 
 import argparse
+import ast
 from datetime import datetime, timezone
 import json
 import logging
@@ -545,6 +546,9 @@ class ManifestValidator:
         "operational-invariants.md",
         "code-quality-invariants.md",
     )
+
+    POLYGLOT_RULE: str = "polyglot-standards.md"
+    POLYGLOT_INCLUDE_LABEL: str = "polyglot-standards"
 
     LEGACY_MONOLITHIC_RULES: tuple[str, ...] = (
         "subagent-orchestration.md",
@@ -1393,11 +1397,15 @@ class ManifestValidator:
 
         return _expand(rule_path, set())
 
-    def validate_rules(self, rules_dir: Path) -> tuple[int, list[ValidationError]]:
+    def validate_rules(
+        self, rules_dir: Path, require_polyglot: bool | None = None
+    ) -> tuple[int, list[ValidationError]]:
         """
-        Validates tricameral rules architecture and Master Composer inclusion:
+        Validates tricameral and polyglot rules architecture and Master Composer inclusion:
         - Ensures rules/AGENTS.md exists and is non-empty.
         - Ensures all tricameral rules exist, are non-empty, and are included in rules/AGENTS.md.
+        - Ensures rules/polyglot-standards.md exists, is non-empty, is properly included in rules/AGENTS.md
+          via @[polyglot-standards](polyglot-standards.md), and complies with progressive disclosure ceiling (<= 150 lines, < 8 KB).
         - Ensures legacy monolithic rule files are NOT referenced in rules/AGENTS.md.
         - Ensures all Antigravity include directives (@[...](path)) in rules/AGENTS.md reference valid, existing files.
         """
@@ -1446,6 +1454,7 @@ class ManifestValidator:
         active_content = re.sub(r"(?:`{3,}|~{3,}).*?(?:`{3,}|~{3,})", "", active_content, flags=re.DOTALL)
 
         active_included_rules: set[str] = set()
+        has_active_polyglot_include = False
 
         for line in active_content.splitlines():
             line_stripped = line.strip()
@@ -1477,6 +1486,9 @@ class ManifestValidator:
             else:
                 active_included_rules.add(target_path.name)
 
+            if label == self.POLYGLOT_INCLUDE_LABEL and clean_target == self.POLYGLOT_RULE:
+                has_active_polyglot_include = True
+
         for rule_name in self.TRICAMERAL_RULES:
             if rule_name not in active_included_rules:
                 errors.append(
@@ -1498,6 +1510,61 @@ class ManifestValidator:
                         f"Legacy monolithic rule 'rules/{legacy_rule}' must not be referenced in 'rules/AGENTS.md'",
                     )
                 )
+
+        # Polyglot standards rule validation ([INTEG-POLY-02], [ERR-INTEG-POLY-02], [ERR-INTEG-POLY-05])
+        if require_polyglot is None:
+            try:
+                require_polyglot = (rules_dir.parent / "plugin.json").is_file() or rules_dir.resolve() == (REPO_ROOT / "rules").resolve()
+            except Exception:
+                require_polyglot = (rules_dir.parent / "plugin.json").is_file()
+
+        polyglot_rule = rules_dir / self.POLYGLOT_RULE
+        polyglot_exists = polyglot_rule.is_file()
+
+        if require_polyglot and not polyglot_exists:
+            errors.append(
+                ValidationError(
+                    polyglot_rule,
+                    "RULE_NOT_FOUND",
+                    f"Required polyglot rule 'rules/{self.POLYGLOT_RULE}' does not exist",
+                )
+            )
+
+        if polyglot_exists:
+            try:
+                poly_content = polyglot_rule.read_text(encoding="utf-8")
+                if not poly_content.strip():
+                    errors.append(
+                        ValidationError(
+                            polyglot_rule,
+                            "RULE_EMPTY",
+                            f"Required polyglot rule 'rules/{self.POLYGLOT_RULE}' is empty",
+                        )
+                    )
+                else:
+                    poly_lines = len(poly_content.splitlines())
+                    poly_bytes = len(poly_content.encode("utf-8"))
+                    if poly_lines > 150 or poly_bytes >= 8192:
+                        errors.append(
+                            ValidationError(
+                                polyglot_rule,
+                                "RULE_SIZE_EXCEEDED",
+                                f"Rule 'rules/{self.POLYGLOT_RULE}' exceeds progressive disclosure ceiling "
+                                f"({poly_lines} lines > 150, or {poly_bytes} bytes >= 8192 bytes)",
+                            )
+                        )
+            except Exception as exc:
+                errors.append(ValidationError(polyglot_rule, "FILE_READ_ERROR", f"Could not read {self.POLYGLOT_RULE}: {exc}"))
+
+        # Master Composer active include validation for polyglot standards ([INTEG-POLY-02], [ERR-INTEG-POLY-02])
+        if (polyglot_exists or require_polyglot) and not has_active_polyglot_include:
+            errors.append(
+                ValidationError(
+                    master_composer,
+                    "RULE_NOT_INCLUDED",
+                    f"Polyglot standards rule 'rules/{self.POLYGLOT_RULE}' is not included in 'rules/AGENTS.md' via '@[{self.POLYGLOT_INCLUDE_LABEL}]({self.POLYGLOT_RULE})'",
+                )
+            )
 
         # Validate referential integrity for Antigravity include directives across all rule files
         for rule_file in sorted(rules_dir.glob("**/*.md")):
@@ -1987,6 +2054,7 @@ class ManifestValidator:
         css_files: list[Path] = []
         md_files: list[Path] = []
         ts_files: list[Path] = []
+        py_files: list[Path] = []
 
         for t_dir in template_dirs:
             json_files.extend(t_dir.rglob("*.json"))
@@ -1994,12 +2062,14 @@ class ManifestValidator:
             css_files.extend(t_dir.rglob("*.css"))
             md_files.extend(t_dir.rglob("*.md"))
             ts_files.extend(list(t_dir.rglob("*.ts")) + list(t_dir.rglob("*.tsx")))
+            py_files.extend(t_dir.rglob("*.py"))
 
         json_files = sorted(set(json_files))
         html_files = sorted(set(html_files))
         css_files = sorted(set(css_files))
         md_files = sorted(set(md_files))
         ts_files = sorted(set(ts_files))
+        py_files = sorted(set(py_files))
 
         for t_file in json_files:
             try:
@@ -2072,7 +2142,10 @@ class ManifestValidator:
         for ts_file in ts_files:
             errors.extend(self.validate_typescript_template(ts_file, check_contracts=check_core_assets))
 
-        total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files) + len(md_files)
+        for py_file in py_files:
+            errors.extend(self.validate_python_template(py_file))
+
+        total_scanned = len(json_files) + len(html_files) + len(css_files) + len(ts_files) + len(md_files) + len(py_files)
         return total_scanned, errors
 
     def _check_ts_delimiters_and_syntax(self, content: str) -> str | None:
@@ -2325,6 +2398,42 @@ class ManifestValidator:
                                 f"Scenario factory template missing required export contract '{sym}' in {ts_file.name}",
                             )
                         )
+
+        return errors
+
+    def validate_python_template(self, py_file: Path) -> list[ValidationError]:
+        """
+        [INTEG-POLY-01] [ERR-INTEG-POLY-01] Validates Python template assets in local skill resources and templates.
+        Parses source into AST via stdlib ast.parse(), rejects empty files with TEMPLATE_EMPTY,
+        and catches SyntaxError reporting TEMPLATE_PYTHON_SYNTAX_ERROR with exact line number.
+        """
+        errors: list[ValidationError] = []
+        try:
+            content = py_file.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [ValidationError(py_file, "FILE_READ_ERROR", f"Could not read {py_file.name}: {exc}")]
+
+        if not content.strip():
+            return [
+                ValidationError(
+                    py_file,
+                    "TEMPLATE_EMPTY",
+                    f"Template asset '{py_file.name}' is empty",
+                )
+            ]
+
+        try:
+            ast.parse(content, filename=str(py_file))
+        except SyntaxError as exc:
+            line_suffix = f":{exc.lineno}" if exc.lineno is not None else ""
+            errors.append(
+                ValidationError(
+                    py_file,
+                    "TEMPLATE_PYTHON_SYNTAX_ERROR",
+                    f"Python syntax error in {py_file.name}{line_suffix}: {exc.msg}",
+                    line=exc.lineno,
+                )
+            )
 
         return errors
 

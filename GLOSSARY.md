@@ -690,3 +690,24 @@ The operational termination protocol distinguishing session responsibilities:
 - In **Worker & Evaluation Sessions** (`/implement`, `/code-review`, `/security-audit`, `/pr`): `Recommend-and-Stop` strictly requires confirming local execution, advising the operator to return to the Command Center, and halting execution immediately without generating downstream phase commands or calculating subsequent frontiers.
 _Avoid_: Monolithic Recommend-and-Stop, worker downstream drift, blanket next-step emissions
 
+**Polyglot Quality Standards**:
+The architectural extension translating Total TypeScript rigor into equivalent strict typechecking, boundary parsing, and error-handling idioms across Python (`mypy --strict`, Pydantic v2 schemas), Go (minimal boundary interfaces, explicit error wrapping with `%w`), and Rust (ownership discipline, strict `Result<T, E>` / `Option<T>` with `?` operator over blind unwrap), codified under `rules/polyglot-standards.md`.
+_Avoid_: TypeScript-only quality standards, loose typing in backends, ecosystem fragmentation
+
+**Zero-Dependency AST Transformer (Stdlib AST Codemod)**:
+The macro-refactoring pattern utilizing host standard libraries (such as Python 3 stdlib `ast.NodeTransformer` + `ast.unparse` or native TypeScript Compiler API) to perform deterministic, codebase-wide AST mutations in $<2$ seconds without requiring external compiler wrappers or global pip/npm dependencies inside the core plugin.
+_Avoid_: Third-party wrapper codemod, regex batch replacement, unverified batch modification
+
+**Polyglot Compiler Cascade**:
+The deterministic 4-tier compiler verification cascade in `scripts/codemod.sh` and execution gates that dynamically infers and executes post-transformation verification (`tsc --noEmit`, `mypy --strict`, `cargo check`, or `go vet`) based on CLI arguments, project build scripts, and root configuration manifests, automatically triggering `git checkout -- .` on syntax or typing regressions.
+_Avoid_: Hardcoded tsc runner, blind language assumptions, manual compiler flag passing
+
+**Dual-Mode Polyglot Fixtures**:
+Type-safe test state and fixture generation (`/scenario`) synthesized directly from domain models across multiple programming languages, providing deterministic in-memory mock objects (`--memory`) for unit TDD and topologically sorted relational database seeders (`--db`) with foreign-key integrity for worktree integration tests.
+_Avoid_: Hand-rolled mock dicts, raw untyped SQL seeders, divergent fixture generators
+
+**Polyglot Threat Vector Matrix**:
+The cross-ecosystem vulnerability classification mapping the 5 full-stack threat vectors (IDOR/tenancy, unauthenticated boundary endpoints, schema validation, mass assignment, and secret exposure) across TypeScript (Next.js/Prisma), Python (FastAPI/SQLAlchemy/Django), Go (Gin/GORM/sqlc), and Rust (Axum/Actix/SQLx).
+_Avoid_: Single-framework security audit, frontend-only threat modeling, surface-level regex audits
+
+
