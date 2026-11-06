@@ -3061,6 +3061,144 @@ class TestModularPolyglotStandardsRules(unittest.TestCase):
             self.assertTrue(len(size_errors) >= 1, f"Expected RULE_SIZE_EXCEEDED for >= 8 KB, got: {errors}")
 
 
+class TestManifestValidatorPolyglotRuleInclusionAndSizeCeiling(unittest.TestCase):
+    """
+    Test suite for Ticket 03: ManifestValidator Polyglot Rule Inclusion and Size Ceiling Validation.
+    Verifies scenarios [INTEG-POLY-02] and [ERR-INTEG-POLY-02].
+    """
+
+    def setUp(self):
+        self.validator = ManifestValidator() if ManifestValidator is not None else None
+        self.assertTrue(self.validator is not None, "ManifestValidator must be importable")
+
+    def test_rules_integ_poly_02_master_composer_polyglot_rule_inclusion_validation(self):
+        """[INTEG-POLY-02] Master Composer polyglot rule inclusion validation."""
+        # 1. Real repository verification: rules/polyglot-standards.md exists, non-empty,
+        # included in rules/AGENTS.md via @[polyglot-standards](polyglot-standards.md),
+        # complies with size ceiling (<= 150 lines, < 8192 bytes), and validate_rules reports 0 errors.
+        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
+        self.assertTrue(polyglot_rule.is_file(), "rules/polyglot-standards.md must exist on disk")
+        content = polyglot_rule.read_text(encoding="utf-8")
+        self.assertTrue(content.strip(), "rules/polyglot-standards.md must be non-empty")
+        lines = len(content.splitlines())
+        bytes_len = len(content.encode("utf-8"))
+        self.assertLessEqual(lines, 150, f"Line count {lines} exceeds 150 lines")
+        self.assertLess(bytes_len, 8192, f"Byte size {bytes_len} exceeds 8192 bytes")
+
+        scanned, errors = self.validator.validate_rules(REPO_ROOT / "rules")
+        polyglot_errors = [e for e in errors if "polyglot-standards" in str(e.file_path) or "polyglot" in e.message.lower()]
+        self.assertEqual(polyglot_errors, [], f"Expected 0 polyglot rule errors in real repo, got: {polyglot_errors}")
+
+        # 2. Mock plugin rules directory: missing polyglot-standards.md reports RULE_NOT_FOUND
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "plugin.json").write_text('{"name": "test-plugin"}', encoding="utf-8")
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            for tr in ("gemini-behavior-guardrails.md", "operational-invariants.md", "code-quality-invariants.md"):
+                (rules_dir / tr).write_text(f"# {tr}\n", encoding="utf-8")
+            (rules_dir / "AGENTS.md").write_text(
+                "# Master\n"
+                "@[behavior-guardrails](gemini-behavior-guardrails.md)\n"
+                "@[operational-invariants](operational-invariants.md)\n"
+                "@[code-quality-invariants](code-quality-invariants.md)\n"
+                "@[polyglot-standards](polyglot-standards.md)\n",
+                encoding="utf-8",
+            )
+            # polyglot-standards.md is not created
+            _, errors = self.validator.validate_rules(rules_dir)
+            not_found_errors = [e for e in errors if e.category == "RULE_NOT_FOUND" and "polyglot-standards" in str(e.file_path)]
+            self.assertTrue(len(not_found_errors) >= 1, f"Expected RULE_NOT_FOUND for missing polyglot-standards.md, got: {errors}")
+
+        # 3. Mock plugin rules directory: empty polyglot-standards.md reports RULE_EMPTY
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "plugin.json").write_text('{"name": "test-plugin"}', encoding="utf-8")
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            for tr in ("gemini-behavior-guardrails.md", "operational-invariants.md", "code-quality-invariants.md"):
+                (rules_dir / tr).write_text(f"# {tr}\n", encoding="utf-8")
+            (rules_dir / "AGENTS.md").write_text(
+                "# Master\n"
+                "@[behavior-guardrails](gemini-behavior-guardrails.md)\n"
+                "@[operational-invariants](operational-invariants.md)\n"
+                "@[code-quality-invariants](code-quality-invariants.md)\n"
+                "@[polyglot-standards](polyglot-standards.md)\n",
+                encoding="utf-8",
+            )
+            (rules_dir / "polyglot-standards.md").write_text("   \n\n  ", encoding="utf-8")
+            _, errors = self.validator.validate_rules(rules_dir)
+            empty_errors = [e for e in errors if e.category == "RULE_EMPTY" and "polyglot-standards" in str(e.file_path)]
+            self.assertTrue(len(empty_errors) >= 1, f"Expected RULE_EMPTY for empty polyglot-standards.md, got: {errors}")
+
+    def test_rules_err_integ_poly_02_rejection_of_uncomposed_polyglot_rule_file(self):
+        """[ERR-INTEG-POLY-02] Rejection of uncomposed polyglot rule file."""
+        # 1. polyglot-standards.md exists on disk but is omitted from rules/AGENTS.md
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            for tr in ("gemini-behavior-guardrails.md", "operational-invariants.md", "code-quality-invariants.md"):
+                (rules_dir / tr).write_text(f"# {tr}\n", encoding="utf-8")
+            (rules_dir / "AGENTS.md").write_text(
+                "# Master\n"
+                "@[behavior-guardrails](gemini-behavior-guardrails.md)\n"
+                "@[operational-invariants](operational-invariants.md)\n"
+                "@[code-quality-invariants](code-quality-invariants.md)\n",
+                encoding="utf-8",
+            )
+            (rules_dir / "polyglot-standards.md").write_text("# Polyglot Standards\nValid content\n", encoding="utf-8")
+
+            _, errors = self.validator.validate_rules(rules_dir)
+            not_included = [e for e in errors if e.category == "RULE_NOT_INCLUDED"]
+            self.assertTrue(len(not_included) >= 1, f"Expected RULE_NOT_INCLUDED when omitted from AGENTS.md, got: {errors}")
+            err = not_included[0]
+            self.assertEqual(err.file_path, rules_dir / "AGENTS.md")
+            self.assertIn("polyglot-standards", err.message)
+
+        # 2. polyglot-standards.md exists on disk but directive is commented out in HTML comment
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            for tr in ("gemini-behavior-guardrails.md", "operational-invariants.md", "code-quality-invariants.md"):
+                (rules_dir / tr).write_text(f"# {tr}\n", encoding="utf-8")
+            (rules_dir / "AGENTS.md").write_text(
+                "# Master\n"
+                "@[behavior-guardrails](gemini-behavior-guardrails.md)\n"
+                "@[operational-invariants](operational-invariants.md)\n"
+                "@[code-quality-invariants](code-quality-invariants.md)\n"
+                "<!-- @[polyglot-standards](polyglot-standards.md) -->\n",
+                encoding="utf-8",
+            )
+            (rules_dir / "polyglot-standards.md").write_text("# Polyglot Standards\nValid content\n", encoding="utf-8")
+
+            _, errors = self.validator.validate_rules(rules_dir)
+            not_included = [e for e in errors if e.category == "RULE_NOT_INCLUDED"]
+            self.assertTrue(len(not_included) >= 1, f"Expected RULE_NOT_INCLUDED when directive is in HTML comment, got: {errors}")
+
+        # 3. polyglot-standards.md exists on disk but has incorrect label in directive
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            rules_dir = tmppath / "rules"
+            rules_dir.mkdir(parents=True)
+            for tr in ("gemini-behavior-guardrails.md", "operational-invariants.md", "code-quality-invariants.md"):
+                (rules_dir / tr).write_text(f"# {tr}\n", encoding="utf-8")
+            (rules_dir / "AGENTS.md").write_text(
+                "# Master\n"
+                "@[behavior-guardrails](gemini-behavior-guardrails.md)\n"
+                "@[operational-invariants](operational-invariants.md)\n"
+                "@[code-quality-invariants](code-quality-invariants.md)\n"
+                "@[wrong-label](polyglot-standards.md)\n",
+                encoding="utf-8",
+            )
+            (rules_dir / "polyglot-standards.md").write_text("# Polyglot Standards\nValid content\n", encoding="utf-8")
+
+            _, errors = self.validator.validate_rules(rules_dir)
+            not_included = [e for e in errors if e.category == "RULE_NOT_INCLUDED"]
+            self.assertTrue(len(not_included) >= 1, f"Expected RULE_NOT_INCLUDED when directive has wrong label, got: {errors}")
+
+
 if __name__ == "__main__":
     filtered_args = []
     for arg in sys.argv:

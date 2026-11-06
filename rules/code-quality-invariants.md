@@ -37,4 +37,4 @@ Engineering standards and architectural invariants across all codebases.
 ## 5. Pre-Review Static Typing & Public Seam Integrity ([TYPE-01])
 
 - **Static Type Verification Mandate**: Before calling `/code-review` or requesting review, all staged changes MUST pass static type verification (`python3 -m mypy src/`, `tsc --noEmit`). Zero compiler or typechecker errors allowed.
-- **Unchecked Any & Missing Types Ban**: Public function parameters and return types at architectural seams must be explicitly typed. Unchecked `Any` casts, missing parameter annotations, or missing return types on public seams are strictly prohibited.
+- **Unchecked Any & Missing Types Ban ([ERR-POLY-RULE-03])**: Public function parameters and return types at architectural seams must be explicitly typed across TypeScript, Python, Go, and Rust. Unchecked `Any` casts, missing parameter annotations, or missing return types on public seams are strictly prohibited.
