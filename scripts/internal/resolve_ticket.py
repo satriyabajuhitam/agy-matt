@@ -1303,9 +1303,11 @@ def format_operator_handoff(
     prefer_paths: bool = True,
     lean_summary: bool = False,
     artifact_path: Path | str | None = None,
+    lean: bool = False,
 ) -> str:
     """
-    [HAND-01] [HAND-02] [API-01] [API-02] Formats operator hand-off and terminal execution recommendations:
+    [HAND-01] [HAND-02] [API-01] [API-02] [ADR-0047] Formats operator hand-off and terminal execution recommendations:
+    - If lean is True, strictly emits standalone 1-line execution command blocks in 4-backtick bash blocks per ADR 0047.
     - If lean_summary is True, strictly outputs the standardized Lean 3-Line Summary Protocol ([API-02], [SUMM-01]).
     - If uncompleted downstream tickets exist, inspects the feature DAG and prints
       a clean copy-pasteable '/implement <NN>' command for the next unblocked frontier ticket,
@@ -1357,7 +1359,7 @@ def format_operator_handoff(
             target_issues_dir = base_path
 
     if dag_complete:
-        if lean_summary:
+        if lean_summary and not lean:
             total_t = len(tg_tickets) if tg_tickets else None
             resolved_t = len(tg_tickets) if tg_tickets else None
             return v.format_chat_handoff(
@@ -1370,10 +1372,50 @@ def format_operator_handoff(
                 task_graph_path=tg_file,
                 phase="Code Review",
             )
+
+        target_f_dir = tg_file.parent if tg_file else (target_issues_dir.parent if target_issues_dir.name == "issues" else target_issues_dir)
+        cr_artifact = target_f_dir / "code-review.md" if target_f_dir else None
+        cr_has_pass = False
+        if cr_artifact and cr_artifact.is_file():
+            try:
+                cr_txt = cr_artifact.read_text(encoding="utf-8").upper()
+                if "PASS" in cr_txt and "FAIL" not in cr_txt:
+                    cr_has_pass = True
+            except Exception:
+                pass
+
+        sa_artifact = target_f_dir / "security-audit.md" if target_f_dir else None
+        sa_has_pass = False
+        if sa_artifact and sa_artifact.is_file():
+            try:
+                sa_txt = sa_artifact.read_text(encoding="utf-8").upper()
+                if "PASS" in sa_txt and "FAIL" not in sa_txt:
+                    sa_has_pass = True
+            except Exception:
+                pass
+
+        if cr_has_pass and not sa_has_pass:
+            target_phase = "security-audit"
+        elif cr_has_pass and sa_has_pass:
+            target_phase = "pr"
+        else:
+            target_phase = "code-review"
+
+        if lean:
+            return format_evaluation_brief(
+                target_phase,
+                tracker_dir_or_feature_dir=target_issues_dir,
+                task_graph_path=tg_file,
+                root_dir=getattr(v, "repo_root", None),
+                validator=v,
+                include_heading=False,
+                lean=True,
+            )
+
         notice = format_dag_completion_notice(True)
         try:
             eval_brief = format_evaluation_brief(
-                "code-review",
+                target_phase,
                 tracker_dir_or_feature_dir=target_issues_dir,
                 task_graph_path=tg_file,
                 root_dir=getattr(v, "repo_root", None),
@@ -1418,7 +1460,7 @@ def format_operator_handoff(
                     if all(b in resolved_ids for b in t["blockers"]):
                         frontier.append(t["id"])
 
-    if lean_summary:
+    if lean_summary and not lean:
         enriched_frontier: list[dict[str, Any]] = []
         for raw_id in frontier:
             clean_id = str(raw_id).strip().lstrip("#")
@@ -1542,6 +1584,21 @@ def format_operator_handoff(
             executable_commands.append(target_cmd)
 
         if executable_commands:
+            if lean:
+                blocks: list[str] = []
+                for cmd_target in executable_commands:
+                    disp_path = str(cmd_target)
+                    if not disp_path.startswith(".scratch/") and target_issues_dir.is_dir():
+                        clean_target_id = Path(disp_path).stem.split("-")[0] if "-" in Path(disp_path).stem else Path(disp_path).stem
+                        matches = sorted(target_issues_dir.glob(f"{clean_target_id}-*.md")) or sorted(target_issues_dir.glob(f"{clean_target_id}.md"))
+                        if matches:
+                            disp_path = _normalize_ticket_display_path(matches[0], root_dir=getattr(v, "repo_root", None))
+                    elif not disp_path.startswith(".scratch/") and tg_file:
+                        slug = tg_file.parent.name
+                        disp_path = f".scratch/{slug}/issues/{cmd_target}.md"
+                    blocks.append(f"````bash\n/implement {disp_path}\n````")
+                return "\n\n".join(blocks)
+
             next_commands = "\n".join(f"  /implement {tid}" for tid in executable_commands)
             return (
                 "\n\nNext Steps:\n"
@@ -1550,7 +1607,10 @@ def format_operator_handoff(
             )
 
         if in_progress_count > 0:
-            return "\n\n> ⏳ Standby: All active frontier tickets are currently in-progress in other sessions."
+            standby_msg = "> ⏳ Standby: All active frontier tickets are currently in-progress in other sessions."
+            if lean:
+                return standby_msg
+            return f"\n\n{standby_msg}"
 
     return ""
 
@@ -1561,6 +1621,7 @@ def format_next_step_guidance(
     dag_complete: bool,
     lean_summary: bool = False,
     artifact_path: Path | str | None = None,
+    lean: bool = False,
 ) -> str:
     """
     [RES-01] [API-01] [API-02] Formats next-step execution commands.
@@ -1572,6 +1633,7 @@ def format_next_step_guidance(
         dag_complete=dag_complete,
         lean_summary=lean_summary,
         artifact_path=artifact_path,
+        lean=lean,
     )
 
 
@@ -4366,10 +4428,12 @@ def render_task_dashboard(
                 feature_dir_or_target=eval_target,
                 root_dir=base_root,
                 validator=v,
-                include_heading=True,
+                include_heading=False if lean else True,
                 lean=lean,
             )
-            if any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
+            if lean:
+                chat_stream = eval_brief
+            elif any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
                 chat_stream = (
                     "🎉 Phase 5: Code Review is complete (verdict: PASS)!\n\n"
                     f"{eval_brief}"
@@ -4386,10 +4450,12 @@ def render_task_dashboard(
                 feature_dir_or_target=eval_target,
                 root_dir=base_root,
                 validator=v,
-                include_heading=True,
+                include_heading=False if lean else True,
                 lean=lean,
             )
-            if any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
+            if lean:
+                chat_stream = eval_brief
+            elif any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
                 chat_stream = (
                     "🎉 Phase 6: Semantic Security Audit is complete (verdict: PASS)!\n\n"
                     f"{eval_brief}"
@@ -4406,10 +4472,12 @@ def render_task_dashboard(
                 feature_dir_or_target=eval_target,
                 root_dir=base_root,
                 validator=v,
-                include_heading=True,
+                include_heading=False if lean else True,
                 lean=lean,
             )
-            if any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
+            if lean:
+                chat_stream = eval_brief
+            elif any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
                 chat_stream = (
                     "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
                     f"{eval_brief}"
@@ -8783,7 +8851,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 search_target,
                 root_dir=root_arg,
                 validator=validator,
-                lean=bool(getattr(args, "lean_summary", False)),
+                lean=True,
             )
             sys.stdout.write(dash_res.artifact + "\n\n" + dash_res.chat_stream + "\n")
             return 0

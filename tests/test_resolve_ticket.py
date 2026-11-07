@@ -7039,8 +7039,9 @@ class TestRenderTaskDashboard(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
         self.assertIn("## Stage II: Implementation Swarm", proc.stdout)
-        self.assertIn("Target Ticket:", proc.stdout)
+        self.assertIn("````bash\n/implement .scratch/operator-command-center-flow/issues/01-visual.md\n````", proc.stdout)
         self.assertIn("01-visual.md", proc.stdout)
+        self.assertNotIn("Target Ticket:", proc.stdout)
 
 
 
@@ -12728,10 +12729,304 @@ class TestFinalFrontierLeanCommandAndStandbyProtection(unittest.TestCase):
         self.assertIn("in-progress", proc_standby.stdout)
 
 
+class TestDashboardAndOperatorHandoffLeanCommandSynchronization(unittest.TestCase):
+    """
+    [DASH-08] [ADR-0047] Verifies synchronized ultra-lean 1-line execution command generation
+    in 4-backtick bash code blocks across render_task_dashboard and format_operator_handoff,
+    completely eliminating all multi-line conversational prompt sediment and Indonesian text.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.feature_slug = "ultra-lean-sync-test"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo()
+        self._setup_sample_feature()
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _init_git_repo(self):
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test Runner"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), capture_output=True, check=True)
+        init_file = self.test_root / "init.txt"
+        init_file.write_text("initial commit\n", encoding="utf-8")
+        subprocess.run(["git", "add", "init.txt"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "chore: initial commit"], cwd=str(self.test_root), capture_output=True, check=True)
+
+    def _setup_sample_feature(self):
+        spec_content = (
+            "# Spec: Dashboard and Handoff Lean Synchronization\n\n"
+            "Target Domain: implement\n"
+            "Target Spec: docs/specs/implement/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] Synchronized 1-line commands across dashboard and handoff\n"
+        )
+        (self.feature_dir / "spec.md").write_text(spec_content, encoding="utf-8")
+
+        ticket_01 = (
+            "# 01: Core Architecture\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-sync-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#render_task_dashboard\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "01-core-architecture.md").write_text(ticket_01, encoding="utf-8")
+
+        ticket_02 = (
+            "# 02: Service Layer\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-sync-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#render_task_dashboard\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "02-service-layer.md").write_text(ticket_02, encoding="utf-8")
+
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-core-architecture.md) | Core Architecture | None | ⏳ ready-for-agent | - |\n"
+            "| [02](issues/02-service-layer.md) | Service Layer | None | ⏳ ready-for-agent | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+    def test_dashboard_lean_stream_active_frontier_worker_starter_commands(self):
+        """
+        [LEAN-WORKER-01] [LEAN-WORKER-02] GIVEN an active session dashboard rendering via
+        render_task_dashboard with lean=True,
+        WHEN the dashboard outputs active frontier recommendations,
+        THEN all output blocks emit 4-backtick enclosed 1-line execution commands
+        (`/implement .scratch/<slug>/issues/<NN>-<slug>.md`),
+        AND zero multi-line conversational prompt sediment or Indonesian boilerplate.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        dashboard = render_task_dashboard(self.feature_dir, root_dir=self.test_root, lean=True)
+
+        cmd_01 = f"````bash\n/implement .scratch/{self.feature_slug}/issues/01-core-architecture.md\n````"
+        cmd_02 = f"````bash\n/implement .scratch/{self.feature_slug}/issues/02-service-layer.md\n````"
+
+        self.assertIn(cmd_01, dashboard.chat_stream)
+        self.assertIn(cmd_02, dashboard.chat_stream)
+        self.assertNotIn("Saya ingin", dashboard.chat_stream)
+        self.assertNotIn("Instruksi Pengerjaan", dashboard.chat_stream)
+        self.assertNotIn("Target Ticket:", dashboard.chat_stream)
+        self.assertNotIn("Architectural Seam:", dashboard.chat_stream)
+        self.assertNotIn("Verification Gate:", dashboard.chat_stream)
+        self.assertNotIn("Frontier Option", dashboard.chat_stream)
+
+    def test_dashboard_lean_stream_downstream_phase_prompts(self):
+        """
+        [BRIEF-01] [BRIEF-02] [LEAN-EVAL-01] GIVEN an active session dashboard rendering via
+        render_task_dashboard with lean=True,
+        WHEN the dashboard outputs downstream phase prompts (Phases 5, 6, 7),
+        THEN all output blocks emit 4-backtick enclosed 1-line execution commands
+        (`/code-review --fix`, `/security-audit --fix`, `/pr`),
+        completely eliminating all multi-line conversational prompt sediment.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        # Mark all tickets resolved
+        t01_resolved = (
+            "# 01: Core Architecture\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-sync-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#render_task_dashboard\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "01-core-architecture.md").write_text(t01_resolved, encoding="utf-8")
+
+        t02_resolved = (
+            "# 02: Service Layer\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-sync-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#render_task_dashboard\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "02-service-layer.md").write_text(t02_resolved, encoding="utf-8")
+
+        tg_resolved = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-core-architecture.md) | Core Architecture | None | ✅ resolved | abc1234 |\n"
+            "| [02](issues/02-service-layer.md) | Service Layer | None | ✅ resolved | def5678 |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_resolved, encoding="utf-8")
+
+        # 1. Phase 5: Code Review
+        dash_p5 = render_task_dashboard(self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(dash_p5.chat_stream.strip(), "````bash\n/code-review --fix\n````")
+        self.assertNotIn("100% complete", dash_p5.chat_stream)
+        self.assertNotIn("Phase 4 Implementation is complete", dash_p5.chat_stream)
+        self.assertNotIn("Proceed to Phase 5", dash_p5.chat_stream)
+        self.assertNotIn("Instruksi Pengerjaan", dash_p5.chat_stream)
+
+        # 2. Phase 6: Security Audit (CR PASS)
+        (self.feature_dir / "code-review.md").write_text("# Code Review\nverdict: PASS\n", encoding="utf-8")
+        dash_p6 = render_task_dashboard(self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(dash_p6.chat_stream.strip(), "````bash\n/security-audit --fix\n````")
+        self.assertNotIn("verdict: PASS)!", dash_p6.chat_stream)
+        self.assertNotIn("Proceed to Phase 6", dash_p6.chat_stream)
+        self.assertNotIn("Instruksi Pengerjaan", dash_p6.chat_stream)
+
+        # 3. Phase 7: Pull Request (SA PASS)
+        (self.feature_dir / "security-audit.md").write_text("# Security Audit\nverdict: PASS\n", encoding="utf-8")
+        dash_p7 = render_task_dashboard(self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(dash_p7.chat_stream.strip(), "````bash\n/pr\n````")
+        self.assertNotIn("verdict: PASS)!", dash_p7.chat_stream)
+        self.assertNotIn("Proceed to Phase 7", dash_p7.chat_stream)
+        self.assertNotIn("Instruksi Pengerjaan", dash_p7.chat_stream)
+
+    def test_dashboard_lean_stream_operator_handoff_worker_and_evaluation(self):
+        """
+        [ADR-0047] GIVEN the operator handoff formatter (format_operator_handoff),
+        WHEN formatting worker and evaluation briefs with lean=True,
+        THEN it adheres strictly to ADR 0047 by emitting standalone 1-line execution command blocks
+        without Indonesian conversational narrative text or redundant context fields.
+        """
+        from scripts.internal.resolve_ticket import format_operator_handoff
+
+        # Worker handoff with uncompleted tickets
+        handoff_worker = format_operator_handoff(self.issues_dir, lean=True)
+        cmd_01 = f"````bash\n/implement .scratch/{self.feature_slug}/issues/01-core-architecture.md\n````"
+        cmd_02 = f"````bash\n/implement .scratch/{self.feature_slug}/issues/02-service-layer.md\n````"
+
+        self.assertIn(cmd_01, handoff_worker)
+        self.assertIn(cmd_02, handoff_worker)
+        self.assertNotIn("Next Steps:", handoff_worker)
+        self.assertNotIn("discretion", handoff_worker.lower())
+        self.assertNotIn("Instruksi Pengerjaan", handoff_worker)
+        self.assertNotIn("Saya ingin", handoff_worker)
+
+        # Evaluation handoff when all tickets resolved
+        t01_resolved = (
+            "# 01: Core Architecture\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-sync-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#render_task_dashboard\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "01-core-architecture.md").write_text(t01_resolved, encoding="utf-8")
+
+        t02_resolved = (
+            "# 02: Service Layer\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-sync-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#render_task_dashboard\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "02-service-layer.md").write_text(t02_resolved, encoding="utf-8")
+
+        tg_resolved = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-core-architecture.md) | Core Architecture | None | ✅ resolved | abc1234 |\n"
+            "| [02](issues/02-service-layer.md) | Service Layer | None | ✅ resolved | def5678 |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_resolved, encoding="utf-8")
+
+        handoff_eval = format_operator_handoff(self.issues_dir, dag_complete=True, lean=True)
+        self.assertEqual(handoff_eval.strip(), "````bash\n/code-review --fix\n````")
+        self.assertNotIn("FEATURE MILESTONE COMPLETE", handoff_eval)
+        self.assertNotIn("=" * 80, handoff_eval)
+        self.assertNotIn("Target Spec:", handoff_eval)
+        self.assertNotIn("Delta Spec:", handoff_eval)
+        self.assertNotIn("Git Diff Range:", handoff_eval)
+
+    def test_dashboard_lean_stream_cli_render_dashboard(self):
+        """
+        [ADR-0047] GIVEN an active session dashboard rendering via resolve_ticket.py --render-dashboard,
+        WHEN the dashboard outputs active frontier recommendations and downstream phase prompts,
+        THEN all output blocks emit 4-backtick enclosed 1-line execution commands
+        (/implement <explicit-path>, /code-review --fix, /security-audit --fix, /pr),
+        completely eliminating all multi-line conversational prompt sediment.
+        """
+        # 1. Unblocked frontier tickets via CLI
+        proc_frontier = subprocess.run(
+            [
+                str(self.script_path),
+                "--render-dashboard",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_frontier.returncode, 0, f"STDERR: {proc_frontier.stderr}")
+        cmd_01 = f"````bash\n/implement .scratch/{self.feature_slug}/issues/01-core-architecture.md\n````"
+        self.assertIn(cmd_01, proc_frontier.stdout)
+        self.assertNotIn("Target Ticket:", proc_frontier.stdout)
+        self.assertNotIn("Architectural Seam:", proc_frontier.stdout)
+        self.assertNotIn("Instruksi Pengerjaan", proc_frontier.stdout)
+        self.assertNotIn("Frontier Option", proc_frontier.stdout)
+
+        # 2. Mark all tickets resolved, run CLI again -> emits /code-review --fix
+        t01_resolved = (
+            "# 01: Core Architecture\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-sync-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#render_task_dashboard\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "01-core-architecture.md").write_text(t01_resolved, encoding="utf-8")
+
+        t02_resolved = (
+            "# 02: Service Layer\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-sync-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#render_task_dashboard\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "02-service-layer.md").write_text(t02_resolved, encoding="utf-8")
+
+        tg_resolved = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-core-architecture.md) | Core Architecture | None | ✅ resolved | abc1234 |\n"
+            "| [02](issues/02-service-layer.md) | Service Layer | None | ✅ resolved | def5678 |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_resolved, encoding="utf-8")
+
+        proc_eval = subprocess.run(
+            [
+                str(self.script_path),
+                "--render-dashboard",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_eval.returncode, 0, f"STDERR: {proc_eval.stderr}")
+        self.assertIn("````bash\n/code-review --fix\n````", proc_eval.stdout)
+        self.assertNotIn("100% complete", proc_eval.stdout)
+        self.assertNotIn("Phase 4 Implementation is complete", proc_eval.stdout)
+        self.assertNotIn("Instruksi Pengerjaan", proc_eval.stdout)
 
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
