@@ -7758,7 +7758,7 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         self.assertIn("Phase: /code-review", dashboard.chat_stream)
         self.assertIn("Target Spec:", dashboard.chat_stream)
         self.assertIn("Git Diff Range:", dashboard.chat_stream)
-        self.assertIn("Instruksi Pengerjaan:", dashboard.chat_stream)
+        self.assertIn("Execution Instructions:", dashboard.chat_stream)
 
         self.assertTrue(dashboard.all_resolved)
 
@@ -11024,12 +11024,12 @@ class TestLeanEvaluationStarterCommands(unittest.TestCase):
         # Default or explicit lean=False retains detailed 20-line boilerplate
         cr_detailed = format_evaluation_brief("code-review", self.feature_dir, root_dir=self.test_root, lean=False)
         self.assertIn("docs/specs/agy-matt/spec.md", cr_detailed)
-        self.assertIn("Instruksi Pengerjaan", cr_detailed)
+        self.assertIn("Execution Instructions", cr_detailed)
         self.assertIn("/code-review --fix", cr_detailed)
 
         cr_default = format_evaluation_brief("code-review", self.feature_dir, root_dir=self.test_root)
         self.assertIn("docs/specs/agy-matt/spec.md", cr_default)
-        self.assertIn("Instruksi Pengerjaan", cr_default)
+        self.assertIn("Execution Instructions", cr_default)
 
     def test_lean_evaluation_starter_command_cli_flag(self):
         # 1. CLI --eval-brief --lean
@@ -11119,6 +11119,168 @@ class TestLeanEvaluationStarterCommands(unittest.TestCase):
         )
         self.assertIn("````bash\n/pr\n````", dash_pr_lean.chat_stream)
         self.assertNotIn("Instruksi Pengerjaan", dash_pr_lean.chat_stream)
+
+class TestUltraLeanEvaluationCommands(unittest.TestCase):
+    """
+    [PRUNE-01] [PRUNE-02] Verifies complete excision of legacy narrative Indonesian prompt
+    boilerplate, dual-maintenance fallback mechanisms, and prompt sediment per ADR 0047.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.feature_slug = "ultra-lean-eval-test"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo()
+        self._setup_sample_feature()
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _init_git_repo(self):
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test Runner"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), capture_output=True, check=True)
+        init_file = self.test_root / "init.txt"
+        init_file.write_text("initial commit\n", encoding="utf-8")
+        subprocess.run(["git", "add", "init.txt"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "chore: initial commit"], cwd=str(self.test_root), capture_output=True, check=True)
+
+    def _setup_sample_feature(self):
+        spec_content = (
+            "# Spec Delta: Ultra Lean Commands\n\n"
+            "Target Domain: agy-matt\n"
+            "Target Spec: docs/specs/agy-matt/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[PRUNE-01]**: Excise Indonesian narrative prompt sediment\n"
+            "- [ ] **[PRUNE-02]**: TestUltraLeanEvaluationCommands verification\n"
+        )
+        (self.feature_dir / "spec.md").write_text(spec_content, encoding="utf-8")
+
+        ticket_01 = (
+            "# 01: Prune Sediment\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-eval-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#format_single_starter_prompt\n"
+            "**Verification:** pytest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "01-prune-sediment.md").write_text(ticket_01, encoding="utf-8")
+
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-prune-sediment.md) | Prune Sediment | None | ✅ resolved | abc1234 |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+    def test_prune_01_no_indonesian_conversational_text_in_source(self):
+        """
+        [PRUNE-01] GIVEN scripts/internal/resolve_ticket.py,
+        WHEN inspecting source code,
+        THEN all legacy conversational Indonesian prompt templates and instructions are completely excised.
+        """
+        script_file = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        content = script_file.read_text(encoding="utf-8")
+
+        prohibited_phrases = [
+            "Saya ingin menyelesaikan tiket",
+            "Saya ingin menjalankan security audit",
+            "Saya ingin membuat pull request",
+            "Saya ingin menjalankan code review",
+            "Instruksi Pengerjaan:",
+            "Jika ditemukan kerentanan (FAIL)",
+            "Jika hasil audit menemukan temuan (FAIL)",
+            "PENTING: Ini adalah tiket terakhir pada DAG",
+            "PENTING: Jangan membuat prompt untuk tiket selanjutnya",
+            "Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa tiket telah selesai",
+            "Selesaikan giliran dengan Recommend-and-Stop: cukup konfirmasi bahwa tiket telah selesai",
+            "Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa security audit telah PASS",
+            "Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa code review telah PASS",
+        ]
+        for phrase in prohibited_phrases:
+            self.assertNotIn(phrase, content, f"Prohibited Indonesian phrase found in resolve_ticket.py: '{phrase}'")
+
+    def test_prune_01_format_single_starter_prompt_no_indonesian_boilerplate(self):
+        """
+        [PRUNE-01] Validates that format_single_starter_prompt contains zero Indonesian conversational text.
+        """
+        from scripts.internal.resolve_ticket import format_single_starter_prompt
+
+        ticket = {
+            "path": ".scratch/test-feature/issues/01-test.md",
+            "id": "01",
+            "title": "Test Ticket",
+            "seam": "src/module.py#func",
+            "verification": "python3 -m unittest tests/test_mod.py",
+            "scenario_tags": ["TAG-01"],
+        }
+
+        # 1. Standard frontier ticket prompt
+        prompt = format_single_starter_prompt(ticket, is_final_frontier=False)
+        self.assertNotIn("Saya ingin", prompt)
+        self.assertNotIn("Instruksi Pengerjaan", prompt)
+        self.assertNotIn("PENTING:", prompt)
+        self.assertNotIn("Selesaikan giliran", prompt)
+
+        # 2. Final frontier ticket prompt
+        final_prompt = format_single_starter_prompt(ticket, is_final_frontier=True)
+        self.assertNotIn("Saya ingin", final_prompt)
+        self.assertNotIn("Instruksi Pengerjaan", final_prompt)
+        self.assertNotIn("PENTING:", final_prompt)
+        self.assertNotIn("Selesaikan giliran", final_prompt)
+
+    def test_prune_02_ultra_lean_evaluation_commands_direct_api(self):
+        """
+        [PRUNE-02] Validates direct API emission of ultra-lean commands without narrative sediment.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        # 1. /code-review
+        cr_brief = format_evaluation_brief("code-review", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(cr_brief.strip(), "````bash\n/code-review\n````".strip())
+        self.assertNotIn("Instruksi Pengerjaan", cr_brief)
+        self.assertNotIn("Saya ingin", cr_brief)
+        self.assertNotIn("Target Spec:", cr_brief)
+
+        # 2. /security-audit
+        sec_brief = format_evaluation_brief("security-audit", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(sec_brief.strip(), "````bash\n/security-audit\n````".strip())
+        self.assertNotIn("Instruksi Pengerjaan", sec_brief)
+        self.assertNotIn("Saya ingin", sec_brief)
+        self.assertNotIn("Attack Surfaces:", sec_brief)
+
+        # 3. /pr
+        pr_brief = format_evaluation_brief("pr", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(pr_brief.strip(), "````bash\n/pr\n````".strip())
+        self.assertNotIn("Instruksi Pengerjaan", pr_brief)
+        self.assertNotIn("Saya ingin", pr_brief)
+
+    def test_prune_02_cli_eval_brief_ultra_lean(self):
+        """
+        [PRUNE-02] Validates CLI execution for evaluation brief commands.
+        """
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "--eval-brief=code-review",
+                "--lean",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}")
+        self.assertIn("````bash\n/code-review\n````", proc.stdout)
+        self.assertNotIn("Instruksi Pengerjaan", proc.stdout)
+        self.assertNotIn("Saya ingin", proc.stdout)
 
 
 if __name__ == "__main__":

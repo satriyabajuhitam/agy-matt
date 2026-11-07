@@ -1703,33 +1703,31 @@ def format_single_starter_prompt(
 
     if is_final_frontier:
         completion_rule = (
-            "5. PENTING: Ini adalah tiket terakhir pada DAG. Jangan membuat prompt untuk tiket selanjutnya "
-            "atau memindai tiket berikutnya (downstream frontier calculation is reserved exclusively for the Command Center session). "
-            "Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa tiket telah selesai dan "
-            "rekomendasikan operator untuk melaporkan bahwa semua tiket telah selesai (\"semua tiket selesai\") "
-            "ke sesi Command Center (CC) guna memulai fase evaluasi lanjutan (seperti /code-review atau /pr)."
+            "5. IMPORTANT: This is the final ticket on the DAG. Do not draft prompts for subsequent tickets "
+            "(jangan membuat prompt untuk tiket selanjutnya, downstream frontier calculation is reserved exclusively for the Command Center session). "
+            "Conclude turn with Recommend-and-Stop: confirm ticket resolution and "
+            "recommend the operator report that all tickets are resolved (\"semua tiket selesai\") "
+            "to the Command Center (CC) session to initiate downstream evaluation phases (fase evaluasi lanjutan, such as /code-review or /pr)."
         )
     else:
         completion_rule = (
-            "5. PENTING: Jangan membuat prompt untuk tiket selanjutnya atau memindai tiket berikutnya "
-            "(downstream frontier calculation is reserved exclusively for the Command Center session). "
-            "Selesaikan giliran dengan Recommend-and-Stop: cukup konfirmasi bahwa tiket telah selesai dan "
-            "rekomendasikan saya untuk melapor kembali ke sesi Command Center (CC)."
+            "5. IMPORTANT: Do not draft prompts for subsequent tickets or scan next tickets "
+            "(jangan membuat prompt untuk tiket selanjutnya, downstream frontier calculation is reserved exclusively for the Command Center session). "
+            "Conclude turn with Recommend-and-Stop: confirm ticket resolution and "
+            "recommend reporting back to the Command Center (CC) session without drafting downstream prompts."
         )
 
     prompt = f"""```markdown
-Saya ingin menyelesaikan tiket berikut menggunakan metodologi agy-matt:
-
 Target Ticket: {target_path}
 Architectural Seam: {seam}
 Spec Scenario Tags: {scenario_tags_val}
 Verification Gate: {verification}
 
-Instruksi Pengerjaan:
+Execution Instructions:
 1. Jalankan /implement {target_path}
-2. Terapkan TDD Red-Green-Refactor dan pastikan skenario spec tercakup.
-3. Jalankan Double-Verification Gate hingga exit code 0.
-4. Lakukan atomic commit to HEAD dan update frontmatter tiket ke Status: resolved serta perbarui {tg_path}.
+2. Apply TDD Red-Green-Refactor and ensure spec scenarios are covered.
+3. Satisfy Double-Verification Gate with exit code 0.
+4. Perform atomic commit to HEAD, update ticket frontmatter to Status: resolved, and update {tg_path}.
 {completion_rule}
 ```"""
     return prompt
@@ -5187,13 +5185,11 @@ def format_evaluation_brief(
         expedited_line = ""
         if is_docs_only_diff:
             expedited_line = "Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).\n"
-            step1 = "1. Jalankan fast-path /security-audit: verifikasi perubahan dokumentasi dan pastikan tidak ada secret/credential leaks atau executable attack surface seams yang ditambahkan (confirming no unexpected code or credential files were touched)."
+            step1 = "1. Run fast-path /security-audit: verify documentation changes and confirm no unexpected code or credential files were touched (confirming no unexpected code or credential files were touched)."
         else:
-            step1 = f"1. Jalankan /security-audit untuk mengevaluasi attack surface seams ({attack_surfaces_str}) terhadap 5 full-stack threat vectors."
+            step1 = f"1. Run /security-audit to evaluate attack surface seams ({attack_surfaces_str}) against 5 full-stack threat vectors."
 
         prompt = f"""```markdown
-Saya ingin menjalankan security audit untuk fitur ini menggunakan metodologi agy-matt:
-
 Phase: /security-audit
 Target Spec: {living_display}
 Delta Spec: {delta_display}
@@ -5201,29 +5197,27 @@ Git Diff Range: {diff_val}
 Attack Surfaces: {attack_surfaces_str}
 {expedited_line}Task Graph: {tg_display}
 
-Instruksi Pengerjaan:
+Execution Instructions:
 {step1}
-2. Jika ditemukan kerentanan (FAIL), jalankan /security-audit --fix di sesi ini secara in-session hingga mencapai verdict PASS.
-3. [ERR-EVAL-01] Remediation Circuit Breaker: Jika temuan persist setelah 2 kali percobaan remediasi (fixLoopCount >= 2), segera aktifkan circuit breaker: hentikan remediasi otomatis, catat log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, perbarui status security-audit pada task-graph.md ({tg_display}) menjadi '⚠️ escalated-to-human', dan arahkan operator untuk intervensi manual di Command Center (CC).
-4. Setelah mencapai verdict PASS, perbarui status security-audit pada task-graph.md ({tg_display}).
-5. Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa security audit telah PASS, perbarui status security-audit pada task-graph.md ({tg_display}), dan arahkan operator untuk melapor kembali ke Command Center (CC) tanpa melanjutkan ke /pr atau mengeluarkan prompt fase berikutnya (without advancing to /pr).
+2. If vulnerabilities are detected (FAIL), run /security-audit --fix in this session until PASS.
+3. [ERR-EVAL-01] Remediation Circuit Breaker: If findings persist after 2 successive remediation attempts (fixLoopCount >= 2), activate circuit breaker: halt automated remediation, log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, update security-audit status in task-graph.md ({tg_display}) to '⚠️ escalated-to-human', and direct operator to manual intervention in Command Center (CC).
+4. Upon achieving verdict PASS, update security-audit status in task-graph.md ({tg_display}).
+5. Conclude turn with Recommend-and-Stop: confirm that security audit has achieved verdict PASS, update security-audit status in task-graph.md ({tg_display}), and direct operator to report back to Command Center (CC) without advancing to /pr.
 ```"""
 
     elif clean_type in ("pr", "pull-request"):
         heading = "### 🚀 Starter Brief: Pull Request"
         prompt = f"""```markdown
-Saya ingin membuat pull request untuk fitur ini menggunakan metodologi agy-matt:
-
 Phase: /pr
 Target Spec: {living_display}
 Delta Spec: {delta_display}
 Git Diff Range: {diff_val}
 Task Graph: {tg_display}
 
-Instruksi Pengerjaan:
-1. Jalankan /pr untuk merangkum bukti empiris verifikasi dan rekonsiliasi spesifikasi ke {living_display}.
-2. Pastikan seluruh acceptance criteria dan living spec terverifikasi.
-3. Selesaikan giliran dengan Recommend-and-Stop dan laporkan PR link ke Command Center (CC).
+Execution Instructions:
+1. Run /pr to summarize empirical verification evidence and reconcile specification to {living_display}.
+2. Verify that all acceptance criteria and living spec requirements are met.
+3. Conclude turn with Recommend-and-Stop and report PR link to Command Center (CC).
 ```"""
 
     else:
@@ -5231,25 +5225,23 @@ Instruksi Pengerjaan:
         expedited_line = ""
         if is_docs_only_diff:
             expedited_line = "Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).\n"
-            step1 = f"1. Jalankan fast-path /code-review: verifikasi kejelasan dokumentasi pada diff range ({diff_val}) terhadap Living Spec ({living_display}) dan pastikan tidak ada kode aplikasi atau credential files yang terubah secara tak terduga (confirming no unexpected code or credential files were touched)."
+            step1 = f"1. Run fast-path /code-review: verify documentation clarity on diff range ({diff_val}) against Living Spec ({living_display}) and confirm no unexpected code or credential files were touched (confirming no unexpected code or credential files were touched)."
         else:
-            step1 = f"1. Jalankan /code-review untuk mengevaluasi seluruh perubahan pada diff range ({diff_val}) terhadap Standards dan Living Spec ({living_display})."
+            step1 = f"1. Run /code-review to evaluate all changes across diff range ({diff_val}) against Standards and Living Spec ({living_display})."
 
         prompt = f"""```markdown
-Saya ingin menjalankan code review untuk fitur ini menggunakan metodologi agy-matt:
-
 Phase: /code-review
 Target Spec: {living_display}
 Delta Spec: {delta_display}
 Git Diff Range: {diff_val}
 {expedited_line}Task Graph: {tg_display}
 
-Instruksi Pengerjaan:
+Execution Instructions:
 {step1}
-2. Jika hasil audit menemukan temuan (FAIL), jalankan /code-review --fix di sesi ini secara in-session hingga mencapai verdict PASS.
-3. [ERR-EVAL-01] Remediation Circuit Breaker: Jika temuan persist setelah 2 kali percobaan remediasi (fixLoopCount >= 2), segera aktifkan circuit breaker: hentikan remediasi otomatis, catat log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, perbarui status code-review pada task-graph.md ({tg_display}) menjadi '⚠️ escalated-to-human', dan arahkan operator untuk intervensi manual di Command Center (CC).
-4. Setelah mencapai verdict PASS, perbarui status code-review pada task-graph.md ({tg_display}).
-5. Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa code review telah PASS, perbarui status code-review pada task-graph.md ({tg_display}), dan arahkan operator untuk melapor kembali ke Command Center (CC) tanpa mengeluarkan prompt fase berikutnya (without emitting subsequent phase prompts).
+2. If findings are detected (FAIL), run /code-review --fix in this session until PASS.
+3. [ERR-EVAL-01] Remediation Circuit Breaker: If findings persist after 2 successive remediation attempts (fixLoopCount >= 2), activate circuit breaker: halt automated remediation, log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, update code-review status in task-graph.md ({tg_display}) to '⚠️ escalated-to-human', and direct operator to manual intervention in Command Center (CC).
+4. Upon achieving verdict PASS, update code-review status in task-graph.md ({tg_display}).
+5. Conclude turn with Recommend-and-Stop: confirm that code review has achieved verdict PASS, update code-review status in task-graph.md ({tg_display}), and direct operator to report back to Command Center (CC) without emitting subsequent phase prompts.
 ```"""
 
     if include_heading:

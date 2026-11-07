@@ -387,6 +387,9 @@ def extract_ticket_verification_command(ticket_path: Union[Path, str]) -> Option
         candidate = match.group(1).strip().strip("`").strip()
         if candidate.lower() in _EMPTY_VERIFICATION_SENTINELS:
             return None
+        # Normalize pytest-style --maxfail for standard library python unittest
+        if re.search(r"\bpython3?\s+-m\s+unittest\b", candidate) and "--maxfail" in candidate:
+            candidate = re.sub(r"--maxfail(?:=\d+|\s+\d+)", "-f", candidate)
         return candidate
     return None
 
