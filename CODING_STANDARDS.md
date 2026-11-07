@@ -55,6 +55,21 @@ All subagents, code reviewers, and automated checks audit against these modular 
   - **Cohesive Reflection Utilities**: Extract foreign-key and model attribute inspection into single-responsibility helper functions to eliminate duplication across topological sorting and dynamic propagation (ban Fowler Smell #2).
   - **Generic Return Narrowing**: Use `TypeVar` (e.g., `TEntity = TypeVar("TEntity")`) for factory methods (`seed_entity(model: Type[TEntity]) -> TEntity`) to grant callers static type inference rather than degrading to `Any`.
 
+- **Thesis-Antithesis Fact Verification & Bounded Research Standards**: [`skills/research/SKILL.md`](./skills/research/SKILL.md) & [`rules/orchestration/trigger-d-f-research-and-spikes.md`](./rules/orchestration/trigger-d-f-research-and-spikes.md)
+  - Dialectical research methodology: Primary Fact-Finder (Stage 1 Thesis) -> Adversarial Fact-Checker (Stage 2 Antithesis) with Three-Tag handoff contract.
+  - Mandatory on-disk note schema (`.scratch/research/<slug>.md`) with `## Invalidation & Antithesis Audit` and Tier 1/2 citation table.
+  - Snippet Compilation Gate: code snippets must be executable or explicitly tagged `[UNVERIFIED_SNIPPET]` / `[THEORETICAL]`.
+  - Zero-dependency mechanical validation via [`scripts/verify-research.sh`](./scripts/verify-research.sh).
+  - Ubiquitous research terminology synchronized in [`GLOSSARY.md`](./GLOSSARY.md).
+
+- **Clean Comment Discipline (Fowler Smell #13: Obvious Comments)**:
+  - **Strict Ban on Obvious Comments**: Never write "What-comments" repeating syntax (e.g. `# Cache hit: deserialise stored results`, `# Cache miss: invoke native search`, `# Persist results for subsequent queries`).
+  - **The Why-Comment Invariant**: Reserve comments exclusively for non-obvious context: architectural invariants, RFCs, exponential retry backoff delays, or bug workarounds.
+
+- **Test Method Signatures & Type Narrowing Rigor**:
+  - **Explicit Return Annotations**: All newly authored test method signatures MUST declare explicit `-> None` return types (`[TYPE-01]`, `[ERR-POLY-RULE-03]`).
+  - **Narrowing Optional Fixtures**: When asserting on optional test fixtures (`re.Match | None`, `Optional[T]`), follow `self.assertIsNotNone(x)` with `assert x is not None` to enable static typecheckers (`mypy --strict`) to narrow types before member access.
+
 - **Shell & Hook Script Resilience Standards**:
   - **Fail-Fast Boundaries**: All bash scripts must begin with `set -euo pipefail`.
   - **Bounded Network Calls**: All network invocations (`curl`, `wget`) MUST declare explicit connection and execution time bounds (e.g., `curl -s --connect-timeout 3 --max-time 10`). Unbounded CLI network commands are rejected by `scripts/internal/verify_integrity.py`.

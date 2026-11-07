@@ -45,6 +45,7 @@ Arguments:
   <ticket-id>                 Ticket identifier (e.g. "01", "#01", "ticket-01", "01-name.md")
 
 Options:
+  --unclaim, --reset          Release ticket claim (reset to ready-for-agent on disk)
   --branch <name>             Active git branch name (default: auto-detected)
   --root <path>               Repository or workspace root directory (default: auto-detected)
   --tracker-dir <path>        Explicit path to issues tracker directory
@@ -66,7 +67,21 @@ main() {
         exit 1
     fi
 
-    FORWARD_ARGS=(--claim "$@")
+    IS_UNCLAIM=false
+    CLEAN_ARGS=()
+    for arg in "$@"; do
+        if [[ "$arg" == "--unclaim" || "$arg" == "--reset" ]]; then
+            IS_UNCLAIM=true
+        else
+            CLEAN_ARGS+=("$arg")
+        fi
+    done
+
+    if [[ "$IS_UNCLAIM" == "true" ]]; then
+        FORWARD_ARGS=(--unclaim "${CLEAN_ARGS[@]}")
+    else
+        FORWARD_ARGS=(--claim "$@")
+    fi
     HAS_ROOT=false
     for arg in "$@"; do
         if [[ "$arg" == "--root" || "$arg" == --root=* ]]; then

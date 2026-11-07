@@ -3930,6 +3930,89 @@ graph TD
         self.assertIn('T01["01: Core Architecture (In Progress)"]', tg_content)
         self.assertIn("🟡 in-progress", tg_content)
 
+    def test_unclaim_ticket_resets_in_progress_to_ready_for_agent(self) -> None:
+        """[UNCLAIM-01] unclaim_ticket resets in-progress ticket back to ready-for-agent on disk and in task graph."""
+        from scripts.internal.resolve_ticket import claim_ticket, unclaim_ticket
+
+        ticket_path = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        tg_path = self._create_task_graph()
+
+        claim_res = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(claim_res.exit_code, 0)
+        self.assertIn("**Status:** in-progress", ticket_path.read_text(encoding="utf-8"))
+        self.assertIn("🟡 in-progress", tg_path.read_text(encoding="utf-8"))
+
+        unclaim_res = unclaim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(unclaim_res.exit_code, 0)
+        self.assertIn("unclaimed on disk", unclaim_res.message)
+        self.assertIn("**Status:** ready-for-agent", ticket_path.read_text(encoding="utf-8"))
+
+        tg_after = tg_path.read_text(encoding="utf-8")
+        self.assertIn("⏳ ready-for-agent", tg_after)
+        self.assertNotIn("🟡 in-progress", tg_after)
+        self.assertNotIn("(In Progress)", tg_after)
+
+    def test_unclaim_ticket_idempotent_on_unclaimed_ticket(self) -> None:
+        """[UNCLAIM-01] unclaim_ticket is idempotent when ticket is already ready-for-agent."""
+        from scripts.internal.resolve_ticket import unclaim_ticket
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        res = unclaim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0)
+        self.assertIn("already unclaimed", res.message)
+
+    def test_unclaim_ticket_rejects_resolved_ticket(self) -> None:
+        """[UNCLAIM-01] unclaim_ticket rejects attempting to unclaim an already resolved ticket."""
+        from scripts.internal.resolve_ticket import unclaim_ticket
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
+        res = unclaim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 1)
+        self.assertIn("already resolved", res.message)
+
+    def test_claim_ticket_cli_unclaim_flag(self) -> None:
+        """[UNCLAIM-01] scripts/claim-ticket.sh --unclaim releases claim and recovers from stale session lock."""
+        ticket_path = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        tg_path = self._create_task_graph()
+        # Mark in-progress initially
+        tg_path.write_text(
+            tg_path.read_text(encoding="utf-8").replace("⬜ pending", "🟡 in-progress"),
+            encoding="utf-8",
+        )
+
+        proc = subprocess.run(
+            ["bash", str(self.claim_script), "01", "--unclaim", "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+        self.assertIn("unclaimed on disk", proc.stdout)
+        self.assertIn("**Status:** ready-for-agent", ticket_path.read_text(encoding="utf-8"))
+
+    def test_resolve_ticket_cli_unclaim_flag(self) -> None:
+        """[UNCLAIM-01] scripts/resolve-ticket.sh --unclaim releases claim via resolve-ticket entrypoint."""
+        ticket_path = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        tg_path = self._create_task_graph()
+
+        proc = subprocess.run(
+            ["bash", str(self.resolve_script), "01", "--unclaim", "--root", str(self.test_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+        self.assertIn("unclaimed on disk", proc.stdout)
+        self.assertIn("**Status:** ready-for-agent", ticket_path.read_text(encoding="utf-8"))
+
+    def test_validate_concurrency_diagnostic_includes_unclaim_hint(self) -> None:
+        """[ERR-EXCL-03] validate_ticket_concurrency diagnostic advises operator how to unclaim stale lock."""
+        from scripts.internal.resolve_ticket import validate_ticket_concurrency
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress")
+        res = validate_ticket_concurrency("01", root_dir=self.test_root)
+        self.assertFalse(res.is_valid)
+        self.assertIn("[ERR-EXCL-03]", res.diagnostic)
+        self.assertIn("--unclaim", res.diagnostic)
+
 
 
 class TestVerifyCommitAndReconcile(unittest.TestCase):

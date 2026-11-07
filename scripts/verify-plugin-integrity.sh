@@ -46,6 +46,22 @@ fi
 # Execute research note validator self-test suite
 python3 "${SCRIPT_DIR}/internal/verify_research.py" --self-test
 
+# Execute static typing verification on research and swarm modules ([TYPE-01])
+if command -v mypy >/dev/null 2>&1 || python3 -m mypy --version >/dev/null 2>&1; then
+    python3 -m mypy --strict --explicit-package-bases \
+        "${REPO_ROOT}/scripts/internal/search_provider.py" \
+        "${REPO_ROOT}/scripts/internal/verify_research.py" \
+        "${REPO_ROOT}/tests/test_research_swarm.py" >/dev/null 2>&1 || {
+            echo "Error: Static typing verification failed under mypy --strict ([TYPE-01])." >&2
+            python3 -m mypy --strict --explicit-package-bases \
+                "${REPO_ROOT}/scripts/internal/search_provider.py" \
+                "${REPO_ROOT}/scripts/internal/verify_research.py" \
+                "${REPO_ROOT}/tests/test_research_swarm.py" >&2
+            exit 1
+        }
+    echo "✓ Verified static typing under mypy --strict for research & swarm modules ([TYPE-01])"
+fi
+
 
 # Execute automated test suites if requested
 if [[ "$RUN_TESTS" == "true" ]]; then

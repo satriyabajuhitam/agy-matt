@@ -6104,7 +6104,8 @@ def _validate_ticket_concurrency(
             f"⚠️ [ERR-EXCL-03] Concurrency Advisory: Ticket '{canonical_id}' is already 'in-progress' "
             f"(claimed by another session). Worker execution rejected. "
             f"Do not proceed with code modifications or test generation. "
-            f"Return to the Command Center to refresh the active frontier."
+            f"Return to the Command Center to refresh the active frontier, "
+            f"or run './scripts/claim-ticket.sh {canonical_id} --unclaim' if prior session was interrupted."
         )
         return TicketConcurrencyResult(
             False,
@@ -6490,6 +6491,7 @@ def update_task_graph_progress(
             scanned_tickets = []
 
     is_in_progress = "in-progress" in new_status.lower()
+    is_unclaim = any(k in new_status.lower() for k in ("ready", "pending", "unclaim"))
     if scanned_tickets:
         total_tickets = len(scanned_tickets)
         resolved_count = 0
@@ -6497,9 +6499,9 @@ def update_task_graph_progress(
             t_id = str(t.get("id", "")).strip().lstrip("#")
             if t_id.isdigit():
                 t_id = f"{int(t_id):02d}"
-            if not is_in_progress and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}")):
+            if not is_in_progress and not is_unclaim and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}")):
                 resolved_count += 1
-            elif v._is_status_resolved(t.get("status", "")):
+            elif v._is_status_resolved(t.get("status", "")) and not (is_unclaim and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}"))):
                 resolved_count += 1
     else:
         tg_tickets = parse_task_graph_tickets(path)
@@ -6507,12 +6509,12 @@ def update_task_graph_progress(
         resolved_count = 0
         for t in tg_tickets:
             t_id = t.get("id", "")
-            if not is_in_progress and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}")):
+            if not is_in_progress and not is_unclaim and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}")):
                 resolved_count += 1
-            elif v._is_status_resolved(t.get("status", "")):
+            elif v._is_status_resolved(t.get("status", "")) and not (is_unclaim and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}"))):
                 resolved_count += 1
 
-    all_resolved = not is_in_progress and (dag_complete or (total_tickets > 0 and resolved_count >= total_tickets))
+    all_resolved = not is_in_progress and not is_unclaim and (dag_complete or (total_tickets > 0 and resolved_count >= total_tickets))
 
     try:
         content = path.read_text(encoding="utf-8")
@@ -6651,6 +6653,8 @@ def update_task_graph_progress(
                             clean_new = f"✅ {clean_new}"
                         elif not clean_new.startswith("🟡") and "in-progress" in clean_new.lower():
                             clean_new = f"🟡 {clean_new}"
+                        elif not clean_new.startswith("⏳") and any(k in clean_new.lower() for k in ("ready", "pending")):
+                            clean_new = f"⏳ {clean_new}"
                         if has_backticks:
                             cols[effective_status_idx] = f" `{clean_new}` "
                         else:
@@ -6659,6 +6663,8 @@ def update_task_graph_progress(
                         if commit_sha and commit_col_idx is not None and len(cols) > commit_col_idx:
                             clean_commit = re.sub(r"[\r\n|]", "", commit_sha).strip()
                             cols[commit_col_idx] = f" {clean_commit} "
+                        elif is_unclaim and commit_col_idx is not None and len(cols) > commit_col_idx:
+                            cols[commit_col_idx] = " - "
 
                         line = "|".join(cols)
                         table_updated = True
@@ -6686,7 +6692,12 @@ def update_task_graph_progress(
                     label,
                     flags=re.IGNORECASE,
                 ).strip()
-                new_label = f"{clean_label} (In Progress)" if is_in_progress else f"{clean_label} (Resolved)"
+                if is_in_progress:
+                    new_label = f"{clean_label} (In Progress)"
+                elif is_unclaim:
+                    new_label = clean_label
+                else:
+                    new_label = f"{clean_label} (Resolved)"
                 if new_label != label:
                     label = new_label
                     graph_updated = True
@@ -6707,7 +6718,7 @@ def update_task_graph_progress(
             count=1,
             flags=re.MULTILINE,
         )
-    elif is_in_progress and "(100% complete)" in joined_text:
+    elif (is_in_progress or is_unclaim) and "(100% complete)" in joined_text:
         joined_text = re.sub(
             r"^(#\s+Task\s+(?:Dashboard|Graph)[^\r\n]*?)\s*\(100%\s+complete\)",
             r"\1",
@@ -6716,8 +6727,15 @@ def update_task_graph_progress(
         )
 
     if has_clustered_subgraphs:
-        target_subgraph = "S_IN_PROGRESS" if is_in_progress else "S_RESOLVED"
-        new_suffix = "(In Progress)" if is_in_progress else "(Resolved)"
+        if is_in_progress:
+            target_subgraph = "S_IN_PROGRESS"
+            new_suffix = "(In Progress)"
+        elif is_unclaim:
+            target_subgraph = "S_FRONTIER"
+            new_suffix = "(Frontier)"
+        else:
+            target_subgraph = "S_RESOLVED"
+            new_suffix = "(Resolved)"
         migrated_text, did_migrate = _migrate_clustered_subgraph_node(
             joined_text,
             canonical_id=canonical_id,
@@ -7281,6 +7299,116 @@ def claim_ticket(
         )
 
     confirm_msg = f"✅ Ticket '{canonical_id}' claimed on disk (status: 'in-progress')."
+    return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
+
+
+def unclaim_ticket(
+    ticket_ref: str,
+    root_dir: Path | str | None = None,
+    tracker_dir: Path | str | None = None,
+    target_status: str = "ready-for-agent",
+) -> ResolutionResult:
+    """
+    [UNCLAIM-01] [ERR-UNCLAIM-01] Atomically releases an in-progress ticket claim on disk.
+    Resets ticket markdown frontmatter to '**Status:** ready-for-agent' and
+    synchronizes .scratch/<feature-slug>/task-graph.md (row marked '⏳ ready-for-agent',
+    Mermaid node reset to ready state), recovering from stale session crashes or interrupted sessions.
+    """
+    if not ticket_ref or not str(ticket_ref).strip():
+        return ResolutionResult(1, "Error: ticket-id must be a non-empty string.")
+
+    clean_ref = str(ticket_ref).strip()
+    validator = ManifestValidator()
+
+    if tracker_dir and str(tracker_dir).strip():
+        search_dir = Path(tracker_dir).resolve()
+    elif root_dir and str(root_dir).strip():
+        search_dir = Path(root_dir).resolve()
+    else:
+        cwd = Path.cwd().resolve()
+        if (cwd / ".scratch").is_dir() or (cwd / "issues").is_dir() or cwd.name == "issues":
+            search_dir = cwd
+        elif (REPO_ROOT / ".scratch").is_dir() or (REPO_ROOT / "issues").is_dir():
+            search_dir = REPO_ROOT
+        else:
+            search_dir = cwd
+
+    if not search_dir.exists():
+        return ResolutionResult(1, f"Error: Search directory does not exist: {search_dir}")
+
+    try:
+        ticket_path = validator.resolve_ticket_shorthand(search_dir, clean_ref)
+    except FileNotFoundError as fnf_err:
+        return ResolutionResult(1, f"Error: Ticket '{clean_ref}' not found in {search_dir}: {fnf_err}")
+    except Exception as exc:
+        return ResolutionResult(1, f"Error resolving ticket shorthand '{clean_ref}': {exc}")
+
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", ticket_path.stem)
+    canonical_id = f"{int(m.group(1)):02d}" if m else ticket_path.stem
+
+    issues_dir = ticket_path.parent
+    feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    try:
+        raw_ticket_text = ticket_path.read_text(encoding="utf-8")
+        meta = validator._parse_ticket_markdown(raw_ticket_text, ticket_path.stem)
+        existing_status = meta.get("Status", meta.get("status", "")).strip()
+    except Exception:
+        existing_status = ""
+
+    if validator._is_status_resolved(existing_status):
+        diagnostic = f"⚠️ Cannot unclaim ticket '{canonical_id}' because it is already resolved (status: '{existing_status}')."
+        return ResolutionResult(1, diagnostic, dispatched=False, suppressed=False)
+
+    if not validator._is_status_in_progress(existing_status) and existing_status.lower() in ("ready-for-agent", "pending", "ready"):
+        diagnostic = f"ℹ️ Ticket '{canonical_id}' is already unclaimed (status: '{existing_status}'). Unclaim is idempotent."
+        return ResolutionResult(0, diagnostic, dispatched=False, suppressed=False)
+
+    try:
+        validator.update_ticket_status(ticket_path, target_status)
+    except Exception as exc:
+        return ResolutionResult(1, f"Error updating ticket status on disk for '{ticket_path}': {exc}")
+
+    task_graph_candidates = [
+        feature_dir / "task-graph.md",
+        issues_dir / "task-graph.md",
+        search_dir / "task-graph.md",
+        search_dir / ".scratch" / feature_dir.name / "task-graph.md",
+        REPO_ROOT / ".scratch" / feature_dir.name / "task-graph.md",
+    ]
+
+    seen_tg_paths: set[Path] = set()
+    target_failing = next((c for c in task_graph_candidates if c.is_file()), feature_dir / "task-graph.md")
+    try:
+        for tg_candidate in task_graph_candidates:
+            if tg_candidate.is_file():
+                resolved_tg = tg_candidate.resolve()
+                if resolved_tg not in seen_tg_paths:
+                    seen_tg_paths.add(resolved_tg)
+                    target_failing = tg_candidate
+                    update_task_graph_progress(
+                        resolved_tg,
+                        canonical_id,
+                        f"⏳ {target_status}",
+                        dag_complete=False,
+                        validator=validator,
+                        raise_on_error=True,
+                    )
+    except OSError as exc:
+        try:
+            validator.update_ticket_status(ticket_path, existing_status or "in-progress")
+        except Exception:
+            pass
+        failing_target = _normalize_failing_path(target_failing, exc)
+        return handle_filesystem_io_error(
+            target_path=failing_target,
+            exc=exc,
+            ticket_id=canonical_id,
+            feature_dir=feature_dir,
+            action="unclaim ticket and synchronize task graph on disk",
+        )
+
+    confirm_msg = f"✅ Ticket '{canonical_id}' unclaimed on disk (status reset to '{target_status}')."
     return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
 
 
@@ -8491,6 +8619,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--artifact-path", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--check-dag-only", action="store_true", help="Inspect DAG completion status without resolving")
     parser.add_argument("--claim", action="store_true", help="Claim a ticket atomically (mark in-progress on disk)")
+    parser.add_argument("--unclaim", action="store_true", help="Release a ticket claim atomically (reset to ready-for-agent on disk)")
+    parser.add_argument("--reset", action="store_true", dest="unclaim", help="Alias for --unclaim")
     parser.add_argument("--validate-template", dest="validate_template", action="store_true", help="Validate canonical task graph template contract schema integrity ([TMPL-01], [ERR-TMPL-CORRUPT])")
     parser.add_argument("--client-path", default="", help=argparse.SUPPRESS)
     parser.add_argument("--timeout", type=float, default=15.0, help=argparse.SUPPRESS)
@@ -8699,6 +8829,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             root_dir=root_arg,
             tracker_dir=tracker_arg,
             branch=args.branch,
+        )
+        if res.exit_code == 0:
+            sys.stdout.write(res.message + "\n")
+        else:
+            sys.stderr.write(res.message + "\n")
+        return res.exit_code
+
+    if getattr(args, "unclaim", False):
+        if not args.ticket_id:
+            parser.print_usage(sys.stderr)
+            sys.stderr.write("Error: <ticket-id> is required for --unclaim.\n")
+            return 1
+        res = unclaim_ticket(
+            ticket_ref=args.ticket_id,
+            root_dir=root_arg,
+            tracker_dir=tracker_arg,
         )
         if res.exit_code == 0:
             sys.stdout.write(res.message + "\n")
