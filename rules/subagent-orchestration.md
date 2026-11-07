@@ -13,7 +13,8 @@ These rules govern when and how the primary agent automatically transitions into
 
 ---
 
-## 2. The 8 Automatic Delegation Triggers
+## 2. The 8 Automatic Delegation Triggers {#triggers}
+<a id="triggers"></a>
 
 The primary agent must evaluate user requests against these triggers and autonomously dispatch specialized subagents:
 
@@ -102,3 +103,8 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
      - `> 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary terminal...`
    - **Absolute Ban on Conversational Preambles**: Conversational introductions, polite status narration, and conversational preambles (e.g., *"I have initiated Stage 1 of the implementation pipeline..."*, *"Here is the current status..."*) are strictly prohibited. The notification message must consist exclusively of the single blockquote line.
    - **Turn Conclusion & Reactive Standby**: Immediately after emitting the milestone blockquote line, the orchestrator MUST conclude its turn without invoking further tools, polling status, or creating synthetic timers. The session remains in standby until reactively awoken by incoming `send_message` events or user input.
+8. **Research Boost Swarm Lifecycle (Trigger D)**:
+   - When an ambiguous decision point depends on external library behavior or third-party APIs during planning, specification, or implementation, Trigger D automatically activates the Two-Stage Ephemeral Boost Swarm (Stage 1 Thesis Builder + Stage 2 Adversarial Fact-Checker with Three-Tag Contract) ([ORCH-01]).
+   - Research subagents operate under strict read-only tool confinement (`view_file`, `read_url_content`, `search_web`, `write_to_file` confined to `.scratch/research/`, and `send_message`), completely deprived of `invoke_subagent` and `define_subagent` to physically prevent recursive subagent spawning ([ORCH-02], [DEPTH-01]).
+   - The coordinator validates the Stage 1 buffer on disk (`.scratch/research/<slug>.stage1.md`), dispatches Stage 2 with a pristine context window via the Three-Tag Contract (`<original_task>`, `<prior_attempt>`, `<instructions>`), runs the physical Double-Verification Gate on `.scratch/research/<slug>.md`, and resumes the parent workflow with cited empirical findings ([ORCH-01], [GATE-01]).
+

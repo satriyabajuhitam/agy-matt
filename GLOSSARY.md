@@ -710,4 +710,30 @@ _Avoid_: Hand-rolled mock dicts, raw untyped SQL seeders, divergent fixture gene
 The cross-ecosystem vulnerability classification mapping the 5 full-stack threat vectors (IDOR/tenancy, unauthenticated boundary endpoints, schema validation, mass assignment, and secret exposure) across TypeScript (Next.js/Prisma), Python (FastAPI/SQLAlchemy/Django), Go (Gin/GORM/sqlc), and Rust (Axum/Actix/SQLx).
 _Avoid_: Single-framework security audit, frontend-only threat modeling, surface-level regex audits
 
+**Thesis-Antithesis Fact Verification**:
+The dialectical two-stage research methodology in `/research` where an initial primary fact-finding investigation (Thesis) is systematically attacked by an independent adversarial fact-checker (Antithesis) in an isolated context to discover version incompatibilities, deprecations, and unverified assumptions before finalizing findings.
+_Avoid_: Dual-agent research, peer review, unverified fact collection
+
+**Adversarial Fact-Checker**:
+The ephemeral Stage 2 subagent role running with a pristine context window that aggressively probes research claims, verifies physical compatibility with local repository manifests (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`), and invalidates broken code snippets or deprecated APIs.
+_Avoid_: Research reviewer, critic, passive summary editor
+
+**Bounded Citation Note**:
+A structured, on-disk Markdown research report stored in `.scratch/research/<slug>.md` pairing every technical assertion with authoritative Tier 1 or Tier 2 citations, documenting an explicit `Invalidation & Antithesis Audit` section, and reporting to the chat transcript strictly via $\le 3$ summary bullet points.
+_Avoid_: Research dump, chat summary, unlinked report
+
+**Snippet Compilation Gate**:
+The verification invariant requiring code examples in research notes to either pass syntax/type validation or be explicitly tagged with `[UNVERIFIED_SNIPPET]` or `[THEORETICAL]`, preventing hallucinated or broken code from migrating downstream into specifications or implementation tickets.
+_Avoid_: Snippet test, code linting, unverified code inclusion
+
+**Direct Research Escape Hatch (`--direct`)**:
+The operational bypass flag (`/research <query> --direct`) permitting the Pipeline Coordinator to dispatch a single-stage fact-finding subagent without the Stage 2 adversarial audit for low-risk, trivial lookups.
+_Avoid_: Fast search, single research, unchecked bypass
+
+**Pluggable Discovery Provider**:
+The retrieval architecture in `/research` enabling opt-in neural search backends (such as Exa.ai or Context7) when specific environment variables (`EXA_API_KEY`, `CONTEXT7_TOKEN`) are detected, while gracefully defaulting to native Antigravity primitives (`search_web`, `read_url_content`) with zero external configuration or subscription requirements.
+_Avoid_: Hardcoded search engine, proprietary search lock-in, mandatory API key
+
+
+
 

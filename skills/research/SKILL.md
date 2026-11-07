@@ -113,3 +113,177 @@ When the subagent completes, notify the primary conversation thread with a conci
 
 - [Source Hierarchy Guide](references/SOURCE-HIERARCHY.md): Clear Tier 1, Tier 2, and Forbidden source definitions.
 - [Research Note Template](resources/research-note-template.md): Standardized Markdown template for cited research notes.
+
+---
+
+## Two-Stage Ephemeral Boost Swarm {#two_stage_swarm}
+
+The `/research` skill orchestrates a **dialectical Two-Stage Ephemeral Boost Swarm** to separate the fact-finding legwork from adversarial cross-examination, keeping both phases isolated in pristine subagent context windows and the primary Pipeline Coordinator session lean (< 15,000 tokens).
+
+### Stage 1: Thesis Builder (Primary Fact-Finder)
+
+**Dispatch parameters:**
+```json
+{
+  "TypeName": "primary-researcher",
+  "Role": "Primary Fact-Finder",
+  "Workspace": "inherit",
+  "Model": "flash"
+}
+```
+
+**Stage 1 responsibilities:**
+1. Trace all technical assertions to Tier 1 / Tier 2 primary sources.
+2. Persist the initial thesis buffer to **`.scratch/research/<slug>.stage1.md`** before reporting completion.
+3. Report completion to the coordinator with a structured `send_message` including the buffer path.
+
+### Buffer Validation & Context Isolation {#buffer_validation}
+
+To preserve primary session token budget and guarantee handoff integrity across swarm stages, the Pipeline Coordinator strictly enforces the following boundary invariants:
+
+#### Prohibition of Primary Browsing & Context Saturation ([ERR-SWARM-01])
+- **Anti-Monolithic Invariant**: When handling `/research`, the primary coordinator session is strictly barred from invoking `search_web`, `read_url_content`, or performing monolithic browsing and document scraping directly in the primary session.
+- **Context Saturation Prevention**: Direct web fetching saturates the coordinator conversation context with raw markup, large text dumps, and unverified prose, quickly breaching the operational context ceiling.
+- **Mandatory Delegation**: All external web discovery, documentation browsing, and source fetching must be delegated exclusively to ephemeral subagents (`primary-researcher`, `Role: "Primary Fact-Finder"`).
+- **Self-Correction Guard**: If a monolithic browsing attempt is initiated in the primary session, the coordinator self-correction guard halts the tool call immediately and redirects execution to Stage 1 subagent dispatch.
+
+#### Stage 1 Buffer Pre-Dispatch Validation ([ERR-SWARM-02])
+- **Physical Buffer Validation**: Before advancing to Stage 2 (`invoke_subagent`), the coordinator MUST physically validate the existence, non-zero byte size, and non-empty content of the Stage 1 thesis buffer at `.scratch/research/<slug>.stage1.md`.
+- **Malformed Payload Interception**: If Stage 1 reports completion but `.scratch/research/<slug>.stage1.md` is missing on disk, has a file size of 0 bytes, or contains whitespace only:
+  1. Intercept the missing payload error before calling `invoke_subagent`.
+  2. Log `STAGE1_BUFFER_MISSING` with the target file path.
+  3. Abort Stage 2 dispatch immediately.
+  4. Prompt Stage 1 for buffer regeneration before retrying handoff.
+- **Verification Command**: The coordinator verifies buffer integrity via:
+  ```bash
+  python3 scripts/internal/verify_research.py --validate-stage1 .scratch/research/<slug>.stage1.md
+  # or via wrapper script:
+  ./scripts/verify-research.sh --validate-stage1 .scratch/research/<slug>.stage1.md
+  ```
+  Stage 2 dispatch proceeds only when the command exits code 0.
+
+### Stage 2: Adversarial Fact-Checker (Fresh Context Window)
+
+Stage 2 is dispatched as a **brand-new subagent** (`invoke_subagent`) with a fresh conversation ID and zero prior conversational tokens. The coordinator MUST NOT send instructions via `send_message` to the Stage 1 conversation ID ([EPHM-02]).
+
+**[SWARM-02] Three-Tag Handoff Contract — Stage 2 dispatch prompt template:**
+
+````markdown
+<original_task>
+<research_question>The original research question and version/framework constraints.</research_question>
+<target_note>The final synthesized note must be written to `.scratch/research/<slug>.md`.</target_note>
+</original_task>
+
+<prior_attempt>
+<stage1_buffer>.scratch/research/<slug>.stage1.md</stage1_buffer>
+<stage1_claims>
+  <!-- Provide a focused excerpt of Stage 1 key claims and finding headlines only.
+       Do NOT dump raw web scrapes or intermediate tool logs here. -->
+</stage1_claims>
+</prior_attempt>
+
+<instructions>
+You are the Stage 2 Adversarial Fact-Checker. Your mandate is to attack and cross-examine the
+Stage 1 thesis buffer at `.scratch/research/<slug>.stage1.md`. Specifically:
+
+1. Read the Stage 1 buffer from disk via the path in `<prior_attempt>`.
+2. Probe for deprecations, breaking API changes, and missing version constraints.
+3. Inspect local repository manifests (`package.json`, `pyproject.toml`, `go.mod`, etc.)
+   to validate version compatibility against the project's actual dependency tree.
+4. Annotate any invalidated claim in a `## Invalidation & Antithesis Audit` section.
+5. Write the finalized, synthesized research note to `.scratch/research/<slug>.md`
+   following the [Research Note Template](resources/research-note-template.md).
+6. Send a structured completion message to the coordinator with status and the final note path.
+</instructions>
+````
+
+**Handoff hygiene**: The `<prior_attempt>` block must pass explicit disk paths only. Raw web scrapes, HTML dumps, or intermediate tool logs MUST NOT appear in the chat transcript.
+
+### Coordinator Double-Verification Gate & Remediation Circuit Breaker {#double_verification_gate}
+
+Upon receiving the Stage 2 completion message, the Pipeline Coordinator MUST NOT assume completion solely from the subagent's message. Before concluding a research session under the **Recommend-and-Stop** invariant, the coordinator MUST execute an empirical Double-Verification Gate against the finalized research note on disk.
+
+#### Autonomous On-Disk Research Note Structure & Citation Verification ([GATE-01])
+- **Completion Signal Ingestion**: Stage 2 reports completion via `send_message` with target note path `.scratch/research/<slug>.md`.
+- **Mechanical Validation Execution**: The coordinator executes the repository's mechanical validator:
+  ```bash
+  ./scripts/verify-research.sh --validate .scratch/research/<slug>.md
+  ```
+- **Exit Code 0 Assertion**: The coordinator asserts that `./scripts/verify-research.sh --validate .scratch/research/<slug>.md` exits with status code 0 before presenting findings to the operator or proceeding downstream.
+- **Physical Verification**: Confirms that:
+  1. The research note physically exists on disk.
+  2. All mandatory schema sections (`## Executive Summary`, `## Technical Findings & Verified Behavior`, `## Citation & Evidence Table`, `## Invalidation & Antithesis Audit`, `## Caveats, Constraints & Breaking Changes`, `## Recommended Next Step`) are present.
+  3. The Citation & Evidence Table contains at least one valid Tier 1 or Tier 2 citation with an authoritative URL anchor.
+  4. All code snippets adhere to the Snippet Compilation & Sanity Gate (`[VERIFIED]`, `[GROUNDED]`, or marked `[UNVERIFIED_SNIPPET]` / `[THEORETICAL]`).
+
+#### Recommend-and-Stop Phase Boundary Enforcement & Downstream Routing ([GATE-02])
+- **Gate Clearance**: When the Double-Verification Gate passes with exit code 0:
+  1. The coordinator outputs the bounded primary chat summary adhering to [NOTE-02] (strictly $\le 3$ concise bullet points, clickable `file://` link to the on-disk note, and recommended next-phase command such as `/to-spec` or `/prototype`).
+  2. The coordinator concludes its turn immediately under the **Recommend-and-Stop** invariant.
+  3. The coordinator is strictly barred from modifying production source code, editing test files, or executing subsequent phase workflows autonomously.
+
+#### Double-Verification Rejection & Stage 2 Remediation ([ERR-GATE-01])
+- **Rejection Trigger**: If the note file is missing from disk or `./scripts/verify-research.sh --validate .scratch/research/<slug>.md` exits non-zero:
+  1. The verification script exits with a non-zero status code and outputs specific validation errors.
+  2. The coordinator rejects the completion, logs `RESEARCH_NOTE_VERIFICATION_FAILED` with the captured validation errors.
+  3. The coordinator re-dispatches Stage 2 for in-place remediation with targeted error feedback (`fixLoopCount = 1`).
+  4. The coordinator does NOT emit the completion summary until verification passes cleanly.
+
+#### Remediation Circuit Breaker on Repeated Verification Failure ([ERR-GATE-02])
+- **Circuit Breaker Activation**: If Stage 2 remediation has been attempted following a verification failure and verification fails a second consecutive time (`fixLoopCount >= 2`):
+  1. The coordinator immediately activates the research remediation circuit breaker.
+  2. Halts automated retries immediately to prevent infinite token-consuming loops.
+  3. Logs `RESEARCH_CIRCUIT_BREAKER_TRIGGERED`.
+  4. Surfaces the raw validation errors to the operator.
+  5. Requests operator guidance under **Recommend-and-Stop** rather than continuing automated remediation.
+
+#### Idempotent Gate Re-Execution on Updated Notes ([EDGE-GATE-01])
+- When an existing or refreshed research note at `.scratch/research/<slug>.md` is re-evaluated, the coordinator re-runs `./scripts/verify-research.sh --validate .scratch/research/<slug>.md`.
+- The gate executes idempotently from disk HEAD without stale cache interference or false negatives, re-evaluating all citations, snippet tags, and schema sections from scratch.
+
+---
+
+## Direct Research Escape Hatch (`--direct`) {#direct_mode}
+
+The `/research` skill provides a `--direct` operational escape hatch (`/research <query> --direct`) for low-risk factual lookups, single-parameter clarifications, and CLI syntax checks.
+
+### Single-Stage Direct Execution ([DIRECT-01])
+When `--direct` is passed:
+1. **Stage 2 Bypass**: The Pipeline Coordinator skips the Stage 2 Adversarial Fact-Checker dispatch.
+2. **Stage 1 Fact-Finder Dispatch**: The coordinator dispatches only Stage 1:
+   ```json
+   {
+     "TypeName": "primary-researcher",
+     "Role": "Primary Fact-Finder",
+     "Workspace": "inherit",
+     "Model": "flash"
+   }
+   ```
+3. **Direct Note Persistence**: Stage 1 writes the cited research note directly to `.scratch/research/<slug>.md`.
+4. **Bypass Record**: The note explicitly records that Stage 2 was bypassed under the `--direct` escape hatch (e.g. `**Stage 2:** Bypassed (--direct)` in frontmatter and in `## Invalidation & Antithesis Audit`).
+
+### Snippet Tagging & Citation Preservation ([DIRECT-02])
+Direct mode bypasses adversarial cross-examination, but never compromises empirical verification integrity:
+- **Snippet Sanity Gate**: All code snippets MUST still adhere to the Snippet Compilation & Sanity Gate. Untagged snippets not backed by Tier 1 citations or stdlib imports are strictly banned; unverified code must be tagged with `[UNVERIFIED_SNIPPET]` or `[THEORETICAL]`.
+- **Authoritative Citations**: The Citation & Evidence Table MUST still contain >= 1 Tier 1 or Tier 2 authoritative citation.
+- **Double-Verification Gate**: The coordinator executes mechanical validation (`./scripts/verify-research.sh --direct <note>`) before concluding under Recommend-and-Stop.
+
+### Architectural Decision Safeguards ([ERR-DIRECT-01])
+- **Prohibition on High-Risk Topics**: Direct mode bypass is prohibited for major library selection, security-critical authentication primitives, or complex architectural trade-offs.
+- **Warning & Swarm Recommendation**: If `--direct` is invoked on an architectural decision, the coordinator warns the operator that `--direct` bypasses adversarial dependency grounding and deprecation audits, recommending a full Two-Stage Swarm unless explicitly reconfirmed.
+
+### Ambiguous Source Escalation ([EDGE-DIRECT-01])
+- **Ambiguity Detection**: If Stage 1 uncovers conflicting Tier 1 sources, diverging version behaviors, or project compatibility cannot be ascertained, Stage 1 documents the ambiguity and sets `**Escalation-Recommended:** true` in note metadata.
+- **Swarm Re-Run Recommendation**: The coordinator alerts the operator in chat that `--direct` is insufficient and recommends re-running a full Two-Stage Swarm.
+
+---
+
+## Primary Chat Summary & Bounded Citation Output ([NOTE-02]) {#bounded_output}
+
+To prevent conversational context bloat and ensure crisp handoffs across engineering phases, research findings in the primary session chat transcript MUST observe the **Bounded Citation Output Invariant**:
+
+1. **Strictly Capped Bullets**: Coordinator output is strictly capped at <= 3 concise bullet points summarizing the core factual conclusions.
+2. **Clickable Link**: The output includes a clickable `file://` link to the on-disk note (e.g. `[<slug>.md](file:///srv/agy-workspaces/booster/agy-matt/.scratch/research/<slug>.md)`).
+3. **Downstream Command**: The output provides the recommended next-phase command (`/to-spec`, `/prototype`, `/grilling`, or `/grill-with-docs`).
+4. **Prohibition of Dumps**: Raw documentation excerpts, multi-paragraph prose, HTML tags, and scraped markdown are strictly barred from the chat transcript.
+
