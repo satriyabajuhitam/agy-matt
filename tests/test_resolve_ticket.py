@@ -12332,6 +12332,123 @@ class TestLeanEvalDiffStateErrors(unittest.TestCase):
         self.assertIn("merge-base", proc.stdout.lower())
         self.assertNotIn("````bash\n/code-review --fix\n````", proc.stdout)
 
+    def test_lean_eval_diff_state_errors_phase_parameter_edge_cases(self):
+        """
+        [ERR-LEAN-EVAL-01] Tests phase normalization across mixed casing, surrounding slashes,
+        whitespace, and non-string/None inputs.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        out_case = format_evaluation_brief("CoDe-ReViEw", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertIn("````bash\n/code-review --fix\n````", out_case)
+
+        out_slash = format_evaluation_brief(" /security_audit/ ", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertIn("````bash\n/security-audit --fix\n````", out_slash)
+
+        out_pr = format_evaluation_brief("  /PR/  ", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertIn("````bash\n/pr\n````", out_pr)
+
+        out_none = format_evaluation_brief(None, self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertIn("[ERR-LEAN-EVAL-01]", out_none)
+        self.assertNotIn("````bash", out_none)
+
+        out_int = format_evaluation_brief(123, self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertIn("[ERR-LEAN-EVAL-01]", out_int)
+        self.assertIn("123", out_int)
+        self.assertNotIn("````bash", out_int)
+
+    def test_lean_eval_diff_state_errors_cli_leading_slash_unrecognized_phase(self):
+        """
+        [ERR-LEAN-EVAL-01] Validates CLI rejection for slash-prefixed unrecognized evaluation phase.
+        """
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "--eval-brief=/unknown-phase",
+                "--lean",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}")
+        self.assertIn("[ERR-LEAN-EVAL-01]", proc.stdout)
+        self.assertNotIn("````bash\n/code-review --fix\n````", proc.stdout)
+        self.assertNotIn("````bash", proc.stdout)
+
+    def test_lean_eval_diff_state_errors_git_merge_base_failure(self):
+        """
+        [ERR-LEAN-EVAL-02] Validates handling when git merge-base returns non-zero or empty stdout.
+        """
+        from scripts.internal.resolve_ticket import validate_git_diff_state, format_evaluation_brief
+        from unittest.mock import patch
+
+        orig_run = subprocess.run
+        def mock_run(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and len(cmd) > 1 and cmd[1] == "merge-base":
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="fatal: Not a valid object name")
+            return orig_run(cmd, *args, **kwargs)
+
+        with patch("subprocess.run", side_effect=mock_run):
+            res = validate_git_diff_state(root_dir=self.test_root)
+            self.assertFalse(res.valid)
+            self.assertTrue(res.zero_common_ancestors)
+            self.assertIn("[ERR-LEAN-EVAL-02]", res.diagnostic)
+
+            out = format_evaluation_brief("code-review", self.feature_dir, root_dir=self.test_root, lean=True)
+            self.assertIn("[ERR-LEAN-EVAL-02]", out)
+            self.assertNotIn("````bash", out)
+
+    def test_lean_eval_diff_state_errors_git_command_execution_error(self):
+        """
+        [ERR-LEAN-EVAL-02] Validates handling when git execution raises SubprocessError or TimeoutExpired.
+        """
+        from scripts.internal.resolve_ticket import validate_git_diff_state, format_evaluation_brief, EvaluationBriefGitError
+        from unittest.mock import patch
+
+        orig_run = subprocess.run
+        def mock_run(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and len(cmd) > 1 and cmd[1] == "symbolic-ref":
+                raise subprocess.TimeoutExpired(cmd, 5)
+            return orig_run(cmd, *args, **kwargs)
+
+        with patch("subprocess.run", side_effect=mock_run):
+            res = validate_git_diff_state(root_dir=self.test_root)
+            self.assertFalse(res.valid)
+            self.assertIn("[ERR-LEAN-EVAL-02]", res.diagnostic)
+            self.assertIn("Git execution error", res.diagnostic)
+
+            with self.assertRaises(EvaluationBriefGitError) as ctx:
+                validate_git_diff_state(root_dir=self.test_root, raise_on_error=True)
+            self.assertIn("[ERR-LEAN-EVAL-02]", str(ctx.exception))
+
+            out = format_evaluation_brief("code-review", self.feature_dir, root_dir=self.test_root, lean=True)
+            self.assertIn("[ERR-LEAN-EVAL-02]", out)
+            self.assertNotIn("````bash", out)
+
+    def test_lean_eval_diff_state_errors_rev_parse_abbrev_ref_head_detached(self):
+        """
+        [ERR-LEAN-EVAL-02] Validates detached HEAD detection when rev-parse --abbrev-ref HEAD returns 'HEAD'.
+        """
+        from scripts.internal.resolve_ticket import validate_git_diff_state
+        from unittest.mock import patch
+
+        orig_run = subprocess.run
+        def mock_run(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and len(cmd) > 2 and cmd[1] == "symbolic-ref":
+                return subprocess.CompletedProcess(cmd, 0, stdout="refs/heads/main", stderr="")
+            if isinstance(cmd, list) and len(cmd) > 3 and cmd[1] == "rev-parse" and cmd[2] == "--abbrev-ref":
+                return subprocess.CompletedProcess(cmd, 0, stdout="HEAD\n", stderr="")
+            return orig_run(cmd, *args, **kwargs)
+
+        with patch("subprocess.run", side_effect=mock_run):
+            res = validate_git_diff_state(root_dir=self.test_root)
+            self.assertFalse(res.valid)
+            self.assertTrue(res.is_detached_head)
+            self.assertIn("[ERR-LEAN-EVAL-02]", res.diagnostic)
+
 
 class TestFinalFrontierLeanCommandAndStandbyProtection(unittest.TestCase):
     """

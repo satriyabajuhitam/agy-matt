@@ -4909,31 +4909,79 @@ def validate_git_diff_state(
         base_ref = clean_range or "main"
         target_ref = "HEAD"
 
-    rev_proc = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
-        cwd=str(repo_target),
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    if rev_proc.returncode != 0:
-        rev_proc2 = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", base_ref],
+    try:
+        rev_proc = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
             cwd=str(repo_target),
             capture_output=True,
             text=True,
             timeout=5,
         )
-        if rev_proc2.returncode != 0:
+        if rev_proc.returncode != 0:
+            rev_proc2 = subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", base_ref],
+                cwd=str(repo_target),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if rev_proc2.returncode != 0:
+                diag = (
+                    f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git base branch '{base_ref}' does not exist in repository. "
+                    f"Cannot compute diff range '{clean_range}'. "
+                    f"Please verify branch tracking and merge-base (e.g. 'git fetch origin {base_ref}') or checkout a valid feature branch before proceeding."
+                )
+                res = GitDiffStateResult(
+                    False,
+                    diagnostic=diag,
+                    missing_base_branch=True,
+                    diff_range=clean_range,
+                    base_ref=base_ref,
+                    target_ref=target_ref,
+                )
+                if raise_on_error:
+                    raise EvaluationBriefGitError(diag)
+                return res
+
+        sym_proc = subprocess.run(
+            ["git", "symbolic-ref", "-q", "HEAD"],
+            cwd=str(repo_target),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        is_detached = (sym_proc.returncode != 0)
+        if not is_detached:
+            abbrev_proc = subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                cwd=str(repo_target),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if abbrev_proc.returncode == 0 and abbrev_proc.stdout.strip() == "HEAD":
+                is_detached = True
+
+        mb_proc = subprocess.run(
+            ["git", "merge-base", base_ref, target_ref],
+            cwd=str(repo_target),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        has_common_ancestor = (mb_proc.returncode == 0 and bool(mb_proc.stdout.strip()))
+
+        if is_detached:
             diag = (
-                f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git base branch '{base_ref}' does not exist in repository. "
-                f"Cannot compute diff range '{clean_range}'. "
-                f"Please verify branch tracking and merge-base (e.g. 'git fetch origin {base_ref}') or checkout a valid feature branch before proceeding."
+                f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git repository is in a detached HEAD state. "
+                f"Cannot compute diff range '{clean_range}' reliably. "
+                f"Please verify branch tracking and merge-base, fetch the base branch, or checkout a valid feature branch before proceeding."
             )
             res = GitDiffStateResult(
                 False,
                 diagnostic=diag,
-                missing_base_branch=True,
+                is_detached_head=True,
+                zero_common_ancestors=(not has_common_ancestor),
                 diff_range=clean_range,
                 base_ref=base_ref,
                 target_ref=target_ref,
@@ -4942,80 +4990,60 @@ def validate_git_diff_state(
                 raise EvaluationBriefGitError(diag)
             return res
 
-    sym_proc = subprocess.run(
-        ["git", "symbolic-ref", "-q", "HEAD"],
-        cwd=str(repo_target),
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    is_detached = (sym_proc.returncode != 0)
+        if not has_common_ancestor:
+            diag = (
+                f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Zero common ancestors detected "
+                f"between '{base_ref}' and '{target_ref}'. "
+                f"Cannot compute diff range '{clean_range}'. "
+                f"Please verify branch tracking and merge-base, fetch the base branch, or checkout a valid feature branch before proceeding."
+            )
+            res = GitDiffStateResult(
+                False,
+                diagnostic=diag,
+                is_detached_head=is_detached,
+                zero_common_ancestors=True,
+                diff_range=clean_range,
+                base_ref=base_ref,
+                target_ref=target_ref,
+            )
+            if raise_on_error:
+                raise EvaluationBriefGitError(diag)
+            return res
 
-    mb_proc = subprocess.run(
-        ["git", "merge-base", base_ref, target_ref],
-        cwd=str(repo_target),
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    has_common_ancestor = (mb_proc.returncode == 0 and bool(mb_proc.stdout.strip()))
-
-    if is_detached:
-        diag = (
-            f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git repository is in a detached HEAD state. "
-            f"Cannot compute diff range '{clean_range}' reliably. "
-            f"Please verify branch tracking and merge-base, fetch the base branch, or checkout a valid feature branch before proceeding."
+        diff_proc = subprocess.run(
+            ["git", "diff", "--name-only", clean_range],
+            cwd=str(repo_target),
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
-        res = GitDiffStateResult(
-            False,
-            diagnostic=diag,
-            is_detached_head=True,
-            zero_common_ancestors=(not has_common_ancestor),
-            diff_range=clean_range,
-            base_ref=base_ref,
-            target_ref=target_ref,
-        )
-        if raise_on_error:
-            raise EvaluationBriefGitError(diag)
-        return res
+        if diff_proc.returncode != 0:
+            err_msg = diff_proc.stderr.strip()
+            diag = (
+                f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git diff failed for range '{clean_range}' ({err_msg}). "
+                f"Please verify branch tracking and merge-base, fetch the base branch, or checkout a valid feature branch before proceeding."
+            )
+            res = GitDiffStateResult(
+                False,
+                diagnostic=diag,
+                is_detached_head=is_detached,
+                diff_range=clean_range,
+                base_ref=base_ref,
+                target_ref=target_ref,
+            )
+            if raise_on_error:
+                raise EvaluationBriefGitError(diag)
+            return res
 
-    if not has_common_ancestor:
+    except (subprocess.SubprocessError, OSError) as exc:
         diag = (
-            f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Zero common ancestors detected "
-            f"between '{base_ref}' and '{target_ref}'. "
+            f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git execution error ({exc}). "
             f"Cannot compute diff range '{clean_range}'. "
             f"Please verify branch tracking and merge-base, fetch the base branch, or checkout a valid feature branch before proceeding."
         )
         res = GitDiffStateResult(
             False,
             diagnostic=diag,
-            is_detached_head=is_detached,
-            zero_common_ancestors=True,
-            diff_range=clean_range,
-            base_ref=base_ref,
-            target_ref=target_ref,
-        )
-        if raise_on_error:
-            raise EvaluationBriefGitError(diag)
-        return res
-
-    diff_proc = subprocess.run(
-        ["git", "diff", "--name-only", clean_range],
-        cwd=str(repo_target),
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    if diff_proc.returncode != 0:
-        err_msg = diff_proc.stderr.strip()
-        diag = (
-            f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git diff failed for range '{clean_range}' ({err_msg}). "
-            f"Please verify branch tracking and merge-base, fetch the base branch, or checkout a valid feature branch before proceeding."
-        )
-        res = GitDiffStateResult(
-            False,
-            diagnostic=diag,
-            is_detached_head=is_detached,
             diff_range=clean_range,
             base_ref=base_ref,
             target_ref=target_ref,
@@ -5068,7 +5096,7 @@ def format_evaluation_brief(
     attack surface pointers, circuit breaker instructions, and in-session '--fix' remediation instructions.
     Rejects direct /pr starter brief drafting when requested from an evaluation session tab [ERR-EVAL-02] [ERR-LEAN-EVAL-03].
     """
-    clean_type = str(eval_type or "").strip().lstrip("/").lower().replace("_", "-")
+    clean_type = str(eval_type or "").strip().strip("/").strip().lower().replace("_", "-")
     base_root = Path(root_dir).resolve() if root_dir else None
 
     if clean_type not in VALID_EVAL_PHASES:
@@ -5357,7 +5385,7 @@ def update_task_graph_evaluation_status(
             raise FileNotFoundError(f"Task graph file not found: {path}")
         return False
 
-    clean_type = str(eval_type or "").strip().lstrip("/").lower().replace("_", "-")
+    clean_type = str(eval_type or "").strip().strip("/").strip().lower().replace("_", "-")
     is_security = "security" in clean_type or "audit" in clean_type
 
     try:
@@ -8824,10 +8852,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     if getattr(args, "eval_brief", None):
         eval_phase = args.eval_brief
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
-        clean_eval_type = str(eval_phase).strip().lstrip("/").lower().replace("_", "-")
-        if clean_eval_type not in VALID_EVAL_PHASES and (
-            Path(eval_phase).exists() or "/" in eval_phase or "\\" in eval_phase or eval_phase.startswith(".")
-        ):
+        clean_eval_type = str(eval_phase).strip().strip("/").strip().lower().replace("_", "-")
+        is_path_target = False
+        p_cand = Path(eval_phase)
+        if p_cand.exists():
+            is_path_target = True
+        elif root_arg and (Path(root_arg) / eval_phase).exists():
+            is_path_target = True
+        elif (REPO_ROOT / eval_phase).exists():
+            is_path_target = True
+        elif (Path(".scratch") / eval_phase).exists():
+            is_path_target = True
+
+        if clean_eval_type not in VALID_EVAL_PHASES and is_path_target:
             search_target = eval_phase
             eval_phase = "code-review"
         brief_output = format_evaluation_brief(
