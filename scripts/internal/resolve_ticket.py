@@ -1686,9 +1686,23 @@ def _parse_ticket_file_metadata(content: str, filename: str = "") -> dict[str, A
 def format_single_starter_prompt(
     ticket: dict[str, Any],
     is_final_frontier: bool = False,
+    lean: bool = False,
 ) -> str:
-    """Formats a single self-contained worker starter prompt enclosed in a markdown code fence."""
+    """Formats a single self-contained worker starter prompt enclosed in a markdown code fence or 4-backtick bash block."""
     target_path = ticket.get("path") or f".scratch/<feature-slug>/issues/{ticket.get('id', 'NN')}.md"
+    if ".scratch" in Path(target_path).parts:
+        target_path = _normalize_ticket_display_path(target_path)
+    elif ticket.get("task_graph_path") and ".scratch" in Path(ticket["task_graph_path"]).parts:
+        tg_parts = Path(ticket["task_graph_path"]).parts
+        s_idx = tg_parts.index(".scratch")
+        if len(tg_parts) > s_idx + 1:
+            slug = tg_parts[s_idx + 1]
+            ticket_filename = Path(target_path).name
+            target_path = f".scratch/{slug}/issues/{ticket_filename}"
+
+    if lean:
+        return f"````bash\n/implement {target_path}\n````"
+
     seam = ticket.get("seam") or "<seam-path-or-public-interface>"
     verification = ticket.get("verification") or "<npm test ... / tsc --noEmit>"
 
@@ -2174,6 +2188,7 @@ def format_worker_brief(
     feature_slug: str | None = None,
     include_heading: bool = True,
     is_final_frontier: bool | None = None,
+    lean: bool = False,
 ) -> str:
     """
     [BRIEF-01] [BRIEF-02] [EDGE-BRIEF-01] Synthesizes structured Self-Contained Worker Starter Brief(s)
@@ -2270,6 +2285,7 @@ def format_worker_brief(
                         feature_slug=feature_slug,
                         include_heading=include_heading,
                         is_final_frontier=False,
+                        lean=lean,
                     )
                     combined_brief = f"{diag}\n\n{sub_briefs}"
                     if dag_diagnostics:
@@ -2283,6 +2299,7 @@ def format_worker_brief(
                 feature_slug=feature_slug,
                 include_heading=include_heading,
                 is_final_frontier=final_detected,
+                lean=lean,
             )
             if dag_diagnostics:
                 return f"{'\n\n'.join(dag_diagnostics)}\n\n{sub_briefs}"
@@ -2353,8 +2370,10 @@ def format_worker_brief(
 
     if len(normalized_tickets) == 1:
         t = normalized_tickets[0]
-        prompt = format_single_starter_prompt(t, is_final_frontier=final_flag)
-        if include_heading:
+        prompt = format_single_starter_prompt(t, is_final_frontier=final_flag, lean=lean)
+        if lean:
+            brief_content = prompt
+        elif include_heading:
             tid = t.get("id", "01")
             title = t.get("title", "")
             brief_content = f"### 🎯 Starter Brief: Ticket {tid} - {title}\n\n{prompt}"
@@ -2369,8 +2388,10 @@ def format_worker_brief(
     for idx, t in enumerate(normalized_tickets, start=1):
         tid = t.get("id", f"{idx:02d}")
         title = t.get("title", f"Ticket {tid}")
-        prompt = format_single_starter_prompt(t, is_final_frontier=final_flag)
-        if include_heading:
+        prompt = format_single_starter_prompt(t, is_final_frontier=final_flag, lean=lean)
+        if lean:
+            brief_blocks.append(prompt)
+        elif include_heading:
             heading = f"### 🎯 Frontier Option {idx}: Ticket {tid} - {title}"
             brief_blocks.append(f"{heading}\n\n{prompt}")
         else:
@@ -2388,6 +2409,7 @@ def format_final_frontier_worker_brief(
     validator: ManifestValidator | None = None,
     feature_slug: str | None = None,
     include_heading: bool = True,
+    lean: bool = False,
 ) -> str:
     """
     [EDGE-BRIEF-01] Synthesizes a specialized Self-Contained Worker Starter Brief for the final frontier ticket
@@ -2403,6 +2425,7 @@ def format_final_frontier_worker_brief(
         feature_slug=feature_slug,
         include_heading=include_heading,
         is_final_frontier=True,
+        lean=lean,
     )
 
 
@@ -5130,9 +5153,9 @@ def format_evaluation_brief(
         return diff_state.diagnostic
 
     if lean:
-        cmd_name = "code-review"
+        cmd_name = "code-review --fix"
         if clean_type in ("security-audit", "security", "audit", "securityaudit"):
-            cmd_name = "security-audit"
+            cmd_name = "security-audit --fix"
         elif clean_type in ("pr", "pull-request", "ship"):
             cmd_name = "pr"
         return f"````bash\n/{cmd_name}\n````"
@@ -8689,13 +8712,23 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if getattr(args, "brief", False):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
-        brief_output = format_worker_brief(search_target, root_dir=root_arg, validator=validator)
+        brief_output = format_worker_brief(
+            search_target,
+            root_dir=root_arg,
+            validator=validator,
+            lean=bool(getattr(args, "lean_summary", False)),
+        )
         sys.stdout.write(brief_output + "\n")
         return 0
 
     if getattr(args, "final_frontier_brief", False):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
-        brief_output = format_final_frontier_brief(search_target, root_dir=root_arg, validator=validator)
+        brief_output = format_final_frontier_brief(
+            search_target,
+            root_dir=root_arg,
+            validator=validator,
+            lean=bool(getattr(args, "lean_summary", False)),
+        )
         sys.stdout.write(brief_output + "\n")
         return 0
 
