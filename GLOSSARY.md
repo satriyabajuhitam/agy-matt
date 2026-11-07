@@ -734,6 +734,15 @@ _Avoid_: Fast search, single research, unchecked bypass
 The retrieval architecture in `/research` enabling opt-in neural search backends (such as Exa.ai or Context7) when specific environment variables (`EXA_API_KEY`, `CONTEXT7_TOKEN`) are detected, while gracefully defaulting to native Antigravity primitives (`search_web`, `read_url_content`) with zero external configuration or subscription requirements.
 _Avoid_: Hardcoded search engine, proprietary search lock-in, mandatory API key
 
+**Ultra-Lean Handoff**:
+The minimal, single-line copy-pasteable slash command handoff emitted exclusively by the Command Center (`/implement <explicit-path>`, `/code-review --fix`, `/security-audit --fix`, `/pr`) enclosed in 4-backtick bash code blocks, eliminating multi-line prompt sediment and narrative language lock-in.
+_Avoid_: Multi-line starter prompt, prompt template, verbose handoff block
+
+**Metadata Sediment**:
+Redundant multi-line boilerplate, instructions, and context echoed in chat prompts that already exist deterministically in on-disk specifications (`spec.md`), issue files (`issues/*.md`), or Git history.
+_Avoid_: Prompt boilerplate, context clutter, redundant instructions
+
+
 
 
 

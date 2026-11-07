@@ -1303,9 +1303,11 @@ def format_operator_handoff(
     prefer_paths: bool = True,
     lean_summary: bool = False,
     artifact_path: Path | str | None = None,
+    lean: bool = False,
 ) -> str:
     """
-    [HAND-01] [HAND-02] [API-01] [API-02] Formats operator hand-off and terminal execution recommendations:
+    [HAND-01] [HAND-02] [API-01] [API-02] [ADR-0047] Formats operator hand-off and terminal execution recommendations:
+    - If lean is True, strictly emits standalone 1-line execution command blocks in 4-backtick bash blocks per ADR 0047.
     - If lean_summary is True, strictly outputs the standardized Lean 3-Line Summary Protocol ([API-02], [SUMM-01]).
     - If uncompleted downstream tickets exist, inspects the feature DAG and prints
       a clean copy-pasteable '/implement <NN>' command for the next unblocked frontier ticket,
@@ -1357,7 +1359,7 @@ def format_operator_handoff(
             target_issues_dir = base_path
 
     if dag_complete:
-        if lean_summary:
+        if lean_summary and not lean:
             total_t = len(tg_tickets) if tg_tickets else None
             resolved_t = len(tg_tickets) if tg_tickets else None
             return v.format_chat_handoff(
@@ -1370,10 +1372,50 @@ def format_operator_handoff(
                 task_graph_path=tg_file,
                 phase="Code Review",
             )
+
+        target_f_dir = tg_file.parent if tg_file else (target_issues_dir.parent if target_issues_dir.name == "issues" else target_issues_dir)
+        cr_artifact = target_f_dir / "code-review.md" if target_f_dir else None
+        cr_has_pass = False
+        if cr_artifact and cr_artifact.is_file():
+            try:
+                cr_txt = cr_artifact.read_text(encoding="utf-8").upper()
+                if "PASS" in cr_txt and "FAIL" not in cr_txt:
+                    cr_has_pass = True
+            except Exception:
+                pass
+
+        sa_artifact = target_f_dir / "security-audit.md" if target_f_dir else None
+        sa_has_pass = False
+        if sa_artifact and sa_artifact.is_file():
+            try:
+                sa_txt = sa_artifact.read_text(encoding="utf-8").upper()
+                if "PASS" in sa_txt and "FAIL" not in sa_txt:
+                    sa_has_pass = True
+            except Exception:
+                pass
+
+        if cr_has_pass and not sa_has_pass:
+            target_phase = "security-audit"
+        elif cr_has_pass and sa_has_pass:
+            target_phase = "pr"
+        else:
+            target_phase = "code-review"
+
+        if lean:
+            return format_evaluation_brief(
+                target_phase,
+                tracker_dir_or_feature_dir=target_issues_dir,
+                task_graph_path=tg_file,
+                root_dir=getattr(v, "repo_root", None),
+                validator=v,
+                include_heading=False,
+                lean=True,
+            )
+
         notice = format_dag_completion_notice(True)
         try:
             eval_brief = format_evaluation_brief(
-                "code-review",
+                target_phase,
                 tracker_dir_or_feature_dir=target_issues_dir,
                 task_graph_path=tg_file,
                 root_dir=getattr(v, "repo_root", None),
@@ -1418,7 +1460,7 @@ def format_operator_handoff(
                     if all(b in resolved_ids for b in t["blockers"]):
                         frontier.append(t["id"])
 
-    if lean_summary:
+    if lean_summary and not lean:
         enriched_frontier: list[dict[str, Any]] = []
         for raw_id in frontier:
             clean_id = str(raw_id).strip().lstrip("#")
@@ -1542,6 +1584,21 @@ def format_operator_handoff(
             executable_commands.append(target_cmd)
 
         if executable_commands:
+            if lean:
+                blocks: list[str] = []
+                for cmd_target in executable_commands:
+                    disp_path = str(cmd_target)
+                    if not disp_path.startswith(".scratch/") and target_issues_dir.is_dir():
+                        clean_target_id = Path(disp_path).stem.split("-")[0] if "-" in Path(disp_path).stem else Path(disp_path).stem
+                        matches = sorted(target_issues_dir.glob(f"{clean_target_id}-*.md")) or sorted(target_issues_dir.glob(f"{clean_target_id}.md"))
+                        if matches:
+                            disp_path = _normalize_ticket_display_path(matches[0], root_dir=getattr(v, "repo_root", None))
+                    elif not disp_path.startswith(".scratch/") and tg_file:
+                        slug = tg_file.parent.name
+                        disp_path = f".scratch/{slug}/issues/{cmd_target}.md"
+                    blocks.append(f"````bash\n/implement {disp_path}\n````")
+                return "\n\n".join(blocks)
+
             next_commands = "\n".join(f"  /implement {tid}" for tid in executable_commands)
             return (
                 "\n\nNext Steps:\n"
@@ -1550,7 +1607,10 @@ def format_operator_handoff(
             )
 
         if in_progress_count > 0:
-            return "\n\n> ⏳ Standby: All active frontier tickets are currently in-progress in other sessions."
+            standby_msg = "> ⏳ Standby: All active frontier tickets are currently in-progress in other sessions."
+            if lean:
+                return standby_msg
+            return f"\n\n{standby_msg}"
 
     return ""
 
@@ -1561,6 +1621,7 @@ def format_next_step_guidance(
     dag_complete: bool,
     lean_summary: bool = False,
     artifact_path: Path | str | None = None,
+    lean: bool = False,
 ) -> str:
     """
     [RES-01] [API-01] [API-02] Formats next-step execution commands.
@@ -1572,6 +1633,7 @@ def format_next_step_guidance(
         dag_complete=dag_complete,
         lean_summary=lean_summary,
         artifact_path=artifact_path,
+        lean=lean,
     )
 
 
@@ -1641,14 +1703,20 @@ def _parse_ticket_file_metadata(content: str, filename: str = "") -> dict[str, A
     meta: dict[str, Any] = {}
 
     title_m = re.search(r"^#+\s+(?:[0-9]{1,3}\s*:\s*)?(.+)$", content, re.MULTILINE)
-    meta["title"] = title_m.group(1).strip() if title_m else filename
+    if title_m and title_m.group(1).strip():
+        meta["title"] = title_m.group(1).strip()
+    else:
+        meta["title"] = ""
 
     m_id = re.match(r"^([0-9]{1,3})", filename)
     if m_id:
         meta["id"] = f"{int(m_id.group(1)):02d}"
     else:
         h1_id = re.search(r"^#+\s+([0-9]{1,3})\s*:", content, re.MULTILINE)
-        meta["id"] = f"{int(h1_id.group(1)):02d}" if h1_id else "01"
+        if h1_id:
+            meta["id"] = f"{int(h1_id.group(1)):02d}"
+        else:
+            meta["id"] = ""
 
     for match in re.finditer(
         r"^[ \t]*(?:[-*][ \t]+)?\*\*([A-Za-z0-9_\s-]+?)\s*(?::\*\*|\*\*\s*:)[ \t]*(.*?)$",
@@ -1672,7 +1740,7 @@ def _parse_ticket_file_metadata(content: str, filename: str = "") -> dict[str, A
             pass
 
     return {
-        "id": meta.get("id", "01"),
+        "id": meta.get("id", ""),
         "title": meta.get("title", ""),
         "seam": meta.get("seam", ""),
         "verification": meta.get("verification", ""),
@@ -1686,9 +1754,23 @@ def _parse_ticket_file_metadata(content: str, filename: str = "") -> dict[str, A
 def format_single_starter_prompt(
     ticket: dict[str, Any],
     is_final_frontier: bool = False,
+    lean: bool = False,
 ) -> str:
-    """Formats a single self-contained worker starter prompt enclosed in a markdown code fence."""
+    """Formats a single self-contained worker starter prompt enclosed in a markdown code fence or 4-backtick bash block."""
     target_path = ticket.get("path") or f".scratch/<feature-slug>/issues/{ticket.get('id', 'NN')}.md"
+    if ".scratch" in Path(target_path).parts:
+        target_path = _normalize_ticket_display_path(target_path)
+    elif ticket.get("task_graph_path") and ".scratch" in Path(ticket["task_graph_path"]).parts:
+        tg_parts = Path(ticket["task_graph_path"]).parts
+        s_idx = tg_parts.index(".scratch")
+        if len(tg_parts) > s_idx + 1:
+            slug = tg_parts[s_idx + 1]
+            ticket_filename = Path(target_path).name
+            target_path = f".scratch/{slug}/issues/{ticket_filename}"
+
+    if lean:
+        return f"````bash\n/implement {target_path}\n````"
+
     seam = ticket.get("seam") or "<seam-path-or-public-interface>"
     verification = ticket.get("verification") or "<npm test ... / tsc --noEmit>"
 
@@ -1703,33 +1785,31 @@ def format_single_starter_prompt(
 
     if is_final_frontier:
         completion_rule = (
-            "5. PENTING: Ini adalah tiket terakhir pada DAG. Jangan membuat prompt untuk tiket selanjutnya "
-            "atau memindai tiket berikutnya (downstream frontier calculation is reserved exclusively for the Command Center session). "
-            "Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa tiket telah selesai dan "
-            "rekomendasikan operator untuk melaporkan bahwa semua tiket telah selesai (\"semua tiket selesai\") "
-            "ke sesi Command Center (CC) guna memulai fase evaluasi lanjutan (seperti /code-review atau /pr)."
+            "5. IMPORTANT: This is the final ticket on the DAG. Do not draft prompts for subsequent tickets "
+            "(jangan membuat prompt untuk tiket selanjutnya, downstream frontier calculation is reserved exclusively for the Command Center session). "
+            "Conclude turn with Recommend-and-Stop: confirm ticket resolution and "
+            "recommend the operator report that all tickets are resolved (\"semua tiket selesai\") "
+            "to the Command Center (CC) session to initiate downstream evaluation phases (fase evaluasi lanjutan, such as /code-review or /pr)."
         )
     else:
         completion_rule = (
-            "5. PENTING: Jangan membuat prompt untuk tiket selanjutnya atau memindai tiket berikutnya "
-            "(downstream frontier calculation is reserved exclusively for the Command Center session). "
-            "Selesaikan giliran dengan Recommend-and-Stop: cukup konfirmasi bahwa tiket telah selesai dan "
-            "rekomendasikan saya untuk melapor kembali ke sesi Command Center (CC)."
+            "5. IMPORTANT: Do not draft prompts for subsequent tickets or scan next tickets "
+            "(jangan membuat prompt untuk tiket selanjutnya, downstream frontier calculation is reserved exclusively for the Command Center session). "
+            "Conclude turn with Recommend-and-Stop: confirm ticket resolution and "
+            "recommend reporting back to the Command Center (CC) session without drafting downstream prompts."
         )
 
     prompt = f"""```markdown
-Saya ingin menyelesaikan tiket berikut menggunakan metodologi agy-matt:
-
 Target Ticket: {target_path}
 Architectural Seam: {seam}
 Spec Scenario Tags: {scenario_tags_val}
 Verification Gate: {verification}
 
-Instruksi Pengerjaan:
+Execution Instructions:
 1. Jalankan /implement {target_path}
-2. Terapkan TDD Red-Green-Refactor dan pastikan skenario spec tercakup.
-3. Jalankan Double-Verification Gate hingga exit code 0.
-4. Lakukan atomic commit to HEAD dan update frontmatter tiket ke Status: resolved serta perbarui {tg_path}.
+2. Apply TDD Red-Green-Refactor and ensure spec scenarios are covered.
+3. Satisfy Double-Verification Gate with exit code 0.
+4. Perform atomic commit to HEAD, update ticket frontmatter to Status: resolved, and update {tg_path}.
 {completion_rule}
 ```"""
     return prompt
@@ -1938,7 +2018,8 @@ def validate_ticket_brief_schema(
                 diag = (
                     f"> ⚠️ Warning: [ERR-BRIEF-01] Malformed ticket '{cand.name or p_val}': "
                     f"Ticket file does not exist or has an unanchored path ('{p_val}'). "
-                    "Prompt generation halted for this ticket."
+                    "Prompt generation halted for this ticket. "
+                    "Please inspect '.scratch/<feature-slug>/issues/' or re-scaffold tickets."
                 )
                 return TicketBriefValidationResult(
                     is_valid=False,
@@ -1954,7 +2035,8 @@ def validate_ticket_brief_schema(
                 err = f"Failed to read ticket file '{cand}': {exc}"
                 diag = (
                     f"> ⚠️ Warning: [ERR-BRIEF-01] Malformed ticket '{cand.name}': "
-                    f"Cannot read ticket file on disk ({exc}). Prompt generation halted for this ticket."
+                    f"Cannot read ticket file on disk ({exc}). Prompt generation halted for this ticket. "
+                    "Please inspect '.scratch/<feature-slug>/issues/' or re-scaffold tickets."
                 )
                 return TicketBriefValidationResult(
                     is_valid=False,
@@ -1997,7 +2079,8 @@ def validate_ticket_brief_schema(
                 diag = (
                     f"> ⚠️ Warning: [ERR-BRIEF-01] Malformed ticket '{cand.name or ticket_input}': "
                     f"Ticket file does not exist or has an unanchored path ('{ticket_input}'). "
-                    "Prompt generation halted for this ticket."
+                    "Prompt generation halted for this ticket. "
+                    "Please inspect '.scratch/<feature-slug>/issues/' or re-scaffold tickets."
                 )
                 return TicketBriefValidationResult(
                     is_valid=False,
@@ -2013,7 +2096,8 @@ def validate_ticket_brief_schema(
                 err = f"Failed to read ticket file '{cand}': {exc}"
                 diag = (
                     f"> ⚠️ Warning: [ERR-BRIEF-01] Malformed ticket '{cand.name}': "
-                    f"Cannot read ticket file on disk ({exc}). Prompt generation halted for this ticket."
+                    f"Cannot read ticket file on disk ({exc}). Prompt generation halted for this ticket. "
+                    "Please inspect '.scratch/<feature-slug>/issues/' or re-scaffold tickets."
                 )
                 return TicketBriefValidationResult(
                     is_valid=False,
@@ -2046,7 +2130,7 @@ def validate_ticket_brief_schema(
                 except Exception as exc:
                     err = f"Unparseable YAML frontmatter: {exc}"
                     diag = (
-                        f"> ⚠️ Warning: [ERR-BRIEF-02] Malformed ticket '{ticket_name}': "
+                        f"> ⚠️ Warning: [ERR-BRIEF-01] [ERR-BRIEF-02] Malformed ticket '{ticket_name}': "
                         f"Boundary schema validation failed due to unparseable metadata lines ({exc}). "
                         "Starter brief emission halted."
                     )
@@ -2112,11 +2196,18 @@ def validate_ticket_brief_schema(
         if "blocked_by" not in found_keys:
             missing_fields.append("Blocked by")
 
+    id_val = str(full_meta.get("id") or "").strip()
+    title_val = str(full_meta.get("title") or "").strip()
+    if not id_val or id_val.lower() in ("nn", "none"):
+        missing_fields.append("Ticket ID")
+    if not title_val:
+        missing_fields.append("Title")
+
     if missing_fields:
         for f in missing_fields:
             errors.append(f"Missing mandatory frontmatter field: '{f}'")
         diag = (
-            f"> ⚠️ Warning: [ERR-BRIEF-02] Malformed ticket '{ticket_name}': "
+            f"> ⚠️ Warning: [ERR-BRIEF-01] [ERR-BRIEF-02] Malformed ticket '{ticket_name}': "
             f"Missing mandatory frontmatter field(s): {', '.join(missing_fields)}. "
             "Boundary schema validation failed; starter brief emission halted."
         )
@@ -2176,6 +2267,7 @@ def format_worker_brief(
     feature_slug: str | None = None,
     include_heading: bool = True,
     is_final_frontier: bool | None = None,
+    lean: bool = False,
 ) -> str:
     """
     [BRIEF-01] [BRIEF-02] [EDGE-BRIEF-01] Synthesizes structured Self-Contained Worker Starter Brief(s)
@@ -2241,14 +2333,24 @@ def format_worker_brief(
                 if _canonical_ticket_id(x) not in canon_cycle_nodes and _canonical_ticket_id(x) not in canon_orphan_ids
             }
             unblocked_tickets: list[dict[str, Any]] = []
+            has_in_progress_frontier = False
             for t in scanned:
                 tid = _canonical_ticket_id(_extract_ticket_id(t))
                 if tid in frontier_set:
-                    unblocked_tickets.append(t)
+                    st = str(t.get("status", ""))
+                    if v._is_status_in_progress(st):
+                        has_in_progress_frontier = True
+                    elif not v._is_status_resolved(st):
+                        unblocked_tickets.append(t)
 
             if not unblocked_tickets:
                 if dag_diagnostics:
                     return "\n\n".join(dag_diagnostics)
+                if has_in_progress_frontier or any(v._is_status_in_progress(str(t.get("status", ""))) for t in scanned):
+                    return (
+                        "> ⏳ Standby: All active frontier tickets are currently in-progress. "
+                        "Awaiting worker completion before calculating downstream unblocked tickets."
+                    )
                 return "> ⏳ Standby: All active frontier tickets are currently in-progress or no unblocked tickets remain."
 
             final_detected = is_final_frontier
@@ -2272,6 +2374,7 @@ def format_worker_brief(
                         feature_slug=feature_slug,
                         include_heading=include_heading,
                         is_final_frontier=False,
+                        lean=lean,
                     )
                     combined_brief = f"{diag}\n\n{sub_briefs}"
                     if dag_diagnostics:
@@ -2285,6 +2388,7 @@ def format_worker_brief(
                 feature_slug=feature_slug,
                 include_heading=include_heading,
                 is_final_frontier=final_detected,
+                lean=lean,
             )
             if dag_diagnostics:
                 return f"{'\n\n'.join(dag_diagnostics)}\n\n{sub_briefs}"
@@ -2340,6 +2444,18 @@ def format_worker_brief(
 
     warnings_prefix = "\n\n".join(warning_diagnostics) if warning_diagnostics else ""
 
+    if not is_ticket_file:
+        ready_tickets = [t for t in normalized_tickets if not v._is_status_in_progress(str(t.get("status", "")))]
+        if normalized_tickets and not ready_tickets:
+            standby_notice = (
+                "> ⏳ Standby: All active frontier tickets are currently in-progress. "
+                "Awaiting worker completion before calculating downstream unblocked tickets."
+            )
+            if warnings_prefix:
+                return f"{warnings_prefix}\n\n{standby_notice}"
+            return standby_notice
+        normalized_tickets = ready_tickets
+
     if not normalized_tickets:
         if warnings_prefix:
             return warnings_prefix
@@ -2355,8 +2471,10 @@ def format_worker_brief(
 
     if len(normalized_tickets) == 1:
         t = normalized_tickets[0]
-        prompt = format_single_starter_prompt(t, is_final_frontier=final_flag)
-        if include_heading:
+        prompt = format_single_starter_prompt(t, is_final_frontier=final_flag, lean=lean)
+        if lean:
+            brief_content = prompt
+        elif include_heading:
             tid = t.get("id", "01")
             title = t.get("title", "")
             brief_content = f"### 🎯 Starter Brief: Ticket {tid} - {title}\n\n{prompt}"
@@ -2371,8 +2489,10 @@ def format_worker_brief(
     for idx, t in enumerate(normalized_tickets, start=1):
         tid = t.get("id", f"{idx:02d}")
         title = t.get("title", f"Ticket {tid}")
-        prompt = format_single_starter_prompt(t, is_final_frontier=final_flag)
-        if include_heading:
+        prompt = format_single_starter_prompt(t, is_final_frontier=final_flag, lean=lean)
+        if lean:
+            brief_blocks.append(prompt)
+        elif include_heading:
             heading = f"### 🎯 Frontier Option {idx}: Ticket {tid} - {title}"
             brief_blocks.append(f"{heading}\n\n{prompt}")
         else:
@@ -2390,6 +2510,7 @@ def format_final_frontier_worker_brief(
     validator: ManifestValidator | None = None,
     feature_slug: str | None = None,
     include_heading: bool = True,
+    lean: bool = False,
 ) -> str:
     """
     [EDGE-BRIEF-01] Synthesizes a specialized Self-Contained Worker Starter Brief for the final frontier ticket
@@ -2405,6 +2526,7 @@ def format_final_frontier_worker_brief(
         feature_slug=feature_slug,
         include_heading=include_heading,
         is_final_frontier=True,
+        lean=lean,
     )
 
 
@@ -3294,7 +3416,7 @@ def recover_malformed_dashboard(
                 include_heading=True,
                 lean=lean,
             )
-            if "[ERR-EVAL-03]" in eval_brief:
+            if any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
                 chat_stream = (
                     "🎉 Phase 5: Code Review is complete (verdict: PASS)!\n\n"
                     f"{eval_brief}"
@@ -3314,7 +3436,7 @@ def recover_malformed_dashboard(
                 include_heading=True,
                 lean=lean,
             )
-            if "[ERR-EVAL-03]" in eval_brief:
+            if any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
                 chat_stream = (
                     "🎉 Phase 6: Semantic Security Audit is complete (verdict: PASS)!\n\n"
                     f"{eval_brief}"
@@ -3334,7 +3456,7 @@ def recover_malformed_dashboard(
                 include_heading=True,
                 lean=lean,
             )
-            if "[ERR-EVAL-03]" in eval_brief:
+            if any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
                 chat_stream = (
                     "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
                     f"{eval_brief}"
@@ -3512,9 +3634,12 @@ def _normalize_scanned_tickets(
                 parent_issues = p.parent / "issues" if (p.parent / "issues").is_dir() else p.parent
                 scanned_tickets = v.scan_tickets_from_tracker(parent_issues)
             else:
-                t_dict = v._read_ticket_with_retry_and_fallback(p)
-                if t_dict:
-                    scanned_tickets = [t_dict]
+                try:
+                    t_dict = v._read_ticket_with_retry_and_fallback(p)
+                    if t_dict:
+                        scanned_tickets = [t_dict]
+                except Exception:
+                    pass
     elif isinstance(tickets_or_tracker, (list, tuple)):
         for item in tickets_or_tracker:
             if isinstance(item, dict):
@@ -3526,9 +3651,12 @@ def _normalize_scanned_tickets(
                     if cand.exists():
                         p = cand
                 if p.is_file():
-                    t_dict = v._read_ticket_with_retry_and_fallback(p)
-                    if t_dict:
-                        scanned_tickets.append(t_dict)
+                    try:
+                        t_dict = v._read_ticket_with_retry_and_fallback(p)
+                        if t_dict:
+                            scanned_tickets.append(t_dict)
+                    except Exception:
+                        pass
                 elif p.is_dir():
                     scanned_tickets.extend(v.scan_tickets_from_tracker(p))
     elif isinstance(tickets_or_tracker, dict):
@@ -4300,10 +4428,12 @@ def render_task_dashboard(
                 feature_dir_or_target=eval_target,
                 root_dir=base_root,
                 validator=v,
-                include_heading=True,
+                include_heading=False if lean else True,
                 lean=lean,
             )
-            if "[ERR-EVAL-03]" in eval_brief:
+            if lean:
+                chat_stream = eval_brief
+            elif any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
                 chat_stream = (
                     "🎉 Phase 5: Code Review is complete (verdict: PASS)!\n\n"
                     f"{eval_brief}"
@@ -4320,10 +4450,12 @@ def render_task_dashboard(
                 feature_dir_or_target=eval_target,
                 root_dir=base_root,
                 validator=v,
-                include_heading=True,
+                include_heading=False if lean else True,
                 lean=lean,
             )
-            if "[ERR-EVAL-03]" in eval_brief:
+            if lean:
+                chat_stream = eval_brief
+            elif any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
                 chat_stream = (
                     "🎉 Phase 6: Semantic Security Audit is complete (verdict: PASS)!\n\n"
                     f"{eval_brief}"
@@ -4340,10 +4472,12 @@ def render_task_dashboard(
                 feature_dir_or_target=eval_target,
                 root_dir=base_root,
                 validator=v,
-                include_heading=True,
+                include_heading=False if lean else True,
                 lean=lean,
             )
-            if "[ERR-EVAL-03]" in eval_brief:
+            if lean:
+                chat_stream = eval_brief
+            elif any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
                 chat_stream = (
                     "🎉 All tickets in the task graph are resolved (100% complete)!\n\n"
                     f"{eval_brief}"
@@ -4409,6 +4543,7 @@ def render_task_dashboard(
                 feature_slug=detected_slug,
                 include_heading=include_heading,
                 is_final_frontier=is_final,
+                lean=lean,
             )
 
     res = TaskDashboardResult(
@@ -4577,7 +4712,7 @@ class EvaluationPromptRejectionResult:
 
 
 class EvaluationTabPromptRejectionError(ValueError):
-    """[ERR-EVAL-02] Raised when an evaluation session attempts to draft or emit a /pr starter brief."""
+    """[ERR-EVAL-02] [ERR-LEAN-EVAL-03] Raised when an evaluation session attempts to draft or emit a /pr starter brief."""
     pass
 
 
@@ -4591,7 +4726,7 @@ def reject_evaluation_tab_pr_prompt(
     root_dir: Path | str | None = None,
 ) -> EvaluationPromptRejectionResult:
     """
-    [ERR-EVAL-02] Evaluates and rejects attempts by evaluation sessions (/code-review or /security-audit)
+    [ERR-EVAL-02] [ERR-LEAN-EVAL-03] Evaluates and rejects attempts by evaluation sessions (/code-review or /security-audit)
     to draft or emit the contextual /pr starter brief. Directs operator to return to Command Center
     so CC can evaluate release readiness and synthesize the /pr starter brief.
     """
@@ -4604,7 +4739,7 @@ def reject_evaluation_tab_pr_prompt(
         "Operator MUST return to the Command Center (CC) so CC can evaluate release readiness and synthesize the /pr starter brief."
     )
     diagnostic = (
-        f"❌ [ERR-EVAL-02] Evaluation Tab Prompt Emission Rejected: "
+        f"❌ [ERR-EVAL-02] [ERR-LEAN-EVAL-03] Evaluation Tab Prompt Emission Rejected: "
         f"Drafting or emitting the contextual '/{clean_target}' starter brief from an evaluation session ('/{clean_caller}') is strictly prohibited. "
         f"{directive}"
     )
@@ -4763,6 +4898,28 @@ class EvaluationBriefGitError(ValueError):
     pass
 
 
+class EvaluationPhaseValidationError(ValueError):
+    """
+    [ERR-LEAN-EVAL-01] Raised when Command Center attempts to synthesize an evaluation brief
+    with an unrecognized or invalid downstream phase identifier.
+    """
+    pass
+
+
+VALID_EVAL_PHASES: dict[str, str] = {
+    "code-review": "code-review",
+    "review": "code-review",
+    "codereview": "code-review",
+    "security-audit": "security-audit",
+    "security": "security-audit",
+    "audit": "security-audit",
+    "securityaudit": "security-audit",
+    "pr": "pr",
+    "pull-request": "pr",
+    "ship": "pr",
+}
+
+
 def validate_git_diff_state(
     diff_range: str | None = "main...HEAD",
     *,
@@ -4820,31 +4977,79 @@ def validate_git_diff_state(
         base_ref = clean_range or "main"
         target_ref = "HEAD"
 
-    rev_proc = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
-        cwd=str(repo_target),
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    if rev_proc.returncode != 0:
-        rev_proc2 = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", base_ref],
+    try:
+        rev_proc = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
             cwd=str(repo_target),
             capture_output=True,
             text=True,
             timeout=5,
         )
-        if rev_proc2.returncode != 0:
+        if rev_proc.returncode != 0:
+            rev_proc2 = subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", base_ref],
+                cwd=str(repo_target),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if rev_proc2.returncode != 0:
+                diag = (
+                    f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git base branch '{base_ref}' does not exist in repository. "
+                    f"Cannot compute diff range '{clean_range}'. "
+                    f"Please verify branch tracking and merge-base (e.g. 'git fetch origin {base_ref}') or checkout a valid feature branch before proceeding."
+                )
+                res = GitDiffStateResult(
+                    False,
+                    diagnostic=diag,
+                    missing_base_branch=True,
+                    diff_range=clean_range,
+                    base_ref=base_ref,
+                    target_ref=target_ref,
+                )
+                if raise_on_error:
+                    raise EvaluationBriefGitError(diag)
+                return res
+
+        sym_proc = subprocess.run(
+            ["git", "symbolic-ref", "-q", "HEAD"],
+            cwd=str(repo_target),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        is_detached = (sym_proc.returncode != 0)
+        if not is_detached:
+            abbrev_proc = subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                cwd=str(repo_target),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if abbrev_proc.returncode == 0 and abbrev_proc.stdout.strip() == "HEAD":
+                is_detached = True
+
+        mb_proc = subprocess.run(
+            ["git", "merge-base", base_ref, target_ref],
+            cwd=str(repo_target),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        has_common_ancestor = (mb_proc.returncode == 0 and bool(mb_proc.stdout.strip()))
+
+        if is_detached:
             diag = (
-                f"⚠️ [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git base branch '{base_ref}' does not exist in repository. "
-                f"Cannot compute diff range '{clean_range}'. "
-                f"Please fetch the base branch (e.g. 'git fetch origin {base_ref}') or checkout a valid feature branch before proceeding."
+                f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git repository is in a detached HEAD state. "
+                f"Cannot compute diff range '{clean_range}' reliably. "
+                f"Please verify branch tracking and merge-base, fetch the base branch, or checkout a valid feature branch before proceeding."
             )
             res = GitDiffStateResult(
                 False,
                 diagnostic=diag,
-                missing_base_branch=True,
+                is_detached_head=True,
+                zero_common_ancestors=(not has_common_ancestor),
                 diff_range=clean_range,
                 base_ref=base_ref,
                 target_ref=target_ref,
@@ -4853,81 +5058,60 @@ def validate_git_diff_state(
                 raise EvaluationBriefGitError(diag)
             return res
 
-    sym_proc = subprocess.run(
-        ["git", "symbolic-ref", "-q", "HEAD"],
-        cwd=str(repo_target),
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    is_detached = (sym_proc.returncode != 0)
+        if not has_common_ancestor:
+            diag = (
+                f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Zero common ancestors detected "
+                f"between '{base_ref}' and '{target_ref}'. "
+                f"Cannot compute diff range '{clean_range}'. "
+                f"Please verify branch tracking and merge-base, fetch the base branch, or checkout a valid feature branch before proceeding."
+            )
+            res = GitDiffStateResult(
+                False,
+                diagnostic=diag,
+                is_detached_head=is_detached,
+                zero_common_ancestors=True,
+                diff_range=clean_range,
+                base_ref=base_ref,
+                target_ref=target_ref,
+            )
+            if raise_on_error:
+                raise EvaluationBriefGitError(diag)
+            return res
 
-    mb_proc = subprocess.run(
-        ["git", "merge-base", base_ref, target_ref],
-        cwd=str(repo_target),
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    has_common_ancestor = (mb_proc.returncode == 0 and bool(mb_proc.stdout.strip()))
+        diff_proc = subprocess.run(
+            ["git", "diff", "--name-only", clean_range],
+            cwd=str(repo_target),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if diff_proc.returncode != 0:
+            err_msg = diff_proc.stderr.strip()
+            diag = (
+                f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git diff failed for range '{clean_range}' ({err_msg}). "
+                f"Please verify branch tracking and merge-base, fetch the base branch, or checkout a valid feature branch before proceeding."
+            )
+            res = GitDiffStateResult(
+                False,
+                diagnostic=diag,
+                is_detached_head=is_detached,
+                diff_range=clean_range,
+                base_ref=base_ref,
+                target_ref=target_ref,
+            )
+            if raise_on_error:
+                raise EvaluationBriefGitError(diag)
+            return res
 
-    if is_detached and not has_common_ancestor:
+    except (subprocess.SubprocessError, OSError) as exc:
         diag = (
-            f"⚠️ [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git repository is in a detached HEAD state "
-            f"with zero common ancestors between '{base_ref}' and '{target_ref}'. "
+            f"⚠️ [ERR-LEAN-EVAL-02] [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git execution error ({exc}). "
             f"Cannot compute diff range '{clean_range}'. "
-            f"Please fetch the base branch or checkout a valid feature branch before proceeding."
+            f"Please verify branch tracking and merge-base, fetch the base branch, or checkout a valid feature branch before proceeding."
         )
         res = GitDiffStateResult(
             False,
             diagnostic=diag,
-            is_detached_head=True,
-            zero_common_ancestors=True,
-            diff_range=clean_range,
-            base_ref=base_ref,
-            target_ref=target_ref,
-        )
-        if raise_on_error:
-            raise EvaluationBriefGitError(diag)
-        return res
-
-    if not has_common_ancestor:
-        diag = (
-            f"⚠️ [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Zero common ancestors detected "
-            f"between '{base_ref}' and '{target_ref}'. "
-            f"Cannot compute diff range '{clean_range}'. "
-            f"Please fetch the base branch or checkout a valid feature branch before proceeding."
-        )
-        res = GitDiffStateResult(
-            False,
-            diagnostic=diag,
-            is_detached_head=is_detached,
-            zero_common_ancestors=True,
-            diff_range=clean_range,
-            base_ref=base_ref,
-            target_ref=target_ref,
-        )
-        if raise_on_error:
-            raise EvaluationBriefGitError(diag)
-        return res
-
-    diff_proc = subprocess.run(
-        ["git", "diff", "--name-only", clean_range],
-        cwd=str(repo_target),
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    if diff_proc.returncode != 0:
-        err_msg = diff_proc.stderr.strip()
-        diag = (
-            f"⚠️ [ERR-EVAL-03] Evaluation Brief Synthesis Failed: Git diff failed for range '{clean_range}' ({err_msg}). "
-            f"Please fetch the base branch or checkout a valid feature branch before proceeding."
-        )
-        res = GitDiffStateResult(
-            False,
-            diagnostic=diag,
-            is_detached_head=is_detached,
             diff_range=clean_range,
             base_ref=base_ref,
             target_ref=target_ref,
@@ -4974,14 +5158,25 @@ def format_evaluation_brief(
     lean: bool = False,
 ) -> str:
     """
-    [EVAL-01] [EVAL-02] [EDGE-EVAL-01] [ERR-EVAL-01] [ERR-EVAL-02] Generates copy-pasteable contextual evaluation starter brief(s)
-    for downstream phases (/code-review and /security-audit) in fresh tabs.
+    [EVAL-01] [EVAL-02] [EDGE-EVAL-01] [LEAN-EVAL-01] [ERR-EVAL-01] [ERR-EVAL-02] [ERR-LEAN-EVAL-03] Generates copy-pasteable contextual evaluation starter brief(s)
+    for downstream phases (/code-review and /security-audit) in fresh tabs, or ultra-lean 1-line command for /pr.
     Embeds target living specification path, delta spec path, exact git diff range,
     attack surface pointers, circuit breaker instructions, and in-session '--fix' remediation instructions.
-    Rejects direct /pr starter brief drafting when requested from an evaluation session tab [ERR-EVAL-02].
+    Rejects direct /pr starter brief drafting when requested from an evaluation session tab [ERR-EVAL-02] [ERR-LEAN-EVAL-03].
     """
-    clean_type = str(eval_type or "").strip().lstrip("/").lower().replace("_", "-")
+    clean_type = str(eval_type or "").strip().strip("/").strip().lower().replace("_", "-")
     base_root = Path(root_dir).resolve() if root_dir else None
+
+    if clean_type not in VALID_EVAL_PHASES:
+        diag = (
+            f"❌ [ERR-LEAN-EVAL-01] Evaluation Phase Validation Failed: Unrecognized phase '{eval_type}'. "
+            f"Valid evaluation targets are: 'code-review', 'security-audit', 'pr'."
+        )
+        if raise_on_error or raise_on_rejection:
+            raise EvaluationPhaseValidationError(diag)
+        return diag
+
+    canonical_type = VALID_EVAL_PHASES[clean_type]
 
     norm_caller = str(caller_phase or session_type or "").strip().lower().lstrip("/")
     is_eval_caller = (
@@ -4990,7 +5185,7 @@ def format_evaluation_brief(
         or any(k in norm_caller for k in ("code-review", "code_review", "security-audit", "security_audit", "evaluation"))
     )
 
-    if is_eval_caller and clean_type in ("pr", "pull-request", "ship"):
+    if is_eval_caller and canonical_type == "pr":
         rejection_res = reject_evaluation_tab_pr_prompt(
             caller_phase=norm_caller or "code-review",
             verdict=verdict or "PASS",
@@ -5017,7 +5212,7 @@ def format_evaluation_brief(
         elif not target_p.exists() and base_root and (base_root / ".scratch" / raw_target).exists():
             target_p = base_root / ".scratch" / raw_target
 
-    feature_dir: Path | None = None
+    feature_dir = None
     tg_file: Path | None = None
 
     if target_p:
@@ -5131,12 +5326,13 @@ def format_evaluation_brief(
             raise EvaluationBriefGitError(diff_state.diagnostic)
         return diff_state.diagnostic
 
-    if lean:
-        cmd_name = "code-review"
-        if clean_type in ("security-audit", "security", "audit", "securityaudit"):
-            cmd_name = "security-audit"
-        elif clean_type in ("pr", "pull-request", "ship"):
+    if lean or canonical_type == "pr":
+        if canonical_type == "security-audit":
+            cmd_name = "security-audit --fix"
+        elif canonical_type == "pr":
             cmd_name = "pr"
+        else:
+            cmd_name = "code-review --fix"
         return f"````bash\n/{cmd_name}\n````"
 
     doc_res = evaluate_documentation_diff(
@@ -5148,7 +5344,7 @@ def format_evaluation_brief(
     is_docs_only_diff = doc_res.is_docs_only
     all_changed_files: list[str] = doc_res.changed_files
 
-    if clean_type in ("security-audit", "security", "audit", "securityaudit"):
+    if canonical_type == "security-audit":
         heading = "### 🛡️ Starter Brief: Security Audit"
         effective_surfaces = attack_surface_seams if attack_surface_seams is not None else attack_surfaces
         if effective_surfaces is None:
@@ -5187,13 +5383,11 @@ def format_evaluation_brief(
         expedited_line = ""
         if is_docs_only_diff:
             expedited_line = "Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).\n"
-            step1 = "1. Jalankan fast-path /security-audit: verifikasi perubahan dokumentasi dan pastikan tidak ada secret/credential leaks atau executable attack surface seams yang ditambahkan (confirming no unexpected code or credential files were touched)."
+            step1 = "1. Run fast-path /security-audit: verify documentation changes and confirm no unexpected code or credential files were touched (confirming no unexpected code or credential files were touched)."
         else:
-            step1 = f"1. Jalankan /security-audit untuk mengevaluasi attack surface seams ({attack_surfaces_str}) terhadap 5 full-stack threat vectors."
+            step1 = f"1. Run /security-audit to evaluate attack surface seams ({attack_surfaces_str}) against 5 full-stack threat vectors."
 
         prompt = f"""```markdown
-Saya ingin menjalankan security audit untuk fitur ini menggunakan metodologi agy-matt:
-
 Phase: /security-audit
 Target Spec: {living_display}
 Delta Spec: {delta_display}
@@ -5201,55 +5395,39 @@ Git Diff Range: {diff_val}
 Attack Surfaces: {attack_surfaces_str}
 {expedited_line}Task Graph: {tg_display}
 
-Instruksi Pengerjaan:
+Execution Instructions:
 {step1}
-2. Jika ditemukan kerentanan (FAIL), jalankan /security-audit --fix di sesi ini secara in-session hingga mencapai verdict PASS.
-3. [ERR-EVAL-01] Remediation Circuit Breaker: Jika temuan persist setelah 2 kali percobaan remediasi (fixLoopCount >= 2), segera aktifkan circuit breaker: hentikan remediasi otomatis, catat log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, perbarui status security-audit pada task-graph.md ({tg_display}) menjadi '⚠️ escalated-to-human', dan arahkan operator untuk intervensi manual di Command Center (CC).
-4. Setelah mencapai verdict PASS, perbarui status security-audit pada task-graph.md ({tg_display}).
-5. Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa security audit telah PASS, perbarui status security-audit pada task-graph.md ({tg_display}), dan arahkan operator untuk melapor kembali ke Command Center (CC) tanpa melanjutkan ke /pr atau mengeluarkan prompt fase berikutnya (without advancing to /pr).
+2. If vulnerabilities are detected (FAIL), run /security-audit --fix in this session until PASS.
+3. [ERR-EVAL-01] Remediation Circuit Breaker: If findings persist after 2 successive remediation attempts (fixLoopCount >= 2), activate circuit breaker: halt automated remediation, log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, update security-audit status in task-graph.md ({tg_display}) to '⚠️ escalated-to-human', and direct operator to manual intervention in Command Center (CC).
+4. Upon achieving verdict PASS, update security-audit status in task-graph.md ({tg_display}).
+5. Conclude turn with Recommend-and-Stop: confirm that security audit has achieved verdict PASS, update security-audit status in task-graph.md ({tg_display}), and direct operator to report back to Command Center (CC) without advancing to /pr.
 ```"""
 
-    elif clean_type in ("pr", "pull-request"):
-        heading = "### 🚀 Starter Brief: Pull Request"
-        prompt = f"""```markdown
-Saya ingin membuat pull request untuk fitur ini menggunakan metodologi agy-matt:
-
-Phase: /pr
-Target Spec: {living_display}
-Delta Spec: {delta_display}
-Git Diff Range: {diff_val}
-Task Graph: {tg_display}
-
-Instruksi Pengerjaan:
-1. Jalankan /pr untuk merangkum bukti empiris verifikasi dan rekonsiliasi spesifikasi ke {living_display}.
-2. Pastikan seluruh acceptance criteria dan living spec terverifikasi.
-3. Selesaikan giliran dengan Recommend-and-Stop dan laporkan PR link ke Command Center (CC).
-```"""
+    elif canonical_type == "pr":
+        return "````bash\n/pr\n````"
 
     else:
         heading = "### 🔍 Starter Brief: Code Review"
         expedited_line = ""
         if is_docs_only_diff:
             expedited_line = "Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).\n"
-            step1 = f"1. Jalankan fast-path /code-review: verifikasi kejelasan dokumentasi pada diff range ({diff_val}) terhadap Living Spec ({living_display}) dan pastikan tidak ada kode aplikasi atau credential files yang terubah secara tak terduga (confirming no unexpected code or credential files were touched)."
+            step1 = f"1. Run fast-path /code-review: verify documentation clarity on diff range ({diff_val}) against Living Spec ({living_display}) and confirm no unexpected code or credential files were touched (confirming no unexpected code or credential files were touched)."
         else:
-            step1 = f"1. Jalankan /code-review untuk mengevaluasi seluruh perubahan pada diff range ({diff_val}) terhadap Standards dan Living Spec ({living_display})."
+            step1 = f"1. Run /code-review to evaluate all changes across diff range ({diff_val}) against Standards and Living Spec ({living_display})."
 
         prompt = f"""```markdown
-Saya ingin menjalankan code review untuk fitur ini menggunakan metodologi agy-matt:
-
 Phase: /code-review
 Target Spec: {living_display}
 Delta Spec: {delta_display}
 Git Diff Range: {diff_val}
 {expedited_line}Task Graph: {tg_display}
 
-Instruksi Pengerjaan:
+Execution Instructions:
 {step1}
-2. Jika hasil audit menemukan temuan (FAIL), jalankan /code-review --fix di sesi ini secara in-session hingga mencapai verdict PASS.
-3. [ERR-EVAL-01] Remediation Circuit Breaker: Jika temuan persist setelah 2 kali percobaan remediasi (fixLoopCount >= 2), segera aktifkan circuit breaker: hentikan remediasi otomatis, catat log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, perbarui status code-review pada task-graph.md ({tg_display}) menjadi '⚠️ escalated-to-human', dan arahkan operator untuk intervensi manual di Command Center (CC).
-4. Setelah mencapai verdict PASS, perbarui status code-review pada task-graph.md ({tg_display}).
-5. Selesaikan giliran dengan Recommend-and-Stop: konfirmasikan bahwa code review telah PASS, perbarui status code-review pada task-graph.md ({tg_display}), dan arahkan operator untuk melapor kembali ke Command Center (CC) tanpa mengeluarkan prompt fase berikutnya (without emitting subsequent phase prompts).
+2. If findings are detected (FAIL), run /code-review --fix in this session until PASS.
+3. [ERR-EVAL-01] Remediation Circuit Breaker: If findings persist after 2 successive remediation attempts (fixLoopCount >= 2), activate circuit breaker: halt automated remediation, log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, update code-review status in task-graph.md ({tg_display}) to '⚠️ escalated-to-human', and direct operator to manual intervention in Command Center (CC).
+4. Upon achieving verdict PASS, update code-review status in task-graph.md ({tg_display}).
+5. Conclude turn with Recommend-and-Stop: confirm that code review has achieved verdict PASS, update code-review status in task-graph.md ({tg_display}), and direct operator to report back to Command Center (CC) without emitting subsequent phase prompts.
 ```"""
 
     if include_heading:
@@ -5275,7 +5453,7 @@ def update_task_graph_evaluation_status(
             raise FileNotFoundError(f"Task graph file not found: {path}")
         return False
 
-    clean_type = str(eval_type or "").strip().lstrip("/").lower().replace("_", "-")
+    clean_type = str(eval_type or "").strip().strip("/").strip().lower().replace("_", "-")
     is_security = "security" in clean_type or "audit" in clean_type
 
     try:
@@ -8673,7 +8851,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 search_target,
                 root_dir=root_arg,
                 validator=validator,
-                lean=bool(getattr(args, "lean_summary", False)),
+                lean=True,
             )
             sys.stdout.write(dash_res.artifact + "\n\n" + dash_res.chat_stream + "\n")
             return 0
@@ -8697,13 +8875,23 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if getattr(args, "brief", False):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
-        brief_output = format_worker_brief(search_target, root_dir=root_arg, validator=validator)
+        brief_output = format_worker_brief(
+            search_target,
+            root_dir=root_arg,
+            validator=validator,
+            lean=bool(getattr(args, "lean_summary", False)),
+        )
         sys.stdout.write(brief_output + "\n")
         return 0
 
     if getattr(args, "final_frontier_brief", False):
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
-        brief_output = format_final_frontier_brief(search_target, root_dir=root_arg, validator=validator)
+        brief_output = format_final_frontier_brief(
+            search_target,
+            root_dir=root_arg,
+            validator=validator,
+            lean=bool(getattr(args, "lean_summary", False)),
+        )
         sys.stdout.write(brief_output + "\n")
         return 0
 
@@ -8730,9 +8918,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if getattr(args, "eval_brief", None):
+        eval_phase = args.eval_brief
         search_target = args.ticket_id or tracker_arg or root_arg or REPO_ROOT
+        clean_eval_type = str(eval_phase).strip().strip("/").strip().lower().replace("_", "-")
+        is_path_target = False
+        p_cand = Path(eval_phase)
+        if p_cand.exists():
+            is_path_target = True
+        elif root_arg and (Path(root_arg) / eval_phase).exists():
+            is_path_target = True
+        elif (REPO_ROOT / eval_phase).exists():
+            is_path_target = True
+        elif (Path(".scratch") / eval_phase).exists():
+            is_path_target = True
+
+        if clean_eval_type not in VALID_EVAL_PHASES and is_path_target:
+            search_target = eval_phase
+            eval_phase = "code-review"
         brief_output = format_evaluation_brief(
-            args.eval_brief,
+            eval_phase,
             search_target,
             root_dir=root_arg,
             validator=validator,
