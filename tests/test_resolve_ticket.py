@@ -11470,6 +11470,163 @@ class TestUltraLeanWorkerStarterCommands(unittest.TestCase):
         self.assertNotIn("Instruksi Pengerjaan", briefs)
         self.assertNotIn("Target Ticket:", briefs)
 
+    def test_lean_worker_validation_errors_malformed_yaml_frontmatter(self):
+        """
+        [ERR-LEAN-WORKER-01] GIVEN a ticket markdown file on the active frontier containing unparseable YAML frontmatter,
+        WHEN the Command Center validates the ticket for starter command generation,
+        THEN it rejects the malformed ticket with a structured diagnostic alert ([ERR-BRIEF-01]),
+        halts prompt generation for that invalid ticket, and safely continues provisioning valid peer frontier tickets.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief, validate_ticket_for_brief
+
+        bad_ticket_content = (
+            "---\n"
+            "status: ready-for-agent\n"
+            "blocked_by: [unclosed list\n"
+            "---\n\n"
+            "# 04: Malformed YAML Ticket\n\n"
+            "**Context:** .scratch/ultra-lean-worker-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#validate_ticket_for_brief\n"
+            "**Verification:** python3 -m unittest\n"
+        )
+        bad_ticket = self.issues_dir / "04-bad-yaml.md"
+        bad_ticket.write_text(bad_ticket_content, encoding="utf-8")
+
+        val = validate_ticket_for_brief(bad_ticket, root_dir=self.test_root)
+        self.assertFalse(val.is_valid)
+        self.assertIn("[ERR-BRIEF-01]", val.diagnostic)
+        self.assertIn("04-bad-yaml.md", val.diagnostic)
+
+        valid_ticket = self.issues_dir / "01-core-worker-logic.md"
+        output = format_worker_brief([bad_ticket, valid_ticket], root_dir=self.test_root, lean=True)
+        self.assertIn("[ERR-BRIEF-01]", output)
+        self.assertIn("04-bad-yaml.md", output)
+        self.assertNotIn("/implement .scratch/ultra-lean-worker-test/issues/04-bad-yaml.md", output)
+        self.assertIn("````bash\n/implement .scratch/ultra-lean-worker-test/issues/01-core-worker-logic.md\n````", output)
+
+    def test_lean_worker_validation_errors_missing_identifier_or_title(self):
+        """
+        [ERR-LEAN-WORKER-01] GIVEN a ticket markdown file on the active frontier missing required
+        ticket identifier or title fields,
+        WHEN the Command Center validates the ticket for starter command generation,
+        THEN it rejects the malformed ticket with a structured diagnostic alert ([ERR-BRIEF-01]),
+        halts prompt generation for that invalid ticket, and safely continues provisioning valid peer frontier tickets.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief, validate_ticket_for_brief
+
+        # Ticket missing identifier (filename has no digits, content has no # NN: heading, no id in frontmatter)
+        no_id_content = (
+            "# Missing Numeric Identifier\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-worker-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#validate_ticket_for_brief\n"
+            "**Verification:** python3 -m unittest\n"
+        )
+        no_id_ticket = self.issues_dir / "no-id-ticket.md"
+        no_id_ticket.write_text(no_id_content, encoding="utf-8")
+
+        val_id = validate_ticket_for_brief(no_id_ticket, root_dir=self.test_root)
+        self.assertFalse(val_id.is_valid)
+        self.assertIn("[ERR-BRIEF-01]", val_id.diagnostic)
+        self.assertTrue(any("ticket id" in err.lower() or "identifier" in err.lower() for err in val_id.errors))
+
+        # Ticket missing title (no # heading and no frontmatter title)
+        no_title_content = (
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-worker-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#validate_ticket_for_brief\n"
+            "**Verification:** python3 -m unittest\n"
+        )
+        no_title_ticket = self.issues_dir / "05-no-title.md"
+        no_title_ticket.write_text(no_title_content, encoding="utf-8")
+
+        val_title = validate_ticket_for_brief(no_title_ticket, root_dir=self.test_root)
+        self.assertFalse(val_title.is_valid)
+        self.assertIn("[ERR-BRIEF-01]", val_title.diagnostic)
+        self.assertTrue(any("title" in err.lower() for err in val_title.errors))
+
+        valid_ticket = self.issues_dir / "01-core-worker-logic.md"
+        output = format_worker_brief([no_id_ticket, valid_ticket], root_dir=self.test_root, lean=True)
+        self.assertIn("[ERR-BRIEF-01]", output)
+        self.assertNotIn("no-id-ticket.md", output.split("````bash")[-1])
+        self.assertIn("````bash\n/implement .scratch/ultra-lean-worker-test/issues/01-core-worker-logic.md\n````", output)
+
+    def test_lean_worker_validation_errors_missing_ticket_file_resilience(self):
+        """
+        [ERR-LEAN-WORKER-02] GIVEN a missing ticket file when reading tickets under .scratch/<feature-slug>/issues/,
+        WHEN the Command Center attempts to format the active frontier commands,
+        THEN it traps the filesystem error without crashing the Command Center session,
+        logs a descriptive diagnostic advising the operator to inspect .scratch/<feature-slug>/issues/ or re-scaffold tickets,
+        and preserves on-disk task graph integrity.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief
+
+        # Add missing ticket 04 to task-graph.md without creating issues/04-missing.md
+        tg_file = self.feature_dir / "task-graph.md"
+        tg_initial = tg_file.read_text(encoding="utf-8")
+        tg_with_missing = tg_initial + "| [04](issues/04-missing.md) | Missing Ticket File | None | ⏳ ready-for-agent | - |\n"
+        tg_file.write_text(tg_with_missing, encoding="utf-8")
+
+        # Calling format_worker_brief on the feature directory must NOT crash
+        briefs = format_worker_brief(self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertIn("[ERR-BRIEF-01]", briefs)
+        self.assertIn("04-missing.md", briefs)
+        self.assertIn("issues", briefs.lower())
+        # Valid ticket 01 must still be provisioned
+        self.assertIn("````bash\n/implement .scratch/ultra-lean-worker-test/issues/01-core-worker-logic.md\n````", briefs)
+        self.assertNotIn("/implement .scratch/ultra-lean-worker-test/issues/04-missing.md", briefs)
+
+        # Task graph on disk must remain intact and identical
+        tg_current = tg_file.read_text(encoding="utf-8")
+        self.assertEqual(tg_current, tg_with_missing)
+
+        # Calling format_worker_brief directly on a missing file must also not crash
+        missing_path = self.issues_dir / "99-non-existent.md"
+        direct_brief = format_worker_brief(missing_path, root_dir=self.test_root, lean=True)
+        self.assertIn("[ERR-BRIEF-01]", direct_brief)
+        self.assertNotIn("````bash", direct_brief)
+
+    def test_lean_worker_validation_errors_eacces_permission_denial_resilience(self):
+        """
+        [ERR-LEAN-WORKER-02] GIVEN a filesystem read permission failure (EACCES) when reading tickets under
+        .scratch/<feature-slug>/issues/,
+        WHEN the Command Center attempts to format the active frontier commands,
+        THEN it traps the filesystem error without crashing the Command Center session,
+        logs a descriptive diagnostic, and preserves on-disk task graph integrity.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief, validate_ticket_for_brief
+
+        unreadable_ticket = self.issues_dir / "06-unreadable.md"
+        unreadable_ticket.write_text(
+            "# 06: Unreadable Ticket\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-worker-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#func\n"
+            "**Verification:** python3 -m unittest\n",
+            encoding="utf-8",
+        )
+        # Remove read permissions to simulate EACCES
+        unreadable_ticket.chmod(0o000)
+
+        try:
+            val = validate_ticket_for_brief(unreadable_ticket, root_dir=self.test_root)
+            self.assertFalse(val.is_valid)
+            self.assertIn("[ERR-BRIEF-01]", val.diagnostic)
+            self.assertIn("06-unreadable.md", val.diagnostic)
+
+            valid_ticket = self.issues_dir / "01-core-worker-logic.md"
+            briefs = format_worker_brief([unreadable_ticket, valid_ticket], root_dir=self.test_root, lean=True)
+            self.assertIn("[ERR-BRIEF-01]", briefs)
+            self.assertIn("06-unreadable.md", briefs)
+            self.assertNotIn("/implement .scratch/ultra-lean-worker-test/issues/06-unreadable.md", briefs)
+            self.assertIn("````bash\n/implement .scratch/ultra-lean-worker-test/issues/01-core-worker-logic.md\n````", briefs)
+        finally:
+            # Restore permissions for clean tearDown
+            unreadable_ticket.chmod(0o644)
+
 
 
 
@@ -11651,6 +11808,809 @@ class TestLeanEvalBriefCrSec(unittest.TestCase):
         self.assertIn("````bash\n/security-audit --fix\n````", proc_sec.stdout)
         self.assertNotIn("Attack Surfaces:", proc_sec.stdout)
         self.assertNotIn("Instruksi Pengerjaan", proc_sec.stdout)
+
+
+class TestLeanEvalBriefPr(unittest.TestCase):
+    """
+    [LEAN-EVAL-01] [ERR-LEAN-EVAL-03] Verifies standardized ultra-lean 1-line downstream phase starter
+    command generation in 4-backtick bash code blocks for Phase 7 PR Delivery (/pr) and
+    strict evaluation tab prompt rejection per Ticket 06 and ADR 0047.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.feature_slug = "ultra-lean-eval-pr"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo()
+        self._setup_sample_feature()
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _init_git_repo(self):
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test Runner"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), capture_output=True, check=True)
+        init_file = self.test_root / "init.txt"
+        init_file.write_text("initial commit\n", encoding="utf-8")
+        subprocess.run(["git", "add", "init.txt"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "chore: initial commit"], cwd=str(self.test_root), capture_output=True, check=True)
+
+    def _setup_sample_feature(self):
+        spec_content = (
+            "# Spec Delta: Ultra Lean PR Commands\n\n"
+            "Target Domain: agy-matt\n"
+            "Target Spec: docs/specs/agy-matt/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[LEAN-EVAL-01]**: Ultra-lean PR starter command generation\n"
+            "- [ ] **[ERR-LEAN-EVAL-03]**: Evaluation session tab prompt rejection for PR\n"
+        )
+        (self.feature_dir / "spec.md").write_text(spec_content, encoding="utf-8")
+
+        ticket_01 = (
+            "# 01: Initial Ticket\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-eval-pr/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#format_evaluation_brief\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "01-initial-ticket.md").write_text(ticket_01, encoding="utf-8")
+
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-initial-ticket.md) | Initial Ticket | None | ✅ resolved | abc1234 |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+    def test_lean_eval_brief_pr_lean_eval_01_command_generation(self):
+        """
+        [LEAN-EVAL-01] GIVEN an evaluation workflow in the Command Center where all prior implementation,
+        code review, and security audit phases have cleared with verdict: PASS,
+        WHEN the Command Center formats the downstream handoff for Phase 7 Delivery,
+        THEN it emits an ultra-lean 1-line execution command enclosed in a 4-backtick bash code block: `/pr`,
+        AND the pull request session autonomously resolves base branch, delta specification, and git commit history from disk and Git state,
+        AND the output contains zero narrative conversational text and zero prompt boilerplate.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief, render_task_dashboard
+
+        # 1. Direct API with lean=True
+        pr_lean = format_evaluation_brief("pr", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(pr_lean.strip(), "````bash\n/pr\n````".strip())
+
+        # 2. Exclude multi-line narrative boilerplate
+        self.assertNotIn("Target Spec:", pr_lean)
+        self.assertNotIn("Delta Spec:", pr_lean)
+        self.assertNotIn("Git Diff Range:", pr_lean)
+        self.assertNotIn("Task Graph:", pr_lean)
+        self.assertNotIn("Execution Instructions:", pr_lean)
+
+        # 3. Exclude Indonesian conversational text
+        self.assertNotIn("Saya ingin", pr_lean)
+        self.assertNotIn("Instruksi Pengerjaan", pr_lean)
+        self.assertNotIn("Selesaikan giliran", pr_lean)
+
+        # 4. Exclude IPC / agentapi instructions
+        self.assertNotIn("agentapi_client.py", pr_lean)
+        self.assertNotIn("ConnectRPC", pr_lean)
+        self.assertNotIn("Report-Back:", pr_lean)
+
+        # 5. Variations of eval_type
+        pr_slash = format_evaluation_brief("/pr", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(pr_slash.strip(), "````bash\n/pr\n````".strip())
+
+        pr_pull_request = format_evaluation_brief("pull-request", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(pr_pull_request.strip(), "````bash\n/pr\n````".strip())
+
+        pr_pull_request_underscore = format_evaluation_brief("pull_request", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(pr_pull_request_underscore.strip(), "````bash\n/pr\n````".strip())
+
+        pr_ship = format_evaluation_brief("ship", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(pr_ship.strip(), "````bash\n/pr\n````".strip())
+
+        # 6. Default API (without explicit lean=True) emits ultra-lean command for PR
+        pr_default = format_evaluation_brief("pr", self.feature_dir, root_dir=self.test_root)
+        self.assertEqual(pr_default.strip(), "````bash\n/pr\n````".strip())
+        self.assertNotIn("Target Spec:", pr_default)
+        self.assertNotIn("Instruksi Pengerjaan", pr_default)
+
+        # 7. Command Center workflow in render_task_dashboard with CR and SA PASS
+        cr_report = self.feature_dir / "code-review.md"
+        cr_report.write_text("# Report\nverdict: PASS\n", encoding="utf-8")
+        sa_report = self.feature_dir / "security-audit.md"
+        sa_report.write_text("# Report\nverdict: PASS\n", encoding="utf-8")
+
+        dash = render_task_dashboard(self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertTrue(dash.all_resolved)
+        self.assertIn("````bash\n/pr\n````", dash.chat_stream)
+        self.assertNotIn("Target Spec:", dash.chat_stream)
+        self.assertNotIn("Instruksi Pengerjaan", dash.chat_stream)
+        self.assertNotIn("agentapi_client.py", dash.chat_stream)
+
+    def test_lean_eval_brief_pr_err_lean_eval_03_rejection_from_code_review(self):
+        """
+        [ERR-LEAN-EVAL-03] GIVEN an active evaluation session tab (/code-review) requesting /pr starter command generation,
+        WHEN the brief generator processes the caller session context,
+        THEN it strictly rejects direct /pr command drafting from the evaluation tab,
+        AND it outputs a redirect notice instructing the operator to return to the Command Center to evaluate release readiness.
+        """
+        from scripts.internal.resolve_ticket import (
+            format_evaluation_brief,
+            EvaluationTabPromptRejectionError,
+        )
+
+        # 1. Direct call from code-review evaluation tab with lean=True
+        rejection_lean = format_evaluation_brief(
+            "pr",
+            self.feature_dir,
+            root_dir=self.test_root,
+            caller_phase="code-review",
+            lean=True,
+        )
+        self.assertNotIn("````bash\n/pr\n````", rejection_lean)
+        self.assertNotIn("Phase: /pr", rejection_lean)
+        self.assertIn("[ERR-LEAN-EVAL-03]", rejection_lean)
+        self.assertIn("[ERR-EVAL-02]", rejection_lean)
+        self.assertIn("rejected", rejection_lean.lower())
+        self.assertIn("release readiness", rejection_lean.lower())
+        self.assertTrue(
+            "command center" in rejection_lean.lower() or "cc" in rejection_lean.lower(),
+            "Output must direct operator back to Command Center",
+        )
+
+        # 2. Direct call from code-review with default lean
+        rejection_default = format_evaluation_brief(
+            "pr",
+            self.feature_dir,
+            root_dir=self.test_root,
+            caller_phase="code-review",
+        )
+        self.assertNotIn("````bash\n/pr\n````", rejection_default)
+        self.assertIn("[ERR-LEAN-EVAL-03]", rejection_default)
+
+        # 3. Raise on rejection flag raises EvaluationTabPromptRejectionError
+        with self.assertRaises(EvaluationTabPromptRejectionError) as cm:
+            format_evaluation_brief(
+                "pr",
+                self.feature_dir,
+                root_dir=self.test_root,
+                caller_phase="code-review",
+                raise_on_rejection=True,
+            )
+        self.assertIn("[ERR-LEAN-EVAL-03]", str(cm.exception))
+
+    def test_lean_eval_brief_pr_err_lean_eval_03_rejection_from_security_audit(self):
+        """
+        [ERR-LEAN-EVAL-03] GIVEN an active evaluation session tab (/security-audit) requesting /pr starter command generation,
+        WHEN the brief generator processes the caller session context,
+        THEN it strictly rejects direct /pr command drafting from the evaluation tab,
+        AND it outputs a redirect notice instructing the operator to return to the Command Center to evaluate release readiness.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        # 1. Direct call from security-audit evaluation tab with lean=True
+        rejection_sa = format_evaluation_brief(
+            "pr",
+            self.feature_dir,
+            root_dir=self.test_root,
+            caller_phase="security-audit",
+            lean=True,
+        )
+        self.assertNotIn("````bash\n/pr\n````", rejection_sa)
+        self.assertNotIn("Phase: /pr", rejection_sa)
+        self.assertIn("[ERR-LEAN-EVAL-03]", rejection_sa)
+        self.assertIn("[ERR-EVAL-02]", rejection_sa)
+        self.assertIn("rejected", rejection_sa.lower())
+        self.assertIn("release readiness", rejection_sa.lower())
+        self.assertTrue(
+            "command center" in rejection_sa.lower() or "cc" in rejection_sa.lower(),
+            "Output must direct operator back to Command Center",
+        )
+
+        # 2. Variations in session_type and boolean flags
+        rejection_flag = format_evaluation_brief(
+            "pr",
+            self.feature_dir,
+            root_dir=self.test_root,
+            from_evaluation_tab=True,
+            lean=True,
+        )
+        self.assertNotIn("````bash\n/pr\n````", rejection_flag)
+        self.assertIn("[ERR-LEAN-EVAL-03]", rejection_flag)
+
+    def test_lean_eval_brief_pr_cli_invocation(self):
+        """
+        [LEAN-EVAL-01] [ERR-LEAN-EVAL-03] Validates CLI execution for lean PR evaluation commands via resolve-ticket.sh.
+        """
+        # 1. CLI PR emission with --lean
+        proc_pr = subprocess.run(
+            [
+                str(self.script_path),
+                "--eval-brief=pr",
+                "--lean",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_pr.returncode, 0, f"STDERR: {proc_pr.stderr}")
+        self.assertIn("````bash\n/pr\n````", proc_pr.stdout)
+        self.assertNotIn("Target Spec:", proc_pr.stdout)
+        self.assertNotIn("Instruksi Pengerjaan", proc_pr.stdout)
+
+        # 2. CLI PR rejection when called from evaluation tab (--caller-phase=code-review)
+        proc_rej = subprocess.run(
+            [
+                str(self.script_path),
+                "--eval-brief=pr",
+                "--caller-phase=code-review",
+                "--lean",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_rej.returncode, 0, f"STDERR: {proc_rej.stderr}")
+        self.assertNotIn("````bash\n/pr\n````", proc_rej.stdout)
+        self.assertIn("[ERR-LEAN-EVAL-03]", proc_rej.stdout)
+        self.assertIn("release readiness", proc_rej.stdout.lower())
+
+
+class TestLeanEvalDiffStateErrors(unittest.TestCase):
+    """
+    [ERR-LEAN-EVAL-01] [ERR-LEAN-EVAL-02] Verifies evaluation parameter validation for unrecognized
+    phase identifiers and git diff state protection for missing base branch or detached HEAD states.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.feature_slug = "ultra-lean-eval-diff-test"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo()
+        self._setup_sample_feature()
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _init_git_repo(self, initial_branch: str = "main"):
+        subprocess.run(["git", "init", "-b", initial_branch], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test Runner"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), capture_output=True, check=True)
+        init_file = self.test_root / "init.txt"
+        init_file.write_text("initial commit\n", encoding="utf-8")
+        subprocess.run(["git", "add", "init.txt"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "chore: initial commit"], cwd=str(self.test_root), capture_output=True, check=True)
+
+    def _setup_sample_feature(self):
+        spec_content = (
+            "# Spec Delta: Evaluation Parameter Validation\n\n"
+            "Target Domain: agy-matt\n"
+            "Target Spec: docs/specs/agy-matt/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[ERR-LEAN-EVAL-01]**: Unrecognized downstream evaluation phase string rejection\n"
+            "- [ ] **[ERR-LEAN-EVAL-02]**: Corrupted git diff state or detached HEAD detection\n"
+        )
+        (self.feature_dir / "spec.md").write_text(spec_content, encoding="utf-8")
+
+        ticket_01 = (
+            "# 01: Initial Ticket\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-eval-diff-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#format_evaluation_brief\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "01-initial-ticket.md").write_text(ticket_01, encoding="utf-8")
+
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-initial-ticket.md) | Initial Ticket | None | ✅ resolved | abc1234 |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+    def test_lean_eval_diff_state_errors_unrecognized_phase_lean(self):
+        """
+        [ERR-LEAN-EVAL-01] GIVEN an invocation of downstream brief generation with an invalid or unknown phase identifier,
+        WHEN format_evaluation_brief evaluates the requested phase type in lean mode,
+        THEN it rejects the unrecognized phase with an actionable validation diagnostic listing valid targets,
+        AND no malformed slash command block is generated.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        out = format_evaluation_brief("unknown-phase", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertIn("[ERR-LEAN-EVAL-01]", out)
+        self.assertIn("unknown-phase", out)
+        self.assertIn("code-review", out)
+        self.assertIn("security-audit", out)
+        self.assertIn("pr", out)
+        self.assertNotIn("````bash", out)
+        self.assertNotIn("/unknown-phase", out)
+        self.assertNotIn("/code-review", out)
+
+    def test_lean_eval_diff_state_errors_unrecognized_phase_narrative(self):
+        """
+        [ERR-LEAN-EVAL-01] GIVEN an invocation of downstream brief generation with an invalid phase in narrative mode,
+        WHEN format_evaluation_brief evaluates the requested phase type,
+        THEN it rejects the unrecognized phase and emits no markdown brief.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        out = format_evaluation_brief("banana-deploy", self.feature_dir, root_dir=self.test_root, lean=False)
+        self.assertIn("[ERR-LEAN-EVAL-01]", out)
+        self.assertIn("banana-deploy", out)
+        self.assertIn("code-review", out)
+        self.assertIn("security-audit", out)
+        self.assertIn("pr", out)
+        self.assertNotIn("### 🔍 Starter Brief", out)
+        self.assertNotIn("```markdown", out)
+
+    def test_lean_eval_diff_state_errors_unrecognized_phase_raises_on_error(self):
+        """
+        [ERR-LEAN-EVAL-01] When raise_on_error or raise_on_rejection is set, format_evaluation_brief raises
+        EvaluationPhaseValidationError with the actionable diagnostic message.
+        """
+        from scripts.internal.resolve_ticket import (
+            format_evaluation_brief,
+            EvaluationPhaseValidationError,
+        )
+
+        with self.assertRaises(EvaluationPhaseValidationError) as ctx:
+            format_evaluation_brief(
+                "invalid-phase",
+                self.feature_dir,
+                root_dir=self.test_root,
+                lean=True,
+                raise_on_error=True,
+            )
+        self.assertIn("[ERR-LEAN-EVAL-01]", str(ctx.exception))
+        self.assertIn("code-review", str(ctx.exception))
+
+        with self.assertRaises(EvaluationPhaseValidationError) as ctx2:
+            format_evaluation_brief(
+                "invalid-phase",
+                self.feature_dir,
+                root_dir=self.test_root,
+                lean=True,
+                raise_on_rejection=True,
+            )
+        self.assertIn("[ERR-LEAN-EVAL-01]", str(ctx2.exception))
+
+    def test_lean_eval_diff_state_errors_empty_phase_rejection(self):
+        """
+        [ERR-LEAN-EVAL-01] Rejects empty string or whitespace phase identifier.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+
+        out_empty = format_evaluation_brief("", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertIn("[ERR-LEAN-EVAL-01]", out_empty)
+        self.assertIn("code-review", out_empty)
+        self.assertNotIn("````bash", out_empty)
+
+        out_space = format_evaluation_brief("   ", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertIn("[ERR-LEAN-EVAL-01]", out_space)
+        self.assertNotIn("````bash", out_space)
+
+    def test_lean_eval_diff_state_errors_missing_base_branch(self):
+        """
+        [ERR-LEAN-EVAL-02] GIVEN a repository working tree where base branch cannot be resolved,
+        WHEN Command Center validates git diff state for downstream evaluation handoff,
+        THEN it surfaces a git diff validation error directing operator to verify branch tracking and merge-base,
+        AND halts evaluation command emission until repository state is reconciled.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief, EvaluationBriefGitError
+
+        self.tmp_dir.cleanup()
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo(initial_branch="feature-only")
+        self._setup_sample_feature()
+
+        out = format_evaluation_brief(
+            "code-review",
+            self.feature_dir,
+            root_dir=self.test_root,
+            diff_range="main...HEAD",
+            lean=True,
+        )
+        self.assertIn("[ERR-LEAN-EVAL-02]", out)
+        self.assertIn("branch tracking", out.lower())
+        self.assertIn("merge-base", out.lower())
+        self.assertNotIn("````bash\n/code-review --fix\n````", out)
+        self.assertNotIn("/code-review", out)
+
+        with self.assertRaises(EvaluationBriefGitError) as ctx:
+            format_evaluation_brief(
+                "code-review",
+                self.feature_dir,
+                root_dir=self.test_root,
+                diff_range="main...HEAD",
+                lean=True,
+                raise_on_error=True,
+            )
+        self.assertIn("[ERR-LEAN-EVAL-02]", str(ctx.exception))
+        self.assertIn("branch tracking", str(ctx.exception).lower())
+
+    def test_lean_eval_diff_state_errors_detached_head_lean(self):
+        """
+        [ERR-LEAN-EVAL-02] GIVEN a repository in a detached HEAD state during evaluation brief synthesis,
+        WHEN Command Center validates git diff state for downstream evaluation handoff,
+        THEN it surfaces a git diff validation error directing operator to verify branch tracking and merge-base,
+        AND halts evaluation command emission until repository state is reconciled.
+        """
+        from scripts.internal.resolve_ticket import format_evaluation_brief, EvaluationBriefGitError
+
+        subprocess.run(["git", "checkout", "--detach", "HEAD"], cwd=str(self.test_root), capture_output=True, check=True)
+
+        out = format_evaluation_brief(
+            "security-audit",
+            self.feature_dir,
+            root_dir=self.test_root,
+            diff_range="main...HEAD",
+            lean=True,
+        )
+        self.assertIn("[ERR-LEAN-EVAL-02]", out)
+        self.assertIn("branch tracking", out.lower())
+        self.assertIn("merge-base", out.lower())
+        self.assertNotIn("````bash\n/security-audit --fix\n````", out)
+        self.assertNotIn("/security-audit", out)
+
+        with self.assertRaises(EvaluationBriefGitError) as ctx:
+            format_evaluation_brief(
+                "security-audit",
+                self.feature_dir,
+                root_dir=self.test_root,
+                diff_range="main...HEAD",
+                lean=True,
+                raise_on_error=True,
+            )
+        self.assertIn("[ERR-LEAN-EVAL-02]", str(ctx.exception))
+
+    def test_lean_eval_diff_state_errors_cli_unrecognized_phase(self):
+        """
+        [ERR-LEAN-EVAL-01] Validates CLI execution with unrecognized evaluation phase.
+        """
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "--eval-brief=unknown-phase",
+                "--lean",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}")
+        self.assertIn("[ERR-LEAN-EVAL-01]", proc.stdout)
+        self.assertIn("code-review", proc.stdout)
+        self.assertIn("security-audit", proc.stdout)
+        self.assertIn("pr", proc.stdout)
+        self.assertNotIn("````bash", proc.stdout)
+
+    def test_lean_eval_diff_state_errors_cli_diff_state_error(self):
+        """
+        [ERR-LEAN-EVAL-02] Validates CLI execution with detached HEAD state.
+        """
+        subprocess.run(["git", "checkout", "--detach", "HEAD"], cwd=str(self.test_root), capture_output=True, check=True)
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "--eval-brief=code-review",
+                "--lean",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}")
+        self.assertIn("[ERR-LEAN-EVAL-02]", proc.stdout)
+        self.assertIn("branch tracking", proc.stdout.lower())
+        self.assertIn("merge-base", proc.stdout.lower())
+        self.assertNotIn("````bash\n/code-review --fix\n````", proc.stdout)
+
+
+class TestFinalFrontierLeanCommandAndStandbyProtection(unittest.TestCase):
+    """
+    [LEAN-WORKER-03] [EDGE-LEAN-WORKER-01] Verifies ultra-lean 1-line execution command generation
+    in 4-backtick bash blocks for the final remaining unblocked frontier ticket on the DAG,
+    and concurrency standby protection when all unblocked frontier tickets are in-progress.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.feature_slug = "ultra-lean-final-frontier-test"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo()
+        self._setup_sample_feature()
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _init_git_repo(self):
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test Runner"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), capture_output=True, check=True)
+        init_file = self.test_root / "init.txt"
+        init_file.write_text("initial commit\n", encoding="utf-8")
+        subprocess.run(["git", "add", "init.txt"], cwd=str(self.test_root), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "chore: initial commit"], cwd=str(self.test_root), capture_output=True, check=True)
+
+    def _setup_sample_feature(self):
+        spec_content = (
+            "# Spec: Final Frontier Lean Command\n\n"
+            "Target Domain: implement\n"
+            "Target Spec: docs/specs/implement/spec.md\n"
+            "Status: ready-for-agent\n\n"
+            "## Acceptance Criteria\n"
+            "- [ ] **[LEAN-WORKER-03]**: Final frontier 1-line command\n"
+            "- [ ] **[EDGE-LEAN-WORKER-01]**: Standby protection on zero unblocked frontier tickets\n"
+        )
+        (self.feature_dir / "spec.md").write_text(spec_content, encoding="utf-8")
+
+        ticket_01 = (
+            "# 01: Core Architecture\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** None\n"
+            "**Context:** .scratch/ultra-lean-final-frontier-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#format_worker_brief\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "01-core-architecture.md").write_text(ticket_01, encoding="utf-8")
+
+        ticket_02 = (
+            "# 02: Service Layer\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** 01\n"
+            "**Context:** .scratch/ultra-lean-final-frontier-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#format_worker_brief\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "02-service-layer.md").write_text(ticket_02, encoding="utf-8")
+
+        ticket_03 = (
+            "# 03: Final Frontier Ticket\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** 02\n"
+            "**Context:** .scratch/ultra-lean-final-frontier-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#format_final_frontier_brief\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py -k \"test_final_frontier_lean_command\"\n"
+        )
+        (self.issues_dir / "03-final-frontier-ticket.md").write_text(ticket_03, encoding="utf-8")
+
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-core-architecture.md) | Core Architecture | None | ✅ resolved | abc1234 |\n"
+            "| [02](issues/02-service-layer.md) | Service Layer | 01 | ✅ resolved | def5678 |\n"
+            "| [03](issues/03-final-frontier-ticket.md) | Final Frontier Ticket | 02 | ⏳ ready-for-agent | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+    def test_final_frontier_lean_command_nominal_single_line_in_4_backticks(self):
+        """
+        [LEAN-WORKER-03] GIVEN the final remaining unblocked ticket on the DAG prior to full DAG resolution,
+        WHEN the Command Center generates the starter command for the final ticket,
+        THEN it emits the standardized 1-line execution command enclosed in a 4-backtick bash code block
+        (`/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md`),
+        AND all legacy narrative final frontier warnings and Indonesian completion directives are completely purged.
+        """
+        from scripts.internal.resolve_ticket import format_final_frontier_brief, render_task_dashboard
+
+        expected_cmd = f"````bash\n/implement .scratch/{self.feature_slug}/issues/03-final-frontier-ticket.md\n````"
+
+        # 1. format_final_frontier_brief on feature directory
+        brief_dir = format_final_frontier_brief(self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(brief_dir.strip(), expected_cmd.strip())
+        self.assertNotIn("semua tiket selesai", brief_dir)
+        self.assertNotIn("jangan membuat prompt", brief_dir)
+        self.assertNotIn("fase evaluasi lanjutan", brief_dir)
+        self.assertNotIn("Saya ingin", brief_dir)
+        self.assertNotIn("Instruksi Pengerjaan", brief_dir)
+        self.assertNotIn("PENTING:", brief_dir)
+        self.assertNotIn("IMPORTANT: This is the final ticket", brief_dir)
+        self.assertNotIn("Target Ticket:", brief_dir)
+        self.assertNotIn("Architectural Seam:", brief_dir)
+
+        # 2. format_final_frontier_brief directly on single ticket file
+        ticket_file = self.issues_dir / "03-final-frontier-ticket.md"
+        brief_file = format_final_frontier_brief(ticket_file, root_dir=self.test_root, lean=True)
+        self.assertEqual(brief_file.strip(), expected_cmd.strip())
+        self.assertNotIn("semua tiket selesai", brief_file)
+        self.assertNotIn("jangan membuat prompt", brief_file)
+
+        # 3. render_task_dashboard chat_stream with lean=True
+        dashboard = render_task_dashboard(self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertEqual(dashboard.chat_stream.strip(), expected_cmd.strip())
+        self.assertNotIn("semua tiket selesai", dashboard.chat_stream)
+        self.assertNotIn("IMPORTANT: This is the final ticket", dashboard.chat_stream)
+
+    def test_final_frontier_lean_command_standby_protection_when_frontier_claimed_in_progress(self):
+        """
+        [EDGE-LEAN-WORKER-01] GIVEN an active task graph where all unblocked frontier tickets have been claimed
+        and are currently marked Status: in-progress,
+        WHEN the Command Center formats the active frontier recommendation in chat,
+        THEN it suppresses emitting duplicate /implement code blocks and outputs a clean standby notification
+        directing the operator to await worker completion.
+        """
+        from scripts.internal.resolve_ticket import (
+            format_final_frontier_brief,
+            format_worker_brief,
+            render_task_dashboard,
+        )
+
+        # Mark Ticket 03 in-progress on disk
+        ticket_03 = (
+            "# 03: Final Frontier Ticket\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** 02\n"
+            "**Context:** .scratch/ultra-lean-final-frontier-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#format_final_frontier_brief\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "03-final-frontier-ticket.md").write_text(ticket_03, encoding="utf-8")
+
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-core-architecture.md) | Core Architecture | None | ✅ resolved | abc1234 |\n"
+            "| [02](issues/02-service-layer.md) | Service Layer | 01 | ✅ resolved | def5678 |\n"
+            "| [03](issues/03-final-frontier-ticket.md) | Final Frontier Ticket | 02 | 🟡 in-progress | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+        # 1. render_task_dashboard chat_stream suppresses /implement and emits Standby notification
+        dashboard = render_task_dashboard(self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertNotIn("/implement", dashboard.chat_stream)
+        self.assertIn("Standby", dashboard.chat_stream)
+        self.assertIn("in-progress", dashboard.chat_stream)
+        self.assertIn("Awaiting worker completion", dashboard.chat_stream)
+
+        # 2. format_final_frontier_brief on feature_dir suppresses /implement and emits Standby
+        brief_final = format_final_frontier_brief(self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertNotIn("/implement", brief_final)
+        self.assertIn("Standby", brief_final)
+        self.assertIn("in-progress", brief_final)
+
+        # 3. format_worker_brief on feature_dir suppresses /implement and emits Standby
+        brief_worker = format_worker_brief(self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertNotIn("/implement", brief_worker)
+        self.assertIn("Standby", brief_worker)
+        self.assertIn("in-progress", brief_worker)
+
+    def test_final_frontier_lean_command_multi_frontier_all_in_progress_standby(self):
+        """
+        [EDGE-LEAN-WORKER-01] GIVEN multiple active frontier tickets where all unblocked tickets
+        are marked Status: in-progress,
+        WHEN the Command Center evaluates the active frontier,
+        THEN it suppresses duplicate /implement blocks and outputs a clean standby notification.
+        """
+        from scripts.internal.resolve_ticket import format_worker_brief, render_task_dashboard
+
+        # Create two parallel unblocked tickets, both in-progress
+        ticket_02 = (
+            "# 02: Parallel Ticket A\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** 01\n"
+            "**Context:** .scratch/ultra-lean-final-frontier-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#format_worker_brief\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "02-service-layer.md").write_text(ticket_02, encoding="utf-8")
+
+        ticket_03 = (
+            "# 03: Parallel Ticket B\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** 01\n"
+            "**Context:** .scratch/ultra-lean-final-frontier-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#format_worker_brief\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "03-final-frontier-ticket.md").write_text(ticket_03, encoding="utf-8")
+
+        tg_content = (
+            f"# Task Dashboard: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-core-architecture.md) | Core Architecture | None | ✅ resolved | abc1234 |\n"
+            "| [02](issues/02-service-layer.md) | Parallel Ticket A | 01 | 🟡 in-progress | - |\n"
+            "| [03](issues/03-final-frontier-ticket.md) | Parallel Ticket B | 01 | 🟡 in-progress | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(tg_content, encoding="utf-8")
+
+        # Chat stream must emit standby notification and suppress /implement
+        dashboard = render_task_dashboard(self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertNotIn("/implement", dashboard.chat_stream)
+        self.assertIn("Standby", dashboard.chat_stream)
+        self.assertIn("in-progress", dashboard.chat_stream)
+
+        briefs = format_worker_brief(self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertNotIn("/implement", briefs)
+        self.assertIn("Standby", briefs)
+        self.assertIn("in-progress", briefs)
+
+    def test_final_frontier_lean_command_cli_invocation(self):
+        """
+        [LEAN-WORKER-03] [EDGE-LEAN-WORKER-01] Validates CLI execution for lean final frontier commands
+        and standby protection via scripts/resolve-ticket.sh.
+        """
+        # Nominal: single final frontier command
+        proc_final = subprocess.run(
+            [
+                str(self.script_path),
+                "--final-frontier-brief",
+                "--lean",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_final.returncode, 0, f"STDERR: {proc_final.stderr}")
+        expected_cmd = f"````bash\n/implement .scratch/{self.feature_slug}/issues/03-final-frontier-ticket.md\n````"
+        self.assertIn(expected_cmd, proc_final.stdout)
+        self.assertNotIn("semua tiket selesai", proc_final.stdout)
+        self.assertNotIn("IMPORTANT: This is the final ticket", proc_final.stdout)
+
+        # Standby: mark ticket in-progress
+        ticket_03 = (
+            "# 03: Final Frontier Ticket\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** 02\n"
+            "**Context:** .scratch/ultra-lean-final-frontier-test/spec.md#L1-L20\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#format_final_frontier_brief\n"
+            "**Verification:** python3 -m unittest tests/test_resolve_ticket.py\n"
+        )
+        (self.issues_dir / "03-final-frontier-ticket.md").write_text(ticket_03, encoding="utf-8")
+
+        proc_standby = subprocess.run(
+            [
+                str(self.script_path),
+                "--final-frontier-brief",
+                "--lean",
+                str(self.feature_dir),
+                f"--root={self.test_root}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_standby.returncode, 0, f"STDERR: {proc_standby.stderr}")
+        self.assertNotIn("/implement", proc_standby.stdout)
+        self.assertIn("Standby", proc_standby.stdout)
+        self.assertIn("in-progress", proc_standby.stdout)
+
+
 
 
 if __name__ == "__main__":

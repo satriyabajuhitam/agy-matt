@@ -216,19 +216,46 @@ The `/to-tickets` task deconstruction engine SHALL persist a session anchor file
 - AND individual ticket markdown files remain clean domain specifications without hardcoded conversation identifiers
 
 ### Requirement: Structured Session Brief Generation
-The Command Center session SHALL generate context-rich Structured Session Briefs (including spec line references, delta spec path, commit SHAs, and target architectural seams) for downstream phases (`/code-review`, `/security-audit`, `/implement fix`, `/pr`) with terminal Recommend-and-Stop directives, strictly barring `Report-Back: agentapi_client.py send` instructions.
+The Command Center session SHALL generate standardized, ultra-lean 1-line execution commands enclosed in 4-backtick bash code blocks for downstream evaluation and delivery phases (`/code-review --fix`, `/security-audit --fix`, `/pr`) with terminal Recommend-and-Stop directives, relying strictly on on-disk and Git anchors for autonomous context discovery and barring narrative multi-line prompt sediment.
 
-#### Scenario: [BRIEF-01] Terminal-bounded code-review session brief generation
+#### Scenario: [BRIEF-01] Ultra-lean code-review starter command generation
 - GIVEN a task graph DAG in the Command Center where all implementation tickets have reached `Status: resolved`
-- WHEN the Command Center formats the downstream phase handoff
-- THEN it generates a complete Structured Session Brief containing target spec line anchors, delta spec path, reviewed commit SHAs, and architectural seams
-- AND the brief directs the subagent or operator to conclude with local terminal reporting without `Report-Back: agentapi_client.py send`
+- WHEN the Command Center formats the downstream phase handoff for Phase 5 Code Review
+- THEN it emits an ultra-lean 1-line execution command enclosed in a 4-backtick bash code block: `/code-review --fix`
+- AND the fresh evaluation session autonomously resolves the base branch (`git merge-base main HEAD`), living specification, and delta specification from disk
+- AND the emitted handoff excludes multi-line narrative boilerplate, Indonesian conversational text, and `Report-Back: agentapi_client.py send` instructions
 
-#### Scenario: [BRIEF-02] Terminal-bounded security-audit session brief generation
-- GIVEN a code-review phase that reports `verdict: PASS` with modified attack surfaces
-- WHEN the Command Center generates a Structured Session Brief for `/security-audit`
-- THEN the brief specifies the audited commit range and target attack surface files as seams
-- AND the brief enforces terminal reporting via `./scripts/report-phase.sh` or local completion without ConnectRPC instructions
+#### Scenario: [BRIEF-02] Ultra-lean security-audit starter command generation
+- GIVEN a code-review phase in the Command Center that reports `verdict: PASS` with modified attack surfaces
+- WHEN the Command Center generates the handoff command for Phase 6 Security Audit
+- THEN it emits an ultra-lean 1-line execution command enclosed in a 4-backtick bash code block: `/security-audit --fix`
+- AND the fresh security audit session discovers modified attack surfaces and diff ranges autonomously from Git and filesystem inspection
+- AND the emitted handoff excludes multi-line narrative boilerplate, Indonesian conversational text, and ConnectRPC instructions
+
+#### Scenario: [LEAN-EVAL-01] Standardized pull request starter command generation
+- GIVEN an evaluation workflow in the Command Center where all prior implementation, code review, and security audit phases have cleared with `verdict: PASS`
+- WHEN the Command Center formats the downstream handoff for Phase 7 Delivery
+- THEN it emits an ultra-lean 1-line execution command enclosed in a 4-backtick bash code block: `/pr`
+- AND the pull request session autonomously resolves base branch, delta specification, and git commit history from disk and Git state
+- AND the output contains zero narrative conversational text and zero prompt boilerplate
+
+#### Scenario: [ERR-LEAN-EVAL-01] Unrecognized downstream evaluation phase string rejection
+- GIVEN an invocation of downstream brief generation with an invalid or unknown phase identifier
+- WHEN `format_evaluation_brief` evaluates the requested phase type
+- THEN it rejects the unrecognized phase with an actionable validation diagnostic listing valid targets (`code-review`, `security-audit`, `pr`)
+- AND no malformed slash command block is generated
+
+#### Scenario: [ERR-LEAN-EVAL-02] Corrupted git diff state or detached HEAD detection
+- GIVEN a repository working tree where the base branch cannot be resolved or git history is detached during evaluation brief synthesis
+- WHEN the Command Center validates the git diff state for downstream evaluation handoff
+- THEN it surfaces a git diff validation error directing the operator to verify branch tracking and merge-base
+- AND it halts evaluation command emission until repository state is reconciled
+
+#### Scenario: [ERR-LEAN-EVAL-03] Evaluation session tab prompt rejection for downstream PR handoff
+- GIVEN an active evaluation session tab (`/code-review` or `/security-audit`) requesting `/pr` starter command generation
+- WHEN the brief generator processes the caller session context
+- THEN it strictly rejects direct `/pr` command drafting from the evaluation tab
+- AND it outputs a redirect notice instructing the operator to return to the Command Center to evaluate release readiness
 
 ### Requirement: Automated Fix Loop and Circuit Breaker
 The Command Center session SHALL generate a targeted Fix Brief for a worker session when a review or audit returns `verdict: FAIL`, route back to the failing phase once the fix is committed, and enforce a circuit breaker ceiling (`fixLoopCount > 2`).
@@ -951,3 +978,42 @@ The `/to-tickets` skill SHALL maintain an authoritative on-disk visual template 
 - WHEN an automated tool or operator attempts to read the template file
 - THEN the tool traps the missing file condition with diagnostic `[ERR-TMPL-NOT-FOUND] Canonical task graph template missing at skills/to-tickets/resources/task-graph-template.md`
 - AND the scaffolding runner falls back to built-in programmatic template strings in `resolve_ticket.py` without throwing unhandled exceptions
+
+### Requirement: Ultra-Lean Worker Starter Command Generation
+The Command Center session SHALL emit minimal, copy-pasteable single-line execution commands wrapped in 4-backtick bash code blocks (`/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md`) for unblocked tickets on the active DAG frontier, completely eliminating conversational narrative boilerplate, hardcoded Indonesian text, and redundant metadata sediment while supporting both single-ticket and multi-frontier presentation.
+
+#### Scenario: [LEAN-WORKER-01] Single unblocked ticket 1-line command generation
+- GIVEN a single unblocked active frontier ticket in the Command Center
+- WHEN the Command Center formats the worker starter handoff
+- THEN it emits a minimal 1-line execution command wrapped in a 4-backtick bash code block using the explicit ticket path: `/implement .scratch/<feature-slug>/issues/01-<slug>.md`
+- AND the emitted command contains zero conversational narrative text, no Indonesian boilerplate ("Saya ingin...", "Instruksi Pengerjaan:"), and no redundant Context or Verification line copies
+
+#### Scenario: [LEAN-WORKER-02] Multi-frontier parallel worker starter command generation
+- GIVEN multiple unblocked active frontier tickets on the DAG in the Command Center
+- WHEN the Command Center formats active frontier recommendations in chat
+- THEN it emits distinct, copy-pasteable 1-line execution commands wrapped in 4-backtick bash code blocks for each unblocked ticket (`/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md`)
+- AND each command is copy-pasteable into independent parallel worker tabs without prompt sediment or clipboard fatigue
+
+#### Scenario: [LEAN-WORKER-03] Final frontier worker starter command generation without narrative warnings
+- GIVEN the final remaining unblocked ticket on the DAG prior to full DAG resolution
+- WHEN the Command Center generates the starter command for the final ticket
+- THEN it emits the standardized 1-line execution command enclosed in a 4-backtick bash code block (`/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md`)
+- AND all legacy narrative final frontier warnings and Indonesian completion directives are completely purged from the generated command block
+
+#### Scenario: [ERR-LEAN-WORKER-01] Malformed ticket path or missing ticket identifier rejection
+- GIVEN a ticket input with an unresolvable path, missing identifier, or malformed YAML frontmatter
+- WHEN the Command Center formats the worker starter handoff via `format_worker_brief`
+- THEN validation fails and prompt generation for that invalid ticket is halted with a structured diagnostic alert
+- AND no invalid or empty execution command block is emitted into the chat stream
+
+#### Scenario: [ERR-LEAN-WORKER-02] Missing ticket file on disk or filesystem permission denial
+- GIVEN an active frontier ticket reference whose file is missing from `.scratch/<feature-slug>/issues/` or inaccessible due to filesystem read permission denial
+- WHEN the Command Center attempts to format the worker starter handoff
+- THEN the generator flags the missing file error without crashing the Command Center session
+- AND it emits an actionable diagnostic advising the operator to inspect `.scratch/<feature-slug>/issues/` or re-scaffold tickets
+
+#### Scenario: [EDGE-LEAN-WORKER-01] Standby notification on zero unblocked frontier tickets
+- GIVEN a task graph where all active frontier tickets are currently marked in-progress or blocked by unresolved upstream dependencies
+- WHEN the Command Center evaluates the active frontier for worker starter command generation
+- THEN it suppresses the emission of `/implement` command blocks
+- AND it outputs an informational standby status notification directing the operator to wait for in-flight worker completion

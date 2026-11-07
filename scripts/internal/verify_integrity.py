@@ -7792,7 +7792,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         else re.escape(t_id_str)
                     )
                     row_match = re.search(
-                        rf"^\s*\|\s*\*{0,2}(?:ticket-|issue-|#)?{id_pattern}\*{0,2}\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|",
+                        rf"^\s*\|\s*\*{{0,2}}(?:\[\*{{0,2}}(?:ticket-|issue-|#)?{id_pattern}\*{{0,2}}\]\([^)]+\)|(?:ticket-|issue-|#)?{id_pattern})\*{{0,2}}\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|",
                         tg_content,
                         re.MULTILINE,
                     )
@@ -7862,10 +7862,43 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             return []
 
         ticket_files: list[Path] = []
-        for p in sorted(issues_dir.glob("*.md")):
-            if p.name.lower() in ("task-graph.md", "spec.md", "session.json", "index.md", "readme.md"):
-                continue
-            ticket_files.append(p)
+        try:
+            if issues_dir.is_dir():
+                for p in sorted(issues_dir.glob("*.md")):
+                    if p.name.lower() in ("task-graph.md", "spec.md", "session.json", "index.md", "readme.md"):
+                        continue
+                    ticket_files.append(p)
+        except OSError as exc:
+            logger.warning("Failed to access issues directory '%s': %s", issues_dir, exc)
+
+        resolved_feat_dir = feature_dir or (
+            issues_dir.parent if issues_dir.name == "issues" else issues_dir
+        )
+        if resolved_feat_dir:
+            tg_path = resolved_feat_dir / "task-graph.md"
+            if tg_path.is_file():
+                try:
+                    tg_content = tg_path.read_text(encoding="utf-8")
+                    for row_match in re.finditer(
+                        r"\[(?P<link_id>[^\]]+)\]\((?P<link_path>[^)]*issues/[^)]+)\)",
+                        tg_content,
+                    ):
+                        link_path = row_match.group("link_path")
+                        if link_path:
+                            clean_lp = link_path.strip()
+                            cand_p = issues_dir / Path(clean_lp).name
+                            existing_names = {p.name for p in ticket_files}
+                            existing_ids = set()
+                            for p in ticket_files:
+                                m = re.match(r"^([0-9]{1,3})", p.stem)
+                                if m:
+                                    existing_ids.add(f"{int(m.group(1)):02d}")
+                            m_cand = re.match(r"^([0-9]{1,3})", cand_p.stem)
+                            cand_id = f"{int(m_cand.group(1)):02d}" if m_cand else None
+                            if cand_p.name not in existing_names and (not cand_id or cand_id not in existing_ids):
+                                ticket_files.append(cand_p)
+                except Exception:
+                    pass
 
         def _sort_key(p: Path) -> tuple[int, str]:
             m = re.match(r"^([0-9]{1,3})", p.stem)
