@@ -890,6 +890,27 @@ class TestReportPhaseStartClaimProtocol(unittest.TestCase):
         self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", updated_tg)
         self.assertNotIn("⏳ ready-for-review", updated_tg)
 
+    def test_runbook_integration_step_1_phase_start_claim(self):
+        """
+        [REPT-01] [PHASE-START-01] Verifies that Step 1 of evaluation skill runbooks
+        (skills/code-review/SKILL.md and skills/security-audit/SKILL.md)
+        integrates the Phase Start Claim Protocol (./scripts/report-phase.sh <phase> --start).
+        """
+        cr_content = (REPO_ROOT / "skills" / "code-review" / "SKILL.md").read_text(encoding="utf-8")
+        sec_content = (REPO_ROOT / "skills" / "security-audit" / "SKILL.md").read_text(encoding="utf-8")
+
+        # 1. Assert Step 1 in code-review/SKILL.md defines phase start claim
+        self.assertIn("Step 1:", cr_content)
+        self.assertIn("Phase Start Claim Protocol", cr_content)
+        self.assertIn("./scripts/report-phase.sh code-review --start", cr_content)
+        self.assertIn("[PHASE-START-01]", cr_content)
+
+        # 2. Assert Step 1 in security-audit/SKILL.md defines phase start claim
+        self.assertIn("Step 1:", sec_content)
+        self.assertIn("Phase Start Claim Protocol", sec_content)
+        self.assertIn("./scripts/report-phase.sh security-audit --start", sec_content)
+        self.assertIn("[PHASE-START-01]", sec_content)
+
 
 class TestReportPhaseStartPrerequisites(unittest.TestCase):
     """
@@ -1494,6 +1515,176 @@ class TestPhaseCascadeAndLockResilience(unittest.TestCase):
                 self.assertNotEqual(res.exit_code, 0)
                 self.assertIn("Filesystem IO error", res.message)
                 self.assertIn("[EDGE-PHASE-START-LOCK]", res.message)
+
+    def test_edge_rept_lock_git_lock_during_remediated_verdict_traps_error(self):
+        """
+        [EDGE-REPT-LOCK] GIVEN an active Git lock file (.git/index.lock) during phase verdict reporting with --remediated,
+        WHEN ./scripts/report-phase.sh <phase> PASS executes,
+        THEN it traps the lock safely, rejects PASS, logs structured diagnostic [ERR-REMED-03],
+        and preserves repository state without corruption.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | 🟡 in-progress | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        initial_session = (self.feature_dir / "session.json").read_text(encoding="utf-8")
+
+        # Create active index.lock
+        lock_file = self.test_root / ".git" / "index.lock"
+        lock_file.write_text("locked", encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "PASS",
+                "--summary",
+                "Remediated review violations",
+                "--remediated",
+                "--commit-sha",
+                "c0ffee789abc",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("index.lock", proc.stderr)
+        self.assertIn("[ERR-REMED-03]", proc.stderr)
+        self.assertIn("[EDGE-REPT-LOCK]", proc.stderr)
+
+        # Assert Phase 5 is NOT marked completed and Phase 6 is NOT cascaded
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertEqual(updated_tg, tg_content)
+
+        # Assert session.json was preserved without marking PASS or adding remediation commit
+        updated_session = (self.feature_dir / "session.json").read_text(encoding="utf-8")
+        self.assertEqual(updated_session, initial_session)
+
+    def test_rept_01_step_1_start_claim_and_subsequent_verdict_reporting(self):
+        """
+        [REPT-01] GIVEN an evaluation session (/code-review or /security-audit),
+        WHEN Step 1 executes ./scripts/report-phase.sh <phase> --start,
+        THEN it validates arguments and marks the phase 🟡 in-progress on disk,
+        and subsequent verdict reporting executes with STOP TURN banner enforcement without network IPC.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | ⏳ ready-for-review | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+            f"| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        # Step 1: Execute report-phase.sh code-review --start
+        proc_start = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_start.returncode, 0, f"Start claim failed: {proc_start.stderr}")
+        self.assertIn("Phase 'code-review' transitioned to '🟡 in-progress'", proc_start.stdout)
+
+        # Assert task-graph.md has Phase 5 as 🟡 in-progress
+        tg_after_start = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", tg_after_start)
+
+        # Step 2: Subsequent verdict reporting executes with STOP TURN banner enforcement without network IPC
+        proc_verdict = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "PASS",
+                "--summary",
+                "Review verified clean",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_verdict.returncode, 0, f"Verdict reporting failed: {proc_verdict.stderr}")
+        self.assertIn("🛑 STOP TURN: Phase evaluation complete.", proc_verdict.stdout)
+        self.assertIn("Phase: code-review | Verdict: PASS", proc_verdict.stdout)
+        self.assertIn("Return to the Command Center (CC) session to report this result.", proc_verdict.stdout)
+        self.assertIn("Conclude your turn immediately with Recommend-and-Stop.", proc_verdict.stdout)
+
+        # Assert task-graph.md cascaded Phase 6 to ⏳ ready-for-audit
+        tg_after_verdict = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", tg_after_verdict)
+        self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⏳ ready-for-audit |", tg_after_verdict)
+
+        # Step 3: Security-audit --start and subsequent PASS verdict
+        proc_sec_start = subprocess.run(
+            [
+                str(self.script_path),
+                "security-audit",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_sec_start.returncode, 0, f"Security-audit start claim failed: {proc_sec_start.stderr}")
+        self.assertIn("Phase 'security-audit' transitioned to '🟡 in-progress'", proc_sec_start.stdout)
+
+        tg_sec_started = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | 🟡 in-progress |", tg_sec_started)
+
+        proc_sec_verdict = subprocess.run(
+            [
+                str(self.script_path),
+                "security-audit",
+                "PASS",
+                "--summary",
+                "Zero vulnerabilities detected",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_sec_verdict.returncode, 0, f"Security-audit verdict reporting failed: {proc_sec_verdict.stderr}")
+        self.assertIn("🛑 STOP TURN: Phase evaluation complete.", proc_sec_verdict.stdout)
+        self.assertIn("Phase: security-audit | Verdict: PASS", proc_sec_verdict.stdout)
+
+        tg_final = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | ✅ completed |", tg_final)
+        self.assertIn("| 7 | Pull Request & Sync | ⏳ ready-for-pr |", tg_final)
 
 
 if __name__ == "__main__":

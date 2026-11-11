@@ -2,7 +2,7 @@
 """
 scripts/internal/report_phase.py
 Core execution engine for Dedicated Phase Reporting CLI and Strict PR Airgap.
-Zero third-party dependencies; implements [REPT-01], [AIRGAP-01], [PRUNE-01], [SNTZ-02], and [ERR-SNTZ-02].
+Zero third-party dependencies; implements [REPT-01], [AIRGAP-01], [PRUNE-01], [SNTZ-02], [ERR-SNTZ-02], [PHASE-START-01], and [EDGE-REPT-LOCK].
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ except ImportError:
     from verify_integrity import ManifestValidator  # type: ignore[no-redef,import-not-found]
 
 
-class PhaseReportResult(tuple):
+class PhaseReportResult(tuple[int, str]):
     """
     Structured outcome of report_phase_atomic.
     Subclasses 2-tuple (exit_code, message) for backward compatibility with tuple unpacking,
@@ -735,7 +735,7 @@ def report_phase_atomic(
     if detected_lock and detected_lock.exists():
         if remediated:
             log_msg = (
-                f"🚨 [ERR-REMED-03] REMEDIATION_COMMIT_FAILED: Active Git lock (.git/index.lock) detected at '{detected_lock}' "
+                f"🚨 [EDGE-REPT-LOCK] [ERR-REMED-03] REMEDIATION_COMMIT_FAILED: Active Git lock (.git/index.lock) detected at '{detected_lock}' "
                 f"during remediation commit for '{clean_phase}'.\n"
                 f"Repository state preserved without forcing lock removal.\n"
                 f"Phase '{clean_phase}' will NOT be marked as PASS.\n"
@@ -829,7 +829,7 @@ def report_phase_atomic(
     except OSError as exc:
         if remediated:
             log_msg = (
-                f"🚨 [ERR-REMED-03] REMEDIATION_COMMIT_FAILED: Filesystem IO failure encountered during remediation commit "
+                f"🚨 [EDGE-REPT-LOCK] [ERR-REMED-03] REMEDIATION_COMMIT_FAILED: Filesystem IO failure encountered during remediation commit "
                 f"for '{clean_phase}': {exc}.\n"
                 f"Repository state preserved without corruption.\n"
                 f"Phase '{clean_phase}' will NOT be marked as PASS.\n"
@@ -979,7 +979,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         sys.stderr.write(msg + "\n")
 
-    return exit_code
+    return int(exit_code)
 
 
 if __name__ == "__main__":

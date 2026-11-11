@@ -135,14 +135,20 @@ When invoking `/security-audit`, developers and agents can invoke without argume
 
 ## Execution Runbook
 
-### Step 1: Scoping & Attack Surface Identification
+### Step 1: Scoping, Phase Start Claim & Attack Surface Identification ([PHASE-START-01], [REPT-01])
 1. **Phase Boundary Precondition Validation ([ERR-EXCL-02])**:
    - When `/security-audit` is invoked in a fresh session tab without prior phase completion recorded in the task graph, the evaluation skill MUST inspect on-disk state (`task-graph.md` and prerequisite phase artifacts) via `./scripts/resolve-ticket.sh --validate-phase-prerequisites security-audit`.
    - If prerequisite phase clearance (prior completion of Implementation Swarm Phase 4 and Two-Axis Code Review Phase 5) is absent, the skill MUST halt execution immediately with an actionable diagnostic notice directing the operator to return to the Command Center to obtain a contextual evaluation brief.
-2. **Determine Target Scope ([AUTO-02], [DUDO-01])**:
+2. **Phase Start Claim Protocol ([PHASE-START-01], [REPT-01])**:
+   - Claim active execution of the security audit phase to transition the phase status from `⏳ ready-for-audit` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md` on disk:
+   ```bash
+   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit --start || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit --start
+   ```
+   - *Note*: This validates that Phase 5 (`code-review`) has cleared with `PASS`, atomically updates `.scratch/<feature-slug>/task-graph.md` from `⏳ ready-for-audit` to `🟡 in-progress`, and sets `activePhase: "security-audit"` in `session.json` without network IPC.
+3. **Determine Target Scope ([AUTO-02], [DUDO-01])**:
    - If arguments are omitted on a feature branch: autonomously determine the base ref using `git merge-base main HEAD` and evaluate against the 5 full-stack threat vectors (Domain A) and CLI/infrastructure vectors (Domain B) without prompting for scoping flags.
    - If user explicitly passed `--staged`, `--branch <base>`, `--range <range>`, or `--all`, respect those flags.
-3. Gather changed files:
+4. Gather changed files:
    ```bash
    # For zero-argument feature branch diff against merge base:
    git diff $(git merge-base main HEAD)...HEAD --name-only
@@ -153,7 +159,7 @@ When invoking `/security-audit`, developers and agents can invoke without argume
    # For branch diff against explicit base:
    git diff <base>...HEAD --name-only
    ```
-3. **Dual-Domain Attack Surface Scoping ([DUDO-01])**:
+5. **Dual-Domain Attack Surface Scoping ([DUDO-01])**:
    Evaluate changed files against both attack surface domains:
    - **Domain A (Web & Application Endpoints)**:
      - `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or any file declaring `'use server'`.
