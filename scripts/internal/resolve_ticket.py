@@ -6693,18 +6693,18 @@ def update_task_graph_progress(
                     line = "|".join(cols)
                     lifecycle_updated = True
                 elif "5" in phase_ident or "code review" in phase_ident:
+                    curr_phase_5_status = cols[status_idx].strip()
                     if all_resolved:
-                        curr_phase_5_status = cols[status_idx].strip()
-                        if curr_phase_5_status in ("⬜ pending", "⚪ pending") or "pending" in curr_phase_5_status.lower():
-                            cols[status_idx] = " 🟡 in-progress "
+                        if not any(k in curr_phase_5_status.lower() for k in ("fix-loop", "escalat", "completed", "bypassed")):
+                            cols[status_idx] = " ⏳ ready-for-review "
                             line = "|".join(cols)
                             lifecycle_updated = True
-                    elif is_in_progress:
-                        curr_phase_5_status = cols[status_idx].strip()
-                        if "in-progress" in curr_phase_5_status.lower():
-                            cols[status_idx] = " ⬜ pending "
-                            line = "|".join(cols)
-                            lifecycle_updated = True
+                    else:
+                        if not any(k in curr_phase_5_status.lower() for k in ("fix-loop", "escalat", "completed", "bypassed")):
+                            if "in-progress" in curr_phase_5_status.lower() or "ready" in curr_phase_5_status.lower():
+                                cols[status_idx] = " ⬜ pending "
+                                line = "|".join(cols)
+                                lifecycle_updated = True
                 updated_lines.append(line)
                 continue
 

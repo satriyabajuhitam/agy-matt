@@ -27,7 +27,7 @@ Conduct a strict, two-axis review of changes between `HEAD` and a specified fixe
 
 ## Execution Runbook
 
-### Step 1: Pin and Validate the Fixed Point
+### Step 1: Pin and Validate the Fixed Point & Claim Phase Start ([PHASE-START-01], [REPT-01])
 1. **Autonomous Base Determination ([AUTO-01])**: When invoked without arguments, autonomously determine the base fixed point using `git merge-base main HEAD` (or default branch) without prompting the user. If an explicit fixed point was passed (e.g., `main`, `HEAD~1`, commit SHA, tag), use that instead.
 2. Verify that the git reference resolves and the diff is not empty before dispatching subagents:
    ```bash
@@ -35,6 +35,12 @@ Conduct a strict, two-axis review of changes between `HEAD` and a specified fixe
    git diff <fixed-point>...HEAD --stat
    ```
    *If the ref is invalid or diff is empty, halt immediately with an explanatory error.*
+3. **Phase Start Claim Protocol ([PHASE-START-01], [REPT-01])**:
+   Before dispatching subagents, claim active execution of the code review phase to transition the phase status from `⏳ ready-for-review` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md` on disk:
+   ```bash
+   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review --start || .agents/plugins/agy-matt/scripts/report-phase.sh code-review --start
+   ```
+   *Note*: This validates that Phase 4 tickets are 100% resolved, sets `activePhase: "code-review"` in `.scratch/<feature-slug>/session.json`, and atomically updates `.scratch/<feature-slug>/task-graph.md` to `🟡 in-progress` without network IPC.
 
 ### Step 2: Locate the Originating Spec
 Autonomously resolve the active spec file from `.scratch/<feature-slug>/spec.md` or `docs/specs/` without prompting the user ([AUTO-01]). Search in this priority order:

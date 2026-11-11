@@ -648,6 +648,1136 @@ class TestPrTerminationDirectiveAndMultiTurnHygiene(unittest.TestCase):
         )
 
 
+class TestReportPhaseStartClaimProtocol(unittest.TestCase):
+    """
+    [PHASE-START-01] [EDGE-PHASE-START-01]
+    Tests for Phase Start Claim Protocol via ./scripts/report-phase.sh <phase> --start
+    and scripts/internal/report_phase.py#report_phase_atomic(..., start=True).
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "report-phase.sh"
+        self.py_path = REPO_ROOT / "scripts" / "internal" / "report_phase.py"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+
+        self.feature_slug = "test-phase-start-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+
+        self.session_data = {
+            "feature": self.feature_slug,
+            "commandCenterConversationId": "conv-cc-start-01",
+            "createdAt": "2026-11-11T10:00:00Z",
+            "activePhase": "implementation",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["c0ffee123456"],
+        }
+        (self.feature_dir / "session.json").write_text(
+            json.dumps(self.session_data, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_phase_start_usage_in_help(self):
+        """[PHASE-START-01] Verifies --start is documented in report-phase.sh --help."""
+        proc = subprocess.run(
+            [str(self.script_path), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("--start", proc.stdout)
+
+    def test_phase_start_missing_phase_error(self):
+        """[PHASE-START-01] Verifies report-phase.sh --start without <phase> exits with code 1."""
+        proc = subprocess.run(
+            [str(self.script_path), "--start"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Error: <phase> is required with --start", proc.stderr)
+
+    def test_phase_start_01_code_review_claim(self):
+        """
+        [PHASE-START-01] GIVEN an evaluation phase ('code-review') in readiness state
+        ('⏳ ready-for-review') in task-graph.md, WHEN ./scripts/report-phase.sh code-review --start
+        is executed, THEN it atomically converts the phase status from '⏳ ready-for-review'
+        to '🟡 in-progress' in task-graph.md, sets activePhase in session.json, and exits cleanly with code 0.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage I: Inception & Architecture (Command Center)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md` |\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | ⏳ ready-for-review | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"report-phase.sh --start failed (exit {proc.returncode}):\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}",
+        )
+
+        # 1. Verify task-graph.md has transitioned to 🟡 in-progress
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", updated_tg)
+        self.assertNotIn("⏳ ready-for-review", updated_tg)
+        # Verify subsequent phases remain pending
+        self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending |", updated_tg)
+
+        # 2. Verify session.json activePhase updated to 'code-review'
+        session_file = self.feature_dir / "session.json"
+        anchor_data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertEqual(anchor_data.get("activePhase"), "code-review")
+
+    def test_phase_start_01_security_audit_claim(self):
+        """
+        [PHASE-START-01] GIVEN an evaluation phase ('security-audit') in readiness state
+        ('⏳ ready-for-audit') in task-graph.md, WHEN ./scripts/report-phase.sh security-audit --start
+        is executed, THEN it atomically converts the phase status from '⏳ ready-for-audit'
+        to '🟡 in-progress' in task-graph.md, sets activePhase in session.json, and exits cleanly with code 0.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | ✅ completed | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⏳ ready-for-audit | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "security-audit",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"report-phase.sh --start failed (exit {proc.returncode}):\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}",
+        )
+
+        # 1. Verify task-graph.md has transitioned to 🟡 in-progress
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | 🟡 in-progress |", updated_tg)
+        self.assertNotIn("⏳ ready-for-audit", updated_tg)
+        self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", updated_tg)
+
+        # 2. Verify session.json activePhase updated to 'security-audit'
+        session_file = self.feature_dir / "session.json"
+        anchor_data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertEqual(anchor_data.get("activePhase"), "security-audit")
+
+    def test_edge_phase_start_01_idempotent_repeated_claim(self):
+        """
+        [EDGE-PHASE-START-01] GIVEN <phase> in task-graph.md is already marked '🟡 in-progress',
+        WHEN ./scripts/report-phase.sh <phase> --start is executed repeatedly,
+        THEN it preserves the existing state without corrupting markdown tables or duplicating rows
+        and exits cleanly with code 0.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | 🟡 in-progress | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+        initial_lines = tg_content.splitlines()
+
+        # Execute 3 times repeatedly
+        for i in range(3):
+            proc = subprocess.run(
+                [
+                    str(self.script_path),
+                    "code-review",
+                    "--start",
+                    "--root",
+                    str(self.test_root),
+                    "--feature-dir",
+                    str(self.feature_dir),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Repeated execution {i+1} failed with exit code {proc.returncode}:\n{proc.stderr}",
+            )
+            self.assertIn("already in-progress", proc.stdout.lower())
+
+        # Verify task-graph.md preserves exact row count and structure
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        updated_lines = updated_tg.splitlines()
+        self.assertEqual(len(updated_lines), len(initial_lines))
+        self.assertEqual(updated_tg.count("| 5 | Two-Axis Code Review |"), 1)
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", updated_tg)
+
+        # Verify session.json remains valid
+        session_file = self.feature_dir / "session.json"
+        anchor_data = json.loads(session_file.read_text(encoding="utf-8"))
+        self.assertEqual(anchor_data.get("activePhase"), "code-review")
+
+    def test_phase_start_01_python_api_direct(self):
+        """
+        [PHASE-START-01] Validates report_phase_atomic direct Python invocation with start=True.
+        """
+        from scripts.internal.report_phase import report_phase_atomic
+
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 5 | Two-Axis Code Review | ⏳ ready-for-review | `/code-review` | `code-review.md` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        res = report_phase_atomic(
+            phase="code-review",
+            start=True,
+            feature_dir=self.feature_dir,
+            root_dir=self.test_root,
+        )
+        self.assertEqual(res.exit_code, 0, f"report_phase_atomic failed: {res.message}")
+        self.assertIn("transitioned to '🟡 in-progress'", res.message)
+
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", updated_tg)
+        self.assertNotIn("⏳ ready-for-review", updated_tg)
+
+    def test_runbook_integration_step_1_phase_start_claim(self):
+        """
+        [REPT-01] [PHASE-START-01] Verifies that Step 1 of evaluation skill runbooks
+        (skills/code-review/SKILL.md and skills/security-audit/SKILL.md)
+        integrates the Phase Start Claim Protocol (./scripts/report-phase.sh <phase> --start).
+        """
+        cr_content = (REPO_ROOT / "skills" / "code-review" / "SKILL.md").read_text(encoding="utf-8")
+        sec_content = (REPO_ROOT / "skills" / "security-audit" / "SKILL.md").read_text(encoding="utf-8")
+
+        # 1. Assert Step 1 in code-review/SKILL.md defines phase start claim
+        self.assertIn("Step 1:", cr_content)
+        self.assertIn("Phase Start Claim Protocol", cr_content)
+        self.assertIn("./scripts/report-phase.sh code-review --start", cr_content)
+        self.assertIn("[PHASE-START-01]", cr_content)
+
+        # 2. Assert Step 1 in security-audit/SKILL.md defines phase start claim
+        self.assertIn("Step 1:", sec_content)
+        self.assertIn("Phase Start Claim Protocol", sec_content)
+        self.assertIn("./scripts/report-phase.sh security-audit --start", sec_content)
+        self.assertIn("[PHASE-START-01]", sec_content)
+
+
+class TestReportPhaseStartPrerequisites(unittest.TestCase):
+    """
+    [ERR-PHASE-START-01] [ERR-PHASE-START-INVALID-PHASE]
+    Tests prerequisite and argument schema validation for phase start claims:
+    - Rejects --start on 'code-review' when Phase 4 tickets remain unresolved.
+    - Rejects --start on 'security-audit' when 'code-review' has not cleared with PASS.
+    - Rejects --start on 'pr' when 'security-audit' has not cleared with PASS or bypassed.
+    - Rejects --start with invalid phase identifiers (to-tickets, implementation, invalid-phase).
+    - Preserves on-disk state (task-graph.md and session.json) without corruption on rejection.
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "report-phase.sh"
+        self.py_path = REPO_ROOT / "scripts" / "internal" / "report_phase.py"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+
+        self.feature_slug = "test-prereq-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+
+        self.session_data = {
+            "feature": self.feature_slug,
+            "commandCenterConversationId": "conv-cc-prereq-01",
+            "createdAt": "2026-11-11T10:00:00Z",
+            "activePhase": "implementation",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["c0ffee123456"],
+        }
+        (self.feature_dir / "session.json").write_text(
+            json.dumps(self.session_data, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_phase_start_prerequisites_code_review_rejected_when_tickets_unresolved(self):
+        """
+        [ERR-PHASE-START-01] Rejects 'code-review --start' when Phase 4 tickets in issues/ remain unresolved.
+        """
+        issues_dir = self.feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+        (issues_dir / "01-core.md").write_text(
+            "# 01: Core\n**Status:** in-progress\n**Blocked by:** None\n**Context:** ctx\n**Seam:** seam\n**Verification:** ver\n**Guardrails:** g\n",
+            encoding="utf-8",
+        )
+        (issues_dir / "02-cli.md").write_text(
+            "# 02: CLI\n**Status:** resolved\n**Blocked by:** 01\n**Context:** ctx\n**Seam:** seam\n**Verification:** ver\n**Guardrails:** g\n",
+            encoding="utf-8",
+        )
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 4 | Test-Driven Implementation Swarm | 🟡 in-progress (1/2 resolved) | `/implement` | Code |\n"
+            "| 5 | Two-Axis Code Review | ⏳ ready-for-review | `/code-review` | `code-review.md` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Phase 4 tickets remain unresolved", proc.stderr)
+        self.assertIn("01-core", proc.stderr)
+
+        # Verify task-graph.md uncorrupted
+        self.assertEqual(tg_path.read_text(encoding="utf-8"), tg_content)
+
+        # Verify session.json unmodified
+        session_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("activePhase"), "implementation")
+
+    def test_phase_start_prerequisites_code_review_rejected_when_task_graph_pending(self):
+        """
+        [ERR-PHASE-START-01] Rejects 'code-review --start' when task-graph.md marks Phase 5 as pending.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 4 | Test-Driven Implementation Swarm | 🟡 in-progress | `/implement` | Code |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `code-review.md` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Phase 4 tickets remain unresolved", proc.stderr)
+        self.assertEqual(tg_path.read_text(encoding="utf-8"), tg_content)
+
+    def test_phase_start_prerequisites_security_audit_rejected_when_code_review_not_passed(self):
+        """
+        [ERR-PHASE-START-01] Rejects 'security-audit --start' when 'code-review' has not cleared with PASS.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 5 | Two-Axis Code Review | ⏳ ready-for-review | `/code-review` | `code-review.md` |\n"
+            "| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | PR |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "security-audit",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("'code-review' has not cleared with PASS", proc.stderr)
+        self.assertEqual(tg_path.read_text(encoding="utf-8"), tg_content)
+
+    def test_phase_start_prerequisites_pr_rejected_when_security_audit_not_cleared(self):
+        """
+        [ERR-PHASE-START-01] Rejects 'pr --start' when 'security-audit' has not cleared with PASS or bypassed.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 5 | Two-Axis Code Review | ✅ completed | `/code-review` | `code-review.md` |\n"
+            "| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⏳ ready-for-audit | `/security-audit` | `security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | PR |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "pr",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("'security-audit' has not cleared with PASS or bypassed", proc.stderr)
+        self.assertEqual(tg_path.read_text(encoding="utf-8"), tg_content)
+
+    def test_phase_start_prerequisites_pr_allowed_when_security_audit_passed(self):
+        """
+        [ERR-PHASE-START-01] Allows 'pr --start' when 'security-audit' cleared with PASS and Phase 7 is ready.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 5 | Two-Axis Code Review | ✅ completed | `/code-review` | `code-review.md` |\n"
+            "| 6 | Semantic Security Audit (optional / attack-surface dependent) | ✅ completed | `/security-audit` | `security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⏳ ready-for-pr | `/pr` | PR |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "pr",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0)
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 7 | Pull Request & Sync | 🟡 in-progress |", updated_tg)
+        session_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("activePhase"), "pr")
+
+    def test_phase_start_prerequisites_pr_allowed_when_security_audit_bypassed(self):
+        """
+        [ERR-PHASE-START-01] Allows 'pr --start' when 'security-audit' was bypassed.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 5 | Two-Axis Code Review | ✅ completed | `/code-review` | `code-review.md` |\n"
+            "| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⏭️ bypassed (0 attack surface files detected) | `/security-audit` | `security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⏳ ready-for-pr | `/pr` | PR |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "pr",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0)
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 7 | Pull Request & Sync | 🟡 in-progress |", updated_tg)
+        session_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("activePhase"), "pr")
+
+    def test_phase_start_prerequisites_invalid_phase_rejected(self):
+        """
+        [ERR-PHASE-START-INVALID-PHASE] Rejects invalid phase identifiers with actionable error on stderr.
+        """
+        for invalid_p in ["to-tickets", "implementation", "invalid-phase"]:
+            proc = subprocess.run(
+                [
+                    str(self.script_path),
+                    invalid_p,
+                    "--start",
+                    "--root",
+                    str(self.test_root),
+                    "--feature-dir",
+                    str(self.feature_dir),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn(f"Error: Invalid phase '{invalid_p}'", proc.stderr)
+            self.assertIn("Permitted phases for --start: 'code-review', 'security-audit', 'pr'", proc.stderr)
+
+    def test_phase_start_prerequisites_python_api_direct(self):
+        """
+        [ERR-PHASE-START-01] Validates report_phase_atomic direct Python prerequisite rejection.
+        """
+        from scripts.internal.report_phase import report_phase_atomic
+
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 5 | Two-Axis Code Review | ⏳ ready-for-review | `/code-review` | `code-review.md` |\n"
+            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `security-audit.md` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        res = report_phase_atomic(
+            phase="security-audit",
+            start=True,
+            feature_dir=self.feature_dir,
+            root_dir=self.test_root,
+        )
+        self.assertEqual(res.exit_code, 1)
+        self.assertIn("'code-review' has not cleared with PASS", res.message)
+        # Verify task-graph.md remains uncorrupted
+        self.assertEqual(tg_path.read_text(encoding="utf-8"), tg_content)
+
+
+class TestPhaseCascadeAndLockResilience(unittest.TestCase):
+    """
+    [PHASE-PASS-01] [EDGE-PHASE-START-LOCK]
+    Tests downstream evaluation readiness cascades on PASS verdicts
+    and file I/O / Git lock contention resilience during --start and atomic phase reporting.
+    """
+
+    def setUp(self):
+        self.script_path = REPO_ROOT / "scripts" / "report-phase.sh"
+        self.py_path = REPO_ROOT / "scripts" / "internal" / "report_phase.py"
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+
+        # Initialize mock git repository
+        subprocess.run(["git", "init", "-q"], cwd=str(self.test_root), check=True)
+
+        self.feature_slug = "test-cascade-feature"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+
+        # Create issues/ dir with resolved ticket so Phase 4 prerequisite is cleanly satisfied
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        (self.issues_dir / "01-core.md").write_text(
+            "# 01: Core\n**Status:** resolved\n**Blocked by:** None\n**Context:** ctx\n**Seam:** seam\n**Verification:** ver\n**Guardrails:** g\n",
+            encoding="utf-8",
+        )
+
+        self.session_data = {
+            "feature": self.feature_slug,
+            "commandCenterConversationId": "conv-cc-cascade-01",
+            "createdAt": "2026-11-11T10:00:00Z",
+            "activePhase": "code-review",
+            "fixLoopCount": 0,
+            "reviewedCommits": ["c0ffee123456"],
+            "phaseOverrides": {},
+        }
+        (self.feature_dir / "session.json").write_text(
+            json.dumps(self.session_data, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_phase_cascade_01_code_review_pass_cascades_to_ready_for_audit(self):
+        """
+        [PHASE-PASS-01] GIVEN Phase 5 (code-review) completing with verdict PASS,
+        WHEN report-phase.sh code-review PASS is executed,
+        THEN Phase 5 is marked '✅ completed' and Phase 6 cascades to '⏳ ready-for-audit' in task-graph.md
+        and session.json phaseOverrides reflects both states.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | 🟡 in-progress | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "PASS",
+                "--summary",
+                "Standards and Spec fully verified",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"Command failed: {proc.stderr}")
+
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", updated_tg)
+        self.assertIn("⏳ ready-for-audit", updated_tg)
+        self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⏳ ready-for-audit |", updated_tg)
+        self.assertIn("| 7 | Pull Request & Sync | ⬜ pending |", updated_tg)
+
+        session_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+        overrides = session_data.get("phaseOverrides", {})
+        self.assertEqual(overrides.get("5"), "✅ completed")
+        self.assertEqual(overrides.get("6"), "⏳ ready-for-audit")
+
+    def test_phase_cascade_02_security_audit_pass_cascades_to_ready_for_pr(self):
+        """
+        [PHASE-PASS-01] GIVEN Phase 6 (security-audit) completing with verdict PASS,
+        WHEN report-phase.sh security-audit PASS is executed,
+        THEN Phase 6 is marked '✅ completed' and Phase 7 cascades to '⏳ ready-for-pr' in task-graph.md
+        and session.json phaseOverrides reflects both states.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | ✅ completed | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | 🟡 in-progress | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "security-audit",
+                "PASS",
+                "--summary",
+                "0 Critical, 0 High findings across all attack surfaces",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"Command failed: {proc.stderr}")
+
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", updated_tg)
+        self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | ✅ completed |", updated_tg)
+        self.assertIn("⏳ ready-for-pr", updated_tg)
+        self.assertIn("| 7 | Pull Request & Sync | ⏳ ready-for-pr |", updated_tg)
+
+        session_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+        overrides = session_data.get("phaseOverrides", {})
+        self.assertEqual(overrides.get("6"), "✅ completed")
+        self.assertEqual(overrides.get("7"), "⏳ ready-for-pr")
+
+    def test_phase_cascade_03_pr_pass_marks_pr_completed(self):
+        """
+        [PHASE-PASS-01] GIVEN Phase 7 (pr) completing with verdict PASS,
+        WHEN report-phase.sh pr PASS is executed,
+        THEN Phase 7 is marked '✅ completed' in task-graph.md and session.json.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | ✅ completed | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | ✅ completed | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | 🟡 in-progress | `/pr` | Draft PR & Spec Reconciliation |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "pr",
+                "PASS",
+                "--summary",
+                "PR created and synchronized with upstream",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"Command failed: {proc.stderr}")
+
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 7 | Pull Request & Sync | ✅ completed |", updated_tg)
+
+        session_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+        overrides = session_data.get("phaseOverrides", {})
+        self.assertEqual(overrides.get("7"), "✅ completed")
+
+    def test_phase_cascade_04_git_lock_during_start_traps_error(self):
+        """
+        [EDGE-PHASE-START-LOCK] GIVEN an active Git lock (.git/index.lock),
+        WHEN ./scripts/report-phase.sh <phase> --start is executed,
+        THEN it traps the error safely, exits with non-zero code, outputs structured diagnostic,
+        and task-graph.md remains untruncated and unmutated.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | ⏳ ready-for-review | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        # Create active index.lock
+        lock_file = self.test_root / ".git" / "index.lock"
+        lock_file.write_text("locked", encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("index.lock", proc.stderr)
+        self.assertIn("[EDGE-PHASE-START-LOCK]", proc.stderr)
+
+        # Assert task-graph.md is not truncated or corrupted
+        self.assertEqual(tg_path.read_text(encoding="utf-8"), tg_content)
+
+    def test_phase_cascade_05_git_lock_during_report_verdict_traps_error(self):
+        """
+        [EDGE-PHASE-START-LOCK] GIVEN an active Git lock (.git/index.lock),
+        WHEN ./scripts/report-phase.sh <phase> PASS is executed,
+        THEN it traps the lock contention safely, exits with non-zero code, outputs structured diagnostic,
+        and does NOT mark the phase as PASS in task-graph.md or session.json.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | 🟡 in-progress | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        # Create active index.lock
+        lock_file = self.test_root / ".git" / "index.lock"
+        lock_file.write_text("locked", encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "PASS",
+                "--summary",
+                "Passing checks",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("index.lock", proc.stderr)
+
+        # Assert Phase 5 is NOT marked completed and Phase 6 is NOT cascaded
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertEqual(updated_tg, tg_content)
+
+    def test_phase_cascade_06_io_failure_during_start_traps_error(self):
+        """
+        [EDGE-PHASE-START-LOCK] GIVEN a filesystem I/O error during --start,
+        WHEN report_phase_atomic is called with start=True,
+        THEN it traps the error safely, exits non-zero, outputs structured error diagnostic,
+        and task-graph.md remains untruncated.
+        """
+        from scripts.internal.report_phase import report_phase_atomic
+
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | ⏳ ready-for-review | `/code-review` | `code-review.md` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        with patch.object(Path, "replace", side_effect=OSError("Disk write error")):
+            with patch.object(Path, "write_text", side_effect=OSError("Permission denied on write")):
+                res = report_phase_atomic(
+                    phase="code-review",
+                    start=True,
+                    feature_dir=self.feature_dir,
+                    root_dir=self.test_root,
+                )
+                self.assertNotEqual(res.exit_code, 0)
+                self.assertIn("Filesystem IO error", res.message)
+                self.assertIn("[EDGE-PHASE-START-LOCK]", res.message)
+
+    def test_edge_rept_lock_git_lock_during_remediated_verdict_traps_error(self):
+        """
+        [EDGE-REPT-LOCK] GIVEN an active Git lock file (.git/index.lock) during phase verdict reporting with --remediated,
+        WHEN ./scripts/report-phase.sh <phase> PASS executes,
+        THEN it traps the lock safely, rejects PASS, logs structured diagnostic [ERR-REMED-03],
+        and preserves repository state without corruption.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | 🟡 in-progress | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        initial_session = (self.feature_dir / "session.json").read_text(encoding="utf-8")
+
+        # Create active index.lock
+        lock_file = self.test_root / ".git" / "index.lock"
+        lock_file.write_text("locked", encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "PASS",
+                "--summary",
+                "Remediated review violations",
+                "--remediated",
+                "--commit-sha",
+                "c0ffee789abc",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("index.lock", proc.stderr)
+        self.assertIn("[ERR-REMED-03]", proc.stderr)
+        self.assertIn("[EDGE-REPT-LOCK]", proc.stderr)
+
+        # Assert Phase 5 is NOT marked completed and Phase 6 is NOT cascaded
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertEqual(updated_tg, tg_content)
+
+        # Assert session.json was preserved without marking PASS or adding remediation commit
+        updated_session = (self.feature_dir / "session.json").read_text(encoding="utf-8")
+        self.assertEqual(updated_session, initial_session)
+
+    def test_rept_01_step_1_start_claim_and_subsequent_verdict_reporting(self):
+        """
+        [REPT-01] GIVEN an evaluation session (/code-review or /security-audit),
+        WHEN Step 1 executes ./scripts/report-phase.sh <phase> --start,
+        THEN it validates arguments and marks the phase 🟡 in-progress on disk,
+        and subsequent verdict reporting executes with STOP TURN banner enforcement without network IPC.
+        """
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | ⏳ ready-for-review | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+            f"| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        # Step 1: Execute report-phase.sh code-review --start
+        proc_start = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_start.returncode, 0, f"Start claim failed: {proc_start.stderr}")
+        self.assertIn("Phase 'code-review' transitioned to '🟡 in-progress'", proc_start.stdout)
+
+        # Assert task-graph.md has Phase 5 as 🟡 in-progress
+        tg_after_start = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", tg_after_start)
+
+        # Step 2: Subsequent verdict reporting executes with STOP TURN banner enforcement without network IPC
+        proc_verdict = subprocess.run(
+            [
+                str(self.script_path),
+                "code-review",
+                "PASS",
+                "--summary",
+                "Review verified clean",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_verdict.returncode, 0, f"Verdict reporting failed: {proc_verdict.stderr}")
+        self.assertIn("🛑 STOP TURN: Phase evaluation complete.", proc_verdict.stdout)
+        self.assertIn("Phase: code-review | Verdict: PASS", proc_verdict.stdout)
+        self.assertIn("Return to the Command Center (CC) session to report this result.", proc_verdict.stdout)
+        self.assertIn("Conclude your turn immediately with Recommend-and-Stop.", proc_verdict.stdout)
+
+        # Assert task-graph.md cascaded Phase 6 to ⏳ ready-for-audit
+        tg_after_verdict = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | ✅ completed |", tg_after_verdict)
+        self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⏳ ready-for-audit |", tg_after_verdict)
+
+        # Step 3: Security-audit --start and subsequent PASS verdict
+        proc_sec_start = subprocess.run(
+            [
+                str(self.script_path),
+                "security-audit",
+                "--start",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_sec_start.returncode, 0, f"Security-audit start claim failed: {proc_sec_start.stderr}")
+        self.assertIn("Phase 'security-audit' transitioned to '🟡 in-progress'", proc_sec_start.stdout)
+
+        tg_sec_started = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | 🟡 in-progress |", tg_sec_started)
+
+        proc_sec_verdict = subprocess.run(
+            [
+                str(self.script_path),
+                "security-audit",
+                "PASS",
+                "--summary",
+                "Zero vulnerabilities detected",
+                "--root",
+                str(self.test_root),
+                "--feature-dir",
+                str(self.feature_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_sec_verdict.returncode, 0, f"Security-audit verdict reporting failed: {proc_sec_verdict.stderr}")
+        self.assertIn("🛑 STOP TURN: Phase evaluation complete.", proc_sec_verdict.stdout)
+        self.assertIn("Phase: security-audit | Verdict: PASS", proc_sec_verdict.stdout)
+
+        tg_final = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | ✅ completed |", tg_final)
+        self.assertIn("| 7 | Pull Request & Sync | ⏳ ready-for-pr |", tg_final)
+
+    def test_edge_phase_start_race_concurrent_start_claims_atomic_safety(self):
+        """
+        [EDGE-PHASE-START-RACE] GIVEN two concurrent evaluation sessions attempting to execute
+        ./scripts/report-phase.sh <phase> --start simultaneously for the same feature,
+        WHEN atomic file replacement executes against .scratch/<feature-slug>/task-graph.md
+        using temporary files with unique process IDs and random UUIDs,
+        THEN both processes exit cleanly with exit code 0,
+        and task-graph.md reflects '🟡 in-progress' without line corruption, truncated tables, or lost phase rows.
+        """
+        import concurrent.futures
+        from scripts.internal.report_phase import report_phase_atomic
+
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | ⏳ ready-for-review | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        def run_cli_start():
+            return subprocess.run(
+                [
+                    str(self.script_path),
+                    "code-review",
+                    "--start",
+                    "--root",
+                    str(self.test_root),
+                    "--feature-dir",
+                    str(self.feature_dir),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+
+        # Exercise concurrent execution using ThreadPoolExecutor across multiple workers
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+            futures = [executor.submit(run_cli_start) for _ in range(4)]
+            results = [f.result() for f in futures]
+
+        for idx, res in enumerate(results):
+            self.assertEqual(res.returncode, 0, f"Worker {idx} failed with stderr: {res.stderr}")
+
+        # Assert task-graph.md reflects 🟡 in-progress and is uncorrupted
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", updated_tg)
+        self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending |", updated_tg)
+        self.assertIn("| 7 | Pull Request & Sync | ⬜ pending |", updated_tg)
+
+        # Verify no corrupted lines, truncated tables, or lost phase rows
+        table_rows = [
+            line.strip()
+            for line in updated_tg.splitlines()
+            if line.strip().startswith("|") and not line.strip().startswith("| :-")
+        ]
+        self.assertGreaterEqual(len(table_rows), 4)  # header + 3 phase rows
+        self.assertTrue(any("| 5 |" in r and "🟡 in-progress" in r for r in table_rows))
+        self.assertTrue(any("| 6 |" in r and "⬜ pending" in r for r in table_rows))
+        self.assertTrue(any("| 7 |" in r and "⬜ pending" in r for r in table_rows))
+
+        # Assert session.json activePhase reflects code-review and phaseOverrides reflects 🟡 in-progress
+        session_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("activePhase"), "code-review")
+        self.assertEqual(session_data.get("phaseOverrides", {}).get("5"), "🟡 in-progress")
+
+        # Also exercise direct Python report_phase_atomic concurrent calls
+        tg_path.write_text(tg_content, encoding="utf-8")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+            py_futures = [
+                executor.submit(
+                    report_phase_atomic,
+                    phase="code-review",
+                    start=True,
+                    root_dir=self.test_root,
+                    feature_dir=self.feature_dir,
+                )
+                for _ in range(4)
+            ]
+            py_results = [f.result() for f in py_futures]
+
+        for idx, res in enumerate(py_results):
+            self.assertEqual(res.exit_code, 0, f"Python worker {idx} failed: {res.message}")
+
+        updated_tg_py = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", updated_tg_py)
+
+
 if __name__ == "__main__":
     unittest.main()
 

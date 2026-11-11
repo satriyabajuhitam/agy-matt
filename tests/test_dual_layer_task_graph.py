@@ -764,13 +764,14 @@ class TestRESDualLayerTaskGraph(unittest.TestCase):
         tg_after_2 = canonical_path.read_text(encoding="utf-8")
         self.assertIn(commit_sha_2, tg_after_2)
 
-        # AC [RES-01]: If all tickets in DAG are resolved, marks Layer 1 Phase 4 as completed and Phase 5 as in-progress
+        # AC [RES-01]: If all tickets in DAG are resolved, marks Layer 1 Phase 4 as completed and Phase 5 as ⏳ ready-for-review
         self.assertTrue(
             "2 dari 2 tiket selesai" in tg_after_2
             or "2/2 resolved" in tg_after_2,
             f"Phase 4 not marked completed:\n{tg_after_2}",
         )
-        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", tg_after_2)
+        self.assertIn("| 5 | Two-Axis Code Review | ⏳ ready-for-review |", tg_after_2)
+        self.assertNotIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", tg_after_2)
 
         # AC [RES-01]: Stdout milestone completion notice directing return to Command Center
         self.assertTrue("/code-review" in res2.stdout or "Command Center" in res2.stdout)
@@ -1286,7 +1287,7 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         self.assertNotIn("/implement", chat_resp)
 
     def test_refresh_02_transitions_to_code_review_when_all_tickets_resolved(self):
-        """[REFRESH-02] When all tickets in the task DAG are resolved, transitions Phase 4 to completed, Phase 5 to in-progress, and emits Structured Session Brief for /code-review."""
+        """[REFRESH-02] When all tickets in the task DAG are resolved, transitions Phase 4 to completed, Phase 5 to ⏳ ready-for-review, records target activePhase as "code-review", and emits Structured Session Brief for /code-review."""
         feature_dir, issues_dir, artifact_file = self._setup_feature_env("refresh-complete-flow")
 
         (issues_dir / "02-api.md").write_text("# 02: API Integration\n\n**Status:** resolved\n**Commit:** c222222\n**Blocked by:** 01\n", encoding="utf-8")
@@ -1302,7 +1303,8 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
             or "3/3 resolved" in dash,
             f"Phase 4 not completed:\n{dash}",
         )
-        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", dash)
+        self.assertIn("| 5 | Two-Axis Code Review | ⏳ ready-for-review |", dash)
+        self.assertNotIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", dash)
 
         self.assertIn("/code-review", chat_resp)
         self.assertIn("CODE_REVIEW_RESULT", chat_resp)
@@ -1312,8 +1314,15 @@ class TestREFRESHDualLayerTaskGraph(unittest.TestCase):
         self.assertTrue(disk_tg.is_file())
         disk_content = disk_tg.read_text(encoding="utf-8")
         self.assertEqual(disk_content, dash)
-        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", disk_content)
+        self.assertIn("| 5 | Two-Axis Code Review | ⏳ ready-for-review |", disk_content)
+        self.assertNotIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", disk_content)
         self.assertFalse(artifact_file.exists())
+
+        # Verify session.json records target activePhase as "code-review"
+        anchor_file = feature_dir / "session.json"
+        self.assertTrue(anchor_file.is_file())
+        anchor_data = json.loads(anchor_file.read_text(encoding="utf-8"))
+        self.assertEqual(anchor_data.get("activePhase"), "code-review")
 
     def test_refresh_invariants_validator_and_repo_conformance(self):
         """[REFRESH-01][REFRESH-02] Validates repository conformance for in-place dashboard refresh and lifecycle integration invariants."""
@@ -2646,7 +2655,8 @@ class TestResolveTicketSubgraphMigration(unittest.TestCase):
             "| 4 | Implementation Swarm | ✅ completed (2/2 resolved) |" in tg_content_2
             or "| 4 | Implementation Swarm | ✅ completed |" in tg_content_2
         )
-        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", tg_content_2)
+        self.assertIn("| 5 | Two-Axis Code Review | ⏳ ready-for-review |", tg_content_2)
+        self.assertNotIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", tg_content_2)
         self.assertIn("(100% complete)", tg_content_2)
 
     def test_resolve_ticket_subgraph_migration_from_frontier(self):
