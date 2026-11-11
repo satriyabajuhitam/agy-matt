@@ -27,7 +27,7 @@ Usage: ./scripts/report-phase.sh <phase> <verdict> [OPTIONS]
 Dedicated Phase Reporting CLI Helper & Strict PR Airgap Enforcer.
 
 Arguments:
-  <phase>                     Evaluation phase ('code-review', 'security-audit')
+  <phase>                     Evaluation phase ('code-review', 'security-audit', 'pr')
   <verdict>                   Evaluation verdict ('PASS', 'FAIL')
 
 Options:

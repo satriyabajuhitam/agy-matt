@@ -24,7 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 try:
     from scripts.internal.verify_integrity import ManifestValidator
 except ImportError:
-    from verify_integrity import ManifestValidator  # type: ignore[no-redef]
+    from verify_integrity import ManifestValidator  # type: ignore[no-redef,import-not-found]
 
 
 class PhaseReportResult(tuple):
@@ -333,6 +333,192 @@ def _update_task_graph_phase_status(
     return updated, already_active
 
 
+def _parse_task_graph_phase_statuses(task_graph_path: Path) -> dict[str, str]:
+    """
+    [ERR-PHASE-START-01]
+    Parses task-graph.md and extracts phase statuses for Phase 4, Phase 5, Phase 6, Phase 7.
+    Returns mapping from phase identifier/number to its trimmed status cell value.
+    """
+    statuses: dict[str, str] = {}
+    if not task_graph_path.is_file():
+        return statuses
+
+    try:
+        content = task_graph_path.read_text(encoding="utf-8")
+    except OSError:
+        return statuses
+
+    in_ticket_table = False
+    for line in content.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            s_low = stripped.lower()
+            if "status progress table" in s_low or "tickets" in s_low or re.search(r"\bstage\s+ii\b", s_low):
+                in_ticket_table = True
+            elif (
+                re.search(r"\bstage\s+iii\b", s_low)
+                or re.search(r"\bstage\s+iv\b", s_low)
+                or re.search(r"\bstage\s+i\b", s_low)
+                or "verification & delivery" in s_low
+                or "evaluation pipeline" in s_low
+                or "lifecycle" in s_low
+            ):
+                in_ticket_table = False
+
+        if in_ticket_table:
+            continue
+
+        if not (stripped.startswith("|") and stripped.endswith("|")):
+            continue
+
+        raw_cols = stripped.split("|")
+        if len(raw_cols) < 4:
+            continue
+        c1 = raw_cols[1].strip()
+        stat_idx = _find_status_col_index(raw_cols)
+        stat_val = raw_cols[stat_idx].strip() if stat_idx < len(raw_cols) else ""
+
+        if any(c1.lower() == h for h in ("#", "phase", "ticket", "deliverable", "status", "command")) or re.match(r"^:?-+:?$", c1):
+            continue
+
+        if c1 == "4" or "implementation swarm" in line.lower():
+            statuses["4"] = stat_val
+            statuses["implementation"] = stat_val
+        elif _matches_phase_row(line, "code-review", False):
+            statuses["5"] = stat_val
+            statuses["code-review"] = stat_val
+        elif _matches_phase_row(line, "security-audit", False):
+            statuses["6"] = stat_val
+            statuses["security-audit"] = stat_val
+        elif _matches_phase_row(line, "pr", False):
+            statuses["7"] = stat_val
+            statuses["pr"] = stat_val
+
+    return statuses
+
+
+def _validate_phase_start_prerequisites(
+    clean_phase: str,
+    resolved_feat_dir: Path,
+    validator: ManifestValidator,
+) -> tuple[bool, str]:
+    """
+    [ERR-PHASE-START-01]
+    Validates upstream phase prerequisites before allowing a phase start claim:
+    - For 'code-review': Prerequisite is Phase 4 completion (all issues in
+      .scratch/<feature-slug>/issues/ resolved). If unresolved tickets exist,
+      rejects with exit code 1 and stderr message explaining Phase 4 tickets remain unresolved.
+    - For 'security-audit': Prerequisite is 'code-review' completed with PASS.
+      If 'code-review' is not passed/completed, rejects with exit code 1.
+    - For 'pr': Prerequisite is 'security-audit' completed with PASS or bypassed.
+      If not, rejects with exit code 1.
+    """
+    tg_file = resolved_feat_dir / "task-graph.md"
+    tg_statuses = _parse_task_graph_phase_statuses(tg_file) if tg_file.is_file() else {}
+
+    target_num_map = {"code-review": "5", "security-audit": "6", "pr": "7"}
+    target_num = target_num_map.get(clean_phase, "")
+    current_target_status = tg_statuses.get(clean_phase) or tg_statuses.get(target_num, "")
+
+    # [EDGE-PHASE-START-01] If phase is already in-progress, allow idempotent handling
+    if "in-progress" in current_target_status.lower() or "🟡" in current_target_status:
+        return True, ""
+
+    session_file = resolved_feat_dir / "session.json"
+    raw_anchor: dict[str, object] = {}
+    if session_file.is_file():
+        try:
+            loaded = json.loads(session_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                raw_anchor = loaded
+        except Exception:
+            pass
+
+    overrides = raw_anchor.get("phaseOverrides") or {}
+    if not isinstance(overrides, dict):
+        overrides = {}
+
+    if clean_phase == "code-review":
+        # Check issues/ on disk
+        issues_dir = resolved_feat_dir / "issues"
+        if issues_dir.is_dir():
+            ticket_files = [
+                p for p in sorted(issues_dir.glob("*.md"))
+                if p.name.lower() not in ("task-graph.md", "spec.md", "session.json", "index.md", "readme.md")
+            ]
+            if ticket_files:
+                unresolved: list[str] = []
+                for tf in ticket_files:
+                    try:
+                        content = tf.read_text(encoding="utf-8")
+                        meta = validator._parse_ticket_markdown(content, tf.stem)
+                        stat = meta.get("Status", meta.get("status", "")).strip()
+                        if not validator._is_status_resolved(stat):
+                            unresolved.append(f"{tf.stem} ({stat or 'unresolved'})")
+                    except Exception:
+                        unresolved.append(tf.stem)
+                if unresolved:
+                    return False, (
+                        f"Error: Upstream prerequisite not satisfied for 'code-review': Phase 4 tickets remain unresolved "
+                        f"[{', '.join(unresolved)}]. All Phase 4 tickets must be resolved before starting code review."
+                    )
+
+        # Check task-graph.md status
+        if tg_file.is_file():
+            p5_stat = tg_statuses.get("5", "") or tg_statuses.get("code-review", "")
+            p4_stat = tg_statuses.get("4", "") or tg_statuses.get("implementation", "")
+            if "pending" in p5_stat.lower() or "⬜" in p5_stat:
+                return False, (
+                    "Error: Upstream prerequisite not satisfied for 'code-review': Phase 4 tickets remain unresolved. "
+                    "Phase 4 must be completed and Phase 5 in ready-for-review state before starting code review."
+                )
+            if p4_stat and ("in-progress" in p4_stat.lower() or "🟡" in p4_stat):
+                return False, (
+                    f"Error: Upstream prerequisite not satisfied for 'code-review': Phase 4 tickets remain unresolved "
+                    f"(Phase 4 status: '{p4_stat}'). All Phase 4 tickets must be resolved before starting code review."
+                )
+
+        return True, ""
+
+    elif clean_phase == "security-audit":
+        p5_stat = tg_statuses.get("5", "") or tg_statuses.get("code-review", "")
+        p5_override = str(overrides.get("5") or overrides.get("code-review") or "")
+
+        p5_passed = (
+            ("completed" in p5_stat.lower() or "✅" in p5_stat)
+            or ("completed" in p5_override.lower() or "✅" in p5_override)
+        )
+        if not p5_passed:
+            return False, (
+                "Error: Upstream prerequisite not satisfied for 'security-audit': 'code-review' has not cleared with PASS. "
+                "Phase 5 must be completed with PASS before starting security audit."
+            )
+
+        return True, ""
+
+    elif clean_phase == "pr":
+        p6_stat = tg_statuses.get("6", "") or tg_statuses.get("security-audit", "")
+        p6_override = str(overrides.get("6") or overrides.get("security-audit") or "")
+        audit_bypassed = bool(raw_anchor.get("auditBypassed") or raw_anchor.get("audit_bypassed") or False)
+
+        p6_cleared = (
+            audit_bypassed
+            or ("completed" in p6_stat.lower() or "✅" in p6_stat)
+            or ("bypassed" in p6_stat.lower() or "⏭️" in p6_stat)
+            or ("completed" in p6_override.lower() or "✅" in p6_override)
+            or ("bypassed" in p6_override.lower() or "⏭️" in p6_override)
+        )
+        if not p6_cleared:
+            return False, (
+                "Error: Upstream prerequisite not satisfied for 'pr': 'security-audit' has not cleared with PASS or bypassed. "
+                "Phase 6 must be completed with PASS or bypassed before starting PR."
+            )
+
+        return True, ""
+
+    return True, ""
+
+
 def report_phase_atomic(
     phase: str,
     verdict: str = "",
@@ -391,6 +577,15 @@ def report_phase_atomic(
                 1,
                 f"Error: session.json not found in {target_display}.",
             )
+
+        # [ERR-PHASE-START-01] Validate upstream prerequisites before modifying on-disk state
+        prereq_ok, prereq_msg = _validate_phase_start_prerequisites(
+            clean_phase=clean_phase,
+            resolved_feat_dir=resolved_feat_dir,
+            validator=validator,
+        )
+        if not prereq_ok:
+            return PhaseReportResult(1, prereq_msg)
 
         session_file = resolved_feat_dir / "session.json"
         phase_to_record = active_phase or clean_phase
@@ -634,7 +829,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="report-phase.sh",
         description="Dedicated Phase Reporting CLI Helper & Strict PR Airgap Enforcer.",
     )
-    parser.add_argument("phase", nargs="?", help="Evaluation phase ('code-review', 'security-audit')")
+    parser.add_argument("phase", nargs="?", help="Evaluation phase ('code-review', 'security-audit', 'pr')")
     parser.add_argument("verdict", nargs="?", help="Evaluation verdict ('PASS', 'FAIL')")
     parser.add_argument("--start", action="store_true", default=False, help="Atomically claim phase start and transition to in-progress")
     parser.add_argument("--summary", default="", help="Summary of evaluation outcome")
