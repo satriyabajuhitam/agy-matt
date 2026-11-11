@@ -4337,7 +4337,52 @@ def render_task_dashboard(
 
     all_resolved = total_tickets > 0 and resolved_count >= total_tickets
 
+    anchor_data: dict[str, Any] = {}
+    if session_anchor:
+        if isinstance(session_anchor, dict):
+            anchor_data = dict(session_anchor)
+        elif isinstance(session_anchor, (str, Path)):
+            try:
+                l_data = v.read_session_anchor(session_anchor)
+                if isinstance(l_data, dict):
+                    anchor_data = l_data
+            except Exception:
+                pass
+    elif detected_slug:
+        try:
+            cand = Path(".scratch") / detected_slug / "session.json"
+            if cand.is_file():
+                l_data = v.read_session_anchor(cand.parent)
+                if isinstance(l_data, dict):
+                    anchor_data = l_data
+        except Exception:
+            pass
+
     merged_phase_overrides: dict[int | str, str] = dict(extracted_phase_overrides)
+    if anchor_data:
+        anc_overrides = anchor_data.get("phaseOverrides") or anchor_data.get("phase_overrides")
+        if anc_overrides and isinstance(anc_overrides, dict):
+            lookup_map = {
+                "code-review": 5, "code_review": 5, "review": 5,
+                "security-audit": 6, "security_audit": 6, "security": 6, "audit": 6,
+                "pr": 7, "pull-request": 7, "pull_request": 7,
+                "retro": 8, "retrospective": 8,
+            }
+            for p_k, p_v in anc_overrides.items():
+                p_n = None
+                if isinstance(p_k, int):
+                    p_n = p_k
+                elif isinstance(p_k, str):
+                    clean_pk = p_k.strip().lower()
+                    if clean_pk in lookup_map:
+                        p_n = lookup_map[clean_pk]
+                    else:
+                        m_n = re.search(r"\d+", p_k)
+                        if m_n:
+                            p_n = int(m_n.group(0))
+                if p_n is not None:
+                    merged_phase_overrides[p_n] = str(p_v).strip()
+
     if phase_overrides:
         merged_phase_overrides.update(phase_overrides)
 
@@ -4350,7 +4395,7 @@ def render_task_dashboard(
         active_frontier=frontier_ids,
         feature_slug=detected_slug,
         phase_overrides=merged_phase_overrides if merged_phase_overrides else None,
-        session_anchor=session_anchor,
+        session_anchor=anchor_data if anchor_data else session_anchor,
         remediation_subrow=remediation_subrow,
         deliverable_overrides=merged_deliverables if merged_deliverables else None,
         feature_title=feature_title,
@@ -4411,6 +4456,12 @@ def render_task_dashboard(
             or sa_has_pass
         )
 
+        p7_status = str(merged_phase_overrides.get(7, "")).lower() if merged_phase_overrides else ""
+        phase7_passed = (
+            any(k in p7_status for k in ("completed", "✅"))
+            or (anchor_data and str(anchor_data.get("activePhase", "")).lower() in ("retro", "retrospective", "8"))
+        )
+
         is_p5_escalated = any(k in p5_status for k in ("escalated", "⚠️ escalated-to-human"))
         is_p6_escalated = any(k in p6_status for k in ("escalated", "⚠️ escalated-to-human"))
 
@@ -4446,6 +4497,28 @@ def render_task_dashboard(
                 chat_stream = (
                     "🎉 Phase 5: Code Review is complete (verdict: PASS)!\n\n"
                     "Proceed to Phase 6: Semantic Security Audit.\n\n"
+                    f"{eval_brief}"
+                )
+        elif phase5_passed and phase6_passed and phase7_passed:
+            eval_brief = format_evaluation_brief(
+                "retro",
+                feature_dir_or_target=eval_target,
+                root_dir=base_root,
+                validator=v,
+                include_heading=False if lean else True,
+                lean=lean,
+            )
+            if lean:
+                chat_stream = eval_brief
+            elif any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
+                chat_stream = (
+                    "🎉 Phase 7: Pull Request is complete!\n\n"
+                    f"{eval_brief}"
+                )
+            else:
+                chat_stream = (
+                    "🎉 Phase 7: Pull Request is complete!\n\n"
+                    "Proceed to Phase 8: Retrospective.\n\n"
                     f"{eval_brief}"
                 )
         elif phase5_passed and phase6_passed:
@@ -4921,6 +4994,8 @@ VALID_EVAL_PHASES: dict[str, str] = {
     "pr": "pr",
     "pull-request": "pr",
     "ship": "pr",
+    "retro": "retro",
+    "retrospective": "retro",
 }
 
 
@@ -5334,6 +5409,8 @@ def format_evaluation_brief(
         cmd_name = "security-audit --fix"
     elif canonical_type == "pr":
         cmd_name = "pr"
+    elif canonical_type in ("retro", "retrospective"):
+        cmd_name = "retro"
     else:
         cmd_name = "code-review --fix"
     return f"````bash\n/{cmd_name}\n````"

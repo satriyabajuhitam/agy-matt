@@ -4165,12 +4165,19 @@ class ManifestValidator:
         if not isinstance(data, dict):
             raise ValueError(f"Session anchor in '{target_file}' must be a JSON object, got {type(data).__name__}")
 
-        for req in ("commandCenterConversationId", "feature", "createdAt"):
+        for req in ("feature", "createdAt"):
             if req not in data:
                 raise ValueError(f"Session anchor in '{target_file}' is missing required field: '{req}'")
             val = data[req]
             if not isinstance(val, str) or not val.strip():
                 raise ValueError(f"Session anchor in '{target_file}' field '{req}' must be a non-empty string, got {val!r}")
+
+        if "commandCenterConversationId" in data:
+            cid_val = data["commandCenterConversationId"]
+            if not isinstance(cid_val, str) or not cid_val.strip():
+                raise ValueError(
+                    f"Session anchor in '{target_file}' field 'commandCenterConversationId' must be a non-empty string, got {cid_val!r}"
+                )
 
         try:
             parsed_dt = datetime.fromisoformat(data["createdAt"])
@@ -6617,6 +6624,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             else:
                 phase_status_map[6] = "✅ completed"
             phase_status_map[7] = "🟡 in-progress"
+        elif anchor_active_phase in ("retro", "retrospective"):
+            phase_status_map[5] = "✅ completed"
+            if anchor_audit_bypassed:
+                phase_status_map[6] = "⏭️ bypassed (0 attack surface files detected)"
+            else:
+                phase_status_map[6] = "✅ completed"
+            phase_status_map[7] = "✅ completed"
+            phase_status_map[8] = "🟡 in-progress"
 
         if remediation_subrow and isinstance(remediation_subrow, dict) and not is_escalated:
             r_ph = remediation_subrow.get("phase") or remediation_subrow.get("failing_phase")
@@ -6640,6 +6655,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             "pr": 7,
             "pull-request": 7,
             "pull_request": 7,
+            "retro": 8,
+            "retrospective": 8,
         }
         if anchor_overrides and isinstance(anchor_overrides, dict):
             for p_k, p_v in anchor_overrides.items():
@@ -6690,6 +6707,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         ):
             if all_resolved and phase_status_map[7] == "⬜ pending":
                 phase_status_map[7] = "🟡 in-progress" if anchor_active_phase == "pr" else "⏳ ready-for-pr"
+
+        if (
+            "completed" in phase_status_map[7].lower()
+            or "✅" in phase_status_map[7]
+        ):
+            if phase_status_map[8] == "⬜ pending":
+                phase_status_map[8] = "🟡 in-progress" if anchor_active_phase in ("retro", "retrospective") else "⏳ ready-for-retro"
 
         if anchor_fix_loops > 2:
             target_esc_phase = 6 if failing_num == 6 else 5

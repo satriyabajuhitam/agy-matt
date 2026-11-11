@@ -268,6 +268,9 @@ def _matches_phase_row(line: str, phase_norm: str, in_ticket_table: bool) -> boo
     elif phase_norm == "pr":
         if c1 == "7" or "pull request" in p_col or p_col.strip() in ("pr", "pull-request", "phase 7"):
             return True
+    elif phase_norm in ("retro", "retrospective"):
+        if c1 == "8" or "retrospective" in p_col or "retro" in p_col or "phase 8" in p_col:
+            return True
     return False
 
 
@@ -448,7 +451,7 @@ def _validate_phase_start_prerequisites(
     tg_file = resolved_feat_dir / "task-graph.md"
     tg_statuses = _parse_task_graph_phase_statuses(tg_file) if tg_file.is_file() else {}
 
-    target_num_map = {"code-review": "5", "security-audit": "6", "pr": "7"}
+    target_num_map = {"code-review": "5", "security-audit": "6", "pr": "7", "retro": "8", "retrospective": "8"}
     target_num = target_num_map.get(clean_phase, "")
     current_target_status = tg_statuses.get(clean_phase) or tg_statuses.get(target_num, "")
 
@@ -542,6 +545,22 @@ def _validate_phase_start_prerequisites(
             return False, (
                 "Error: Upstream prerequisite not satisfied for 'pr': 'security-audit' has not cleared with PASS or bypassed. "
                 "Phase 6 must be completed with PASS or bypassed before starting PR."
+            )
+
+        return True, ""
+
+    elif clean_phase in ("retro", "retrospective"):
+        p7_stat = tg_statuses.get("7", "") or tg_statuses.get("pr", "")
+        p7_override = str(overrides.get("7") or overrides.get("pr") or "")
+
+        p7_cleared = (
+            ("completed" in p7_stat.lower() or "✅" in p7_stat)
+            or ("completed" in p7_override.lower() or "✅" in p7_override)
+        )
+        if not p7_cleared:
+            return False, (
+                "Error: Upstream prerequisite not satisfied for 'retro': 'pr' has not cleared with PASS or completed. "
+                "Phase 7 must be completed before starting retrospective."
             )
 
         return True, ""
@@ -821,6 +840,9 @@ def report_phase_atomic(
             existing_overrides["7"] = "⏳ ready-for-pr"
         elif clean_phase == "pr":
             existing_overrides["7"] = "✅ completed"
+            existing_overrides["8"] = "⏳ ready-for-retro"
+        elif clean_phase in ("retro", "retrospective"):
+            existing_overrides["8"] = "✅ completed"
 
     try:
         validator.update_session_anchor(
@@ -871,6 +893,9 @@ def report_phase_atomic(
                 _update_task_graph_phase_status(tg_file, "pr", target_status="⏳ ready-for-pr")
             elif clean_phase == "pr":
                 _update_task_graph_phase_status(tg_file, "pr", target_status="✅ completed")
+                _update_task_graph_phase_status(tg_file, "retro", target_status="⏳ ready-for-retro")
+            elif clean_phase in ("retro", "retrospective"):
+                _update_task_graph_phase_status(tg_file, "retro", target_status="✅ completed")
         except OSError:
             pass
 
