@@ -29,7 +29,7 @@ The 25 engineering skills are organized into 6 distinct, cohesive architectural 
 | :--- | :--- | :--- | :--- |
 | **`grill-with-docs`** | [`skills/grill-with-docs/`](./skills/grill-with-docs/) | `main-flow` | Stateful orchestrator uniting `grilling` and `domain-modeling` inside a repository workspace. |
 | **`to-spec`** | [`skills/to-spec/`](./skills/to-spec/) | `main-flow` | Dual-mode specification synthesizer: Greenfield Living Specs (`docs/specs/<domain>/spec.md`) or Brownfield Delta Specs (`--delta`) with Given/When/Then scenarios and highest testing seams. |
-| **`to-tickets`** | [`skills/to-tickets/`](./skills/to-tickets/) | `main-flow` | Tracer-bullet DAG deconstructor: maps blocking edges, Ticket 01 `[PRUNE]` deletions, expand-contract refactors, and Mermaid DAG task graphs. |
+| **`to-tickets`** | [`skills/to-tickets/`](./skills/to-tickets/) | `main-flow` | Tracer-bullet DAG deconstructor: maps blocking edges, Ticket 01 `[PRUNE]` deletions, prune-to-target function parity invariant, expand-contract refactors, and Mermaid DAG task graphs. |
 | **`implement`** | [`skills/implement/`](./skills/implement/) | `main-flow` | Single-ticket execution engine: operates as Pipeline Coordinator driving Hybrid Adaptive Pipelines (fast Two-Stage Micro-Swarm for lightweight tickets, Decomposed Red-Green Workers Stage 1A/1B with fresh context for complex tickets, Single-Notification Stream Invariant, `--direct` escape hatch, Double-Verification Gate, and completion artifacts). |
 | **`code-review`** | [`skills/code-review/`](./skills/code-review/) | `main-flow` | Strict two-axis review engine: audits Standards (13 Fowler smells baseline) and Spec conformance via parallel isolated subagents (`agents/code-reviewer.md`), persisting detailed reports directly and exclusively to `.scratch/<feature-slug>/code-review.md` on-disk with zero Brain UI Artifact mirroring. |
 | **`retro`** | [`skills/retro/`](./skills/retro/) | `main-flow` | Agent environment auditor: investigates session friction across 7 categories, synthesizes deterministic Antigravity Hooks (`hooks.json`), and reserves prose rules for the reviewer. |
@@ -982,7 +982,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 ---
 
 ### Track 55: Ultra-Lean Command Center Handoff and Prompt Sediment Elimination (ADR 0047) 🚀
-- **Status**: 🟢 **Phase 7 PR Delivery Published** (PR [#50](https://github.com/satriyabajuhitam/agy-matt/pull/50) created on `feat/ultra-lean-command-center-handoff`; Ready for Phase 8 Retrospective).
+- **Status**: 🟢 **Completed & Merged** (PR [#50](https://github.com/satriyabajuhitam/agy-matt/pull/50) merged into `main` in `3f202af`).
 - **Active Branch**: `feat/ultra-lean-command-center-handoff`
 - **Active Phase**: Phase 8 Retrospective (`/retro`)
 - **Active Frontier**: `/retro` (Command Center session)

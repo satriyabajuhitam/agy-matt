@@ -1,6 +1,6 @@
 # agy-matt: Matt Pocock Engineering & Agent Quality Standards
 
-Canonical entrypoint for `agy-matt`, composing standards via include directives (`@[label](path)`).
+Canonical entrypoint for `agy-matt`, composing standards via modular include directives.
 
 ## Composed Standards Architecture
 
