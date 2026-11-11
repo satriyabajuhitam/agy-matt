@@ -742,6 +742,15 @@ _Avoid_: Multi-line starter prompt, prompt template, verbose handoff block
 Redundant multi-line boilerplate, instructions, and context echoed in chat prompts that already exist deterministically in on-disk specifications (`spec.md`), issue files (`issues/*.md`), or Git history.
 _Avoid_: Prompt boilerplate, context clutter, redundant instructions
 
+**Evaluation Phase Readiness State**:
+An explicit, intermediate lifecycle status (`⏳ ready-for-review`, `⏳ ready-for-audit`, `⏳ ready-for-pr`) in the Layer 1 Lifecycle Table of `.scratch/<feature-slug>/task-graph.md` indicating that all upstream prerequisites are satisfied and the downstream evaluation phase is unblocked, but execution has not yet commenced in an active session.
+_Avoid_: False in-progress, premature execution state, passive pending
+
+**Phase Start Claim Protocol**:
+The operational command (`./scripts/report-phase.sh <phase> --start`) executed at Step 1 of an evaluation runbook (`/code-review`, `/security-audit`, `/pr`) that atomically transitions the phase status from `⏳ ready-for-<phase>` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md`.
+_Avoid_: Auto-in-progress, silent start, unrecorded evaluation start
+
+
 
 
 
