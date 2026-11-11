@@ -249,24 +249,12 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
     - **Deterministic Phase Routing ([ROUTE-01])**:
       - **Attack Surface Modified or Override $\to$ Security Audit**: If any modified files match Domain A or Domain B, or manual override is active, the Command Center transitions `activePhase: "security-audit"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/security-audit` ([BRIEF-02]).
       - **No Attack Surface Modified $\to$ PR**: If modified files are strictly confined to non-attack surfaces (documentation, living specs, ADRs, glossary, skills, or pure test files), the Command Center transitions `activePhase: "pr"` in `.scratch/<feature-slug>/session.json` immediately on disk, and generates a Structured Session Brief for `/pr` ([ROUTE-01]).
-    - **Structured Security Audit Brief Generation ([BRIEF-02])**:
-      The generated `/security-audit` brief contains target spec line references, delta spec path, reviewed commit SHAs with branch name, attack surface file paths (Domain A or Domain B) as the seam, and terminal reporting directives enforcing local execution via `./scripts/report-phase.sh` and turn conclusion with Recommend-and-Stop without ConnectRPC signaling:
+    - **Ultra-Lean Security Audit Command Generation ([BRIEF-02], [LEAN-EVAL-01])**:
+      Per ADR 0047, the Command Center strictly emits a minimal, copy-pasteable 1-line execution command enclosed in a 4-backtick bash block, barring multi-line narrative boilerplate and schema dump blocks:
       ````markdown
-      /security-audit
-      Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
-      Delta:      .scratch/<feature-slug>/spec.md
-      Commits:    <sha1> <sha2> (branch: <branch-name>)
-      Seam:       <attack-surface-file-paths>
-      Reporting:  ./scripts/report-phase.sh security-audit <verdict> --summary "<summary>" (conclude with Recommend-and-Stop)
-
-      ```
-      SECURITY_AUDIT_RESULT
-      verdict: PASS | FAIL
-      critical_findings: <count>
-      high_findings: <count>
-      findings: <bulleted summary or "none">
-      commits_reviewed: <sha1> <sha2>
-      ```
+      ````bash
+      /security-audit --fix
+      ````
       ````
 
   - **Automated Fix Loop & Fallback Verdict Parser ([ROUTE-02], [FIX-01])**:
@@ -276,27 +264,11 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
     - **Automated Fix Brief Synthesis on Failure ([FIX-01])**:
       - When an inbound review or audit signal reports `verdict: FAIL` (or if either review axis reports `FAIL`), the Command Center increments `fixLoopCount` in `.scratch/<feature-slug>/session.json` and updates `activePhase: "fix"` immediately on disk.
       - Synthesizes a structured Fix Brief containing review findings formatted as Given/When/Then acceptance criteria, the failing commit SHA, the target architectural seam, and terminal completion directives enforcing Recommend-and-Stop without ConnectRPC signaling.
-      - Emits a minimal 1-line handoff command for a fresh worker session (e.g. `/implement fix` or `/implement <NN>`).
-      - Example Fix Brief block rendered in chat:
+      - Emits a minimal 1-line handoff command for a fresh worker session in a 4-backtick bash block per ADR 0047:
         ````markdown
+        ````bash
         /implement fix
-        Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
-        Delta:      .scratch/<feature-slug>/spec.md
-        Commits:    <failing-sha> (branch: <branch-name>)
-        Seam:       <path/to/seam#Section>
-        Reporting:  ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> (conclude with Recommend-and-Stop)
-
-        ### Acceptance Criteria (Fix Scope)
-        - [ ] **[FIX-01]**: GIVEN failing review finding '<finding>', WHEN remediation is implemented at <seam>, THEN the issue is resolved and all verification tests pass.
-
-        ```
-        CODE_REVIEW_RESULT
-        verdict: PASS | FAIL
-        axis_standards: PASS | FAIL
-        axis_spec: PASS | FAIL
-        findings: <bulleted summary or "none">
-        commits_reviewed: <failing-sha>
-        ```
+        ````
         ````
 
   - **Fix Loop Circuit Breaker Escalation ([FIX-02])**:
@@ -323,28 +295,15 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
           > Operator intervention is required. Please inspect the workspace, resolve the underlying regression or test flakiness, and manually re-trigger `/code-review` or `/implement`.
           ```
 
-  - **PR Phase Handoff & Structured Session Brief ([ROUTE-01])**:
+  - **PR Phase Handoff & Ultra-Lean Command Generation (`build_pr_brief`, [ROUTE-01], [LEAN-EVAL-01])**:
     - **Final Quality Gate Resolution**:
       - When all post-implementation quality gates pass (either code review PASS without attack surface modifications, or security audit PASS), the Command Center transitions `activePhase: "pr"` in `.scratch/<feature-slug>/session.json` immediately on disk.
-    - **Structured Session Brief for /pr (`build_pr_brief`)**:
-      - Generates the complete Structured Session Brief for `/pr` with target spec, delta spec, reviewed commits with branch name, seam pointer, terminal completion instructions directing turn conclusion with Recommend-and-Stop without ConnectRPC signaling, and a verification summary:
+    - **Ultra-Lean PR Starter Command Generation (`build_pr_brief`)**:
+      - Per ADR 0047, the Command Center strictly emits a minimal, copy-pasteable 1-line execution command enclosed in a 4-backtick bash block, barring multi-line narrative prompts, verification summary transcript echo, and schema dumps:
         ````markdown
+        ````bash
         /pr
-        Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
-        Delta:      .scratch/<feature-slug>/spec.md
-        Commits:    <sha1> <sha2> (branch: <branch-name>)
-        Seam:       skills/pr/SKILL.md
-        Reporting:  Local completion / PR submission (conclude with Recommend-and-Stop)
-
-        ### Verification Summary
-        - All post-implementation quality gates passed (Code Review & Verification Suite: PASSED)
-        - Commits verified: <sha1> <sha2>
-
-        ```
-        PR_RESULT
-        status: MERGED | CLOSED | OPEN
-        pr_url: <github-pr-url or "none">
-        ```
+        ````
         ````
 
 - **Parallel multi-agent execution (Swarm)** $\rightarrow$ Output the fenced starter command for [`/implement-spec`](../implement-spec/SKILL.md):

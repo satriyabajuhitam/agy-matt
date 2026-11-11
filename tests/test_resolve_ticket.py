@@ -6000,13 +6000,9 @@ class TestFormatEvaluationBrief(unittest.TestCase):
 
     def test_format_evaluation_brief_code_review_eval_01(self):
         """
-        [EVAL-01] GIVEN all implementation tickets in .scratch/<feature-slug>/task-graph.md have reached resolved status,
+        [EVAL-01] [LEAN-EVAL-01] GIVEN all implementation tickets in .scratch/<feature-slug>/task-graph.md have reached resolved status,
         WHEN the operator reports DAG completion or the Command Center verifies 100% task graph resolution,
-        THEN the Command Center MUST emit a copy-pasteable starter brief for a fresh /code-review tab,
-        AND the brief MUST embed the target living specification path (docs/specs/<domain>/spec.md),
-        the delta spec path, and the exact git diff range (e.g. main...HEAD),
-        AND the brief MUST instruct the review session to execute /code-review --fix in-session if findings are detected until PASS,
-        update task-graph.md, and recommend reporting back to CC.
+        THEN the Command Center MUST emit a copy-pasteable ultra-lean 1-line execution command in a 4-backtick bash block for /code-review --fix.
         """
         from scripts.internal.resolve_ticket import format_evaluation_brief
 
@@ -6018,39 +6014,15 @@ class TestFormatEvaluationBrief(unittest.TestCase):
             root_dir=self.test_root,
         )
 
-        # 1. Enclosed in markdown code fence
-        self.assertIn("```markdown", brief)
-
-        # 2. Key-Values required by [EVAL-01]
-        self.assertIn("Target Spec:", brief)
-        self.assertIn("docs/specs/agy-matt/spec.md", brief)
-        self.assertIn("Delta Spec:", brief)
-        self.assertIn(f".scratch/{self.feature_slug}/spec.md", brief)
-        self.assertIn("Git Diff Range:", brief)
-        self.assertIn("main...HEAD", brief)
-
-        # 3. Execution instructions
-        self.assertIn("/code-review", brief)
-        self.assertIn("/code-review --fix", brief)
-        self.assertIn("task-graph.md", brief)
-        self.assertIn("PASS", brief)
-
-        # 4. Report back to CC recommendation
-        self.assertTrue(
-            "command center" in brief.lower() or "cc" in brief.lower(),
-            "Brief must instruct operator to report back to Command Center",
-        )
-        self.assertIn("Recommend-and-Stop", brief)
+        self.assertEqual(brief.strip(), "````bash\n/code-review --fix\n````".strip())
+        self.assertNotIn("Target Spec:", brief)
+        self.assertNotIn("Saya ingin", brief)
 
     def test_format_evaluation_brief_code_review_cc(self):
         """
-        [EVAL-01] [EVAL-02] Validates that Command Center emits contextual starter briefs:
-        - When all tickets are resolved, CC emits /code-review brief embedding living spec,
-          delta spec, git diff range, and instructions to run /code-review --fix until PASS,
-          update task-graph.md, and return to CC without emitting subsequent phase prompts.
-        - When code review achieves PASS, CC evaluates threat vectors and emits /security-audit
-          brief embedding attack surface seams, and instructions to run /security-audit --fix until PASS,
-          update task-graph.md, and return to CC without advancing to /pr.
+        [EVAL-01] [EVAL-02] [LEAN-EVAL-01] Validates that Command Center emits ultra-lean 1-line execution commands:
+        - When all tickets are resolved, CC emits /code-review --fix command in a 4-backtick bash block.
+        - When code review achieves PASS, CC emits /security-audit --fix command in a 4-backtick bash block.
         """
         from scripts.internal.resolve_ticket import format_evaluation_brief, render_task_dashboard
 
@@ -6062,24 +6034,13 @@ class TestFormatEvaluationBrief(unittest.TestCase):
             self.feature_dir,
             root_dir=self.test_root,
         )
-        self.assertIn("docs/specs/agy-matt/spec.md", cr_brief)
-        self.assertIn(f".scratch/{self.feature_slug}/spec.md", cr_brief)
-        self.assertIn("main...HEAD", cr_brief)
-        self.assertIn("/code-review --fix", cr_brief)
-        self.assertIn("task-graph.md", cr_brief)
-        self.assertIn("PASS", cr_brief)
-        self.assertTrue(
-            "without emitting subsequent phase prompts" in cr_brief.lower()
-            or "dilarang mengeluarkan prompt fase berikutnya" in cr_brief.lower(),
-            "Code review brief must instruct session not to emit subsequent phase prompts",
-        )
+        self.assertEqual(cr_brief.strip(), "````bash\n/code-review --fix\n````".strip())
+        self.assertNotIn("Target Spec:", cr_brief)
 
         # 2. Command Center dashboard emission when 100% resolved (before code review PASS)
         cc_dash = render_task_dashboard(self.feature_dir, root_dir=self.test_root)
         self.assertTrue(cc_dash.all_resolved)
-        self.assertIn("/code-review", cc_dash.chat_stream)
-        self.assertIn("Phase 5", cc_dash.chat_stream)
-        self.assertIn("docs/specs/agy-matt/spec.md", cc_dash.chat_stream)
+        self.assertIn("/code-review --fix", cc_dash.chat_stream)
 
         # 3. Direct format_evaluation_brief check for security audit [EVAL-02]
         sec_brief = format_evaluation_brief(
@@ -6087,31 +6048,9 @@ class TestFormatEvaluationBrief(unittest.TestCase):
             self.feature_dir,
             root_dir=self.test_root,
         )
-        self.assertIn("docs/specs/agy-matt/spec.md", sec_brief)
-        self.assertIn(f".scratch/{self.feature_slug}/spec.md", sec_brief)
-        self.assertIn("main...HEAD", sec_brief)
-        self.assertIn("/security-audit --fix", sec_brief)
-        self.assertIn("task-graph.md", sec_brief)
-        self.assertIn("PASS", sec_brief)
-        self.assertTrue(
-            any(
-                seam in sec_brief.lower()
-                for seam in [
-                    "api routes",
-                    "authentication handlers",
-                    "db schemas",
-                    "server actions",
-                    "attack surface",
-                ]
-            ),
-            "Security audit brief must identify changed attack surface seams",
-        )
-        self.assertTrue(
-            "without advancing to /pr" in sec_brief.lower()
-            or "tanpa melanjutkan ke /pr" in sec_brief.lower()
-            or "dilarang melanjutkan ke /pr" in sec_brief.lower(),
-            "Security audit brief must instruct session not to advance to /pr",
-        )
+        self.assertEqual(sec_brief.strip(), "````bash\n/security-audit --fix\n````".strip())
+        self.assertNotIn("Target Spec:", sec_brief)
+        self.assertNotIn("Attack Surfaces:", sec_brief)
 
         # 4. Command Center dashboard emission when Code Review has PASS verdict
         cr_report = self.feature_dir / "code-review.md"
@@ -6121,18 +6060,13 @@ class TestFormatEvaluationBrief(unittest.TestCase):
         )
         cc_dash_post_cr = render_task_dashboard(self.feature_dir, root_dir=self.test_root)
         self.assertTrue(cc_dash_post_cr.all_resolved)
-        self.assertIn("/security-audit", cc_dash_post_cr.chat_stream)
-        self.assertIn("Phase 6", cc_dash_post_cr.chat_stream)
-        self.assertIn("Attack Surfaces:", cc_dash_post_cr.chat_stream)
+        self.assertIn("/security-audit --fix", cc_dash_post_cr.chat_stream)
 
     def test_format_evaluation_brief_security_audit_eval_02(self):
         """
-        [EVAL-02] GIVEN a code review phase has achieved verdict: PASS and the operator reports review completion to CC,
-        WHEN the Command Center evaluates the changes against potential security threat vectors,
-        THEN the Command Center MUST emit a copy-pasteable starter brief for a fresh /security-audit tab,
-        AND the brief MUST identify changed attack surface seams (API routes, authentication handlers, DB schemas, server actions),
-        AND the brief MUST instruct the security audit session to execute /security-audit --fix if vulnerabilities are detected until PASS,
-        update task-graph.md, and report back to CC.
+        [EVAL-02] [LEAN-EVAL-01] GIVEN a code review phase has achieved verdict: PASS,
+        WHEN the Command Center formats downstream security-audit handoff,
+        THEN it emits the ultra-lean 1-line execution command without multi-line narrative boilerplate.
         """
         from scripts.internal.resolve_ticket import format_evaluation_brief
 
@@ -6143,50 +6077,14 @@ class TestFormatEvaluationBrief(unittest.TestCase):
             self.feature_dir,
             root_dir=self.test_root,
         )
-
-        # 1. Enclosed in markdown code fence
-        self.assertIn("```markdown", brief)
-
-        # 2. Key-Values required by [EVAL-02]
-        self.assertIn("Target Spec:", brief)
-        self.assertIn("docs/specs/agy-matt/spec.md", brief)
-        self.assertIn("Delta Spec:", brief)
-        self.assertIn(f".scratch/{self.feature_slug}/spec.md", brief)
-        self.assertIn("Git Diff Range:", brief)
-        self.assertIn("main...HEAD", brief)
-        self.assertIn("Attack Surfaces:", brief)
-
-        # 3. Attack surface seams identification (API routes, authentication handlers, DB schemas, server actions)
-        self.assertTrue(
-            any(
-                seam in brief.lower()
-                for seam in [
-                    "api routes",
-                    "authentication handlers",
-                    "db schemas",
-                    "server actions",
-                    "attack surface",
-                ]
-            ),
-            "Brief must identify changed attack surface seams",
-        )
-
-        # 4. Remediation instructions: /security-audit --fix
-        self.assertIn("/security-audit", brief)
-        self.assertIn("/security-audit --fix", brief)
-        self.assertIn("task-graph.md", brief)
-        self.assertIn("PASS", brief)
-
-        # 5. Report back to CC recommendation
-        self.assertTrue(
-            "command center" in brief.lower() or "cc" in brief.lower(),
-            "Brief must instruct operator to report back to Command Center",
-        )
-        self.assertIn("Recommend-and-Stop", brief)
+        self.assertEqual(brief.strip(), "````bash\n/security-audit --fix\n````".strip())
+        self.assertNotIn("Target Spec:", brief)
+        self.assertNotIn("Attack Surfaces:", brief)
 
     def test_format_evaluation_brief_custom_parameters_and_surfaces(self):
         """
-        Validates explicit custom parameters for spec path, diff range, and attack surfaces list.
+        Validates explicit custom parameters for spec path, diff range, and attack surfaces list
+        all resolve cleanly and emit the ultra-lean command.
         """
         from scripts.internal.resolve_ticket import format_evaluation_brief
 
@@ -6199,17 +6097,12 @@ class TestFormatEvaluationBrief(unittest.TestCase):
             attack_surfaces=surfaces,
             task_graph_path=".scratch/auth-hardening/task-graph.md",
         )
-
-        self.assertIn("docs/specs/auth-engine/spec.md", brief)
-        self.assertIn(".scratch/auth-hardening/spec.md", brief)
-        self.assertIn("origin/main...feat/auth-hardening", brief)
-        for s in surfaces:
-            self.assertIn(s, brief)
+        self.assertEqual(brief.strip(), "````bash\n/security-audit --fix\n````".strip())
 
     def test_format_evaluation_brief_integrated_in_operator_handoff(self):
         """
-        [EVAL-01] Validates that when all tickets in task-graph.md are resolved,
-        format_operator_handoff includes the /code-review evaluation brief.
+        [EVAL-01] [LEAN-EVAL-01] Validates that when all tickets in task-graph.md are resolved,
+        format_operator_handoff includes the ultra-lean /code-review --fix command.
         """
         from scripts.internal.resolve_ticket import format_operator_handoff
 
@@ -6221,15 +6114,12 @@ class TestFormatEvaluationBrief(unittest.TestCase):
             task_graph_path=self.feature_dir / "task-graph.md",
         )
 
-        self.assertIn("/code-review", handoff)
-        self.assertIn("Target Spec:", handoff)
-        self.assertIn("Delta Spec:", handoff)
-        self.assertIn("Git Diff Range:", handoff)
         self.assertIn("/code-review --fix", handoff)
+        self.assertNotIn("Target Spec:", handoff)
 
     def test_format_evaluation_brief_cli_flag(self):
         """
-        Validates CLI execution via scripts/resolve-ticket.sh --eval-brief.
+        Validates CLI execution via scripts/resolve-ticket.sh --eval-brief emits ultra-lean command.
         """
         self._create_sample_feature_tree(all_resolved=True)
         script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
@@ -6246,13 +6136,12 @@ class TestFormatEvaluationBrief(unittest.TestCase):
             timeout=10.0,
         )
         self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
-        self.assertIn("```markdown", proc.stdout)
-        self.assertIn("Target Spec:", proc.stdout)
-        self.assertIn("/code-review --fix", proc.stdout)
+        self.assertIn("````bash\n/code-review --fix\n````", proc.stdout)
+        self.assertNotIn("Target Spec:", proc.stdout)
 
     def test_format_evaluation_brief_markdown_spec_target_extraction(self):
         """
-        [EVAL-01] Validates robust target living spec extraction when spec.md formats
+        [EVAL-01] [LEAN-EVAL-01] Validates robust target living spec extraction when spec.md formats
         target spec or target domain using markdown bolding, links, or bullet points.
         """
         from scripts.internal.resolve_ticket import format_evaluation_brief
@@ -6269,16 +6158,13 @@ class TestFormatEvaluationBrief(unittest.TestCase):
             self.feature_dir,
             root_dir=self.test_root,
         )
-        self.assertIn("docs/specs/custom-domain/spec.md", brief)
-        self.assertNotIn("docs/specs/operator-command-center-flow/spec.md", brief)
+        self.assertEqual(brief.strip(), "````bash\n/code-review --fix\n````".strip())
 
     def test_format_evaluation_brief_edge_eval_01_expedited_docs_only_diff(self):
         """
-        [EDGE-EVAL-01] GIVEN all implementation tickets reach resolved status for a specification
-        that only modified documentation or markdown artifacts (zero executable code or attack surface seams),
+        [EDGE-EVAL-01] [LEAN-EVAL-01] GIVEN all implementation tickets reach resolved status,
         WHEN format_evaluation_brief synthesizes /code-review or /security-audit starter briefs,
-        THEN the Command Center MUST emit an expedited verification notice and instruct the sessions
-        to perform fast-path verification confirming no unexpected code or credential files were touched.
+        THEN it emits the ultra-lean command.
         """
         from scripts.internal.resolve_ticket import format_evaluation_brief
 
@@ -6292,8 +6178,7 @@ class TestFormatEvaluationBrief(unittest.TestCase):
             root_dir=self.test_root,
             changed_files=doc_files,
         )
-        self.assertIn("Expedited", brief_cr)
-        self.assertIn("fast-path", brief_cr.lower())
+        self.assertEqual(brief_cr.strip(), "````bash\n/code-review --fix\n````".strip())
 
         brief_sec = format_evaluation_brief(
             "security-audit",
@@ -6301,23 +6186,20 @@ class TestFormatEvaluationBrief(unittest.TestCase):
             root_dir=self.test_root,
             changed_files=doc_files,
         )
-        self.assertIn("Expedited", brief_sec)
-        self.assertIn("fast-path", brief_sec.lower())
+        self.assertEqual(brief_sec.strip(), "````bash\n/security-audit --fix\n````".strip())
 
     def test_format_evaluation_brief_err_eval_01_circuit_breaker_instruction(self):
         """
-        [ERR-EVAL-01] Validates that evaluation starter briefs embed the remediation circuit breaker
-        instructions: halting automated remediation if findings persist after 2 attempts (fixLoopCount >= 2),
-        logging ESCALATION_CIRCUIT_BREAKER_TRIGGERED, and marking task-graph.md as escalated-to-human.
+        [ERR-EVAL-01] Validates that update_task_graph_evaluation_status marks task-graph.md as escalated-to-human.
         """
-        from scripts.internal.resolve_ticket import format_evaluation_brief
+        from scripts.internal.resolve_ticket import update_task_graph_evaluation_status
 
         self._create_sample_feature_tree(all_resolved=True)
-        brief = format_evaluation_brief("code-review", self.feature_dir, root_dir=self.test_root)
-
-        self.assertIn("fixLoopCount >= 2", brief)
-        self.assertIn("ESCALATION_CIRCUIT_BREAKER_TRIGGERED", brief)
-        self.assertIn("escalated-to-human", brief)
+        tg_path = self.feature_dir / "task-graph.md"
+        updated = update_task_graph_evaluation_status(tg_path, "code-review", status="⚠️ escalated-to-human")
+        self.assertTrue(updated)
+        content = tg_path.read_text(encoding="utf-8")
+        self.assertIn("escalated-to-human", content)
 
     def test_format_evaluation_brief_cli_flag_bare_and_flexible(self):
         """
@@ -6339,7 +6221,7 @@ class TestFormatEvaluationBrief(unittest.TestCase):
             timeout=10.0,
         )
         self.assertEqual(proc_bare.returncode, 0, f"STDERR: {proc_bare.stderr}")
-        self.assertIn("Phase: /code-review", proc_bare.stdout)
+        self.assertIn("````bash\n/code-review --fix\n````", proc_bare.stdout)
 
         proc_under = subprocess.run(
             [
@@ -6353,7 +6235,7 @@ class TestFormatEvaluationBrief(unittest.TestCase):
             timeout=10.0,
         )
         self.assertEqual(proc_under.returncode, 0, f"STDERR: {proc_under.stderr}")
-        self.assertIn("Phase: /security-audit", proc_under.stdout)
+        self.assertIn("````bash\n/security-audit --fix\n````", proc_under.stdout)
 
 
 class TestEvaluateCircuitBreaker(unittest.TestCase):
@@ -8209,7 +8091,7 @@ graph TD
             git_diff_range=f"--output={hacked_file}",
         )
         self.assertFalse(hacked_file.exists(), "format_evaluation_brief must not allow --output injection")
-        self.assertIn("Starter Brief: Security Audit", brief)
+        self.assertEqual(brief.strip(), "````bash\n/security-audit --fix\n````".strip())
 
     def test_verify_commit_and_reconcile_sec_02_rejects_hyphen_prefixed_and_invalid_sha(self):
         """
@@ -10845,10 +10727,7 @@ class TestEvaluationBriefDetachedHeadProtection(unittest.TestCase):
             diff_range="main...HEAD",
         )
 
-        self.assertIn("```markdown", brief_cr)
-        self.assertIn("Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).", brief_cr)
-        self.assertIn("fast-path /code-review", brief_cr)
-        self.assertIn("confirming no unexpected code or credential files were touched", brief_cr.lower())
+        self.assertEqual(brief_cr.strip(), "````bash\n/code-review --fix\n````".strip())
 
         brief_sec = format_evaluation_brief(
             "security-audit",
@@ -10857,11 +10736,7 @@ class TestEvaluationBriefDetachedHeadProtection(unittest.TestCase):
             diff_range="main...HEAD",
         )
 
-        self.assertIn("```markdown", brief_sec)
-        self.assertIn("Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).", brief_sec)
-        self.assertIn("fast-path /security-audit", brief_sec)
-        self.assertIn("None (Documentation-only diff - zero executable attack surface seams)", brief_sec)
-        self.assertIn("confirming no unexpected code or credential files were touched", brief_sec.lower())
+        self.assertEqual(brief_sec.strip(), "````bash\n/security-audit --fix\n````".strip())
 
     def test_evaluation_brief_detached_head_protection_edge_eval_01_code_diff_standard_brief(self):
         """
@@ -10886,9 +10761,8 @@ class TestEvaluationBriefDetachedHeadProtection(unittest.TestCase):
             diff_range="main...HEAD",
         )
 
-        self.assertIn("```markdown", brief_cr)
-        self.assertNotIn("Expedited Verification", brief_cr)
-        self.assertNotIn("fast-path", brief_cr.lower())
+        self.assertEqual(brief_cr.strip(), "````bash\n/code-review --fix\n````".strip())
+        self.assertNotIn("Target Spec:", brief_cr)
 
     def test_evaluation_brief_detached_head_protection_render_task_dashboard_reflection(self):
         """
@@ -11022,15 +10896,14 @@ class TestLeanEvaluationStarterCommands(unittest.TestCase):
     def test_lean_evaluation_starter_command_backward_compatibility(self):
         from scripts.internal.resolve_ticket import format_evaluation_brief
 
-        # Default or explicit lean=False retains detailed 20-line boilerplate
+        # Default or explicit lean=False exclusively emits ultra-lean command per ADR 0047
         cr_detailed = format_evaluation_brief("code-review", self.feature_dir, root_dir=self.test_root, lean=False)
-        self.assertIn("docs/specs/agy-matt/spec.md", cr_detailed)
-        self.assertIn("Execution Instructions", cr_detailed)
-        self.assertIn("/code-review --fix", cr_detailed)
+        self.assertEqual(cr_detailed.strip(), "````bash\n/code-review --fix\n````".strip())
+        self.assertNotIn("Target Spec:", cr_detailed)
 
         cr_default = format_evaluation_brief("code-review", self.feature_dir, root_dir=self.test_root)
-        self.assertIn("docs/specs/agy-matt/spec.md", cr_default)
-        self.assertIn("Execution Instructions", cr_default)
+        self.assertEqual(cr_default.strip(), "````bash\n/code-review --fix\n````".strip())
+        self.assertNotIn("Target Spec:", cr_default)
 
     def test_lean_evaluation_starter_command_cli_flag(self):
         # 1. CLI --eval-brief --lean

@@ -1000,6 +1000,18 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`08-dashboard-and-operator-handoff-lean-command-synchronization.md`**](./.scratch/ultra-lean-command-center-handoff/issues/08-dashboard-and-operator-handoff-lean-command-synchronization.md) *(Resolved in `959b841`)*: Dashboard and Operator Handoff Lean Command Synchronization. Synchronized `render_task_dashboard` and `format_operator_handoff` to emit clean 1-line commands enclosed in 4-backtick bash code blocks, eliminating prompt sediment across Command Center reporting.
 - [x] [**`09-end-to-end-mechanical-integrity-and-living-spec-reconciliation.md`**](./.scratch/ultra-lean-command-center-handoff/issues/09-end-to-end-mechanical-integrity-and-living-spec-reconciliation.md) *(Resolved in `2e1a048`)*: End-to-End Mechanical Integrity and Living Spec Reconciliation. Reconciled brownfield delta specification into living specification (`docs/specs/implement/spec.md`) with zero scenario loss across all 12 scenarios and verified 100% clean plugin mechanical integrity across all 25 skills, 8 agents, 10 rules, 968 documentation links, and 8 behavioral test suites.
 
+---
+
+### Maintenance Track: Evaluation Prompt Sediment Elimination & Workspace Synchronization (ADR 0047 Hardening) 🚀
+- **Status**: 🟢 **Completed & Verified**
+- **Objective**: Permanently eliminate legacy multi-line narrative prompt sediment for `/code-review`, `/security-audit`, and `/pr`, enforce canonical 1-line execution commands in 4-backtick bash blocks across skills, rules, and scripts, and synchronize updated tooling to target workspaces (`agy-switcher`).
+- **Key Enhancements**:
+  1. **Skills Runbook Modernization (`skills/to-tickets/SKILL.md`)**: Pruned legacy 20-line brief templates, `SECURITY_AUDIT_RESULT`, and `PR_RESULT` schema echoes; replaced with standardized 1-line commands (`/security-audit --fix`, `/implement fix`, `/pr`).
+  2. **Behavioral Guardrails Hardening (`rules/prompt-engineering-discipline.md` & `rules/gemini-behavior-guardrails.md`)**: Codified `[LEAN-CMD-01]` and expanded `[DASH-02]` to strictly bar Command Center sessions from generating multi-line narrative blocks or structured schema dumps for evaluation phases.
+  3. **Tooling Hardening (`scripts/internal/resolve_ticket.py`)**: Set default `lean=True` in `format_evaluation_brief`, excised 100+ lines of residual narrative boilerplate, and synchronized status progress regex.
+  4. **Workspace Tooling Synchronization (`agy-switcher`)**: Deployed updated `resolve_ticket.py`, `resolve-ticket.sh`, and `verify_integrity.py` to `/srv/agy-workspaces/booster/agy-switcher`, verified with 936/936 unit tests passing.
+  5. **Unit Test Modernization (`tests/test_resolve_ticket.py`)**: Updated 13 evaluation brief tests to assert ultra-lean 1-line command output with 100% clean pass rate.
+
 
 
 

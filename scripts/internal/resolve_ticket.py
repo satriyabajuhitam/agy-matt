@@ -1249,7 +1249,11 @@ def parse_task_graph_tickets(task_graph_path: Path | str) -> list[dict[str, Any]
         return []
 
     tickets: list[dict[str, Any]] = []
-    status_table_match = re.search(r"##\s*Status\s*Progress\s*Table.*", content, re.DOTALL | re.IGNORECASE)
+    status_table_match = re.search(
+        r"#{2,3}\s*Status\s*Progress\s*Table.*?(?=\n##\s+|\Z)",
+        content,
+        re.DOTALL | re.IGNORECASE,
+    )
     search_content = status_table_match.group(0) if status_table_match else content
 
     table_row_regex = re.compile(
@@ -1420,7 +1424,7 @@ def format_operator_handoff(
                 task_graph_path=tg_file,
                 root_dir=getattr(v, "repo_root", None),
                 validator=v,
-                lean=lean_summary,
+                lean=True,
             )
             return f"{notice}\n\n{eval_brief}"
         except Exception:
@@ -5155,7 +5159,7 @@ def format_evaluation_brief(
     verdict: str | None = None,
     raise_on_rejection: bool = False,
     raise_on_error: bool = False,
-    lean: bool = False,
+    lean: bool = True,
 ) -> str:
     """
     [EVAL-01] [EVAL-02] [EDGE-EVAL-01] [LEAN-EVAL-01] [ERR-EVAL-01] [ERR-EVAL-02] [ERR-LEAN-EVAL-03] Generates copy-pasteable contextual evaluation starter brief(s)
@@ -5326,113 +5330,13 @@ def format_evaluation_brief(
             raise EvaluationBriefGitError(diff_state.diagnostic)
         return diff_state.diagnostic
 
-    if lean or canonical_type == "pr":
-        if canonical_type == "security-audit":
-            cmd_name = "security-audit --fix"
-        elif canonical_type == "pr":
-            cmd_name = "pr"
-        else:
-            cmd_name = "code-review --fix"
-        return f"````bash\n/{cmd_name}\n````"
-
-    doc_res = evaluate_documentation_diff(
-        changed_files if changed_files is not None else None,
-        diff_range=diff_val,
-        root_dir=base_root,
-        feature_dir=feature_dir,
-    )
-    is_docs_only_diff = doc_res.is_docs_only
-    all_changed_files: list[str] = doc_res.changed_files
-
     if canonical_type == "security-audit":
-        heading = "### 🛡️ Starter Brief: Security Audit"
-        effective_surfaces = attack_surface_seams if attack_surface_seams is not None else attack_surfaces
-        if effective_surfaces is None:
-            if is_docs_only_diff:
-                attack_surfaces_str = "None (Documentation-only diff - zero executable attack surface seams)"
-            else:
-                detected: list[str] = []
-                v = validator or ManifestValidator()
-                repo_target = base_root or (feature_dir.parent.parent if feature_dir and ".scratch" in feature_dir.parts else REPO_ROOT)
-                if all_changed_files:
-                    _, detected = v.evaluate_trigger_h(all_changed_files, repo_path=repo_target)
-                else:
-                    try:
-                        res = subprocess.run(
-                            ["git", "diff", "--name-only", diff_val],
-                            cwd=str(repo_target),
-                            capture_output=True,
-                            text=True,
-                            timeout=5,
-                        )
-                        if res.returncode == 0 and res.stdout.strip():
-                            changed = [line.strip() for line in res.stdout.splitlines() if line.strip()]
-                            _, detected = v.evaluate_trigger_h(changed, repo_path=repo_target)
-                    except Exception:
-                        detected = []
-
-                if detected:
-                    attack_surfaces_str = ", ".join(detected)
-                else:
-                    attack_surfaces_str = "API routes, authentication handlers, DB schemas, server actions"
-        elif isinstance(effective_surfaces, (list, tuple, set)):
-            attack_surfaces_str = ", ".join(str(s).strip() for s in effective_surfaces if str(s).strip())
-        else:
-            attack_surfaces_str = str(effective_surfaces).strip()
-
-        expedited_line = ""
-        if is_docs_only_diff:
-            expedited_line = "Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).\n"
-            step1 = "1. Run fast-path /security-audit: verify documentation changes and confirm no unexpected code or credential files were touched (confirming no unexpected code or credential files were touched)."
-        else:
-            step1 = f"1. Run /security-audit to evaluate attack surface seams ({attack_surfaces_str}) against 5 full-stack threat vectors."
-
-        prompt = f"""```markdown
-Phase: /security-audit
-Target Spec: {living_display}
-Delta Spec: {delta_display}
-Git Diff Range: {diff_val}
-Attack Surfaces: {attack_surfaces_str}
-{expedited_line}Task Graph: {tg_display}
-
-Execution Instructions:
-{step1}
-2. If vulnerabilities are detected (FAIL), run /security-audit --fix in this session until PASS.
-3. [ERR-EVAL-01] Remediation Circuit Breaker: If findings persist after 2 successive remediation attempts (fixLoopCount >= 2), activate circuit breaker: halt automated remediation, log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, update security-audit status in task-graph.md ({tg_display}) to '⚠️ escalated-to-human', and direct operator to manual intervention in Command Center (CC).
-4. Upon achieving verdict PASS, update security-audit status in task-graph.md ({tg_display}).
-5. Conclude turn with Recommend-and-Stop: confirm that security audit has achieved verdict PASS, update security-audit status in task-graph.md ({tg_display}), and direct operator to report back to Command Center (CC) without advancing to /pr.
-```"""
-
+        cmd_name = "security-audit --fix"
     elif canonical_type == "pr":
-        return "````bash\n/pr\n````"
-
+        cmd_name = "pr"
     else:
-        heading = "### 🔍 Starter Brief: Code Review"
-        expedited_line = ""
-        if is_docs_only_diff:
-            expedited_line = "Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).\n"
-            step1 = f"1. Run fast-path /code-review: verify documentation clarity on diff range ({diff_val}) against Living Spec ({living_display}) and confirm no unexpected code or credential files were touched (confirming no unexpected code or credential files were touched)."
-        else:
-            step1 = f"1. Run /code-review to evaluate all changes across diff range ({diff_val}) against Standards and Living Spec ({living_display})."
-
-        prompt = f"""```markdown
-Phase: /code-review
-Target Spec: {living_display}
-Delta Spec: {delta_display}
-Git Diff Range: {diff_val}
-{expedited_line}Task Graph: {tg_display}
-
-Execution Instructions:
-{step1}
-2. If findings are detected (FAIL), run /code-review --fix in this session until PASS.
-3. [ERR-EVAL-01] Remediation Circuit Breaker: If findings persist after 2 successive remediation attempts (fixLoopCount >= 2), activate circuit breaker: halt automated remediation, log ESCALATION_CIRCUIT_BREAKER_TRIGGERED, update code-review status in task-graph.md ({tg_display}) to '⚠️ escalated-to-human', and direct operator to manual intervention in Command Center (CC).
-4. Upon achieving verdict PASS, update code-review status in task-graph.md ({tg_display}).
-5. Conclude turn with Recommend-and-Stop: confirm that code review has achieved verdict PASS, update code-review status in task-graph.md ({tg_display}), and direct operator to report back to Command Center (CC) without emitting subsequent phase prompts.
-```"""
-
-    if include_heading:
-        return f"{heading}\n\n{prompt}"
-    return prompt
+        cmd_name = "code-review --fix"
+    return f"````bash\n/{cmd_name}\n````"
 
 
 def update_task_graph_evaluation_status(
@@ -8941,7 +8845,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             root_dir=root_arg,
             validator=validator,
             caller_phase=getattr(args, "caller_phase", None),
-            lean=bool(getattr(args, "lean_summary", False)),
+            lean=True,
         )
         sys.stdout.write(brief_output + "\n")
         return 0
