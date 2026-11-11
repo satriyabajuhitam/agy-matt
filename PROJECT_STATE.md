@@ -1011,12 +1011,12 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - **Delta Specification**: [`.scratch/eval-phase-readiness/spec.md`](./.scratch/eval-phase-readiness/spec.md) (24 scenarios verified)
 - **Authoritative ADR**: [`docs/adr/0048-explicit-evaluation-phase-readiness-and-lifecycle-states.md`](./docs/adr/0048-explicit-evaluation-phase-readiness-and-lifecycle-states.md)
 
-#### Deconstructed Tickets (4/6 Resolved)
+#### Deconstructed Tickets (5/6 Resolved)
 - [x] [**`01-prune-automatic-in-progress-mutation.md`**](./.scratch/eval-phase-readiness/issues/01-prune-automatic-in-progress-mutation.md) *(Resolved in `2ae7606`)*: [PRUNE] Excise Premature Automatic In-Progress Mutation. Decoupled premature automatic mutations in `resolve_ticket.py` and `report_phase.py`.
 - [x] [**`02-phase-5-ready-for-review-state.md`**](./.scratch/eval-phase-readiness/issues/02-phase-5-ready-for-review-state.md) *(Resolved in `8913e45`)*: Phase 5 Ready-for-Review State in Resolution and Dashboard Refresh. Marks Phase 5 as `⏳ ready-for-review` upon 100% DAG resolution.
 - [x] [**`03-phase-start-claim-protocol.md`**](./.scratch/eval-phase-readiness/issues/03-phase-start-claim-protocol.md) *(Resolved in `20be1a8`)*: Phase Start Claim Protocol in Phase Reporter. Implements `./scripts/report-phase.sh <phase> --start` to atomically transition from readiness to `🟡 in-progress`.
 - [x] [**`04-prerequisite-and-schema-validation.md`**](./.scratch/eval-phase-readiness/issues/04-prerequisite-and-schema-validation.md) *(Resolved in `bd1054c`)*: Prerequisite and Schema Validation for Phase Start Claims. Rejects premature `--start` when upstream phases are incomplete.
-- [ ] [**`05-downstream-readiness-cascade-and-io-lock-resilience.md`**](./.scratch/eval-phase-readiness/issues/05-downstream-readiness-cascade-and-io-lock-resilience.md): Downstream Readiness Cascades and I/O Lock Resilience. Cascades downstream phases to `⏳ ready-for-<phase>` upon PASS and hardens index lock handling.
+- [x] [**`05-downstream-readiness-cascade-and-io-lock-resilience.md`**](./.scratch/eval-phase-readiness/issues/05-downstream-readiness-cascade-and-io-lock-resilience.md) *(Resolved in `d6d145b`)*: Downstream Readiness Cascades and I/O Lock Resilience. Cascades downstream phases to `⏳ ready-for-<phase>` upon PASS and hardens index lock handling.
 - [ ] [**`06-runbook-integration-and-integrity-verification.md`**](./.scratch/eval-phase-readiness/issues/06-runbook-integration-and-integrity-verification.md): Runbook Integration and Plugin Integrity Verification. Integrates `--start` into evaluation skill runbooks and validates 100% plugin integrity.
 
 
