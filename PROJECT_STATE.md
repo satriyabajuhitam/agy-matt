@@ -1002,15 +1002,23 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 
 ---
 
-### Maintenance Track: Evaluation Prompt Sediment Elimination & Workspace Synchronization (ADR 0047 Hardening) 🚀
-- **Status**: 🟢 **Completed & Verified**
-- **Objective**: Permanently eliminate legacy multi-line narrative prompt sediment for `/code-review`, `/security-audit`, and `/pr`, enforce canonical 1-line execution commands in 4-backtick bash blocks across skills, rules, and scripts, and synchronize updated tooling to target workspaces (`agy-switcher`).
-- **Key Enhancements**:
-  1. **Skills Runbook Modernization (`skills/to-tickets/SKILL.md`)**: Pruned legacy 20-line brief templates, `SECURITY_AUDIT_RESULT`, and `PR_RESULT` schema echoes; replaced with standardized 1-line commands (`/security-audit --fix`, `/implement fix`, `/pr`).
-  2. **Behavioral Guardrails Hardening (`rules/prompt-engineering-discipline.md` & `rules/gemini-behavior-guardrails.md`)**: Codified `[LEAN-CMD-01]` and expanded `[DASH-02]` to strictly bar Command Center sessions from generating multi-line narrative blocks or structured schema dumps for evaluation phases.
-  3. **Tooling Hardening (`scripts/internal/resolve_ticket.py`)**: Set default `lean=True` in `format_evaluation_brief`, excised 100+ lines of residual narrative boilerplate, and synchronized status progress regex.
-  4. **Workspace Tooling Synchronization (`agy-switcher`)**: Deployed updated `resolve_ticket.py`, `resolve-ticket.sh`, and `verify_integrity.py` to `/srv/agy-workspaces/booster/agy-switcher`, verified with 936/936 unit tests passing.
-  5. **Unit Test Modernization (`tests/test_resolve_ticket.py`)**: Updated 13 evaluation brief tests to assert ultra-lean 1-line command output with 100% clean pass rate.
+### Track 56: Explicit Evaluation Phase Readiness and Lifecycle States (ADR 0048) 🚀
+- **Status**: 🟡 **In Progress** (Phase 3 Ticket Decomposition Complete; Ready for Implementation)
+- **Active Branch**: `feat/eval-phase-readiness`
+- **Active Phase**: Phase 4 Implementation Swarm (`/implement`)
+- **Active Frontier**: `/implement .scratch/eval-phase-readiness/issues/01-prune-automatic-in-progress-mutation.md`
+- **Task Graph**: [`.scratch/eval-phase-readiness/task-graph.md`](./.scratch/eval-phase-readiness/task-graph.md)
+- **Delta Specification**: [`.scratch/eval-phase-readiness/spec.md`](./.scratch/eval-phase-readiness/spec.md) (24 scenarios verified)
+- **Authoritative ADR**: [`docs/adr/0048-explicit-evaluation-phase-readiness-and-lifecycle-states.md`](./docs/adr/0048-explicit-evaluation-phase-readiness-and-lifecycle-states.md)
+
+#### Deconstructed Tickets (6/6 Tracer-Bullet Slices)
+- [ ] [**`01-prune-automatic-in-progress-mutation.md`**](./.scratch/eval-phase-readiness/issues/01-prune-automatic-in-progress-mutation.md): [PRUNE] Excise Premature Automatic In-Progress Mutation. Decouples premature automatic mutations in `resolve_ticket.py` and `report_phase.py`.
+- [ ] [**`02-phase-5-ready-for-review-state.md`**](./.scratch/eval-phase-readiness/issues/02-phase-5-ready-for-review-state.md): Phase 5 Ready-for-Review State in Resolution and Dashboard Refresh. Marks Phase 5 as `⏳ ready-for-review` upon 100% DAG resolution.
+- [ ] [**`03-phase-start-claim-protocol.md`**](./.scratch/eval-phase-readiness/issues/03-phase-start-claim-protocol.md): Phase Start Claim Protocol in Phase Reporter. Implements `./scripts/report-phase.sh <phase> --start` to atomically transition from readiness to `🟡 in-progress`.
+- [ ] [**`04-prerequisite-and-schema-validation.md`**](./.scratch/eval-phase-readiness/issues/04-prerequisite-and-schema-validation.md): Prerequisite and Schema Validation for Phase Start Claims. Rejects premature `--start` when upstream phases are incomplete.
+- [ ] [**`05-downstream-readiness-cascade-and-io-lock-resilience.md`**](./.scratch/eval-phase-readiness/issues/05-downstream-readiness-cascade-and-io-lock-resilience.md): Downstream Readiness Cascades and I/O Lock Resilience. Cascades downstream phases to `⏳ ready-for-<phase>` upon PASS and hardens index lock handling.
+- [ ] [**`06-runbook-integration-and-integrity-verification.md`**](./.scratch/eval-phase-readiness/issues/06-runbook-integration-and-integrity-verification.md): Runbook Integration and Plugin Integrity Verification. Integrates `--start` into evaluation skill runbooks and validates 100% plugin integrity.
+
 
 
 
