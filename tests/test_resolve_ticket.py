@@ -2711,9 +2711,9 @@ sys.exit(0)
         updated_tg = tg_path.read_text(encoding="utf-8")
         # Phase 4 must be completed
         self.assertIn("✅ completed", updated_tg)
-        # Phase 5 must NOT be mutated to 🟡 in-progress
+        # Phase 5 must NOT be mutated to 🟡 in-progress, but MUST transition to ⏳ ready-for-review
         self.assertNotIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", updated_tg)
-        self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", updated_tg)
+        self.assertIn("| 5 | Two-Axis Code Review | ⏳ ready-for-review |", updated_tg)
 
         # 2. Verify Phase 5 PASS via report_phase_atomic does NOT mutate Phase 6 to 🟡 in-progress
         self._create_session_anchor()
@@ -2726,6 +2726,71 @@ sys.exit(0)
         self.assertEqual(res.exit_code, 0, f"report_phase_atomic failed: {res.message}")
         after_report_tg = tg_path.read_text(encoding="utf-8")
         self.assertNotIn("| 6 | Semantic Security Audit | 🟡 in-progress |", after_report_tg)
+
+    def test_res_01_final_ticket_resolution_marks_phase_5_ready_for_review_on_disk(self):
+        """
+        [RES-01] GIVEN a valid ticket ID and commit SHA passed to scripts/resolve-ticket.sh
+        resolving the final ticket in the DAG,
+        WHEN the script executes,
+        THEN it marks Layer 1 Phase 4 as ✅ completed and Phase 5 (Two-Axis Code Review) as ⏳ ready-for-review
+        in task-graph.md on disk, while session.json records target activePhase: "code-review".
+        """
+        ticket1 = self._create_sample_ticket(
+            ticket_filename="01-core.md",
+            title="01: Core Architecture",
+            status="resolved",
+            blocked_by="None",
+        )
+        ticket2 = self._create_sample_ticket(
+            ticket_filename="02-api.md",
+            title="02: API Integration",
+            status="in-progress",
+            blocked_by="01",
+        )
+        self._create_session_anchor(conversation_id="conv-cc-res01-final")
+
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 4 | Implementation Swarm | 🟡 in-progress (1/2 resolved) | `/implement <NN>` | Verified Commits |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/test/code-review.md` |\n"
+            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/test/security-audit.md` |\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None | ✅ resolved | c01 |\n"
+            "| 02 | API Integration | 01 | 🟡 in-progress | - |\n"
+        )
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        commit_sha = self._create_verified_commit("api.py", "def api(): return True\n", "feat: implement ticket 02 (#02)")
+
+        cmd = [
+            str(self.script_path),
+            "02",
+            commit_sha,
+            "--root", str(self.test_root),
+            "--client-path", str(self.mock_client_path),
+            "--summary", "Completed final ticket implementation",
+            "--branch", "feat/eval-phase-readiness",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Script failed with exit code {res.returncode}:\n{res.stderr}\n{res.stdout}")
+
+        # Verify on-disk task-graph.md: Phase 4 completed, Phase 5 ready-for-review
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("✅ completed", updated_tg)
+        self.assertIn("| 5 | Two-Axis Code Review | ⏳ ready-for-review |", updated_tg)
+        self.assertNotIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", updated_tg)
+
+        # Verify session.json records target activePhase as "code-review"
+        anchor_file = self.feature_dir / "session.json"
+        self.assertTrue(anchor_file.is_file())
+        anchor_data = json.loads(anchor_file.read_text(encoding="utf-8"))
+        self.assertEqual(anchor_data.get("activePhase"), "code-review")
 
     def test_res_02_graceful_degradation_when_session_json_missing(self):
         """
@@ -4467,7 +4532,8 @@ graph TD
 
         tg_text = tg_path.read_text(encoding="utf-8")
         self.assertIn("| Phase 4: Implementation Swarm | ✅ completed", tg_text)
-        self.assertIn("| Phase 5: Two-Axis Code Review | 🟡 in-progress |", tg_text)
+        self.assertIn("| Phase 5: Two-Axis Code Review | ⏳ ready-for-review |", tg_text)
+        self.assertNotIn("| Phase 5: Two-Axis Code Review | 🟡 in-progress |", tg_text)
 
         anchor_file = self.feature_dir / "session.json"
         self.assertTrue(anchor_file.is_file())
@@ -6496,8 +6562,7 @@ class TestEvaluateCircuitBreaker(unittest.TestCase):
             root_dir=self.test_root,
             changed_files=doc_files,
         )
-        self.assertIn("Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).", cr_brief)
-        self.assertIn("fast-path /code-review", cr_brief)
+        self.assertEqual(cr_brief.strip(), "````bash\n/code-review --fix\n````".strip())
 
         sec_brief = format_evaluation_brief(
             "security-audit",
@@ -6505,9 +6570,7 @@ class TestEvaluateCircuitBreaker(unittest.TestCase):
             root_dir=self.test_root,
             changed_files=doc_files,
         )
-        self.assertIn("Expedited Verification: Documentation-only diff (zero application code or attack surface seams changed).", sec_brief)
-        self.assertIn("fast-path /security-audit", sec_brief)
-        self.assertIn("None (Documentation-only diff - zero executable attack surface seams)", sec_brief)
+        self.assertEqual(sec_brief.strip(), "````bash\n/security-audit --fix\n````".strip())
 
     def test_evaluate_circuit_breaker_cli_interface(self):
         """
@@ -7695,10 +7758,7 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         self.assertIn("Phase 5", dashboard.chat_stream)
 
         self.assertIn("/code-review", dashboard.chat_stream)
-        self.assertIn("Phase: /code-review", dashboard.chat_stream)
-        self.assertIn("Target Spec:", dashboard.chat_stream)
-        self.assertIn("Git Diff Range:", dashboard.chat_stream)
-        self.assertIn("Execution Instructions:", dashboard.chat_stream)
+        self.assertIn("````bash\n/code-review --fix\n````", dashboard.chat_stream)
 
         self.assertTrue(dashboard.all_resolved)
 

@@ -6558,7 +6558,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         else:
             phase_4_status = f"🟡 in-progress ({resolved_count}/{total_tickets} resolved)"
 
-        phase_5_status = "🟡 in-progress" if all_resolved else "⬜ pending"
+        phase_5_status = "⏳ ready-for-review" if all_resolved else "⬜ pending"
 
         phase_status_map: dict[int, str] = {
             1: "✅ completed",
@@ -6654,7 +6654,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     phase_status_map[p_num] = str(p_stat).strip()
 
         if "bypassed" in phase_status_map[6].lower():
-            if phase_status_map[5] in ("🟡 in-progress", "⬜ pending"):
+            if phase_status_map[5] in ("🟡 in-progress", "⬜ pending", "⏳ ready-for-review"):
                 phase_status_map[5] = "✅ completed"
             if all_resolved and phase_status_map[7] == "⬜ pending":
                 phase_status_map[7] = "🟡 in-progress"
