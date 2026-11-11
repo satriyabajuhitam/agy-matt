@@ -6631,7 +6631,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             else:
                 phase_status_map[6] = "✅ completed"
             phase_status_map[7] = "✅ completed"
-            phase_status_map[8] = "🟡 in-progress"
+            phase_status_map[8] = "⏳ ready-for-retro"
 
         if remediation_subrow and isinstance(remediation_subrow, dict) and not is_escalated:
             r_ph = remediation_subrow.get("phase") or remediation_subrow.get("failing_phase")

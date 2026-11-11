@@ -606,10 +606,10 @@ def report_phase_atomic(
     clean_phase = phase.lstrip("/").strip().lower()
 
     if start:
-        if clean_phase not in ("code-review", "security-audit", "pr"):
+        if clean_phase not in ("code-review", "security-audit", "pr", "retro", "retrospective"):
             return PhaseReportResult(
                 1,
-                f"Error: Invalid phase '{phase}'. Permitted phases for --start: 'code-review', 'security-audit', 'pr'.",
+                f"Error: Invalid phase '{phase}'. Permitted phases for --start: 'code-review', 'security-audit', 'pr', 'retro'.",
             )
 
         validator = ManifestValidator()
@@ -654,6 +654,8 @@ def report_phase_atomic(
             "code-review": "5",
             "security-audit": "6",
             "pr": "7",
+            "retro": "8",
+            "retrospective": "8",
         }
         phase_num = phase_num_map.get(clean_phase, "5")
 
