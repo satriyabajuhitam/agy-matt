@@ -6693,13 +6693,8 @@ def update_task_graph_progress(
                     line = "|".join(cols)
                     lifecycle_updated = True
                 elif "5" in phase_ident or "code review" in phase_ident:
-                    if all_resolved:
-                        curr_phase_5_status = cols[status_idx].strip()
-                        if curr_phase_5_status in ("⬜ pending", "⚪ pending") or "pending" in curr_phase_5_status.lower():
-                            cols[status_idx] = " 🟡 in-progress "
-                            line = "|".join(cols)
-                            lifecycle_updated = True
-                    elif is_in_progress:
+                    # [PRUNE-AUTO-MUTATION] Phase 5 is NOT automatically mutated directly to 🟡 in-progress upon Phase 4 resolution.
+                    if is_in_progress:
                         curr_phase_5_status = cols[status_idx].strip()
                         if "in-progress" in curr_phase_5_status.lower():
                             cols[status_idx] = " ⬜ pending "

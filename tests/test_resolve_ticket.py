@@ -2670,6 +2670,63 @@ sys.exit(0)
         # 3. Verify terminal output
         self.assertIn("marked resolved on disk", res.stdout)
 
+    def test_res_01_prune_auto_mutation_downstream_eval_phases(self):
+        """
+        [PRUNE-AUTO-MUTATION] GIVEN Phase 4 resolution occurs in scripts/internal/resolve_ticket.py
+        or Phase 5 PASS is reported in scripts/internal/report_phase.py,
+        WHEN downstream evaluation phases are evaluated,
+        THEN Phase 5 (Two-Axis Code Review) is NOT automatically mutated directly to 🟡 in-progress upon Phase 4 resolution,
+        and Phase 6 is NOT automatically mutated directly to 🟡 in-progress upon Phase 5 PASS.
+        The legacy automatic transitions are decoupled and excised.
+        """
+        from scripts.internal.resolve_ticket import update_task_graph_progress
+        from scripts.internal.report_phase import report_phase_atomic
+
+        # 1. Verify Phase 4 resolution in update_task_graph_progress does NOT mutate Phase 5 to 🟡 in-progress
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_content = (
+            "# Task Graph: Prune Test\n\n"
+            "## 🧭 Main Flow Lifecycle\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 4 | Implementation Swarm | 🟡 in-progress (1/2 resolved) | `/implement <NN>` | Verified Commits |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/test/code-review.md` |\n"
+            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/test/security-audit.md` |\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | First Slice | None | ✅ resolved | c01 |\n"
+            "| 02 | Second Slice | 01 | 🟡 in-progress | - |\n"
+        )
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        # Resolve ticket 02 with dag_complete=True
+        ok = update_task_graph_progress(
+            tg_path,
+            ticket_ref="02",
+            commit_sha="c02",
+            dag_complete=True,
+        )
+        self.assertTrue(ok)
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        # Phase 4 must be completed
+        self.assertIn("✅ completed", updated_tg)
+        # Phase 5 must NOT be mutated to 🟡 in-progress
+        self.assertNotIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", updated_tg)
+        self.assertIn("| 5 | Two-Axis Code Review | ⬜ pending |", updated_tg)
+
+        # 2. Verify Phase 5 PASS via report_phase_atomic does NOT mutate Phase 6 to 🟡 in-progress
+        self._create_session_anchor()
+        res = report_phase_atomic(
+            phase="code-review",
+            verdict="PASS",
+            feature_dir=self.feature_dir,
+            summary="Standards and Spec verified",
+        )
+        self.assertEqual(res.exit_code, 0, f"report_phase_atomic failed: {res.message}")
+        after_report_tg = tg_path.read_text(encoding="utf-8")
+        self.assertNotIn("| 6 | Semantic Security Audit | 🟡 in-progress |", after_report_tg)
+
     def test_res_02_graceful_degradation_when_session_json_missing(self):
         """
         [RES-02] GIVEN a ticket resolution invocation where .scratch/<feature-slug>/session.json is missing,
