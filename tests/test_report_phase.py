@@ -1686,6 +1686,97 @@ class TestPhaseCascadeAndLockResilience(unittest.TestCase):
         self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | ✅ completed |", tg_final)
         self.assertIn("| 7 | Pull Request & Sync | ⏳ ready-for-pr |", tg_final)
 
+    def test_edge_phase_start_race_concurrent_start_claims_atomic_safety(self):
+        """
+        [EDGE-PHASE-START-RACE] GIVEN two concurrent evaluation sessions attempting to execute
+        ./scripts/report-phase.sh <phase> --start simultaneously for the same feature,
+        WHEN atomic file replacement executes against .scratch/<feature-slug>/task-graph.md
+        using temporary files with unique process IDs and random UUIDs,
+        THEN both processes exit cleanly with exit code 0,
+        and task-graph.md reflects '🟡 in-progress' without line corruption, truncated tables, or lost phase rows.
+        """
+        import concurrent.futures
+        from scripts.internal.report_phase import report_phase_atomic
+
+        tg_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            f"| 5 | Two-Axis Code Review | ⏳ ready-for-review | `/code-review` | `.scratch/{self.feature_slug}/code-review.md` |\n"
+            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/{self.feature_slug}/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+        )
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(tg_content, encoding="utf-8")
+
+        def run_cli_start():
+            return subprocess.run(
+                [
+                    str(self.script_path),
+                    "code-review",
+                    "--start",
+                    "--root",
+                    str(self.test_root),
+                    "--feature-dir",
+                    str(self.feature_dir),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+
+        # Exercise concurrent execution using ThreadPoolExecutor across multiple workers
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+            futures = [executor.submit(run_cli_start) for _ in range(4)]
+            results = [f.result() for f in futures]
+
+        for idx, res in enumerate(results):
+            self.assertEqual(res.returncode, 0, f"Worker {idx} failed with stderr: {res.stderr}")
+
+        # Assert task-graph.md reflects 🟡 in-progress and is uncorrupted
+        updated_tg = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", updated_tg)
+        self.assertIn("| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending |", updated_tg)
+        self.assertIn("| 7 | Pull Request & Sync | ⬜ pending |", updated_tg)
+
+        # Verify no corrupted lines, truncated tables, or lost phase rows
+        table_rows = [
+            line.strip()
+            for line in updated_tg.splitlines()
+            if line.strip().startswith("|") and not line.strip().startswith("| :-")
+        ]
+        self.assertGreaterEqual(len(table_rows), 4)  # header + 3 phase rows
+        self.assertTrue(any("| 5 |" in r and "🟡 in-progress" in r for r in table_rows))
+        self.assertTrue(any("| 6 |" in r and "⬜ pending" in r for r in table_rows))
+        self.assertTrue(any("| 7 |" in r and "⬜ pending" in r for r in table_rows))
+
+        # Assert session.json activePhase reflects code-review and phaseOverrides reflects 🟡 in-progress
+        session_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("activePhase"), "code-review")
+        self.assertEqual(session_data.get("phaseOverrides", {}).get("5"), "🟡 in-progress")
+
+        # Also exercise direct Python report_phase_atomic concurrent calls
+        tg_path.write_text(tg_content, encoding="utf-8")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+            py_futures = [
+                executor.submit(
+                    report_phase_atomic,
+                    phase="code-review",
+                    start=True,
+                    root_dir=self.test_root,
+                    feature_dir=self.feature_dir,
+                )
+                for _ in range(4)
+            ]
+            py_results = [f.result() for f in py_futures]
+
+        for idx, res in enumerate(py_results):
+            self.assertEqual(res.exit_code, 0, f"Python worker {idx} failed: {res.message}")
+
+        updated_tg_py = tg_path.read_text(encoding="utf-8")
+        self.assertIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", updated_tg_py)
+
 
 if __name__ == "__main__":
     unittest.main()

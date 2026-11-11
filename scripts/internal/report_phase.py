@@ -15,7 +15,7 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
-from typing import Sequence
+from typing import Optional, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -219,6 +219,21 @@ def _detect_git_lock(search_dir: Path | str | None) -> Path | None:
             if cand.is_file():
                 return cand
     return None
+
+
+def _find_active_git_lock(
+    feat_dir: Path,
+    root_dir: Optional[str | Path] = None,
+) -> Optional[Path]:
+    """
+    [EDGE-PHASE-START-LOCK] [EDGE-REPT-LOCK]
+    Resolves active Git lock across feature directory, root directory, and current working directory.
+    """
+    return (
+        _detect_git_lock(feat_dir)
+        or (_detect_git_lock(Path(root_dir)) if root_dir else None)
+        or _detect_git_lock(Path.cwd())
+    )
 
 
 def _matches_phase_row(line: str, phase_norm: str, in_ticket_table: bool) -> bool:
@@ -448,7 +463,7 @@ def _validate_phase_start_prerequisites(
             loaded = json.loads(session_file.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 raw_anchor = loaded
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError):
             pass
 
     overrides = raw_anchor.get("phaseOverrides") or {}
@@ -456,7 +471,6 @@ def _validate_phase_start_prerequisites(
         overrides = {}
 
     if clean_phase == "code-review":
-        # Check issues/ on disk
         issues_dir = resolved_feat_dir / "issues"
         if issues_dir.is_dir():
             ticket_files = [
@@ -472,7 +486,7 @@ def _validate_phase_start_prerequisites(
                         stat = meta.get("Status", meta.get("status", "")).strip()
                         if not validator._is_status_resolved(stat):
                             unresolved.append(f"{tf.stem} ({stat or 'unresolved'})")
-                    except Exception:
+                    except (OSError, json.JSONDecodeError, ValueError):
                         unresolved.append(tf.stem)
                 if unresolved:
                     return False, (
@@ -480,7 +494,6 @@ def _validate_phase_start_prerequisites(
                         f"[{', '.join(unresolved)}]. All Phase 4 tickets must be resolved before starting code review."
                     )
 
-        # Check task-graph.md status
         if tg_file.is_file():
             p5_stat = tg_statuses.get("5", "") or tg_statuses.get("code-review", "")
             p4_stat = tg_statuses.get("4", "") or tg_statuses.get("implementation", "")
@@ -596,11 +609,7 @@ def report_phase_atomic(
             )
 
         # [EDGE-PHASE-START-LOCK] Detect Git lock contention before writing
-        detected_lock = (
-            _detect_git_lock(resolved_feat_dir)
-            or (_detect_git_lock(Path(root_dir)) if root_dir else None)
-            or _detect_git_lock(Path.cwd())
-        )
+        detected_lock = _find_active_git_lock(resolved_feat_dir, root_dir)
         if detected_lock and detected_lock.exists():
             log_msg = (
                 f"🚨 [EDGE-PHASE-START-LOCK] PHASE_START_LOCK_CONTENTION: Active Git lock (.git/index.lock) detected at '{detected_lock}' "
@@ -633,7 +642,7 @@ def report_phase_atomic(
             raw_anchor = json.loads(session_file.read_text(encoding="utf-8"))
             if not isinstance(raw_anchor, dict):
                 raw_anchor = {}
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError):
             raw_anchor = {}
 
         existing_overrides = dict(raw_anchor.get("phaseOverrides") or {})
@@ -646,7 +655,7 @@ def report_phase_atomic(
                 feature_slug=feature_slug,
                 phase_overrides=existing_overrides,
             )
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError):
             raw_anchor["activePhase"] = phase_to_record
             raw_anchor["phaseOverrides"] = existing_overrides
             try:
@@ -727,11 +736,7 @@ def report_phase_atomic(
         )
 
     # [EDGE-PHASE-START-LOCK] [ERR-REMED-03] [EDGE-REPT-LOCK] Detect Git lock contention
-    detected_lock = (
-        _detect_git_lock(resolved_feat_dir)
-        or (_detect_git_lock(Path(root_dir)) if root_dir else None)
-        or _detect_git_lock(Path.cwd())
-    )
+    detected_lock = _find_active_git_lock(resolved_feat_dir, root_dir)
     if detected_lock and detected_lock.exists():
         if remediated:
             log_msg = (
@@ -852,10 +857,9 @@ def report_phase_atomic(
                 session_file.write_text(json.dumps(curr_data, indent=2) + "\n", encoding="utf-8")
             else:
                 return PhaseReportResult(1, f"Error updating activePhase in session.json: {exc}")
-        except (json.JSONDecodeError, OSError, ValueError):
-            return PhaseReportResult(1, f"Error updating activePhase in session.json: {exc}")
+        except (json.JSONDecodeError, OSError, ValueError) as inner_err:
+            return PhaseReportResult(1, f"Error updating activePhase in session.json: {inner_err}")
 
-    # Synchronize canonical on-disk task graph if task-graph.md or issues/ exists
     tg_file = resolved_feat_dir / "task-graph.md"
     if tg_file.is_file() and clean_verdict == "PASS":
         try:
@@ -870,7 +874,6 @@ def report_phase_atomic(
         except OSError:
             pass
 
-    # Synchronize canonical on-disk task graph if task-graph.md or issues/ exists
     if resolved_feat_dir and ((resolved_feat_dir / "task-graph.md").is_file() or (resolved_feat_dir / "issues").is_dir()):
         try:
             validator.rescan_and_refresh_dashboard(resolved_feat_dir)
