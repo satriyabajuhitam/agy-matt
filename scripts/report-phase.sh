@@ -22,6 +22,7 @@ fi
 show_usage() {
     cat << 'USAGE_EOF'
 Usage: ./scripts/report-phase.sh <phase> <verdict> [OPTIONS]
+       ./scripts/report-phase.sh <phase> --start [OPTIONS]
 
 Dedicated Phase Reporting CLI Helper & Strict PR Airgap Enforcer.
 
@@ -30,6 +31,7 @@ Arguments:
   <verdict>                   Evaluation verdict ('PASS', 'FAIL')
 
 Options:
+  --start                     Atomically claim phase start and transition to in-progress
   --summary <text>            Summary of evaluation outcome
   --findings <text>           Detailed findings or bulleted summary
   --axis-standards <verdict>  Standards review axis verdict (PASS or FAIL)
@@ -68,10 +70,41 @@ main() {
         FORWARD_ARGS+=(--root "${REPO_ROOT}")
     fi
 
-    if [[ $# -lt 2 ]]; then
-        echo "Error: Both <phase> and <verdict> are required positional arguments." >&2
-        show_usage >&2
-        exit 1
+    HAS_START=false
+    for arg in "$@"; do
+        if [[ "$arg" == "--start" ]]; then
+            HAS_START=true
+            break
+        fi
+    done
+
+    if [[ "$HAS_START" == "true" ]]; then
+        pos_args=()
+        skip_next=false
+        for arg in "$@"; do
+            if [[ "$skip_next" == "true" ]]; then
+                skip_next=false
+                continue
+            fi
+            if [[ "$arg" =~ ^--(summary|findings|axis-standards|axis-spec|critical-findings|high-findings|commits|branch|root|feature-dir|feature-slug|active-phase|commit-sha)$ ]]; then
+                skip_next=true
+                continue
+            fi
+            if [[ "$arg" != -* ]]; then
+                pos_args+=("$arg")
+            fi
+        done
+        if [[ ${#pos_args[@]} -lt 1 ]]; then
+            echo "Error: <phase> is required with --start." >&2
+            show_usage >&2
+            exit 1
+        fi
+    else
+        if [[ $# -lt 2 ]]; then
+            echo "Error: Both <phase> and <verdict> are required positional arguments." >&2
+            show_usage >&2
+            exit 1
+        fi
     fi
 
     exec python3 "${SCRIPT_DIR}/internal/report_phase.py" "${FORWARD_ARGS[@]}"

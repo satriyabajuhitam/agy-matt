@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import Sequence
 
@@ -206,9 +207,135 @@ def _detect_git_lock(search_dir: Path | str | None) -> Path | None:
     return None
 
 
+def _matches_phase_row(line: str, phase_norm: str, in_ticket_table: bool) -> bool:
+    """Matches a line representing an evaluation phase in a markdown table."""
+    if in_ticket_table:
+        return False
+    stripped = line.strip()
+    if not (stripped.startswith("|") and stripped.endswith("|")):
+        return False
+    cols = [c.strip() for c in stripped.split("|")]
+    if len(cols) < 3:
+        return False
+    # Never match ticket progress table row (e.g. issues/ or ticket links)
+    if any("issues/" in c.lower() for c in cols):
+        return False
+    # Never match header or separator lines
+    if any(c.lower() in ("#", "phase", "ticket", "deliverable", "status", "command") for c in cols[1:3]):
+        return False
+    if any(re.match(r"^:?-+:?$", c) for c in cols[1:-1] if c):
+        return False
+
+    c1 = cols[1].strip()
+    c2 = cols[2].strip() if len(cols) > 2 else ""
+    p_col = (c1 + " " + c2).lower()
+
+    if phase_norm == "code-review":
+        if c1 == "5" or "code-review" in p_col or "code review" in p_col or "two-axis code review" in p_col:
+            return True
+    elif phase_norm == "security-audit":
+        if c1 == "6" or "security-audit" in p_col or "security audit" in p_col or "semantic security audit" in p_col:
+            return True
+    elif phase_norm == "pr":
+        if c1 == "7" or "pull request" in p_col or p_col.strip() in ("pr", "pull-request", "phase 7"):
+            return True
+    return False
+
+
+def _find_status_col_index(cols: list[str]) -> int:
+    """Finds the column index corresponding to phase Status in a markdown table row."""
+    if len(cols) >= 5 and cols[1].strip().isdigit():
+        return 3
+    status_tokens = ("ready", "pending", "in-progress", "completed", "fix-loop", "escalat", "bypassed", "⏳", "🟡", "⬜", "⚪", "✅")
+    for idx in range(1, len(cols) - 1):
+        c_val = cols[idx].strip().lower()
+        if any(tok in c_val for tok in status_tokens):
+            return idx
+    return 2 if len(cols) > 2 else 1
+
+
+def _update_task_graph_phase_status(
+    task_graph_path: Path,
+    phase: str,
+    target_status: str = "🟡 in-progress",
+) -> tuple[bool, bool]:
+    """
+    [PHASE-START-01] [EDGE-PHASE-START-01]
+    Atomically updates the status cell for <phase> in task-graph.md to target_status.
+    Returns (updated: bool, already_active: bool).
+    """
+    if not task_graph_path.is_file():
+        return False, False
+
+    try:
+        content = task_graph_path.read_text(encoding="utf-8")
+    except OSError:
+        return False, False
+
+    lines = content.splitlines()
+    phase_norm = phase.lstrip("/").strip().lower()
+    in_ticket_table = False
+    already_active = False
+    updated = False
+    new_lines: list[str] = []
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            s_low = stripped.lower()
+            if "status progress table" in s_low or "tickets" in s_low or re.search(r"\bstage\s+ii\b", s_low):
+                in_ticket_table = True
+            elif (
+                re.search(r"\bstage\s+iii\b", s_low)
+                or re.search(r"\bstage\s+iv\b", s_low)
+                or re.search(r"\bstage\s+i\b", s_low)
+                or "verification & delivery" in s_low
+                or "evaluation pipeline" in s_low
+                or "lifecycle" in s_low
+            ):
+                in_ticket_table = False
+
+        if _matches_phase_row(line, phase_norm, in_ticket_table):
+            raw_cols = line.split("|")
+            stat_idx = _find_status_col_index(raw_cols)
+            if stat_idx < len(raw_cols):
+                curr_val = raw_cols[stat_idx].strip()
+                if "in-progress" in curr_val.lower():
+                    already_active = True
+                    new_lines.append(line)
+                    continue
+                raw_cols[stat_idx] = f" {target_status} "
+                line = "|".join(raw_cols)
+                updated = True
+
+        new_lines.append(line)
+
+    if updated:
+        new_content = "\n".join(new_lines)
+        if content.endswith("\n"):
+            new_content += "\n"
+        temp_file = task_graph_path.parent / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
+        try:
+            temp_file.write_text(new_content, encoding="utf-8")
+            temp_file.replace(task_graph_path)
+        except OSError:
+            try:
+                task_graph_path.write_text(new_content, encoding="utf-8")
+            except OSError:
+                return False, already_active
+        finally:
+            if temp_file.exists():
+                try:
+                    temp_file.unlink()
+                except OSError:
+                    pass
+
+    return updated, already_active
+
+
 def report_phase_atomic(
     phase: str,
-    verdict: str,
+    verdict: str = "",
     root_dir: Path | str | None = None,
     feature_dir: Path | str | None = None,
     feature_slug: str | None = None,
@@ -227,10 +354,14 @@ def report_phase_atomic(
     active_phase: str | None = None,
     remediated: bool = False,
     commit_sha: str = "",
+    start: bool = False,
 ) -> PhaseReportResult:
     """
-    [REPT-01] [AIRGAP-01] [PRUNE-01] [REMD-02] Local phase reporting helper.
-    Records phase completion in session.json, formats evaluation summary and findings,
+    [REPT-01] [AIRGAP-01] [PRUNE-01] [REMD-02] [PHASE-START-01] [EDGE-PHASE-START-01]
+    Local phase reporting helper.
+    When start=True, atomically transitions <phase> in task-graph.md from readiness to '🟡 in-progress'
+    and updates activePhase in session.json.
+    When start=False, records phase completion in session.json, formats evaluation summary and findings,
     persists remediation metadata when --remediated is set,
     and returns prominent STOP TURN banner without network IPC or ConnectRPC signal dispatch.
     """
@@ -238,6 +369,92 @@ def report_phase_atomic(
         return PhaseReportResult(1, "Error: <phase> is required and must not be empty.")
 
     clean_phase = phase.lstrip("/").strip().lower()
+
+    if start:
+        if clean_phase not in ("code-review", "security-audit", "pr"):
+            return PhaseReportResult(
+                1,
+                f"Error: Invalid phase '{phase}'. Permitted phases for --start: 'code-review', 'security-audit', 'pr'.",
+            )
+
+        validator = ManifestValidator()
+        resolved_feat_dir = _discover_feature_dir(
+            root_dir=root_dir,
+            feature_dir=feature_dir,
+            feature_slug=feature_slug,
+            validator=validator,
+        )
+
+        if not resolved_feat_dir or not (resolved_feat_dir / "session.json").is_file():
+            target_display = feature_dir or root_dir or Path.cwd()
+            return PhaseReportResult(
+                1,
+                f"Error: session.json not found in {target_display}.",
+            )
+
+        session_file = resolved_feat_dir / "session.json"
+        phase_to_record = active_phase or clean_phase
+
+        phase_num_map = {
+            "code-review": "5",
+            "security-audit": "6",
+            "pr": "7",
+        }
+        phase_num = phase_num_map.get(clean_phase, "5")
+
+        try:
+            raw_anchor = json.loads(session_file.read_text(encoding="utf-8"))
+            if not isinstance(raw_anchor, dict):
+                raw_anchor = {}
+        except Exception:
+            raw_anchor = {}
+
+        existing_overrides = dict(raw_anchor.get("phaseOverrides") or {})
+        existing_overrides[phase_num] = "🟡 in-progress"
+
+        try:
+            validator.update_session_anchor(
+                resolved_feat_dir,
+                active_phase=phase_to_record,
+                feature_slug=feature_slug,
+                phase_overrides=existing_overrides,
+            )
+        except Exception:
+            raw_anchor["activePhase"] = phase_to_record
+            raw_anchor["phaseOverrides"] = existing_overrides
+            try:
+                session_file.write_text(json.dumps(raw_anchor, indent=2) + "\n", encoding="utf-8")
+            except OSError as io_exc:
+                return PhaseReportResult(1, f"Error updating session.json in {resolved_feat_dir}: {io_exc}")
+
+        tg_file = resolved_feat_dir / "task-graph.md"
+        already_active = False
+        if tg_file.is_file():
+            _, already_active = _update_task_graph_phase_status(
+                tg_file,
+                clean_phase,
+                target_status="🟡 in-progress",
+            )
+
+        if already_active:
+            msg = (
+                f"ℹ️ Phase '{clean_phase}' is already in-progress.\n"
+                f"Active phase in session.json is '{phase_to_record}'."
+            )
+        else:
+            msg = (
+                f"✅ Phase '{clean_phase}' transitioned to '🟡 in-progress'.\n"
+                f"Active phase in session.json updated to '{phase_to_record}'."
+            )
+
+        return PhaseReportResult(
+            0,
+            msg,
+            dispatched=False,
+            phase=clean_phase,
+            verdict="",
+        )
+
     if clean_phase not in ("code-review", "security-audit"):
         return PhaseReportResult(
             1,
@@ -419,6 +636,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("phase", nargs="?", help="Evaluation phase ('code-review', 'security-audit')")
     parser.add_argument("verdict", nargs="?", help="Evaluation verdict ('PASS', 'FAIL')")
+    parser.add_argument("--start", action="store_true", default=False, help="Atomically claim phase start and transition to in-progress")
     parser.add_argument("--summary", default="", help="Summary of evaluation outcome")
     parser.add_argument("--findings", default="", help="Detailed findings or bulleted summary")
     parser.add_argument("--axis-standards", default="", help="Standards review axis verdict (PASS/FAIL)")
@@ -440,10 +658,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
-    if not args.phase or not args.verdict:
-        parser.print_usage(sys.stderr)
-        sys.stderr.write("Error: Both <phase> and <verdict> are required positional arguments.\n")
-        return 1
+    if args.start:
+        if not args.phase:
+            parser.print_usage(sys.stderr)
+            sys.stderr.write("Error: <phase> is required with --start.\n")
+            return 1
+    else:
+        if not args.phase or not args.verdict:
+            parser.print_usage(sys.stderr)
+            sys.stderr.write("Error: Both <phase> and <verdict> are required positional arguments.\n")
+            return 1
 
     root_arg = Path(args.root) if args.root else None
     feat_arg = Path(args.feature_dir) if args.feature_dir else None
@@ -451,7 +675,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     exit_code, msg = report_phase_atomic(
         phase=args.phase,
-        verdict=args.verdict,
+        verdict=args.verdict or "",
         root_dir=root_arg,
         feature_dir=feat_arg,
         feature_slug=args.feature_slug,
@@ -467,6 +691,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         active_phase=args.active_phase,
         remediated=args.remediated,
         commit_sha=args.commit_sha,
+        start=args.start,
     )
 
     if exit_code == 0:
