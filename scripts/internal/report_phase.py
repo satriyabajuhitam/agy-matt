@@ -110,6 +110,16 @@ def format_phase_signal(
         if clean_commits:
             lines.append(f"commits_reviewed: {clean_commits}")
         return "\n".join(lines)
+    elif clean_phase == "pr":
+        f_text = findings.strip() or summary.strip() or ("none" if clean_verdict == "PASS" else "PR checks failed")
+        lines = [
+            "PR_RESULT",
+            f"verdict: {clean_verdict}",
+            f"findings: {f_text}",
+        ]
+        if clean_commits:
+            lines.append(f"commits_reviewed: {clean_commits}")
+        return "\n".join(lines)
 
     std_axis = axis_standards.strip().upper() or clean_verdict
     spec_axis = axis_spec.strip().upper() or clean_verdict
@@ -179,13 +189,17 @@ def _discover_feature_dir(
 
 def _detect_git_lock(search_dir: Path | str | None) -> Path | None:
     """
-    [ERR-REMED-03] Detects active .git/index.lock file in search_dir or ancestor git repository.
+    [ERR-REMED-03] [EDGE-PHASE-START-LOCK]
+    Detects active .git/index.lock file in search_dir or ancestor git repository.
     Returns path to existing index.lock file if detected, or None.
     """
     if not search_dir:
         return None
-    curr = Path(search_dir).resolve()
-    for p in [curr, curr.parent, curr.parent.parent]:
+    try:
+        curr = Path(search_dir).resolve()
+    except (OSError, RuntimeError):
+        return None
+    for p in [curr] + list(curr.parents):
         git_entry = p / ".git"
         if git_entry.is_file():
             try:
@@ -300,8 +314,11 @@ def _update_task_graph_phase_status(
             stat_idx = _find_status_col_index(raw_cols)
             if stat_idx < len(raw_cols):
                 curr_val = raw_cols[stat_idx].strip()
-                if "in-progress" in curr_val.lower():
+                if target_status == "🟡 in-progress" and ("in-progress" in curr_val.lower() or "🟡" in curr_val):
                     already_active = True
+                    new_lines.append(line)
+                    continue
+                if curr_val == target_status.strip():
                     new_lines.append(line)
                     continue
                 raw_cols[stat_idx] = f" {target_status} "
@@ -321,8 +338,8 @@ def _update_task_graph_phase_status(
         except OSError:
             try:
                 task_graph_path.write_text(new_content, encoding="utf-8")
-            except OSError:
-                return False, already_active
+            except OSError as io_exc:
+                raise OSError(f"Failed to update task-graph.md: {io_exc}") from io_exc
         finally:
             if temp_file.exists():
                 try:
@@ -578,6 +595,21 @@ def report_phase_atomic(
                 f"Error: session.json not found in {target_display}.",
             )
 
+        # [EDGE-PHASE-START-LOCK] Detect Git lock contention before writing
+        detected_lock = (
+            _detect_git_lock(resolved_feat_dir)
+            or (_detect_git_lock(Path(root_dir)) if root_dir else None)
+            or _detect_git_lock(Path.cwd())
+        )
+        if detected_lock and detected_lock.exists():
+            log_msg = (
+                f"🚨 [EDGE-PHASE-START-LOCK] PHASE_START_LOCK_CONTENTION: Active Git lock (.git/index.lock) detected at '{detected_lock}' "
+                f"during phase start for '{clean_phase}'.\n"
+                f"Repository state preserved without forcing lock removal.\n"
+                f"Action Required: Please resolve the Git lock (.git/index.lock) or IO condition manually in the workspace."
+            )
+            return PhaseReportResult(1, log_msg, dispatched=False, phase=clean_phase)
+
         # [ERR-PHASE-START-01] Validate upstream prerequisites before modifying on-disk state
         prereq_ok, prereq_msg = _validate_phase_start_prerequisites(
             clean_phase=clean_phase,
@@ -620,16 +652,29 @@ def report_phase_atomic(
             try:
                 session_file.write_text(json.dumps(raw_anchor, indent=2) + "\n", encoding="utf-8")
             except OSError as io_exc:
-                return PhaseReportResult(1, f"Error updating session.json in {resolved_feat_dir}: {io_exc}")
+                log_msg = (
+                    f"🚨 [EDGE-PHASE-START-LOCK] Filesystem IO error encountered during phase start for '{clean_phase}': {io_exc}.\n"
+                    f"Target task-graph.md preserved without corruption.\n"
+                    f"Action Required: Please verify filesystem write permissions in {resolved_feat_dir}."
+                )
+                return PhaseReportResult(1, log_msg, dispatched=False, phase=clean_phase)
 
         tg_file = resolved_feat_dir / "task-graph.md"
         already_active = False
         if tg_file.is_file():
-            _, already_active = _update_task_graph_phase_status(
-                tg_file,
-                clean_phase,
-                target_status="🟡 in-progress",
-            )
+            try:
+                _, already_active = _update_task_graph_phase_status(
+                    tg_file,
+                    clean_phase,
+                    target_status="🟡 in-progress",
+                )
+            except OSError as io_exc:
+                log_msg = (
+                    f"🚨 [EDGE-PHASE-START-LOCK] Filesystem IO error encountered during phase start for '{clean_phase}': {io_exc}.\n"
+                    f"Target task-graph.md preserved without corruption.\n"
+                    f"Action Required: Please verify filesystem write permissions in {resolved_feat_dir}."
+                )
+                return PhaseReportResult(1, log_msg, dispatched=False, phase=clean_phase)
 
         if already_active:
             msg = (
@@ -650,10 +695,10 @@ def report_phase_atomic(
             verdict="",
         )
 
-    if clean_phase not in ("code-review", "security-audit"):
+    if clean_phase not in ("code-review", "security-audit", "pr"):
         return PhaseReportResult(
             1,
-            f"Error: Invalid phase '{phase}'. Permitted phases: 'code-review', 'security-audit'.",
+            f"Error: Invalid phase '{phase}'. Permitted phases: 'code-review', 'security-audit', 'pr'.",
         )
 
     if not verdict or not str(verdict).strip():
@@ -680,6 +725,31 @@ def report_phase_atomic(
             1,
             f"Error: session.json not found in {target_display}.",
         )
+
+    # [EDGE-PHASE-START-LOCK] [ERR-REMED-03] [EDGE-REPT-LOCK] Detect Git lock contention
+    detected_lock = (
+        _detect_git_lock(resolved_feat_dir)
+        or (_detect_git_lock(Path(root_dir)) if root_dir else None)
+        or _detect_git_lock(Path.cwd())
+    )
+    if detected_lock and detected_lock.exists():
+        if remediated:
+            log_msg = (
+                f"🚨 [ERR-REMED-03] REMEDIATION_COMMIT_FAILED: Active Git lock (.git/index.lock) detected at '{detected_lock}' "
+                f"during remediation commit for '{clean_phase}'.\n"
+                f"Repository state preserved without forcing lock removal.\n"
+                f"Phase '{clean_phase}' will NOT be marked as PASS.\n"
+                f"Action Required: Please resolve the Git lock (.git/index.lock) or IO condition manually in the workspace."
+            )
+        else:
+            log_msg = (
+                f"🚨 [EDGE-PHASE-START-LOCK] [EDGE-REPT-LOCK] PHASE_REPORT_LOCK_CONTENTION: Active Git lock (.git/index.lock) detected at '{detected_lock}' "
+                f"during phase reporting for '{clean_phase}'.\n"
+                f"Repository state preserved without forcing lock removal.\n"
+                f"Phase '{clean_phase}' will NOT be marked as PASS.\n"
+                f"Action Required: Please resolve the Git lock (.git/index.lock) or IO condition manually in the workspace."
+            )
+        return PhaseReportResult(1, log_msg, dispatched=False, phase=clean_phase, verdict="FAIL")
 
     session_file = resolved_feat_dir / "session.json"
     try:
@@ -735,19 +805,17 @@ def report_phase_atomic(
     phase_to_record = active_phase or clean_phase
     clean_remediation_sha = commit_sha.strip() or (clean_commits.split()[0] if (remediated and clean_commits) else "")
 
-    if remediated:
-        detected_lock = _detect_git_lock(resolved_feat_dir) or (
-            _detect_git_lock(Path(root_dir)) if root_dir else None
-        )
-        if detected_lock and detected_lock.exists():
-            log_msg = (
-                f"🚨 [ERR-REMED-03] REMEDIATION_COMMIT_FAILED: Active Git lock (.git/index.lock) detected at '{detected_lock}' "
-                f"during remediation commit for '{clean_phase}'.\n"
-                f"Repository state preserved without forcing lock removal.\n"
-                f"Phase '{clean_phase}' will NOT be marked as PASS.\n"
-                f"Action Required: Please resolve the Git lock (.git/index.lock) or IO condition manually in the workspace."
-            )
-            return PhaseReportResult(1, log_msg, dispatched=False, phase=clean_phase, verdict="FAIL")
+    raw_anchor = dict(anchor_data)
+    existing_overrides = dict(raw_anchor.get("phaseOverrides") or {})
+    if clean_verdict == "PASS":
+        if clean_phase == "code-review":
+            existing_overrides["5"] = "✅ completed"
+            existing_overrides["6"] = "⏳ ready-for-audit"
+        elif clean_phase == "security-audit":
+            existing_overrides["6"] = "✅ completed"
+            existing_overrides["7"] = "⏳ ready-for-pr"
+        elif clean_phase == "pr":
+            existing_overrides["7"] = "✅ completed"
 
     try:
         validator.update_session_anchor(
@@ -756,6 +824,7 @@ def report_phase_atomic(
             feature_slug=feature_slug,
             remediated=remediated if remediated else None,
             commit_sha=clean_remediation_sha if clean_remediation_sha else None,
+            phase_overrides=existing_overrides,
         )
     except OSError as exc:
         if remediated:
@@ -771,6 +840,7 @@ def report_phase_atomic(
             curr_data = json.loads(session_file.read_text(encoding="utf-8"))
             if isinstance(curr_data, dict):
                 curr_data["activePhase"] = phase_to_record
+                curr_data["phaseOverrides"] = existing_overrides
                 if remediated:
                     curr_data["remediated"] = True
                 if clean_remediation_sha:
@@ -784,6 +854,21 @@ def report_phase_atomic(
                 return PhaseReportResult(1, f"Error updating activePhase in session.json: {exc}")
         except (json.JSONDecodeError, OSError, ValueError):
             return PhaseReportResult(1, f"Error updating activePhase in session.json: {exc}")
+
+    # Synchronize canonical on-disk task graph if task-graph.md or issues/ exists
+    tg_file = resolved_feat_dir / "task-graph.md"
+    if tg_file.is_file() and clean_verdict == "PASS":
+        try:
+            if clean_phase == "code-review":
+                _update_task_graph_phase_status(tg_file, "code-review", target_status="✅ completed")
+                _update_task_graph_phase_status(tg_file, "security-audit", target_status="⏳ ready-for-audit")
+            elif clean_phase == "security-audit":
+                _update_task_graph_phase_status(tg_file, "security-audit", target_status="✅ completed")
+                _update_task_graph_phase_status(tg_file, "pr", target_status="⏳ ready-for-pr")
+            elif clean_phase == "pr":
+                _update_task_graph_phase_status(tg_file, "pr", target_status="✅ completed")
+        except OSError:
+            pass
 
     # Synchronize canonical on-disk task graph if task-graph.md or issues/ exists
     if resolved_feat_dir and ((resolved_feat_dir / "task-graph.md").is_file() or (resolved_feat_dir / "issues").is_dir()):

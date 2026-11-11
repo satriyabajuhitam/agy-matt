@@ -283,7 +283,7 @@ The Command Center session SHALL persist its active phase, commit tracking list,
 - AND the updated state is persisted on disk immediately
 
 ### Requirement: Atomic Ticket Resolution CLI Helper
-The Task Dashboard artifact and canonical on-disk file `.scratch/<feature-slug>/task-graph.md` SHALL be structured as a Dual-Layer Cockpit comprising Layer 1 (Macro Main Flow Lifecycle Tracker table covering the 8 official SDLC phases) and Layer 2 (Micro Ticket Dependency DAG organized into Mermaid clustered subgraphs: `S_RESOLVED`, `S_IN_PROGRESS`, `S_FRONTIER`, `S_BLOCKED` paired with a 5-column Markdown status table `| Ticket | Title | Blockers | Status | Verified Commit |`), dynamically migrating ticket nodes between semantic subgraphs upon ticket claiming and resolution while banning raw starter prompt code blocks.
+The Task Dashboard artifact and canonical on-disk file `.scratch/<feature-slug>/task-graph.md` SHALL be structured as a Dual-Layer Cockpit comprising Layer 1 (Macro Main Flow Lifecycle Tracker table covering the 8 official SDLC phases) and Layer 2 (Micro Ticket Dependency DAG organized into Mermaid clustered subgraphs: `S_RESOLVED`, `S_IN_PROGRESS`, `S_FRONTIER`, `S_BLOCKED` paired with a 5-column Markdown status table `| Ticket | Title | Blockers | Status | Verified Commit |`), dynamically migrating ticket nodes between semantic subgraphs upon ticket claiming and resolution while setting downstream evaluation phases to explicit readiness states.
 
 #### Scenario: [RES-01] Atomic ticket resolution and subgraph node migration to S_RESOLVED
 - GIVEN a valid ticket ID and commit SHA passed to `scripts/resolve-ticket.sh`
@@ -292,7 +292,7 @@ The Task Dashboard artifact and canonical on-disk file `.scratch/<feature-slug>/
 - AND it updates `.scratch/<feature-slug>/task-graph.md` on disk by migrating the ticket node declaration out of `subgraph S_IN_PROGRESS` or `subgraph S_FRONTIER` into `subgraph S_RESOLVED` with node label `(Resolved)`
 - AND it updates the status progress table row to `✅ resolved` with the verified commit SHA
 - AND it advances the Layer 1 Phase 4 progress counter (e.g. `🟡 in-progress (K/N resolved)`)
-- AND if all tickets are resolved, it marks Layer 1 Phase 4 as `✅ completed` and Phase 5 (`Two-Axis Code Review`) as `🟡 in-progress`
+- AND if all tickets are resolved, it marks Layer 1 Phase 4 as `✅ completed` and Phase 5 (`Two-Axis Code Review`) as `⏳ ready-for-review` (instead of `🟡 in-progress`)
 - AND it exits with code 0 without invoking network IPC
 
 #### Scenario: [RES-02] Resilient ticket resolution without network or IPC dependencies
@@ -475,7 +475,7 @@ The lifecycle Stop hook in `scripts/internal/adaptive_gate.py#check_unsignaled_t
 - AND the ticket on disk remains unchanged and unnotified to Command Center
 
 ### Requirement: Dedicated Phase Reporting CLI Helper
-The system SHALL provide a zero-dependency CLI executable `./scripts/report-phase.sh <phase> <verdict> [OPTIONS]` to deterministically validate phase results, record phase completion in session metadata, print formatted evaluation findings directly to the terminal, and enforce a prominent STOP TURN directive without network IPC.
+The system SHALL provide a zero-dependency CLI executable `./scripts/report-phase.sh <phase> [verdict] [OPTIONS]` to deterministically claim phase start via `--start`, validate phase evaluation results, record phase completion in session metadata, print formatted evaluation findings directly to the terminal, and enforce a prominent STOP TURN directive without network IPC.
 
 #### Scenario: [REPT-01] Local phase reporting and STOP TURN banner enforcement
 - GIVEN an evaluation session (`/code-review` or `/security-audit`) concluding with a verified verdict (`PASS` or `FAIL`)
@@ -484,6 +484,27 @@ The system SHALL provide a zero-dependency CLI executable `./scripts/report-phas
 - AND it prints a conspicuous STOP TURN banner directing the agent to conclude its turn immediately
 - AND it prints the formatted evaluation summary and findings directly to the terminal stdout
 - AND it exits with code 0 without invoking `agentapi_client.py` or attempting socket transmission
+
+#### Scenario: [ERR-REPT-PARAM] Validation failure on missing or invalid phase or verdict arguments
+- GIVEN an invocation of `./scripts/report-phase.sh` with missing positional arguments, an unsupported phase identifier, or an invalid verdict value
+- WHEN the CLI argument parser validates the command line input
+- THEN the command rejects the execution with exit code 1
+- AND it outputs actionable usage diagnostics to stderr detailing valid phases (`code-review`, `security-audit`) and valid verdicts (`PASS`, `FAIL`)
+- AND it guarantees that no state mutation occurs in `session.json` or `task-graph.md`
+
+#### Scenario: [ERR-REPT-MISSING-SESSION] Missing session anchor handling during phase reporting
+- GIVEN a repository state where `.scratch/<feature-slug>/session.json` is missing or corrupted
+- WHEN `./scripts/report-phase.sh <phase> <verdict>` executes
+- THEN the script traps the error condition safely
+- AND it outputs an informative diagnostic error to stderr detailing the missing session anchor file
+- AND it exits with exit code 1 without crashing or leaving half-written files
+
+#### Scenario: [EDGE-REPT-LOCK] Git lock contention or filesystem IO error during phase verdict recording
+- GIVEN an active Git lock file (`.git/index.lock`) or write-protected `session.json` during execution of `./scripts/report-phase.sh <phase> <verdict>` with `--remediated`
+- WHEN the helper attempts atomic commit or session anchor update
+- THEN it traps the lock contention or filesystem error safely
+- AND it outputs a structured diagnostic warning detailing the active lock file or I/O failure
+- AND it exits with non-zero exit code while preserving preceding repository state without marking the phase as `PASS`
 
 ### Requirement: Strict PR Airgap in Evaluation Phases
 Evaluation sessions (`/code-review` and `/security-audit`) SHALL NOT draft pull request bodies, modify `.scratch/pr-body.md`, or execute `gh pr create`, isolating PR authoring exclusively to dedicated `/pr` sessions or Command Center delivery dispatchers, even when executing automated remediation via `--fix`.
@@ -731,7 +752,7 @@ The `/to-tickets` task deconstruction engine SHALL strictly bar LLM agents from 
 - AND the resulting clustered dashboard accurately reflects all completed historical work without resetting progress
 
 ### Requirement: In-Place Command Center Dashboard Refresh
-The Command Center agent SHALL automatically re-scan `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard`, update `.scratch/<feature-slug>/task-graph.md` directly on the workspace filesystem without writing to `<appDataDir>/brain/`, and emit the standardized Lean 3-Line Summary handoff whenever the operator provides input or reports ticket resolution.
+The Command Center agent SHALL automatically re-scan `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard`, update `.scratch/<feature-slug>/task-graph.md` directly on the workspace filesystem without writing to `<appDataDir>/brain/`, render downstream evaluation phases in explicit readiness states when upstream stages complete, and emit the standardized Lean 3-Line Summary handoff whenever the operator provides input or reports ticket resolution.
 
 #### Scenario: [REFRESH-01] Autonomous on-disk re-scan and task-graph.md refresh upon operator input
 - GIVEN an operator returning to the Command Center session tab after executing a ticket in a worker session
@@ -746,7 +767,8 @@ The Command Center agent SHALL automatically re-scan `.scratch/<feature-slug>/ta
 - THEN the agent recalculates unblocked active frontier tickets from the refreshed on-disk state
 - AND the agent emits the standardized Lean 3-Line Summary (`📊 **Progress**`, `🎯 **Active Frontier**`, `📁 **Task Graph**` with a clickable `file://` link) to the chat transcript
 - AND if all active frontier tickets are `in-progress`, the second line displays `🎯 **Active Frontier**: ⏳ Standby (active tickets in-progress)`
-- AND if all tickets are resolved, the second line transitions to `🎯 **Next Phase**: /code-review` and Phase 4 is marked `✅ completed`
+- AND if all tickets in the DAG are resolved, Phase 4 is marked `✅ completed` and Phase 5 (`Two-Axis Code Review`) is rendered as `⏳ ready-for-review` in `task-graph.md`, while `session.json` records target `activePhase` as `"code-review"`
+- AND the second line transitions to `🎯 **Next Phase**: /code-review`
 
 #### Scenario: [ERR-REFRESH-01] Resilient regeneration when on-disk task-graph.md is corrupt, empty, or missing
 - GIVEN an active Command Center session triggered to refresh its dashboard upon operator input
@@ -1017,3 +1039,60 @@ The Command Center session SHALL emit minimal, copy-pasteable single-line execut
 - WHEN the Command Center evaluates the active frontier for worker starter command generation
 - THEN it suppresses the emission of `/implement` command blocks
 - AND it outputs an informational standby status notification directing the operator to wait for in-flight worker completion
+
+### Requirement: Phase Start Claim Protocol and Readiness State Transitions
+The phase reporting infrastructure SHALL support explicit phase start claiming via `./scripts/report-phase.sh <phase> --start`, atomically transitioning evaluation phases from readiness (`⏳ ready-for-<phase>`) to active execution (`🟡 in-progress`) in `.scratch/<feature-slug>/task-graph.md`, validating upstream prerequisites, cascading downstream readiness upon `PASS` verdicts, and safely handling race conditions or I/O lock contentions.
+
+#### Scenario: [PHASE-START-01] Explicit phase start claim via report-phase.sh --start
+- GIVEN a feature workflow where an evaluation phase (`code-review` or `security-audit`) is in readiness state (`⏳ ready-for-review` or `⏳ ready-for-audit`) in `.scratch/<feature-slug>/task-graph.md`
+- WHEN `./scripts/report-phase.sh <phase> --start` is executed at Step 1 of the evaluation runbook
+- THEN the script validates that upstream prerequisites are satisfied
+- AND it atomically updates `.scratch/<feature-slug>/task-graph.md` on disk, converting the phase status from `⏳ ready-for-<phase>` to `🟡 in-progress`
+- AND it updates `activePhase` in `.scratch/<feature-slug>/session.json` to reflect `<phase>`
+- AND it exits cleanly with exit code 0 and prints a phase start confirmation message to stdout without invoking network IPC
+
+#### Scenario: [PHASE-PASS-01] Downstream readiness cascade on PASS verdict
+- GIVEN an evaluation phase completing with verdict `PASS` via `./scripts/report-phase.sh <phase> PASS [OPTIONS]`
+- WHEN the report phase helper records the successful evaluation
+- THEN if Phase 5 (`code-review`) passes, it marks Phase 5 as `✅ completed` and transitions Phase 6 (`security-audit`) from `⬜ pending` to `⏳ ready-for-audit` in `task-graph.md`
+- AND if Phase 6 (`security-audit`) passes (or is marked bypassed with 0 attack surface files detected), it marks Phase 6 as `✅ completed` (or `⏭️ bypassed`) and transitions Phase 7 (`pr`) from `⬜ pending` to `⏳ ready-for-pr` in `task-graph.md`
+- AND when Phase 7 (`pr`) completes, it marks Phase 7 as `✅ completed`
+- AND `task-graph.md` accurately reflects unblocked downstream phases as ready rather than false in-progress
+
+#### Scenario: [ERR-PHASE-START-01] Premature phase start rejection on unfulfilled prerequisites
+- GIVEN a feature directory where upstream phase prerequisites are not satisfied (e.g. attempting `--start` on `code-review` when Phase 4 tickets remain unresolved, or attempting `--start` on `security-audit` when `code-review` has not cleared with `PASS`)
+- WHEN `./scripts/report-phase.sh <phase> --start` is executed
+- THEN the execution halts and rejects the phase start claim
+- AND it outputs an actionable diagnostic error to stderr detailing the unfulfilled upstream prerequisite
+- AND `.scratch/<feature-slug>/task-graph.md` remains unmodified on disk without corrupting preceding phase states
+- AND the command exits with exit code 1
+
+#### Scenario: [EDGE-PHASE-START-01] Idempotent phase start on already active phase
+- GIVEN a feature workflow where `<phase>` in `.scratch/<feature-slug>/task-graph.md` is already marked `🟡 in-progress`
+- WHEN `./scripts/report-phase.sh <phase> --start` is executed repeatedly on that same phase
+- THEN the script detects that the phase is already actively in-progress
+- AND it logs an informational diagnostic indicating the phase is already in-progress
+- AND it preserves the existing `task-graph.md` and `session.json` state without duplicating rows or corrupting markdown tables
+- AND it exits cleanly with exit code 0
+
+#### Scenario: [EDGE-PHASE-START-LOCK] Git lock contention or filesystem IO errors during phase start
+- GIVEN an active Git lock file (`.git/index.lock`) or filesystem I/O permission error during execution of `./scripts/report-phase.sh <phase> --start`
+- WHEN the helper attempts atomic write or state updates
+- THEN it traps the error condition safely without truncating or zero-byte corrupting `.scratch/<feature-slug>/task-graph.md`
+- AND it outputs a structured error diagnostic detailing the lock contention or filesystem failure
+- AND it exits with non-zero exit code while preserving preceding on-disk state
+
+#### Scenario: [ERR-PHASE-START-INVALID-PHASE] Rejection of invalid or unsupported phase identifier with --start
+- GIVEN an invocation of `./scripts/report-phase.sh <phase> --start` with an invalid, unsupported, or empty phase identifier (e.g. `to-tickets`, `implementation`, or `invalid-phase`)
+- WHEN the CLI argument parser parses and validates the arguments
+- THEN the command rejects the phase start claim
+- AND it outputs a clear diagnostic error to stderr detailing the permitted evaluation phases for `--start` (`code-review`, `security-audit`, `pr`)
+- AND it preserves all existing `task-graph.md` and `session.json` states without mutation
+- AND it exits with exit code 1
+
+#### Scenario: [EDGE-PHASE-START-RACE] Concurrent phase start claims on the same feature track
+- GIVEN two concurrent evaluation sessions attempting to execute `./scripts/report-phase.sh <phase> --start` simultaneously for the same feature
+- WHEN the atomic file replacement operations execute against `.scratch/<feature-slug>/task-graph.md`
+- THEN the helper executes atomic file replacement via temporary files with unique process IDs and random UUIDs
+- AND the final `task-graph.md` state reflects `🟡 in-progress` without line corruption, truncated tables, or lost phase rows
+- AND both processes exit cleanly with exit code 0

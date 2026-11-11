@@ -6629,15 +6629,31 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 if "fix-loop" not in phase_status_map[5]:
                     phase_status_map[5] = f"🔄 fix-loop (attempt {n_att}/2)"
 
+        phase_map_lookup = {
+            "code-review": 5,
+            "code_review": 5,
+            "review": 5,
+            "security-audit": 6,
+            "security_audit": 6,
+            "security": 6,
+            "audit": 6,
+            "pr": 7,
+            "pull-request": 7,
+            "pull_request": 7,
+        }
         if anchor_overrides and isinstance(anchor_overrides, dict):
             for p_k, p_v in anchor_overrides.items():
                 p_n = None
                 if isinstance(p_k, int):
                     p_n = p_k
                 elif isinstance(p_k, str):
-                    m_n = re.search(r"\d+", p_k)
-                    if m_n:
-                        p_n = int(m_n.group(0))
+                    clean_pk = p_k.strip().lower()
+                    if clean_pk in phase_map_lookup:
+                        p_n = phase_map_lookup[clean_pk]
+                    else:
+                        m_n = re.search(r"\d+", p_k)
+                        if m_n:
+                            p_n = int(m_n.group(0))
                 if p_n is not None and p_n in phase_status_map:
                     phase_status_map[p_n] = str(p_v).strip()
 
@@ -6647,17 +6663,33 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 if isinstance(p_key, int):
                     p_num = p_key
                 elif isinstance(p_key, str):
-                    m_num = re.search(r"\d+", p_key)
-                    if m_num:
-                        p_num = int(m_num.group(0))
+                    clean_pkey = p_key.strip().lower()
+                    if clean_pkey in phase_map_lookup:
+                        p_num = phase_map_lookup[clean_pkey]
+                    else:
+                        m_num = re.search(r"\d+", p_key)
+                        if m_num:
+                            p_num = int(m_num.group(0))
                 if p_num is not None and p_num in phase_status_map:
                     phase_status_map[p_num] = str(p_stat).strip()
+
+        # [PHASE-PASS-01] Downstream evaluation readiness cascading
+        if ("completed" in phase_status_map[5].lower() or "✅" in phase_status_map[5]) and phase_status_map[6] == "⬜ pending":
+            if anchor_active_phase not in ("security-audit", "security", "audit"):
+                phase_status_map[6] = "⏳ ready-for-audit"
 
         if "bypassed" in phase_status_map[6].lower():
             if phase_status_map[5] in ("🟡 in-progress", "⬜ pending", "⏳ ready-for-review"):
                 phase_status_map[5] = "✅ completed"
+
+        if (
+            "completed" in phase_status_map[6].lower()
+            or "✅" in phase_status_map[6]
+            or "bypassed" in phase_status_map[6].lower()
+            or "⏭️" in phase_status_map[6]
+        ):
             if all_resolved and phase_status_map[7] == "⬜ pending":
-                phase_status_map[7] = "🟡 in-progress"
+                phase_status_map[7] = "🟡 in-progress" if anchor_active_phase == "pr" else "⏳ ready-for-pr"
 
         if anchor_fix_loops > 2:
             target_esc_phase = 6 if failing_num == 6 else 5
