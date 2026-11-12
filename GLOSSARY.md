@@ -750,6 +750,23 @@ _Avoid_: False in-progress, premature execution state, passive pending
 The operational command (`./scripts/report-phase.sh <phase> --start`) executed at Step 1 of an evaluation runbook (`/code-review`, `/security-audit`, `/pr`) that atomically transitions the phase status from `⏳ ready-for-<phase>` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md`.
 _Avoid_: Auto-in-progress, silent start, unrecorded evaluation start
 
+**Implement-Spawn Engine**:
+An ergonomic accelerator skill (`/implement-spawn`) operating within the Command Center that parses unblocked tickets from natural language prompts, quotes, or CLI flags and programmatically spawns fresh worker conversation tabs via `agentapi new-conversation`, eliminating manual copy-paste friction while preserving strict operator agency.
+_Avoid_: Autonomous swarm runner, full-auto ticket drainer, manual tab copy-paste
+
+**One-Way Tab Spawning**:
+The decoupled, fire-and-forget orchestration model where the Command Center launches dedicated worker tabs with ultra-lean 1-line `/implement` starter commands without establishing cross-conversation IPC return signals or background auto-waking mechanisms, preserving clean context windows and full operator oversight.
+_Avoid_: Cross-conversation IPC, two-way signaling loop, auto-waking worker
+
+**Autonomous Pre-Flight Reconcile**:
+The automated filesystem inspection step executed prior to ticket spawning (via `./scripts/resolve-ticket.sh --reconcile`) that audits Git commit history on HEAD and ticket frontmatter under `.scratch/<feature-slug>/issues/`, self-healing any unsynchronized ticket states and refreshing the active frontier before launching new tabs.
+_Avoid_: Stale frontier spawning, manual state syncing, unverified ticket launches
+
+**Ticket Ingestion & Blocker Validation Gate**:
+The deterministic parsing and verification pipeline within `/implement-spawn` that extracts target ticket identifiers from quoted text or explicit numeric arguments, verifies their existence on disk, confirms all topological blockers are `Status: resolved`, and atomically claims the ticket to prevent duplicate spawning.
+_Avoid_: Unchecked ticket spawning, regex-only parsing, hallucinated ticket launch
+
+
 
 
 
