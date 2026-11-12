@@ -766,6 +766,15 @@ _Avoid_: Stale frontier spawning, manual state syncing, unverified ticket launch
 The deterministic parsing and verification pipeline within `/implement-spawn` that extracts target ticket identifiers from quoted text or explicit numeric arguments, verifies their existence on disk, confirms all topological blockers are `Status: resolved`, and atomically claims the ticket to prevent duplicate spawning.
 _Avoid_: Unchecked ticket spawning, regex-only parsing, hallucinated ticket launch
 
+**Physical Seam Mutual Exclusion Invariant**:
+The fundamental DAG construction rule requiring that two or more tickets sharing the same physical source file seam must NEVER occupy the active unblocked frontier simultaneously. The downstream ticket must declare an explicit `Blocked by:` dependency on the upstream ticket, serializing execution to eliminate working tree contention, test pollution, and `.git/index.lock` collisions.
+_Avoid_: Blind parallel frontier, file race condition, concurrent same-file editing
+
+**Seam Collision Detector**:
+The static DAG and runtime validation check (in `/to-tickets` and `/implement-spawn`) that inspects the `**Seam:**` metadata across all candidate frontier tickets and rejects concurrent multi-tab dispatch if duplicate target file paths are detected, automatically forcing sequential execution.
+_Avoid_: Unchecked multi-tab launch, silent file overwrite, git collision ignore
+
+
 
 
 

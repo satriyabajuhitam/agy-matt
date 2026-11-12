@@ -183,6 +183,7 @@ Before finalizing the specification, identify and physically verify the **seams*
 - **Prefer Existing Seams**: Utilize established architectural boundaries rather than creating artificial ones.
 - **Highest Seam Possible**: Test external behavior at the highest boundary (e.g., public API, service boundary, CLI entrypoint, end-to-end integration) rather than private internals.
 - **Minimal Seams**: The fewer seams across the codebase, the cleaner the architecture—ideally **one primary seam** for the feature.
+- **Architectural Seam Partitioning for Parallel Slices ([SEAM-03])**: When specifying features spanning multiple user stories or requirement groups within a domain, design distinct modular interfaces and physical file seams where practical, or explicitly document execution ordering constraints so that downstream ticket deconstruction can serialize shared-file access without working tree collisions.
 - *Verify with the user that the proposed seam matches architectural expectations.*
 
 #### Mandatory Physical Testing Seam Verification Protocol

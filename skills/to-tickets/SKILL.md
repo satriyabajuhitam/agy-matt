@@ -51,6 +51,8 @@ Every ticket produced by `/to-tickets` must declare unambiguous, binding executi
 - **Concrete Seam Anchors ([UP-01])**: The `**Seam:**` metadata key MUST declare an exact, concrete file path and target symbol, class, or handler anchor (format: `path/to/file.ts#symbol_or_handler`). Specifying broad directories (e.g., `src/auth/` or `components/`) or ambiguous module paths is strictly prohibited.
 - **Targeted Verification Commands ([UP-01])**: The `**Verification:**` metadata key MUST declare a targeted test command isolating specific test files, test suites, or scenario tags (e.g., `npm test -- tests/auth.test.ts -t "valid session" --bail 1` or `pytest <file> -k "<tag>" --maxfail=1`). Specifying broad repository test suites, whole-workspace build checks, or global verification scripts (`npm test`, `./scripts/verify-build.sh`) in ticket execution contracts is strictly prohibited.
 - **Tracer-Bullet Slicing Ceiling ([UP-02])**: Every generated ticket is strictly bounded to a maximum of 2 Given/When/Then scenarios. Any requirement slice or feature specification containing 3 or more acceptance scenarios MUST be automatically partitioned and decomposed into multiple distinct sequential tracer-bullet tickets (e.g., Ticket N for scenarios 1–2, Ticket N+1 for scenarios 3–4, chained with `Blocked by: N`).
+- **Physical Seam Mutual Exclusion Invariant ([SEAM-MUTEX-01])**: When establishing DAG blocking edges, the agent MUST evaluate physical file resource contention across tickets. Two or more tickets declaring the same physical source file path in their `**Seam:**` metadata (e.g. both targeting `watcher.py` or `implement_spawn.py`) MUST NEVER occupy the active unblocked frontier simultaneously. If multiple tickets touch the same source file, the downstream ticket MUST declare an explicit `Blocked by:` dependency on the upstream ticket (e.g. Ticket 03 must declare `Blocked by: 02`), serializing execution to prevent working tree contention, test pollution, and `.git/index.lock` collisions. The active unblocked frontier of a DAG MUST ONLY contain tickets targeting completely orthogonal, distinct physical files.
+
 
 ---
 
@@ -72,7 +74,8 @@ Every ticket produced by `/to-tickets` must declare unambiguous, binding executi
    - Strictly cap every ticket at a maximum of 2 Given/When/Then scenarios.
    - If any requirement slice or user story contains 3 or more scenarios, split it into distinct sequential tickets with explicit blocking edges.
 3. Explicitly declare **`Blocked by`** dependencies for each ticket (downstream feature tickets are blocked by `[PRUNE]`).
-4. Identify **The Frontier**: Tickets with no blockers (or whose blockers are already resolved). These are immediately executable.
+4. **Enforce Physical Seam Mutual Exclusion ([SEAM-MUTEX-01])**: Audit candidate unblocked frontier tickets for physical file overlap. If two or more unblocked tickets target the same physical file in `**Seam:**`, serialize them by adding a blocking edge (`Blocked by:`) to the downstream ticket. The resulting active frontier MUST contain only tickets with mutually exclusive, orthogonal file seams.
+5. Identify **The Frontier**: Tickets with no blockers (or whose blockers are already resolved), mathematically guaranteed free of physical file seam collisions. These are immediately executable.
 
 ### Step 3: Interactive Validation via Antigravity Artifacts
 1. **Mandatory Deterministic CLI Scaffolding & Prohibition of Brain Mirroring ([DISK-01], [DISK-02], [BAN-01], [ERR-SCAFFOLD-EMPTY])**:
