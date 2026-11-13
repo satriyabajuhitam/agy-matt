@@ -51,6 +51,8 @@ Arguments:
 
 Options:
   --frontier                  Spawn all unblocked frontier tickets in topological DAG order
+  --limit, --batch-size <N>   Limit number of frontier tickets to spawn (safe concurrency: <= 5)
+  --force                     Override safe concurrency threshold (>5 tabs)
   --unclaim, --reset <ticket> Release ticket claim (reset to ready-for-agent)
   --model <name>              LLM model for worker tabs (default: flash or AGY_WORKER_MODEL)
   --root <path>               Workspace or repository root directory (discovered: ${REPO_ROOT})

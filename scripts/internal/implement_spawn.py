@@ -1893,6 +1893,129 @@ def spawn_conversation_tab(
         )
 
 
+DEFAULT_MAX_CONCURRENCY: int = 5
+
+
+def format_concurrency_advisory(
+    targets: Sequence[str] | None = None,
+    *,
+    count: int | None = None,
+) -> str:
+    """
+    [CONC-02]: Formats a prominent Concurrency Advisory notice for multi-ticket worker tab spawns.
+    Alerts the operator that concurrent workers share the physical working tree and git index,
+    and advises ensuring orthogonal module seams to prevent git index lock contention and workspace thrashing.
+    """
+    tickets_list = [str(t).strip() for t in (targets or []) if str(t).strip()]
+    n = count if count is not None else len(tickets_list)
+    targets_str = f" for tickets: {', '.join(tickets_list)}" if tickets_list else ""
+    return (
+        "> [!WARNING] **Concurrency Advisory: Shared Working Tree Risks**\n"
+        f"> Concurrent worker tabs{targets_str} share the physical working tree and git index.\n"
+        "> Ensure parallel tickets touch orthogonal module seams to prevent git index lock contention and workspace thrashing."
+    )
+
+
+class BatchGovernorResult:
+    """
+    Structured outcome of the Concurrency Batch Governor ([ERR-CONC-01]).
+    Carries allowed status, candidate ticket count, threshold, diagnostic message, and force flag.
+    """
+    allowed: bool
+    ticket_count: int
+    threshold: int
+    diagnostic: str
+    forced: bool
+
+    def __init__(
+        self,
+        allowed: bool,
+        ticket_count: int,
+        threshold: int,
+        diagnostic: str = "",
+        forced: bool = False,
+    ) -> None:
+        self.allowed = allowed
+        self.ticket_count = ticket_count
+        self.threshold = threshold
+        self.diagnostic = diagnostic
+        self.forced = forced
+
+    def __bool__(self) -> bool:
+        return self.allowed
+
+    def __iter__(self):
+        return iter((self.allowed, self.diagnostic))
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, BatchGovernorResult):
+            return self.allowed == other.allowed and self.ticket_count == other.ticket_count
+        if isinstance(other, bool):
+            return self.allowed == other
+        return False
+
+
+def check_concurrency_governor(
+    targets: Sequence[str],
+    *,
+    is_frontier: bool = False,
+    threshold: int = DEFAULT_MAX_CONCURRENCY,
+    force: bool = False,
+) -> BatchGovernorResult:
+    """
+    [ERR-CONC-01]: Evaluates candidate ticket batch size against safe concurrency limit.
+    Caps simultaneous tab spawning at 5 tickets to prevent git index locking and CPU/memory thrashing.
+    If ticket count exceeds safe concurrency threshold (>5 tabs) without explicit operator override (--force),
+    halts unbounded spawning to prevent git index lock contention and workspace thrashing.
+    """
+    tickets_list = list(targets)
+    count = len(tickets_list)
+
+    if count <= threshold:
+        diag = f"Concurrency governor permitted: batch size {count} within safe threshold ({threshold})."
+        return BatchGovernorResult(
+            allowed=True,
+            ticket_count=count,
+            threshold=threshold,
+            diagnostic=diag,
+            forced=False,
+        )
+
+    if force:
+        diag = (
+            f"Concurrency governor permitted via operator override (--force): "
+            f"batch size {count} exceeds safe threshold ({threshold})."
+        )
+        return BatchGovernorResult(
+            allowed=True,
+            ticket_count=count,
+            threshold=threshold,
+            diagnostic=diag,
+            forced=True,
+        )
+
+    source_desc = "unblocked frontier" if is_frontier else "requested batch"
+    batching_hint = (
+        "Safe execution requires explicit batching (e.g. '--limit 5' or explicit ticket IDs) "
+        "or operator override ('--force')."
+        if is_frontier
+        else "Safe execution requires explicit batching (e.g. up to 5 tickets) or operator override ('--force')."
+    )
+    diagnostic = (
+        f"🛑 [ERR-CONC-01] Excessive concurrency risk: {source_desc} contains {count} parallel tickets "
+        f"(>5 concurrent tabs threshold: {threshold}).\n"
+        "Automatic unbounded spawning halted to prevent git index lock contention and workspace thrashing.\n"
+        f"{batching_hint}"
+    )
+    return BatchGovernorResult(
+        allowed=False,
+        ticket_count=count,
+        threshold=threshold,
+        diagnostic=diagnostic,
+        forced=False,
+    )
+
+
 def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
     """
     Builds the argument parser for implement-spawn.
@@ -1911,6 +2034,19 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
         "--frontier",
         action="store_true",
         help="Spawn all unblocked frontier tickets in topological DAG order.",
+    )
+    parser.add_argument(
+        "--limit",
+        "--batch-size",
+        dest="limit",
+        type=int,
+        default=None,
+        help="Maximum number of frontier tickets to spawn in a single batch (default: None).",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Override safe concurrency threshold (>5 tabs) and allow unbounded tab spawning.",
     )
     parser.add_argument(
         "--unclaim",
@@ -2031,6 +2167,11 @@ def implement_spawn_entrypoint(
             if t not in target_tickets:
                 target_tickets.append(t)
 
+    limit = getattr(args, "limit", None)
+    force = getattr(args, "force", False)
+    if limit is not None and limit > 0:
+        target_tickets = target_tickets[:limit]
+
     # [ERR-ING-01]: Validate that targets could be resolved if not in autonomous frontier or unclaim mode
     if not target_tickets and not is_frontier:
         err_msg = (
@@ -2047,6 +2188,23 @@ def implement_spawn_entrypoint(
     cycle_check = validate_ticket_blockers(root_dir=root_path)
     if cycle_check.cycle_detected:
         return SpawnExitStatus(1, message=cycle_check.diagnostic, model=resolved_model)
+
+    # [ERR-CONC-01]: Concurrency batch governor halts unbounded parallel spawning (>5 tabs)
+    if target_tickets:
+        gov_res = check_concurrency_governor(
+            target_tickets,
+            is_frontier=is_frontier,
+            threshold=DEFAULT_MAX_CONCURRENCY,
+            force=force,
+        )
+        if not gov_res.allowed:
+            return SpawnExitStatus(
+                1,
+                message=gov_res.diagnostic,
+                target_tickets=target_tickets,
+                spawned_conversations={},
+                model=resolved_model,
+            )
 
     # [EDGE-GATE-01] & [ERR-GATE-01]: Check claim conflicts and candidate ticket blockers
     if target_tickets:
@@ -2123,7 +2281,11 @@ def implement_spawn_entrypoint(
                             )
                         multi_spawned[target] = spawn_res.conversation_id or ""
 
-                    msg = f"🚀 Successfully spawned {len(multi_spawned)} worker tabs: {', '.join(multi_spawned.keys())}"
+                    advisory = format_concurrency_advisory(list(multi_spawned.keys()))
+                    msg = (
+                        f"🚀 Successfully spawned {len(multi_spawned)} worker tabs: {', '.join(multi_spawned.keys())}\n\n"
+                        f"{advisory}"
+                    )
                     return SpawnExitStatus(
                         0,
                         message=msg,

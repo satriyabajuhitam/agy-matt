@@ -22,6 +22,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.internal.implement_spawn import (
+    DEFAULT_MAX_CONCURRENCY,
+    BatchGovernorResult,
     BlockerValidationResult,
     ClaimConflictResult,
     ClaimResult,
@@ -31,9 +33,11 @@ from scripts.internal.implement_spawn import (
     UnclaimResult,
     build_worker_prompt,
     check_claim_conflicts,
+    check_concurrency_governor,
     claim_tickets_atomic,
     enforce_one_way_contract,
     extract_quoted_tickets,
+    format_concurrency_advisory,
     implement_spawn_entrypoint,
     main as implement_spawn_main,
     parse_targets,
@@ -2250,6 +2254,315 @@ else:
         self.assertIn("/implement", status_err.message)
 
 
+
+class TestConcurrencyAdvisoryAndBatchGovernor(unittest.TestCase):
+    """
+    Ticket 12: Concurrency Advisory & Excessive Batch Governor.
+    Validates [CONC-02] and [ERR-CONC-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_governor_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.log_file = Path(self.temp_dir) / "mock_agentapi.log"
+
+        # Create mock agentapi runner script with unique conversationId per ticket
+        mock_code = (
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "import os\n"
+            "import re\n"
+            "import sys\n\n"
+            f"log_file = {repr(str(self.log_file))}\n"
+            "with open(log_file, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n\n"
+            "mode = os.environ.get('MOCK_AGENTAPI_MODE', 'success')\n"
+            "if mode == 'success':\n"
+            "    prefix = os.environ.get('MOCK_AGENTAPI_UUID_PREFIX', 'aaaaaaaa-bbbb-cccc-dddd')\n"
+            "    ticket_id = '00'\n"
+            "    for arg in sys.argv:\n"
+            "        if arg.startswith('--title='):\n"
+            "            m = re.search(r'\\b(\\d{1,3})\\b', arg)\n"
+            "            if m:\n"
+            "                ticket_id = m.group(1)\n"
+            "    uuid_val = f\"{prefix}-{ticket_id.zfill(12)}\"\n"
+            "    res = {'response': {'newConversation': {'prompt': sys.argv[-1] if len(sys.argv) > 1 else '', 'conversationId': uuid_val}}}\n"
+            "    sys.stdout.write(json.dumps(res) + '\\n')\n"
+            "    sys.exit(0)\n"
+            "elif mode == 'error':\n"
+            "    sys.stderr.write('agentapi: connection refused\\n')\n"
+            "    sys.exit(1)\n"
+            "else:\n"
+            "    sys.exit(0)\n"
+        )
+        self.mock_script.write_text(mock_code, encoding="utf-8")
+        self.mock_script.chmod(0o755)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None",
+        seam: str = "scripts/example.py",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Seam:** {seam}\n\n"
+            f"## Details\n"
+            f"Implementation details for {title}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self, tickets: Sequence[tuple[str, str, str, str]]) -> Path:
+        tg = self.feature_dir / "task-graph.md"
+        rows = []
+        for tid, title, st, commit in tickets:
+            icon = "🟡" if st == "in-progress" else ("✅" if st == "resolved" else "⏳")
+            rows.append(f"| [{tid}](issues/{tid}.md) | {title} | None | {icon} {st} | {commit} |")
+        tg_text = (
+            "# Task Graph\n\n"
+            "| Ticket | Title | Blocked By | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            + "\n".join(rows)
+            + "\n"
+        )
+        tg.write_text(tg_text, encoding="utf-8")
+        return tg
+
+    def test_concurrency_advisory_and_batch_governor_unit_functions(self) -> None:
+        """
+        Unit tests for format_concurrency_advisory and check_concurrency_governor.
+        """
+        # 1. format_concurrency_advisory formatting and contents
+        adv_multi = format_concurrency_advisory(["06", "10"])
+        self.assertIn("Concurrency Advisory", adv_multi)
+        self.assertIn("Shared Working Tree Risks", adv_multi)
+        self.assertIn("06, 10", adv_multi)
+        self.assertIn("physical working tree", adv_multi)
+        self.assertIn("git index", adv_multi)
+        self.assertIn("orthogonal module seams", adv_multi)
+        self.assertIn("git index lock contention", adv_multi)
+
+        # Generic advisory with no targets
+        adv_empty = format_concurrency_advisory()
+        self.assertIn("Concurrency Advisory", adv_empty)
+        self.assertIn("physical working tree", adv_empty)
+
+        # 2. check_concurrency_governor boundaries and attributes
+        self.assertEqual(DEFAULT_MAX_CONCURRENCY, 5)
+
+        # Under or equal to threshold -> allowed
+        res_ok = check_concurrency_governor(["01", "02", "03", "04", "05"])
+        self.assertTrue(res_ok.allowed)
+        self.assertTrue(bool(res_ok))
+        self.assertEqual(res_ok.ticket_count, 5)
+        self.assertEqual(res_ok.threshold, 5)
+        self.assertFalse(res_ok.forced)
+        self.assertIn("permitted", res_ok.diagnostic.lower())
+
+        # Unpacking support
+        allowed, diag = res_ok
+        self.assertTrue(allowed)
+        self.assertIsInstance(diag, str)
+
+        # Exceeds threshold without force -> rejected with [ERR-CONC-01]
+        res_exceed = check_concurrency_governor(["01", "02", "03", "04", "05", "06"], is_frontier=True)
+        self.assertFalse(res_exceed.allowed)
+        self.assertFalse(bool(res_exceed))
+        self.assertEqual(res_exceed.ticket_count, 6)
+        self.assertIn("🛑 [ERR-CONC-01]", res_exceed.diagnostic)
+        self.assertIn("unblocked frontier contains 6", res_exceed.diagnostic)
+        self.assertIn(">5 concurrent tabs threshold", res_exceed.diagnostic)
+        self.assertIn("git index lock contention", res_exceed.diagnostic)
+        self.assertIn("workspace thrashing", res_exceed.diagnostic)
+        self.assertIn("--limit", res_exceed.diagnostic)
+        self.assertIn("--force", res_exceed.diagnostic)
+
+        # Exceeds threshold with force=True -> allowed
+        res_forced = check_concurrency_governor(["01", "02", "03", "04", "05", "06"], force=True)
+        self.assertTrue(res_forced.allowed)
+        self.assertTrue(res_forced.forced)
+        self.assertIn("override", res_forced.diagnostic.lower())
+
+        # Custom threshold
+        res_custom = check_concurrency_governor(["01", "02", "03"], threshold=2)
+        self.assertFalse(res_custom.allowed)
+        self.assertEqual(res_custom.threshold, 2)
+
+    def test_concurrency_advisory_and_batch_governor(self) -> None:
+        """
+        Integration test validating [CONC-02] and [ERR-CONC-01] through implement_spawn_entrypoint:
+        1. [CONC-02]: Multi-ticket spawning (/implement-spawn 06 10) outputs Concurrency Advisory
+           alerting operator to shared working tree risks and reminding to ensure orthogonal seams.
+        2. [ERR-CONC-01]: Unblocked frontier > 5 parallel tickets halts automatic unbounded spawning
+           with 🛑 [ERR-CONC-01], leaving all tickets in ready-for-agent without mutating disk state.
+        3. [ERR-CONC-01]: Safe batching via --limit caps frontier tickets and spawns safely.
+        4. [ERR-CONC-01]: Operator override via --force allows launching full batch.
+        5. [ERR-CONC-01]: Explicit multi-ticket list > 5 tickets halts unless --force is passed.
+        """
+        # =========================================================================
+        # 1. [CONC-02]: Multi-Ticket Spawn with Concurrency Advisory
+        # =========================================================================
+        t06 = self._create_ticket("06-diagnostics.md", "06", "Diagnostics & Seam Isolation", seam="scripts/diag.py")
+        t10 = self._create_ticket("10-spawner.md", "10", "Conversation Spawner", seam="scripts/spawn.py")
+        self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "ready-for-agent", "-"),
+            ("10", "Conversation Spawner", "ready-for-agent", "-"),
+        ])
+
+        status_multi = implement_spawn_entrypoint(
+            ["06", "10", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertEqual(status_multi.exit_code, 0)
+        self.assertEqual(status_multi.target_tickets, ["06", "10"])
+        self.assertEqual(len(status_multi.spawned_conversations), 2)
+        self.assertIn("06", status_multi.spawned_conversations)
+        self.assertIn("10", status_multi.spawned_conversations)
+
+        # [CONC-02]: Asserts prominent Concurrency Advisory notice in output
+        self.assertIn("Concurrency Advisory", status_multi.message)
+        self.assertIn("shared working tree risks", status_multi.message.lower())
+        self.assertIn("orthogonal module seams", status_multi.message.lower())
+        self.assertIn("git index", status_multi.message.lower())
+
+        # Verify tickets claimed on disk
+        self.assertIn("**Status:** in-progress", t06.read_text(encoding="utf-8"))
+        self.assertIn("**Status:** in-progress", t10.read_text(encoding="utf-8"))
+
+        # Clean up tickets 06 and 10
+        t06.unlink()
+        t10.unlink()
+
+        # =========================================================================
+        # 2. [ERR-CONC-01]: Unblocked Frontier > 5 Tickets Rejected by Governor
+        # =========================================================================
+        # Create 6 unblocked tickets
+        tickets_info: list[tuple[str, str, str, str]] = []
+        ticket_paths: list[Path] = []
+        for i in range(1, 7):
+            tid = f"{i:02d}"
+            title = f"Task Slice {tid}"
+            p = self._create_ticket(f"{tid}-task.md", tid, title, seam=f"scripts/slice_{tid}.py")
+            ticket_paths.append(p)
+            tickets_info.append((tid, title, "ready-for-agent", "-"))
+
+        self._create_task_graph(tickets_info)
+
+        # Invoke --frontier without batch limits
+        status_frontier_halt = implement_spawn_entrypoint(
+            ["--frontier", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        # Engine MUST halt unbounded spawning with exit code 1
+        self.assertEqual(status_frontier_halt.exit_code, 1)
+        self.assertEqual(status_frontier_halt.spawned_conversations, {})
+
+        # Message MUST contain [ERR-CONC-01] and excessive concurrency diagnostics
+        self.assertIn("🛑 [ERR-CONC-01]", status_frontier_halt.message)
+        self.assertIn("unblocked frontier contains 6", status_frontier_halt.message)
+        self.assertIn(">5 concurrent tabs threshold", status_frontier_halt.message)
+        self.assertIn("git index lock contention", status_frontier_halt.message)
+        self.assertIn("workspace thrashing", status_frontier_halt.message)
+        self.assertIn("--limit", status_frontier_halt.message)
+        self.assertIn("--force", status_frontier_halt.message)
+
+        # Zero disk state mutation: ALL tickets remain ready-for-agent!
+        for p in ticket_paths:
+            self.assertIn("**Status:** ready-for-agent", p.read_text(encoding="utf-8"))
+        tg_content = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertNotIn("🟡 in-progress", tg_content)
+
+        # =========================================================================
+        # 3. [ERR-CONC-01]: Safe Batching via --limit (e.g. --limit 3)
+        # =========================================================================
+        status_limit = implement_spawn_entrypoint(
+            ["--frontier", "--limit", "3", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertEqual(status_limit.exit_code, 0)
+        self.assertEqual(status_limit.target_tickets, ["01", "02", "03"])
+        self.assertEqual(len(status_limit.spawned_conversations), 3)
+
+        # 3 tabs spawned -> includes Concurrency Advisory
+        self.assertIn("Concurrency Advisory", status_limit.message)
+        self.assertIn("orthogonal module seams", status_limit.message.lower())
+
+        # First 3 tickets claimed, remaining 3 still ready-for-agent
+        self.assertIn("**Status:** in-progress", ticket_paths[0].read_text(encoding="utf-8"))
+        self.assertIn("**Status:** in-progress", ticket_paths[1].read_text(encoding="utf-8"))
+        self.assertIn("**Status:** in-progress", ticket_paths[2].read_text(encoding="utf-8"))
+        self.assertIn("**Status:** ready-for-agent", ticket_paths[3].read_text(encoding="utf-8"))
+        self.assertIn("**Status:** ready-for-agent", ticket_paths[4].read_text(encoding="utf-8"))
+        self.assertIn("**Status:** ready-for-agent", ticket_paths[5].read_text(encoding="utf-8"))
+
+        # Reset all 6 tickets back to ready-for-agent
+        for i, p in enumerate(ticket_paths):
+            tid = f"{i+1:02d}"
+            p.write_text(
+                f"# {tid}: Task Slice {tid}\n\n**Status:** ready-for-agent\n**Blocked by:** None\n**Seam:** scripts/slice_{tid}.py\n",
+                encoding="utf-8",
+            )
+        self._create_task_graph(tickets_info)
+
+        # =========================================================================
+        # 4. [ERR-CONC-01]: Operator Override via --force
+        # =========================================================================
+        status_forced = implement_spawn_entrypoint(
+            ["--frontier", "--force", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertEqual(status_forced.exit_code, 0)
+        self.assertEqual(len(status_forced.spawned_conversations), 6)
+        self.assertIn("Concurrency Advisory", status_forced.message)
+
+        # Reset all 6 tickets back to ready-for-agent
+        for i, p in enumerate(ticket_paths):
+            tid = f"{i+1:02d}"
+            p.write_text(
+                f"# {tid}: Task Slice {tid}\n\n**Status:** ready-for-agent\n**Blocked by:** None\n**Seam:** scripts/slice_{tid}.py\n",
+                encoding="utf-8",
+            )
+        self._create_task_graph(tickets_info)
+
+        # =========================================================================
+        # 5. [ERR-CONC-01]: Explicit Ticket List > 5 Tickets
+        # =========================================================================
+        status_explicit_over = implement_spawn_entrypoint(
+            ["01", "02", "03", "04", "05", "06", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertEqual(status_explicit_over.exit_code, 1)
+        self.assertIn("🛑 [ERR-CONC-01]", status_explicit_over.message)
+        self.assertIn(">5 concurrent tabs threshold", status_explicit_over.message)
+
+        # With --force
+        status_explicit_forced = implement_spawn_entrypoint(
+            ["01", "02", "03", "04", "05", "06", "--force", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertEqual(status_explicit_forced.exit_code, 0)
+        self.assertEqual(len(status_explicit_forced.spawned_conversations), 6)
+        self.assertIn("Concurrency Advisory", status_explicit_forced.message)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
