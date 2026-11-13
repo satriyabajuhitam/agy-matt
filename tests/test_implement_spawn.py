@@ -21,6 +21,7 @@ from scripts.internal.implement_spawn import (
     SpawnExitStatus,
     implement_spawn_entrypoint,
     main as implement_spawn_main,
+    parse_targets,
 )
 
 
@@ -110,6 +111,74 @@ class TestImplementSpawnScaffolding(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, f"Expected 0, stderr: {proc.stderr}")
         self.assertIn("implement-spawn initialized", proc.stdout)
+
+
+class TestNumericAndEdgeTargetIngestion(unittest.TestCase):
+    """
+    Validates [ING-01] and [EDGE-ING-01] numeric and formatted target ingestion.
+    """
+
+    def test_parse_numeric_and_edge_targets(self) -> None:
+        """
+        [ING-01] & [EDGE-ING-01]:
+        - Asserts comma-separated lists and conversational phrasing extract normalized two-digit IDs.
+        - Asserts deduplication preserves order without redundant ticket references.
+        - Asserts prefixes (#, ticket-, issue-, tiket-) and leading zeroes are stripped/normalized.
+        - Asserts issue file paths and slug suffixes are normalized to standard identifiers.
+        - Asserts empty and non-ticket conversational inputs return empty lists.
+        - Asserts implement_spawn_entrypoint extracts and normalizes target tickets into exit status.
+        """
+        # [ING-01]: Explicit numeric target ingestion
+        self.assertEqual(parse_targets("06, 10"), ["06", "10"])
+        self.assertEqual(parse_targets(["06,", "10"]), ["06", "10"])
+        self.assertEqual(parse_targets("kerjakan tiket 06 dan 10"), ["06", "10"])
+        self.assertEqual(
+            parse_targets(["kerjakan", "tiket", "06", "dan", "10"]),
+            ["06", "10"],
+        )
+        self.assertEqual(parse_targets("6 10"), ["06", "10"])
+        self.assertEqual(parse_targets(["06", "10", "06", "10"]), ["06", "10"])
+
+        # [EDGE-ING-01]: Mixed prefix formats, leading zeros, and file path normalization
+        self.assertEqual(
+            parse_targets(["#06", "ticket-10", "007-slug.md"]),
+            ["06", "10", "07"],
+        )
+        self.assertEqual(
+            parse_targets("#06 ticket-10 007"),
+            ["06", "10", "07"],
+        )
+        self.assertEqual(
+            parse_targets(["issue-03", "tiket:04", "05-something.md"]),
+            ["03", "04", "05"],
+        )
+        self.assertEqual(
+            parse_targets([".scratch/implement-spawn/issues/02-numeric-target-ingestion.md"]),
+            ["02"],
+        )
+        self.assertEqual(
+            parse_targets(["#06", "ticket-06", "06", "006-auth.md"]),
+            ["06"],
+        )
+
+        # Empty and non-numeric inputs
+        self.assertEqual(parse_targets([]), [])
+        self.assertEqual(parse_targets(""), [])
+        self.assertEqual(parse_targets(None), [])
+        self.assertEqual(parse_targets("kerjakan tiket ini"), [])
+
+        # Integration with implement_spawn_entrypoint
+        status_conv = implement_spawn_entrypoint(
+            ["kerjakan", "tiket", "06", "dan", "10", "--root", str(REPO_ROOT)]
+        )
+        self.assertEqual(status_conv.exit_code, 0)
+        self.assertEqual(status_conv.target_tickets, ["06", "10"])
+
+        status_prefixes = implement_spawn_entrypoint(
+            ["#06", "ticket-10", "007-slug.md", "--root", str(REPO_ROOT)]
+        )
+        self.assertEqual(status_prefixes.exit_code, 0)
+        self.assertEqual(status_prefixes.target_tickets, ["06", "10", "07"])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -45,6 +46,48 @@ class SpawnExitStatus(int):
         inst.target_tickets = list(target_tickets or [])
         inst.spawned_conversations = dict(spawned_conversations or {})
         return inst
+
+
+TICKET_PATTERN = re.compile(
+    r"^(?:#|(?:ticket|issue|tiket)[-_:]?#?)?(\d+)(?:[-_].*)?$",
+    re.IGNORECASE,
+)
+
+
+def parse_targets(inputs: Sequence[str] | str | None = None) -> list[str]:
+    """
+    Parses and normalizes target ticket identifiers from raw operator input.
+
+    Handles explicit numbers, comma-separated lists, varied prefixes
+    (#06, ticket-10, 007-slug.md, issue-03), natural language phrasing,
+    and deduplicates targets while preserving appearance order.
+    """
+    if inputs is None:
+        return []
+
+    raw_items: list[str] = [inputs] if isinstance(inputs, str) else list(inputs)
+    tokens: list[str] = []
+    for item in raw_items:
+        if not item:
+            continue
+        tokens.extend(tok for tok in re.split(r"[\s,;]+", item) if tok)
+
+    normalized: list[str] = []
+    for raw_token in tokens:
+        token = raw_token.strip(" \t\r\n,;()[]{}<>\"'")
+        if not token:
+            continue
+
+        token = Path(token).name
+        if token.lower().endswith((".md", ".markdown")):
+            token = token.rsplit(".", 1)[0]
+
+        match = TICKET_PATTERN.match(token)
+        if match:
+            num = int(match.group(1))
+            normalized.append(f"{num:02d}")
+
+    return list(dict.fromkeys(normalized))
 
 
 def find_workspace_root(start_path: Path | None = None) -> Path:
@@ -124,8 +167,8 @@ def implement_spawn_entrypoint(
 
     root_path = Path(args.root).resolve() if args.root else discovered_root
 
-    # Initial scaffolding handler for foundation slice
-    target_tickets: list[str] = list(args.tickets) if args.tickets else []
+    # Parse and normalize target tickets
+    target_tickets: list[str] = parse_targets(args.tickets) if args.tickets else []
     msg = f"implement-spawn initialized at {root_path}"
     return SpawnExitStatus(
         0,
