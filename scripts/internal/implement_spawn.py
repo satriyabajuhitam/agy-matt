@@ -290,6 +290,52 @@ class SpawnTabResult:
         return self.diagnostic
 
 
+class OneWayContractResult:
+    """
+    [SPAWN-03]: Structured outcome of One-Way Tab Spawning contract validation.
+    Enforces that worker prompt payloads contain zero cross-conversation IPC directives
+    or callback hooks per ADR 0049.
+    """
+    is_valid: bool
+    valid: bool
+    diagnostic: str
+    message: str
+    violations: list[str]
+    clean_prompt: str
+    prompt: str
+
+    def __init__(
+        self,
+        is_valid: bool,
+        violations: Sequence[str] | None = None,
+        diagnostic: str = "",
+        prompt: str = "",
+        clean_prompt: str = "",
+    ) -> None:
+        self.is_valid = is_valid
+        self.valid = is_valid
+        self.violations = list(violations or [])
+        self.diagnostic = diagnostic
+        self.message = diagnostic
+        self.prompt = prompt
+        self.clean_prompt = clean_prompt or prompt
+
+    def __bool__(self) -> bool:
+        return self.is_valid
+
+    def __iter__(self) -> Any:
+        return iter((self.is_valid, self.diagnostic))
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, bool):
+            return self.is_valid == other
+        return super().__eq__(other)
+
+    def __str__(self) -> str:
+        return self.diagnostic
+
+
+
 def is_status_resolved(status: str) -> bool:
     """Returns True if status string represents a resolved/completed ticket."""
     clean = status.strip().lower()
@@ -1475,6 +1521,70 @@ def build_worker_prompt(
     return f"/implement {clean_path}"
 
 
+ONE_WAY_IPC_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)\bagentapi\s+send(?:-message|_message)?\b"), "agentapi send-message directive"),
+    (re.compile(r"(?i)\bagentapi_client(?:\.py)?(?:\s+send\b|\b)"), "agentapi_client IPC instruction"),
+    (re.compile(r"(?i)\bconnectrpc\b"), "connectrpc cross-conversation channel"),
+    (re.compile(r"(?i)\bcommandCenterConversationId\b"), "commandCenterConversationId pointer"),
+    (re.compile(r"(?i)\b--callback(?:=|\s+)"), "--callback return parameter"),
+    (re.compile(r"(?i)\bcallback(?:_url)?\s*="), "callback_url return hook"),
+    (re.compile(r"(?i)\bwebhook\b"), "webhook callback directive"),
+    (re.compile(r"(?i)\bnotify[-_]parent\b"), "notify-parent return directive"),
+    (re.compile(r"(?i)\breport[-_]back\s*:\s*agentapi\b"), "report-back agentapi directive"),
+    (re.compile(r"(?i)\breturn[-_]signal\b"), "return-signal directive"),
+    (re.compile(r"(?i)\bipc[-_]channel\b"), "ipc-channel directive"),
+)
+
+
+def enforce_one_way_contract(
+    prompt: str | None,
+    *,
+    raise_on_violation: bool = False,
+) -> OneWayContractResult:
+    """
+    [SPAWN-03]: Enforces the One-Way Tab Spawning Contract (ADR 0049).
+    Verifies that worker prompt payloads contain zero cross-conversation IPC directives
+    (`agentapi send-message`), client modules (`agentapi_client`), or callback return hooks.
+    Worker sessions MUST operate purely in fire-and-forget mode, stopping under Recommend-and-Stop.
+    """
+    if prompt is None:
+        raw_prompt = ""
+    else:
+        raw_prompt = str(prompt)
+
+    violations: list[str] = []
+    for pattern, label in ONE_WAY_IPC_PATTERNS:
+        match = pattern.search(raw_prompt)
+        if match:
+            violations.append(f"{label} ('{match.group(0)}')")
+
+    if violations:
+        diagnostic = (
+            "🛑 [ERR-ONE-WAY-CONTRACT] Worker prompt violates One-Way Tab Spawning Contract (ADR 0049).\n"
+            f"Detected forbidden cross-conversation IPC directive(s): {', '.join(violations)}.\n"
+            "Worker tabs operate strictly in fire-and-forget mode and conclude under Recommend-and-Stop "
+            "without IPC return signaling."
+        )
+        if raise_on_violation:
+            raise ValueError(diagnostic)
+        return OneWayContractResult(
+            is_valid=False,
+            violations=violations,
+            diagnostic=diagnostic,
+            prompt=raw_prompt,
+        )
+
+    diagnostic = "One-way contract satisfied: prompt contains zero cross-conversation IPC directives."
+    return OneWayContractResult(
+        is_valid=True,
+        violations=[],
+        diagnostic=diagnostic,
+        prompt=raw_prompt,
+        clean_prompt=raw_prompt,
+    )
+
+
+
 def extract_conversation_id_from_payload(payload: Any) -> str | None:
     """
     [SPAWN-01]: Extracts the conversation UUID from agentapi stdout or JSON payload.
@@ -1685,7 +1795,7 @@ def spawn_conversation_tab(
 
     active_exec = executable
     if active_exec is None:
-        active_exec = os.environ.get("ANTIGRAVITY_AGENTAPI_EXE") or os.environ.get("AGENTAPI_PATH") or "agentapi"
+        active_exec = os.environ.get("AGENTAPI_PATH") or os.environ.get("AGENTAPI_BIN") or "agentapi"
 
     if isinstance(active_exec, (list, tuple)):
         cmd: list[str] = list(active_exec) + [
@@ -1706,6 +1816,9 @@ def spawn_conversation_tab(
     active_env = dict(os.environ) if env is None else dict(env)
 
     try:
+        # [SPAWN-03]: Enforce One-Way Tab Spawning Contract (ADR 0049) before dispatching agentapi
+        enforce_one_way_contract(prompt_val, raise_on_violation=True)
+
         proc = subprocess.run(
             cmd,
             capture_output=True,
@@ -1825,6 +1938,9 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
 def implement_spawn_entrypoint(
     argv: Sequence[str] | None = None,
     root_dir: Path | None = None,
+    *,
+    executable: str | Sequence[str] | None = None,
+    spawn_tabs: bool | None = None,
 ) -> SpawnExitStatus:
     """
     Primary execution seam and entrypoint for implement-spawn.
@@ -1945,6 +2061,77 @@ def implement_spawn_entrypoint(
             if not claim_res.success:
                 return SpawnExitStatus(1, message=claim_res.diagnostic, model=resolved_model)
 
+            should_spawn = False
+            if spawn_tabs is True:
+                should_spawn = True
+            elif spawn_tabs is False:
+                should_spawn = False
+            else:
+                if executable is not None or os.environ.get("AGY_SPAWN_TABS") == "1":
+                    should_spawn = True
+
+            if should_spawn:
+                # [CONC-01]: Single-ticket default safe execution path
+                if len(target_tickets) == 1:
+                    target = target_tickets[0]
+                    spawn_res = spawn_conversation_tab(
+                        target,
+                        model=resolved_model,
+                        root_dir=root_path,
+                        feature_dir=feature_dir,
+                        executable=executable,
+                    )
+                    if not spawn_res.success:
+                        return SpawnExitStatus(
+                            1,
+                            message=spawn_res.diagnostic,
+                            target_tickets=target_tickets,
+                            spawned_conversations={},
+                            model=resolved_model,
+                        )
+                    cid = spawn_res.conversation_id or ""
+                    spawned_conversations = {target: cid}
+                    msg = (
+                        f"🚀 Successfully spawned worker tab for ticket {target} (conversationId: {cid}).\n"
+                        f"Execution running in isolated tab under One-Way Contract (Recommend-and-Stop upon resolution)."
+                    )
+                    return SpawnExitStatus(
+                        0,
+                        message=msg,
+                        target_tickets=target_tickets,
+                        spawned_conversations=spawned_conversations,
+                        model=resolved_model,
+                    )
+                else:
+                    # Multi-ticket spawning (Ticket 12 handles Concurrency Advisory and batch governor)
+                    multi_spawned: dict[str, str] = {}
+                    for target in target_tickets:
+                        spawn_res = spawn_conversation_tab(
+                            target,
+                            model=resolved_model,
+                            root_dir=root_path,
+                            feature_dir=feature_dir,
+                            executable=executable,
+                        )
+                        if not spawn_res.success:
+                            return SpawnExitStatus(
+                                1,
+                                message=spawn_res.diagnostic,
+                                target_tickets=target_tickets,
+                                spawned_conversations=multi_spawned,
+                                model=resolved_model,
+                            )
+                        multi_spawned[target] = spawn_res.conversation_id or ""
+
+                    msg = f"🚀 Successfully spawned {len(multi_spawned)} worker tabs: {', '.join(multi_spawned.keys())}"
+                    return SpawnExitStatus(
+                        0,
+                        message=msg,
+                        target_tickets=target_tickets,
+                        spawned_conversations=multi_spawned,
+                        model=resolved_model,
+                    )
+
     if is_frontier and not target_tickets:
         msg = "⏳ Standby: No unblocked frontier tickets ready for execution."
     elif target_tickets:
@@ -1964,7 +2151,7 @@ def main(argv: Sequence[str] | None = None) -> SpawnExitStatus:
     """
     Main entrypoint wrapper for CLI execution.
     """
-    status = implement_spawn_entrypoint(argv)
+    status = implement_spawn_entrypoint(argv, spawn_tabs=True)
     if status.code == 0:
         if status.message:
             sys.stdout.write(status.message + "\n")

@@ -25,12 +25,14 @@ from scripts.internal.implement_spawn import (
     BlockerValidationResult,
     ClaimConflictResult,
     ClaimResult,
+    OneWayContractResult,
     SpawnExitStatus,
     SpawnTabResult,
     UnclaimResult,
     build_worker_prompt,
     check_claim_conflicts,
     claim_tickets_atomic,
+    enforce_one_way_contract,
     extract_quoted_tickets,
     implement_spawn_entrypoint,
     main as implement_spawn_main,
@@ -2002,5 +2004,252 @@ else:
         self.assertIn("````bash", err_output)
 
 
+
+class TestOneWayContractAndSingleTicketSafety(unittest.TestCase):
+    """
+    Ticket 11: One-Way Worker Termination & Single-Ticket Safety.
+    Validates [SPAWN-03] and [CONC-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_oneway_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.log_file = Path(self.temp_dir) / "mock_agentapi.log"
+
+        # Create mock agentapi runner script
+        self.mock_script.write_text(
+            f"""#!/usr/bin/env python3
+import json
+import os
+import sys
+
+log_file = {repr(str(self.log_file))}
+with open(log_file, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv) + "\\n")
+
+mode = os.environ.get("MOCK_AGENTAPI_MODE", "success")
+if mode == "success":
+    uuid_val = os.environ.get("MOCK_AGENTAPI_UUID", "cccccccc-1111-2222-3333-444444444444")
+    res = {{"response": {{"newConversation": {{"prompt": sys.argv[-1] if len(sys.argv) > 1 else "", "conversationId": uuid_val}}}}}}
+    sys.stdout.write(json.dumps(res) + "\\n")
+    sys.exit(0)
+elif mode == "error":
+    sys.stderr.write("agentapi: connection refused\\n")
+    sys.exit(1)
+else:
+    sys.exit(0)
+""",
+            encoding="utf-8",
+        )
+        self.mock_script.chmod(0o755)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n\n"
+            f"## Details\n"
+            f"Implementation details for {title}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self, tickets: Sequence[tuple[str, str, str, str]]) -> Path:
+        tg = self.feature_dir / "task-graph.md"
+        rows = []
+        for tid, title, st, commit in tickets:
+            icon = "🟡" if st == "in-progress" else ("✅" if st == "resolved" else "⏳")
+            rows.append(f"| [{tid}](issues/{tid}.md) | {title} | None | {icon} {st} | {commit} |")
+        tg_text = (
+            "# Task Graph\n\n"
+            "| Ticket | Title | Blocked By | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            + "\n".join(rows)
+            + "\n"
+        )
+        tg.write_text(tg_text, encoding="utf-8")
+        return tg
+
+    def test_one_way_contract_and_single_ticket_safety(self) -> None:
+        """
+        Master test case validating [SPAWN-03] and [CONC-01]:
+        1. [SPAWN-03]: enforce_one_way_contract validates prompt payloads, strictly rejecting
+           cross-conversation IPC directives (`agentapi send-message`, `agentapi send`,
+           `agentapi_client`, `connectrpc`, `--callback`, `webhook`, `notify-parent`).
+        2. [SPAWN-03]: Contract result implements truthiness, iteration unpacking, and equality.
+        3. [SPAWN-03]: Calling spawn_conversation_tab with IPC directive rejects tab creation,
+           rolls back claimed ticket, and emits 🛑 [ERR-ONE-WAY-CONTRACT].
+        4. [CONC-01]: Single-ticket execution (/implement-spawn 06) spawns exactly one fresh tab,
+           updates disk frontmatter and task-graph.md to in-progress, and reports success cleanly.
+        5. [CONC-01]: Command Center output contains NO multi-tab concurrency contention notices
+           or Concurrency Advisory warnings.
+        6. [CONC-01]: Single-ticket execution handles shorthand identifiers (#06, ticket-06).
+        7. [CONC-01]: Single-ticket execution rolls back cleanly upon spawn subprocess failure.
+        """
+        # =========================================================================
+        # 1. [SPAWN-03]: enforce_one_way_contract Contract Verification
+        # =========================================================================
+        valid_prompt_1 = "/implement .scratch/test-feature/issues/06-diagnostics.md"
+        valid_prompt_2 = "/implement .scratch/feature/issues/11-one-way.md"
+
+        res_v1 = enforce_one_way_contract(valid_prompt_1)
+        self.assertIsInstance(res_v1, OneWayContractResult)
+        self.assertTrue(res_v1.is_valid)
+        self.assertTrue(res_v1.valid)
+        self.assertTrue(bool(res_v1))
+        self.assertEqual(res_v1, True)
+        self.assertEqual(res_v1.violations, [])
+        self.assertIn("satisfied", res_v1.diagnostic.lower())
+
+        # Unpacking support
+        valid_bool, valid_diag = res_v1
+        self.assertTrue(valid_bool)
+        self.assertIn("satisfied", valid_diag.lower())
+
+        # Forbidden IPC directives
+        forbidden_prompts = [
+            "/implement .scratch/test/issues/01.md\nagentapi send-message conv-123 done",
+            "/implement .scratch/test/issues/01.md --callback=http://localhost:8080/done",
+            "/implement .scratch/test/issues/01.md\nReport-Back: agentapi_client.py send conv-999",
+            "/implement .scratch/test/issues/01.md with connectrpc return channel",
+            "/implement .scratch/test/issues/01.md --webhook https://example.com/callback",
+            "/implement .scratch/test/issues/01.md and notify-parent on exit",
+            "/implement .scratch/test/issues/01.md with commandCenterConversationId=xyz",
+        ]
+
+        for bad_prompt in forbidden_prompts:
+            res_bad = enforce_one_way_contract(bad_prompt)
+            self.assertFalse(res_bad.is_valid, f"Prompt should be invalid: {bad_prompt}")
+            self.assertFalse(bool(res_bad))
+            self.assertEqual(res_bad, False)
+            self.assertTrue(len(res_bad.violations) > 0)
+            self.assertIn("🛑 [ERR-ONE-WAY-CONTRACT]", res_bad.diagnostic)
+
+            # raise_on_violation=True must raise ValueError
+            with self.assertRaises(ValueError) as cm:
+                enforce_one_way_contract(bad_prompt, raise_on_violation=True)
+            self.assertIn("🛑 [ERR-ONE-WAY-CONTRACT]", str(cm.exception))
+
+        # =========================================================================
+        # 2. [SPAWN-03]: spawn_conversation_tab Rejects IPC & Rolls Back
+        # =========================================================================
+        t06 = self._create_ticket(
+            "06-diagnostics.md",
+            "06",
+            "Diagnostics & Seam Isolation",
+            status="in-progress",
+        )
+        self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "in-progress", "-")
+        ])
+
+        bad_ipc_prompt = "/implement .scratch/test-feature/issues/06-diagnostics.md\nagentapi send-message cc-123"
+        res_spawn_bad = spawn_conversation_tab(
+            "06",
+            prompt=bad_ipc_prompt,
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertFalse(res_spawn_bad.success)
+        self.assertIn("🛑 [ERR-ONE-WAY-CONTRACT]", res_spawn_bad.diagnostic)
+        self.assertEqual(res_spawn_bad.rolled_back, ["06"])
+        # Check ticket rolled back on disk to ready-for-agent
+        self.assertIn("**Status:** ready-for-agent", t06.read_text(encoding="utf-8"))
+
+        # =========================================================================
+        # 3. [CONC-01]: Single-Ticket Safe Execution Path (Clean Tab Spawning)
+        # =========================================================================
+        expected_uuid = "99999999-8888-7777-6666-555555555555"
+        os.environ["MOCK_AGENTAPI_MODE"] = "success"
+        os.environ["MOCK_AGENTAPI_UUID"] = expected_uuid
+
+        status_single = implement_spawn_entrypoint(
+            ["06", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertEqual(status_single.exit_code, 0)
+        self.assertEqual(status_single.target_tickets, ["06"])
+        self.assertEqual(len(status_single.spawned_conversations), 1)
+        self.assertEqual(status_single.spawned_conversations.get("06"), expected_uuid)
+
+        # Ticket and task graph updated to in-progress
+        self.assertIn("**Status:** in-progress", t06.read_text(encoding="utf-8"))
+        tg_content = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("🟡 in-progress", tg_content)
+
+        # Command Center message confirms single tab launch
+        self.assertIn("06", status_single.message)
+        self.assertIn(expected_uuid, status_single.message)
+
+        # [CONC-01]: Asserts ZERO multi-tab concurrency contention notices
+        self.assertNotIn("Concurrency Advisory", status_single.message)
+        self.assertNotIn("concurrency contention", status_single.message.lower())
+        self.assertNotIn("shared working tree risks", status_single.message.lower())
+
+        # =========================================================================
+        # 4. [CONC-01]: Shorthand Identifiers (#06, ticket-06) Single-Ticket Execution
+        # =========================================================================
+        # Reset ticket to ready-for-agent first
+        t06.write_text(
+            "# 06: Diagnostics & Seam Isolation\n\n**Status:** ready-for-agent\n**Blocked by:** None\n",
+            encoding="utf-8",
+        )
+        self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "ready-for-agent", "-")
+        ])
+
+        status_shorthand = implement_spawn_entrypoint(
+            ["#06", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertEqual(status_shorthand.exit_code, 0)
+        self.assertEqual(status_shorthand.target_tickets, ["06"])
+        self.assertEqual(status_shorthand.spawned_conversations.get("06"), expected_uuid)
+        self.assertNotIn("Concurrency Advisory", status_shorthand.message)
+
+        # =========================================================================
+        # 5. [CONC-01]: Single-Ticket Failure Rolls Back Cleanly
+        # =========================================================================
+        # Set ticket back to ready-for-agent
+        t06.write_text(
+            "# 06: Diagnostics & Seam Isolation\n\n**Status:** ready-for-agent\n**Blocked by:** None\n",
+            encoding="utf-8",
+        )
+        self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "ready-for-agent", "-")
+        ])
+
+        os.environ["MOCK_AGENTAPI_MODE"] = "error"
+        status_err = implement_spawn_entrypoint(
+            ["06", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertEqual(status_err.exit_code, 1)
+        self.assertEqual(status_err.spawned_conversations, {})
+        # Verify rolled back on disk to ready-for-agent
+        self.assertIn("**Status:** ready-for-agent", t06.read_text(encoding="utf-8"))
+        tg_err = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("⏳ ready-for-agent", tg_err)
+        # Verify fallback command in diagnostic message
+        self.assertIn("````bash", status_err.message)
+        self.assertIn("/implement", status_err.message)
+
+
 if __name__ == "__main__":
     unittest.main()
+
