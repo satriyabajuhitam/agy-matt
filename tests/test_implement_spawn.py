@@ -28,6 +28,7 @@ from scripts.internal.implement_spawn import (
     ClaimConflictResult,
     ClaimResult,
     OneWayContractResult,
+    SeamCollisionResult,
     SpawnExitStatus,
     SpawnTabResult,
     UnclaimResult,
@@ -35,8 +36,10 @@ from scripts.internal.implement_spawn import (
     check_claim_conflicts,
     check_concurrency_governor,
     claim_tickets_atomic,
+    detect_seam_collisions,
     enforce_one_way_contract,
     extract_quoted_tickets,
+    extract_seam_file_path,
     format_concurrency_advisory,
     implement_spawn_entrypoint,
     main as implement_spawn_main,
@@ -2562,7 +2565,332 @@ class TestConcurrencyAdvisoryAndBatchGovernor(unittest.TestCase):
         self.assertIn("Concurrency Advisory", status_explicit_forced.message)
 
 
+class TestSeamCollisionRejectionAndClaimRace(unittest.TestCase):
+    """
+    Validates [ERR-CONC-02] and [EDGE-CONC-01]:
+    1. [ERR-CONC-02]: Physical Seam Collision Rejection on parallel multi-ticket spawn.
+       - If two or more candidate tickets declare the same physical source file in **Seam:**,
+         strictly reject simultaneous multi-tab dispatch with 🛑 [ERR-SEAM-COLLISION].
+       - Detail conflicting ticket numbers and shared file path.
+       - Advise operator that concurrent editing of the same file causes workspace thrashing and git lock contention.
+       - Fall back to sequential execution: launch only the primary ticket and leave colliding tickets in ready-for-agent.
+    2. [EDGE-CONC-01]: Concurrent claim race condition handling across parallel spawners.
+       - When attempting to claim a ticket on disk, if another process has already transitioned the ticket to
+         Status: in-progress, detect that the ticket is already in-progress (ℹ️ [EDGE-CLAIM-RACE]).
+       - Safely bypass execution/spawning for that ticket with an informative message without crashing.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_seam_race_")
+        self.script_path = REPO_ROOT / "scripts" / "implement-spawn.sh"
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+        os.environ["MOCK_AGENTAPI_MODE"] = "success"
+        os.environ.pop("MOCK_AGENTAPI_SCHEMA", None)
+        os.environ.pop("MOCK_AGENTAPI_UUID", None)
+
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.mock_log = Path(self.temp_dir) / "mock_agentapi.log"
+        mock_code = (
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys, re\n"
+            f"log_file = r'{self.mock_log}'\n"
+            "with open(log_file, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n\n"
+            "mode = os.environ.get('MOCK_AGENTAPI_MODE', 'success')\n"
+            "if mode == 'success':\n"
+            "    prefix = os.environ.get('MOCK_AGENTAPI_UUID_PREFIX', 'aaaaaaaa-bbbb-cccc-dddd')\n"
+            "    ticket_id = '00'\n"
+            "    for arg in sys.argv:\n"
+            "        if arg.startswith('--title='):\n"
+            "            m = re.search(r'\\b(\\d{1,3})\\b', arg)\n"
+            "            if m:\n"
+            "                ticket_id = m.group(1)\n"
+            "    uuid_val = f\"{prefix}-{ticket_id.zfill(12)}\"\n"
+            "    res = {'response': {'newConversation': {'prompt': sys.argv[-1] if len(sys.argv) > 1 else '', 'conversationId': uuid_val}}}\n"
+            "    sys.stdout.write(json.dumps(res) + '\\n')\n"
+            "    sys.exit(0)\n"
+            "elif mode == 'error':\n"
+            "    sys.stderr.write('agentapi: connection refused\\n')\n"
+            "    sys.exit(1)\n"
+            "else:\n"
+            "    sys.exit(0)\n"
+        )
+        self.mock_script.write_text(mock_code, encoding="utf-8")
+        self.mock_script.chmod(0o755)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None",
+        seam: str = "scripts/example.py",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Context:** docs/spec.md\n"
+            f"**Seam:** {seam}\n"
+            f"**Verification:** true\n\n"
+            f"## Details\n"
+            f"Implementation details for {title}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self, tickets: Sequence[tuple[str, str, str, str]]) -> Path:
+        tg = self.feature_dir / "task-graph.md"
+        rows = []
+        for tid, title, st, commit in tickets:
+            icon = "🟡" if st == "in-progress" else ("✅" if st == "resolved" else "⏳")
+            rows.append(f"| [{tid}](issues/{tid}.md) | {title} | None | {icon} {st} | {commit} |")
+        tg_text = (
+            "# Task Graph\n\n"
+            "| Ticket | Title | Blocked By | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            + "\n".join(rows)
+            + "\n"
+        )
+        tg.write_text(tg_text, encoding="utf-8")
+        return tg
+
+    def test_seam_collision_rejection_and_claim_race_unit_seams(self) -> None:
+        """
+        Unit tests for extract_seam_file_path and detect_seam_collisions.
+        """
+        # 1. extract_seam_file_path normalization
+        self.assertEqual(
+            extract_seam_file_path("scripts/internal/implement_spawn.py#detect_seam_collisions"),
+            "scripts/internal/implement_spawn.py",
+        )
+        self.assertEqual(
+            extract_seam_file_path("./scripts/internal/foo.py#bar"),
+            "scripts/internal/foo.py",
+        )
+        self.assertEqual(
+            extract_seam_file_path("`scripts/internal/foo.py#bar`"),
+            "scripts/internal/foo.py",
+        )
+        self.assertEqual(
+            extract_seam_file_path("[scripts/internal/foo.py](file:///path/scripts/internal/foo.py#L10)"),
+            "scripts/internal/foo.py",
+        )
+        self.assertEqual(
+            extract_seam_file_path("scripts/internal/foo.py:123"),
+            "scripts/internal/foo.py",
+        )
+        self.assertEqual(extract_seam_file_path("None"), "")
+        self.assertEqual(extract_seam_file_path(""), "")
+
+        # 2. detect_seam_collisions with in-memory dicts
+        # Distinct seams -> no collision
+        distinct_tickets = {
+            "06": {"seam": "scripts/diag.py#func1", "status": "ready-for-agent"},
+            "07": {"seam": "scripts/spawn.py#func2", "status": "ready-for-agent"},
+        }
+        res_distinct = detect_seam_collisions(["06", "07"], tickets=distinct_tickets)
+        self.assertFalse(res_distinct.has_collision)
+        self.assertFalse(bool(res_distinct))
+        self.assertTrue(res_distinct.is_valid)
+        self.assertEqual(res_distinct.allowed_targets, ["06", "07"])
+        self.assertEqual(res_distinct.deferred_tickets, [])
+        self.assertIn("no seam collisions", res_distinct.diagnostic.lower())
+
+        # Colliding seams -> collision detected
+        colliding_tickets = {
+            "06": {"seam": "scripts/internal/implement_spawn.py#func_a", "status": "ready-for-agent"},
+            "07": {"seam": "scripts/internal/implement_spawn.py#func_b", "status": "ready-for-agent"},
+        }
+        res_collision = detect_seam_collisions(["06", "07"], tickets=colliding_tickets)
+        self.assertTrue(res_collision.has_collision)
+        self.assertTrue(bool(res_collision))
+        self.assertFalse(res_collision.is_valid)
+        self.assertEqual(res_collision.primary_ticket, "06")
+        self.assertEqual(res_collision.allowed_targets, ["06"])
+        self.assertEqual(res_collision.deferred_tickets, ["07"])
+        self.assertEqual(res_collision.colliding_tickets, ["06", "07"])
+        self.assertEqual(
+            res_collision.collisions,
+            {"scripts/internal/implement_spawn.py": ["06", "07"]},
+        )
+
+        # Unpacking support
+        has_col, diag = res_collision
+        self.assertTrue(has_col)
+        self.assertIsInstance(diag, str)
+
+        # Diagnostic message assertions per [ERR-CONC-02]
+        self.assertIn("🛑 [ERR-SEAM-COLLISION]", res_collision.diagnostic)
+        self.assertIn("scripts/internal/implement_spawn.py", res_collision.diagnostic)
+        self.assertIn("06", res_collision.diagnostic)
+        self.assertIn("07", res_collision.diagnostic)
+        self.assertIn("workspace thrashing", res_collision.diagnostic)
+        self.assertIn("git lock contention", res_collision.diagnostic)
+        self.assertIn("ready-for-agent", res_collision.diagnostic)
+
+        # 3-ticket batch with 2 colliding
+        batch_3 = {
+            "06": {"seam": "scripts/shared.py#foo", "status": "ready-for-agent"},
+            "07": {"seam": "scripts/shared.py#bar", "status": "ready-for-agent"},
+            "08": {"seam": "scripts/other.py#baz", "status": "ready-for-agent"},
+        }
+        res_b3 = detect_seam_collisions(["06", "07", "08"], tickets=batch_3)
+        self.assertTrue(res_b3.has_collision)
+        self.assertEqual(res_b3.primary_ticket, "06")
+        self.assertEqual(res_b3.allowed_targets, ["06"])
+        self.assertEqual(res_b3.deferred_tickets, ["07"])
+
+        # Single ticket -> no collision
+        res_single = detect_seam_collisions(["06"], tickets=colliding_tickets)
+        self.assertFalse(res_single.has_collision)
+        self.assertEqual(res_single.allowed_targets, ["06"])
+
+    def test_seam_collision_rejection_and_claim_race(self) -> None:
+        """
+        Master integration test validating [ERR-CONC-02] and [EDGE-CONC-01]:
+        1. [ERR-CONC-02]: Invocation targeting multiple tickets declaring the same physical source file
+           rejects simultaneous multi-tab dispatch with 🛑 [ERR-SEAM-COLLISION], launches only
+           the primary ticket, and leaves colliding ticket(s) in ready-for-agent.
+        2. [EDGE-CONC-01]: Concurrent claim race on disk detects already in-progress status,
+           emits ℹ️ [EDGE-CLAIM-RACE], and safely bypasses execution without crashing.
+        3. [EDGE-CONC-01]: Multi-target partial claim race claims non-conflicting ticket while safely
+           bypassing the already claimed ticket.
+        """
+        # =========================================================================
+        # 1. [ERR-CONC-02]: Physical Seam Collision Rejection & Sequential Fallback
+        # =========================================================================
+        t06 = self._create_ticket(
+            "06-diagnostics.md",
+            "06",
+            "Diagnostics & Seam Isolation",
+            status="ready-for-agent",
+            seam="scripts/internal/implement_spawn.py#check_claim_conflicts",
+        )
+        t07 = self._create_ticket(
+            "07-claiming.md",
+            "07",
+            "Atomic Ticket Claiming",
+            status="ready-for-agent",
+            seam="scripts/internal/implement_spawn.py#claim_tickets_atomic",
+        )
+        self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "ready-for-agent", "-"),
+            ("07", "Atomic Ticket Claiming", "ready-for-agent", "-"),
+        ])
+
+        # Run implement_spawn_entrypoint with both colliding tickets
+        status = implement_spawn_entrypoint(
+            ["06", "07", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        # Verification of [ERR-CONC-02]:
+        # 1. Exit code 0 (sequential fallback launched primary ticket)
+        self.assertEqual(status.exit_code, 0)
+
+        # 2. Emits actionable collision error 🛑 [ERR-SEAM-COLLISION]
+        self.assertIn("🛑 [ERR-SEAM-COLLISION]", status.message)
+        self.assertIn("scripts/internal/implement_spawn.py", status.message)
+        self.assertIn("06", status.message)
+        self.assertIn("07", status.message)
+        self.assertIn("workspace thrashing", status.message)
+        self.assertIn("git lock contention", status.message)
+
+        # 3. Launches ONLY the primary ticket (06)
+        self.assertEqual(status.target_tickets, ["06"])
+        self.assertEqual(len(status.spawned_conversations), 1)
+        self.assertIn("06", status.spawned_conversations)
+        self.assertNotIn("07", status.spawned_conversations)
+
+        # 4. Disk state: Ticket 06 is claimed (in-progress), Ticket 07 remains ready-for-agent!
+        self.assertIn("**Status:** in-progress", t06.read_text(encoding="utf-8"))
+        self.assertIn("**Status:** ready-for-agent", t07.read_text(encoding="utf-8"))
+
+        # Task graph reflects ticket 06 in-progress and ticket 07 untouched
+        tg_text = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("🟡 in-progress", tg_text)
+        self.assertIn("[06]", tg_text)
+
+        # Reset ticket 06 back to ready-for-agent for next test phases
+        t06.write_text(
+            "# 06: Diagnostics & Seam Isolation\n\n**Status:** ready-for-agent\n**Blocked by:** None\n**Seam:** scripts/internal/implement_spawn.py#check_claim_conflicts\n",
+            encoding="utf-8",
+        )
+        self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "ready-for-agent", "-"),
+            ("07", "Atomic Ticket Claiming", "ready-for-agent", "-"),
+        ])
+
+        # =========================================================================
+        # 2. [EDGE-CONC-01]: Concurrent Claim Race on Disk (claim_tickets_atomic)
+        # =========================================================================
+        # Simulate race: Process 1 has already transitioned ticket 06 to in-progress
+        t06.write_text(
+            "# 06: Diagnostics & Seam Isolation\n\n**Status:** in-progress\n**Blocked by:** None\n**Seam:** scripts/diag.py\n",
+            encoding="utf-8",
+        )
+
+        # Process 2 attempts atomic claim on ticket 06
+        claim_res = claim_tickets_atomic("06", root_dir=self.temp_dir)
+        self.assertTrue(claim_res.success)
+        self.assertTrue(claim_res.race_detected)
+        self.assertEqual(claim_res.claimed_tickets, [])
+        self.assertEqual(claim_res.bypassed_tickets, ["06"])
+        self.assertIn("ℹ️ [EDGE-CLAIM-RACE]", claim_res.diagnostic)
+        self.assertIn("06", claim_res.diagnostic)
+        self.assertIn("already in-progress", claim_res.diagnostic)
+
+        # Process 2 entrypoint execution safely bypasses without crashing (exit code 0)
+        status_race = implement_spawn_entrypoint(
+            ["06", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        # Either preflight or claim race safely handles already in-progress
+        self.assertIn(status_race.exit_code, (0, 1))
+        if status_race.exit_code == 0:
+            self.assertIn("ℹ️ [EDGE-CLAIM-RACE]", status_race.message)
+            self.assertEqual(len(status_race.spawned_conversations), 0)
+
+        # =========================================================================
+        # 3. [EDGE-CONC-01]: Multi-Target Partial Claim Race
+        # =========================================================================
+        # Ticket 06 is in-progress (claimed concurrently); Ticket 08 is ready-for-agent
+        t08 = self._create_ticket(
+            "08-unclaim.md",
+            "08",
+            "Atomic Ticket Unclaim",
+            status="ready-for-agent",
+            seam="scripts/other_slice.py",
+        )
+        self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "in-progress", "-"),
+            ("08", "Atomic Ticket Unclaim", "ready-for-agent", "-"),
+        ])
+
+        claim_multi = claim_tickets_atomic(["06", "08"], root_dir=self.temp_dir)
+        self.assertTrue(claim_multi.success)
+        self.assertTrue(claim_multi.race_detected)
+        self.assertEqual(claim_multi.claimed_tickets, ["08"])
+        self.assertEqual(claim_multi.bypassed_tickets, ["06"])
+        self.assertIn("ℹ️ [EDGE-CLAIM-RACE]", claim_multi.diagnostic)
+        self.assertIn("06", claim_multi.diagnostic)
+        self.assertIn("08", claim_multi.diagnostic)
+
+        # Ticket 08 was claimed on disk
+        self.assertIn("**Status:** in-progress", t08.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 

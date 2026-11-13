@@ -166,7 +166,8 @@ class ClaimResult:
     [CLAIM-01] & [ERR-CLAIM-01]:
     Structured outcome of atomic ticket claiming transaction.
     Carries transaction pass/fail status, actionable diagnostics,
-    claimed ticket identifiers, failed ticket (if any), and rolled back tickets.
+    claimed ticket identifiers, failed ticket (if any), rolled back tickets,
+    and bypassed ticket identifiers in case of concurrent claim races ([EDGE-CONC-01]).
     """
     success: bool
     is_success: bool
@@ -175,6 +176,8 @@ class ClaimResult:
     claimed_tickets: list[str]
     failed_ticket: str | None
     rolled_back: list[str]
+    bypassed_tickets: list[str]
+    race_detected: bool
 
     def __init__(
         self,
@@ -183,6 +186,8 @@ class ClaimResult:
         claimed_tickets: Sequence[str] | None = None,
         failed_ticket: str | None = None,
         rolled_back: Sequence[str] | None = None,
+        bypassed_tickets: Sequence[str] | None = None,
+        race_detected: bool = False,
     ) -> None:
         self.success = success
         self.is_success = success
@@ -191,12 +196,80 @@ class ClaimResult:
         self.claimed_tickets = list(claimed_tickets or [])
         self.failed_ticket = failed_ticket
         self.rolled_back = list(rolled_back or [])
+        self.bypassed_tickets = list(bypassed_tickets or [])
+        self.race_detected = race_detected
 
     def __bool__(self) -> bool:
         return self.success
 
     def __iter__(self) -> Any:
         return iter((self.success, self.diagnostic))
+
+
+class SeamCollisionResult:
+    """
+    [ERR-CONC-02]: Structured outcome of Physical Seam Collision Detection.
+    Carries collision detection status, shared physical files, colliding ticket identifiers,
+    primary allowed ticket(s), deferred tickets, and actionable diagnostic message.
+    """
+    has_collision: bool
+    diagnostic: str
+    collisions: dict[str, list[str]]
+    colliding_tickets: list[str]
+    deferred_tickets: list[str]
+    allowed_targets: list[str]
+    primary_ticket: str | None
+
+    def __init__(
+        self,
+        has_collision: bool = False,
+        diagnostic: str = "",
+        collisions: dict[str, list[str]] | None = None,
+        colliding_tickets: Sequence[str] | None = None,
+        deferred_tickets: Sequence[str] | None = None,
+        allowed_targets: Sequence[str] | None = None,
+        primary_ticket: str | None = None,
+    ) -> None:
+        self.has_collision = has_collision
+        self.diagnostic = diagnostic
+        self.collisions = dict(collisions or {})
+        self.colliding_tickets = list(colliding_tickets or [])
+        self.deferred_tickets = list(deferred_tickets or [])
+        self.allowed_targets = list(allowed_targets or [])
+        self.primary_ticket = primary_ticket
+
+    @property
+    def allowed_tickets(self) -> list[str]:
+        return self.allowed_targets
+
+    @property
+    def primary_tickets(self) -> list[str]:
+        return [self.primary_ticket] if self.primary_ticket else []
+
+    @property
+    def is_valid(self) -> bool:
+        return not self.has_collision
+
+    @property
+    def has_conflict(self) -> bool:
+        return self.has_collision
+
+    def __bool__(self) -> bool:
+        return self.has_collision
+
+    def __iter__(self) -> Any:
+        return iter((self.has_collision, self.diagnostic))
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, SeamCollisionResult):
+            return (
+                self.has_collision == other.has_collision
+                and self.collisions == other.collisions
+                and self.allowed_targets == other.allowed_targets
+            )
+        if isinstance(other, bool):
+            return self.has_collision == other
+        return False
 
 
 class UnclaimResult(ClaimResult):
@@ -346,6 +419,61 @@ def is_status_in_progress(status: str) -> bool:
     """Returns True if status string represents an actively claimed/in-progress ticket."""
     clean = status.strip().lower().replace("_", "-")
     return "in-progress" in clean or "in progress" in clean or "claimed" in clean or "🟡" in clean
+
+
+def extract_seam_file_path(raw_seam: Any, root_dir: Path | str | None = None) -> str:
+    """
+    Extracts and normalizes the physical source file path from a ticket's Seam metadata.
+    Strips symbol anchors (#func, #L10), line numbers (:123), quotes, backticks, and markdown links.
+    Normalizes path separators and strips ./ prefixes.
+    """
+    if not raw_seam:
+        return ""
+    val = str(raw_seam).strip()
+    if val.lower() in ("none", "null", "n/a", "na", "-", "[]", ""):
+        return ""
+
+    # If markdown link: [label](url)
+    m_link = re.match(r"^\[([^\]]+)\]\(([^)]+)\)", val)
+    if m_link:
+        val = m_link.group(1).strip()
+
+    # Strip surrounding backticks, quotes, brackets
+    val = val.strip("`'\" \t\r\n")
+
+    # If file URI: file:///...
+    if val.startswith("file://"):
+        val = val[len("file://"):]
+
+    # Remove symbol anchor after #
+    if "#" in val:
+        val = val.split("#", 1)[0].strip()
+
+    # Remove trailing colon + symbol or line number if looks like path:123 or path:func
+    if ":" in val:
+        parts = val.split(":")
+        if len(parts) == 2 and len(parts[0]) > 1:
+            val = parts[0].strip()
+
+    val = val.strip("`'\" \t\r\n")
+    if not val:
+        return ""
+
+    val = val.replace("\\", "/")
+
+    if root_dir:
+        try:
+            r_path = Path(root_dir).resolve()
+            p_obj = Path(val)
+            if p_obj.is_absolute() and p_obj.is_relative_to(r_path):
+                val = str(p_obj.relative_to(r_path)).replace("\\", "/")
+        except Exception:
+            pass
+
+    norm = os.path.normpath(val).replace("\\", "/")
+    if norm == ".":
+        return ""
+    return norm
 
 
 TICKET_PATTERN = re.compile(
@@ -582,12 +710,22 @@ def scan_feature_tickets(feature_dir: Path) -> dict[str, dict[str, Any]]:
 
         blockers = parse_ticket_blockers(raw_blockers)
 
+        raw_seam: str = ""
+        m_seam = re.search(r"\*\*Seam:\*\*\s*([^\n\r]+)", content, re.IGNORECASE)
+        if not m_seam:
+            m_seam = re.search(r"^(?:seam|target[-_]seam):\s*([^\n\r]+)", content, re.IGNORECASE | re.MULTILINE)
+        if m_seam:
+            raw_seam = m_seam.group(1).strip()
+        seam_file = extract_seam_file_path(raw_seam)
+
         scanned[ticket_id] = {
             "id": ticket_id,
             "filename": f.name,
             "path": f,
             "status": status,
             "blockers": blockers,
+            "seam": raw_seam,
+            "seam_file": seam_file,
         }
 
     tg_path = feature_dir / "task-graph.md"
@@ -913,6 +1051,7 @@ def claim_tickets_atomic(
     issues_dir = feature_dir / "issues"
     validator = ManifestValidator()
     resolved_tickets: list[tuple[str, Path]] = []
+    already_in_progress: list[str] = []
 
     # 1. Pre-validate all target tickets before mutating anything
     for tid in normalized_targets:
@@ -983,7 +1122,30 @@ def claim_tickets_atomic(
                     failed_ticket=tid,
                 )
 
+        # [EDGE-CONC-01]: Check if ticket is already in-progress on disk due to concurrent claim
+        m_status = re.search(r"\*\*Status:\*\*\s*([^\n\r]+)", content, re.IGNORECASE)
+        if not m_status:
+            m_status = re.search(r"^status:\s*([^\n\r]+)", content, re.IGNORECASE | re.MULTILINE)
+        status_val = m_status.group(1).strip() if m_status else ""
+        if is_status_in_progress(status_val):
+            already_in_progress.append(tid)
+            continue
+
         resolved_tickets.append((tid, ticket_path))
+
+    # If all candidate tickets are already claimed by a concurrent process
+    if already_in_progress and not resolved_tickets:
+        diag = (
+            f"ℹ️ [EDGE-CLAIM-RACE] Ticket {', '.join(already_in_progress)} is already in-progress "
+            f"(claimed by concurrent process). Safely bypassing claim and tab execution."
+        )
+        return ClaimResult(
+            success=True,
+            diagnostic=diag,
+            claimed_tickets=[],
+            bypassed_tickets=already_in_progress,
+            race_detected=True,
+        )
 
     # 2. Capture state snapshot for atomic rollback
     original_ticket_contents: dict[Path, str] = {}
@@ -1011,6 +1173,15 @@ def claim_tickets_atomic(
     claimed_tickets: list[str] = []
     try:
         for tid, ticket_path in resolved_tickets:
+            curr_content = ticket_path.read_text(encoding="utf-8")
+            m_st = re.search(r"\*\*Status:\*\*\s*([^\n\r]+)", curr_content, re.IGNORECASE)
+            if not m_st:
+                m_st = re.search(r"^status:\s*([^\n\r]+)", curr_content, re.IGNORECASE | re.MULTILINE)
+            curr_st = m_st.group(1).strip() if m_st else ""
+            if is_status_in_progress(curr_st):
+                already_in_progress.append(tid)
+                continue
+
             validator.update_ticket_status(ticket_path, "in-progress")
             if tg_path and tg_path.is_file():
                 update_task_graph_progress(
@@ -1023,10 +1194,32 @@ def claim_tickets_atomic(
                 )
             claimed_tickets.append(tid)
 
+        if not claimed_tickets and already_in_progress:
+            diag = (
+                f"ℹ️ [EDGE-CLAIM-RACE] Ticket {', '.join(already_in_progress)} is already in-progress "
+                f"(claimed by concurrent process). Safely bypassing claim and tab execution."
+            )
+            return ClaimResult(
+                success=True,
+                diagnostic=diag,
+                claimed_tickets=[],
+                bypassed_tickets=already_in_progress,
+                race_detected=True,
+            )
+
+        race_diag = ""
+        if already_in_progress:
+            race_diag = (
+                f"\nℹ️ [EDGE-CLAIM-RACE] Ticket {', '.join(already_in_progress)} is already in-progress "
+                f"(claimed by concurrent process). Safely bypassing claim and tab execution."
+            )
+
         return ClaimResult(
             success=True,
-            diagnostic=f"✅ Claimed {len(claimed_tickets)} ticket(s) on disk (status: 'in-progress'): {', '.join(claimed_tickets)}",
+            diagnostic=f"✅ Claimed {len(claimed_tickets)} ticket(s) on disk (status: 'in-progress'): {', '.join(claimed_tickets)}{race_diag}",
             claimed_tickets=claimed_tickets,
+            bypassed_tickets=already_in_progress,
+            race_detected=bool(already_in_progress),
         )
     except Exception as exc:
         # Atomic rollback on transaction failure
@@ -2016,6 +2209,146 @@ def check_concurrency_governor(
     )
 
 
+def detect_seam_collisions(
+    targets: Sequence[str] | str,
+    root_dir: Path | str | None = None,
+    tickets: dict[str, dict[str, Any]] | None = None,
+    feature_dir: Path | None = None,
+) -> SeamCollisionResult:
+    """
+    [ERR-CONC-02]: Inspects the **Seam:** metadata of all candidate tickets.
+    If two or more candidate tickets declare the same physical source file, detects seam collision,
+    strictly rejects simultaneous multi-tab dispatch with 🛑 [ERR-SEAM-COLLISION], and
+    automatically falls back to sequential execution by launching only the primary (first) ticket
+    and leaving colliding tickets in 'ready-for-agent'.
+    """
+    target_list = [targets] if isinstance(targets, str) else list(targets or [])
+    if not target_list:
+        return SeamCollisionResult(
+            has_collision=False,
+            diagnostic="No target tickets specified.",
+            collisions={},
+            colliding_tickets=[],
+            deferred_tickets=[],
+            allowed_targets=[],
+            primary_ticket=None,
+        )
+
+    normalized_targets = parse_targets(target_list)
+    if not normalized_targets and target_list:
+        for t in target_list:
+            clean = str(t).strip().lstrip("#")
+            if clean:
+                normalized_targets.append(f"{int(clean):02d}" if clean.isdigit() else clean)
+
+    if len(normalized_targets) <= 1:
+        primary = normalized_targets[0] if normalized_targets else None
+        return SeamCollisionResult(
+            has_collision=False,
+            diagnostic="Single ticket execution; no seam collisions possible.",
+            collisions={},
+            colliding_tickets=[],
+            deferred_tickets=[],
+            allowed_targets=list(normalized_targets),
+            primary_ticket=primary,
+        )
+
+    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
+    feat_dir = feature_dir or find_feature_dir(root_path)
+
+    if tickets is None and feat_dir and (feat_dir / "issues").is_dir():
+        tickets = scan_feature_tickets(feat_dir)
+
+    ticket_seam_files: dict[str, str] = {}
+    for tid in normalized_targets:
+        seam_file = ""
+        # 1. Check pre-scanned tickets dictionary if available
+        if tickets and tid in tickets:
+            tdata = tickets[tid]
+            seam_file = tdata.get("seam_file", "")
+            if not seam_file and "seam" in tdata:
+                seam_file = extract_seam_file_path(tdata["seam"], root_dir=root_path)
+
+        # 2. If not found in tickets, read from file on disk
+        if not seam_file:
+            try:
+                _, _, tpath = resolve_ticket_metadata_for_spawn(tid, root_dir=root_path, feature_dir=feat_dir)
+                if tpath and tpath.is_file():
+                    content = tpath.read_text(encoding="utf-8")
+                    m_seam = re.search(r"\*\*Seam:\*\*\s*([^\n\r]+)", content, re.IGNORECASE)
+                    if not m_seam:
+                        m_seam = re.search(r"^(?:seam|target[-_]seam):\s*([^\n\r]+)", content, re.IGNORECASE | re.MULTILINE)
+                    if m_seam:
+                        seam_file = extract_seam_file_path(m_seam.group(1), root_dir=root_path)
+            except Exception:
+                pass
+
+        if seam_file:
+            ticket_seam_files[tid] = seam_file
+
+    # Group tickets by physical seam file
+    seam_to_tickets: dict[str, list[str]] = {}
+    for tid, sfile in ticket_seam_files.items():
+        seam_to_tickets.setdefault(sfile, []).append(tid)
+
+    # Detect collisions: any seam file declared by 2 or more tickets
+    collisions: dict[str, list[str]] = {
+        sfile: tids for sfile, tids in seam_to_tickets.items() if len(tids) > 1
+    }
+
+    if not collisions:
+        return SeamCollisionResult(
+            has_collision=False,
+            diagnostic="No seam collisions detected across candidate tickets.",
+            collisions={},
+            colliding_tickets=[],
+            deferred_tickets=[],
+            allowed_targets=list(normalized_targets),
+            primary_ticket=normalized_targets[0] if normalized_targets else None,
+        )
+
+    # Collect colliding tickets and determine primary vs deferred
+    colliding_tickets: list[str] = []
+    all_colliding_set: set[str] = set()
+    for tids in collisions.values():
+        for t in tids:
+            if t not in all_colliding_set:
+                all_colliding_set.add(t)
+                colliding_tickets.append(t)
+
+    # Primary ticket is the first ticket in the candidate list
+    primary_ticket = normalized_targets[0]
+    # Deferred tickets are any colliding tickets other than primary
+    deferred_tickets = [t for t in normalized_targets if t != primary_ticket and t in all_colliding_set]
+    # Sequential fallback: launch only the primary ticket
+    allowed_targets = [primary_ticket]
+
+    # Format actionable collision error [ERR-SEAM-COLLISION]
+    lines = [
+        "🛑 [ERR-SEAM-COLLISION] Physical seam file collision detected across candidate tickets:",
+    ]
+    for sfile, tids in collisions.items():
+        lines.append(f"  - Shared physical file: '{sfile}' declared by tickets: {', '.join(tids)}")
+    lines.append(
+        "Concurrent editing of the same physical file causes workspace thrashing and git lock contention."
+    )
+    lines.append(
+        f"Simultaneous multi-tab dispatch rejected; falling back to sequential execution: "
+        f"launching only primary ticket {primary_ticket}, leaving colliding ticket(s) {', '.join(deferred_tickets)} in 'ready-for-agent'."
+    )
+    diagnostic = "\n".join(lines)
+
+    return SeamCollisionResult(
+        has_collision=True,
+        diagnostic=diagnostic,
+        collisions=collisions,
+        colliding_tickets=colliding_tickets,
+        deferred_tickets=deferred_tickets,
+        allowed_targets=allowed_targets,
+        primary_ticket=primary_ticket,
+    )
+
+
 def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
     """
     Builds the argument parser for implement-spawn.
@@ -2206,6 +2539,18 @@ def implement_spawn_entrypoint(
                 model=resolved_model,
             )
 
+    # [ERR-CONC-02]: Physical seam collision detection across candidate tickets
+    seam_collision_diag: str | None = None
+    if len(target_tickets) > 1:
+        collision_res = detect_seam_collisions(
+            target_tickets,
+            root_dir=root_path,
+        )
+        if collision_res.has_collision:
+            seam_collision_diag = collision_res.diagnostic
+            # Fall back to sequential execution: launch only primary ticket
+            target_tickets = collision_res.allowed_targets
+
     # [EDGE-GATE-01] & [ERR-GATE-01]: Check claim conflicts and candidate ticket blockers
     if target_tickets:
         conflict = check_claim_conflicts(targets=target_tickets, root_dir=root_path)
@@ -2218,6 +2563,22 @@ def implement_spawn_entrypoint(
             claim_res = claim_tickets_atomic(targets=target_tickets, root_dir=root_path)
             if not claim_res.success:
                 return SpawnExitStatus(1, message=claim_res.diagnostic, model=resolved_model)
+
+            # [EDGE-CONC-01]: Concurrent claim race handling across parallel spawners
+            if claim_res.race_detected and not claim_res.claimed_tickets:
+                msg = claim_res.diagnostic
+                if seam_collision_diag:
+                    msg = f"{seam_collision_diag}\n\n{msg}"
+                return SpawnExitStatus(
+                    0,
+                    message=msg,
+                    target_tickets=[],
+                    spawned_conversations={},
+                    model=resolved_model,
+                )
+
+            if claim_res.claimed_tickets:
+                target_tickets = claim_res.claimed_tickets
 
             should_spawn = False
             if spawn_tabs is True:
@@ -2253,6 +2614,8 @@ def implement_spawn_entrypoint(
                         f"🚀 Successfully spawned worker tab for ticket {target} (conversationId: {cid}).\n"
                         f"Execution running in isolated tab under One-Way Contract (Recommend-and-Stop upon resolution)."
                     )
+                    if seam_collision_diag:
+                        msg = f"{seam_collision_diag}\n\n{msg}"
                     return SpawnExitStatus(
                         0,
                         message=msg,
@@ -2286,6 +2649,8 @@ def implement_spawn_entrypoint(
                         f"🚀 Successfully spawned {len(multi_spawned)} worker tabs: {', '.join(multi_spawned.keys())}\n\n"
                         f"{advisory}"
                     )
+                    if seam_collision_diag:
+                        msg = f"{seam_collision_diag}\n\n{msg}"
                     return SpawnExitStatus(
                         0,
                         message=msg,
@@ -2300,6 +2665,9 @@ def implement_spawn_entrypoint(
         msg = f"implement-spawn initialized at {root_path} (targets: {', '.join(target_tickets)})"
     else:
         msg = f"implement-spawn initialized at {root_path}"
+
+    if seam_collision_diag:
+        msg = f"{seam_collision_diag}\n\n{msg}"
     return SpawnExitStatus(
         0,
         message=msg,
