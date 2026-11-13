@@ -1046,6 +1046,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`10-programmatic-conversation-spawner.md`**](./.scratch/implement-spawn/issues/10-programmatic-conversation-spawner.md) *(Resolved in `ffa993b`)*: Programmatic Conversation Spawner & Binary Fallback (`[SPAWN-01]`, `[ERR-SPAWN-01]`).
 - [x] [**`11-one-way-contract-and-single-safety.md`**](./.scratch/implement-spawn/issues/11-one-way-contract-and-single-safety.md) *(Resolved in `31193fa`)*: One-Way Worker Termination & Single-Ticket Safety (`[SPAWN-03]`, `[CONC-01]`).
 - [x] [**`12-concurrency-advisory-and-governor.md`**](./.scratch/implement-spawn/issues/12-concurrency-advisory-and-governor.md) *(Resolved in `af5b26d`)*: Concurrency Advisory & Excessive Batch Governor (`[CONC-02]`, `[ERR-CONC-01]`).
+- [x] [**`13-seam-collision-rejection.md`**](./.scratch/implement-spawn/issues/13-seam-collision-rejection.md) *(Resolved in `f8bef43`)*: Physical Seam Collision Rejection & Concurrent Claim Race (`[ERR-CONC-02]`, `[EDGE-CONC-01]`).
 
 
 
