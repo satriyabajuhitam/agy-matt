@@ -35,6 +35,22 @@ except ImportError:
             nums = re.findall(r"\b\d{1,3}\b", raw)
             return [f"{int(n):02d}" for n in nums]
 
+try:
+    from scripts.internal.resolve_ticket import (
+        ManifestValidator,
+        parse_frontmatter,
+        update_task_graph_progress,
+    )
+except ImportError:
+    try:
+        from resolve_ticket import (  # type: ignore[no-redef,import-not-found]
+            ManifestValidator,
+            parse_frontmatter,
+            update_task_graph_progress,
+        )
+    except ImportError:
+        pass
+
 
 class SpawnExitStatus(int):
     """
@@ -129,6 +145,44 @@ class ClaimConflictResult:
 
     def __iter__(self) -> Any:
         return iter((self.has_conflict, self.diagnostic))
+
+
+class ClaimResult:
+    """
+    [CLAIM-01] & [ERR-CLAIM-01]:
+    Structured outcome of atomic ticket claiming transaction.
+    Carries transaction pass/fail status, actionable diagnostics,
+    claimed ticket identifiers, failed ticket (if any), and rolled back tickets.
+    """
+    success: bool
+    is_success: bool
+    diagnostic: str
+    message: str
+    claimed_tickets: list[str]
+    failed_ticket: str | None
+    rolled_back: list[str]
+
+    def __init__(
+        self,
+        success: bool,
+        diagnostic: str = "",
+        claimed_tickets: Sequence[str] | None = None,
+        failed_ticket: str | None = None,
+        rolled_back: Sequence[str] | None = None,
+    ) -> None:
+        self.success = success
+        self.is_success = success
+        self.diagnostic = diagnostic
+        self.message = diagnostic
+        self.claimed_tickets = list(claimed_tickets or [])
+        self.failed_ticket = failed_ticket
+        self.rolled_back = list(rolled_back or [])
+
+    def __bool__(self) -> bool:
+        return self.success
+
+    def __iter__(self) -> Any:
+        return iter((self.success, self.diagnostic))
 
 
 def is_status_resolved(status: str) -> bool:
@@ -657,6 +711,195 @@ def check_claim_conflicts(
     )
 
 
+def claim_tickets_atomic(
+    targets: Sequence[str] | str,
+    root_dir: Path | str | None = None,
+) -> ClaimResult:
+    """
+    [CLAIM-01] & [ERR-CLAIM-01]:
+    Executes atomic ticket claiming on disk for target tickets.
+    Transitions target ticket frontmatter to 'Status: in-progress' and
+    synchronizes .scratch/<feature-slug>/task-graph.md to reflect '🟡 in-progress'
+    atomically prior to spawning tabs.
+    If any target ticket file is missing or contains unparseable frontmatter,
+    aborts the transaction, rolls back state, and emits 🛑 [ERR-CLAIM-FAILED].
+    """
+    target_list = [targets] if isinstance(targets, str) else list(targets or [])
+    if not target_list:
+        return ClaimResult(
+            success=True,
+            diagnostic="No target tickets specified.",
+            claimed_tickets=[],
+        )
+
+    normalized_targets = parse_targets(target_list)
+    if not normalized_targets and target_list:
+        for t in target_list:
+            clean = str(t).strip().lstrip("#")
+            if clean:
+                normalized_targets.append(f"{int(clean):02d}" if clean.isdigit() else clean)
+
+    if not normalized_targets:
+        return ClaimResult(
+            success=True,
+            diagnostic="No target tickets specified.",
+            claimed_tickets=[],
+        )
+
+    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
+    feature_dir = find_feature_dir(root_path)
+
+    if not feature_dir or not (feature_dir / "issues").is_dir():
+        return ClaimResult(
+            success=False,
+            diagnostic=(
+                f"🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable: "
+                f"Issues directory not found in '{root_path}'."
+            ),
+            failed_ticket=normalized_targets[0] if normalized_targets else None,
+        )
+
+    issues_dir = feature_dir / "issues"
+    validator = ManifestValidator()
+    resolved_tickets: list[tuple[str, Path]] = []
+
+    # 1. Pre-validate all target tickets before mutating anything
+    for tid in normalized_targets:
+        try:
+            ticket_path = validator.resolve_ticket_shorthand(issues_dir, tid)
+        except (FileNotFoundError, ValueError) as exc:
+            return ClaimResult(
+                success=False,
+                diagnostic=(
+                    f"🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable: "
+                    f"Ticket '{tid}' not found in {issues_dir}: {exc}"
+                ),
+                failed_ticket=tid,
+            )
+        except Exception as exc:
+            return ClaimResult(
+                success=False,
+                diagnostic=(
+                    f"🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable: "
+                    f"Error resolving ticket '{tid}': {exc}"
+                ),
+                failed_ticket=tid,
+            )
+
+        if not ticket_path.is_file():
+            return ClaimResult(
+                success=False,
+                diagnostic=(
+                    f"🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable: "
+                    f"Ticket path '{ticket_path}' does not exist on disk."
+                ),
+                failed_ticket=tid,
+            )
+
+        # Validate ticket content and YAML frontmatter
+        try:
+            content = ticket_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            return ClaimResult(
+                success=False,
+                diagnostic=(
+                    f"🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable: "
+                    f"Cannot read ticket file '{ticket_path.name}': {exc}"
+                ),
+                failed_ticket=tid,
+            )
+
+        if not content.strip():
+            return ClaimResult(
+                success=False,
+                diagnostic=(
+                    f"🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable: "
+                    f"Ticket file '{ticket_path.name}' is empty."
+                ),
+                failed_ticket=tid,
+            )
+
+        if content.strip().startswith("---"):
+            try:
+                parse_frontmatter(content.strip())
+            except Exception as exc:
+                return ClaimResult(
+                    success=False,
+                    diagnostic=(
+                        f"🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable: "
+                        f"Malformed YAML frontmatter in '{ticket_path.name}': {exc}"
+                    ),
+                    failed_ticket=tid,
+                )
+
+        resolved_tickets.append((tid, ticket_path))
+
+    # 2. Capture state snapshot for atomic rollback
+    original_ticket_contents: dict[Path, str] = {}
+    for tid, ticket_path in resolved_tickets:
+        try:
+            original_ticket_contents[ticket_path] = ticket_path.read_text(encoding="utf-8")
+        except OSError:
+            pass
+
+    tg_candidates = [
+        feature_dir / "task-graph.md",
+        issues_dir / "task-graph.md",
+        root_path / "task-graph.md",
+        root_path / ".scratch" / feature_dir.name / "task-graph.md",
+    ]
+    tg_path: Path | None = next((c for c in tg_candidates if c.is_file()), None)
+    original_tg_content: str | None = None
+    if tg_path:
+        try:
+            original_tg_content = tg_path.read_text(encoding="utf-8")
+        except OSError:
+            original_tg_content = None
+
+    # 3. Apply claim updates in transaction
+    claimed_tickets: list[str] = []
+    try:
+        for tid, ticket_path in resolved_tickets:
+            validator.update_ticket_status(ticket_path, "in-progress")
+            if tg_path and tg_path.is_file():
+                update_task_graph_progress(
+                    tg_path,
+                    tid,
+                    "🟡 in-progress",
+                    dag_complete=False,
+                    validator=validator,
+                    raise_on_error=True,
+                )
+            claimed_tickets.append(tid)
+
+        return ClaimResult(
+            success=True,
+            diagnostic=f"✅ Claimed {len(claimed_tickets)} ticket(s) on disk (status: 'in-progress'): {', '.join(claimed_tickets)}",
+            claimed_tickets=claimed_tickets,
+        )
+    except Exception as exc:
+        # Atomic rollback on transaction failure
+        for tpath, orig_text in original_ticket_contents.items():
+            try:
+                tpath.write_text(orig_text, encoding="utf-8")
+            except Exception:
+                pass
+        if tg_path and tg_path.is_file() and original_tg_content is not None:
+            try:
+                tg_path.write_text(original_tg_content, encoding="utf-8")
+            except Exception:
+                pass
+        return ClaimResult(
+            success=False,
+            diagnostic=(
+                f"🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable: "
+                f"Transaction aborted during claim update: {exc}"
+            ),
+            failed_ticket=claimed_tickets[-1] if claimed_tickets else (normalized_targets[0] if normalized_targets else None),
+            rolled_back=claimed_tickets,
+        )
+
+
 def reconcile_preflight(
     root_dir: Path | str | None = None,
     tracker_dir: Path | str | None = None,
@@ -857,6 +1100,13 @@ def implement_spawn_entrypoint(
             conflict = check_claim_conflicts(targets=target_tickets, root_dir=root_path)
             if conflict.has_conflict:
                 return SpawnExitStatus(1, message=conflict.diagnostic)
+
+            # [CLAIM-01] & [ERR-CLAIM-01]: Atomic disk claiming and task graph synchronization
+            feature_dir = find_feature_dir(root_path)
+            if feature_dir and (feature_dir / "issues").is_dir():
+                claim_res = claim_tickets_atomic(targets=target_tickets, root_dir=root_path)
+                if not claim_res.success:
+                    return SpawnExitStatus(1, message=claim_res.diagnostic)
 
     if is_frontier and not target_tickets:
         msg = "⏳ Standby: No unblocked frontier tickets ready for execution."

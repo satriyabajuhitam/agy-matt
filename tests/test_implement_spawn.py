@@ -22,8 +22,10 @@ if str(REPO_ROOT) not in sys.path:
 from scripts.internal.implement_spawn import (
     BlockerValidationResult,
     ClaimConflictResult,
+    ClaimResult,
     SpawnExitStatus,
     check_claim_conflicts,
+    claim_tickets_atomic,
     extract_quoted_tickets,
     implement_spawn_entrypoint,
     main as implement_spawn_main,
@@ -950,6 +952,216 @@ class TestInProgressAndBlockedRejections(unittest.TestCase):
         has_conflict, diag = conflict
         self.assertTrue(has_conflict)
         self.assertIn("⚠️ Ticket is already in-progress/resolved", diag)
+
+
+class TestAtomicTicketClaiming(unittest.TestCase):
+    """
+    Validates [CLAIM-01] and [ERR-CLAIM-01] atomic disk claiming and task graph synchronization.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_claim_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-claim"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "implement-spawn.sh"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str,
+        blockers: str = "None",
+        yaml_style: bool = False,
+    ) -> Path:
+        p = self.issues_dir / filename
+        if yaml_style:
+            content = (
+                f"---\n"
+                f"title: \"{ticket_id}: {title}\"\n"
+                f"status: {status}\n"
+                f"blocked_by: {blockers}\n"
+                f"---\n\n"
+                f"# {ticket_id}: {title}\n\n"
+                f"Description for ticket {ticket_id}.\n"
+            )
+        else:
+            content = (
+                f"# {ticket_id}: {title}\n\n"
+                f"**Status:** {status}\n"
+                f"**Blocked by:** {blockers}\n"
+                f"**Context:** docs/spec.md\n"
+                f"**Seam:** src/{ticket_id}.py\n"
+                f"**Verification:** true\n\n"
+                f"Description for ticket {ticket_id}.\n"
+            )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self, rows: list[tuple[str, str, str, str]]) -> Path:
+        tg = self.feature_dir / "task-graph.md"
+        lines = [
+            "# 🧭 Task Graph: Test Feature",
+            "",
+            "### Status Progress Table",
+            "| Ticket | Title | Blockers | Status | Verified Commit |",
+            "| :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for tid, title, blockers, status in rows:
+            lines.append(f"| [{tid}](issues/{tid}.md) | {title} | {blockers} | {status} | - |")
+        lines.append("")
+        tg.write_text("\n".join(lines), encoding="utf-8")
+        return tg
+
+    def test_atomic_claim_and_missing_file_error_claim_success(self) -> None:
+        """
+        [CLAIM-01]: Transitions frontmatter to 'Status: in-progress' and
+        marks '🟡 in-progress' in task-graph.md atomically.
+        Tests both markdown bold and YAML frontmatter formats.
+        """
+        t01 = self._create_ticket("01-core.md", "01", "Core Architecture", "ready-for-agent", "None")
+        t02 = self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "None", yaml_style=True)
+        tg = self._create_task_graph([
+            ("01", "Core Architecture", "None", "⏳ ready-for-agent"),
+            ("02", "Auth Service", "None", "⏳ ready-for-agent"),
+        ])
+
+        # Claim 01 via claim_tickets_atomic
+        claim_res = claim_tickets_atomic(["01"], root_dir=self.temp_dir)
+        self.assertIsInstance(claim_res, ClaimResult)
+        self.assertTrue(claim_res.success)
+        self.assertEqual(claim_res.claimed_tickets, ["01"])
+
+        # Check ticket 01 frontmatter
+        c01 = t01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** in-progress", c01)
+
+        # Check task-graph.md
+        tg_text = tg.read_text(encoding="utf-8")
+        self.assertIn("| [01](issues/01.md) | Core Architecture | None | 🟡 in-progress | - |", tg_text)
+        self.assertIn("| [02](issues/02.md) | Auth Service | None | ⏳ ready-for-agent | - |", tg_text)
+
+        # Claim 02 (YAML frontmatter) via entrypoint
+        status = implement_spawn_entrypoint(["02", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 0)
+        self.assertEqual(status.target_tickets, ["02"])
+
+        # Check ticket 02 YAML frontmatter
+        c02 = t02.read_text(encoding="utf-8")
+        self.assertIn("status: in-progress", c02)
+
+        # Check task-graph.md has both in-progress
+        tg_text2 = tg.read_text(encoding="utf-8")
+        self.assertIn("| [02](issues/02.md) | Auth Service | None | 🟡 in-progress | - |", tg_text2)
+
+    def test_atomic_claim_and_missing_file_error_missing_ticket_file(self) -> None:
+        """
+        [ERR-CLAIM-01]: Target ticket referencing non-existent file aborts transaction,
+        emits '🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable', exit code 1, disk unmodified.
+        """
+        tg = self._create_task_graph([
+            ("01", "Core Architecture", "None", "⏳ ready-for-agent"),
+        ])
+        initial_tg = tg.read_text(encoding="utf-8")
+
+        # 1. Direct seam claim_tickets_atomic
+        res = claim_tickets_atomic(["99"], root_dir=self.temp_dir)
+        self.assertFalse(res.success)
+        self.assertIn("🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable", res.diagnostic)
+        self.assertEqual(tg.read_text(encoding="utf-8"), initial_tg)
+
+        # 2. Via entrypoint
+        status = implement_spawn_entrypoint(["99", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 1)
+        self.assertIn("🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable", status.message)
+        self.assertEqual(tg.read_text(encoding="utf-8"), initial_tg)
+
+        # 3. Via CLI bash wrapper
+        proc = subprocess.run(
+            [str(self.script_path), "99", "--root", str(self.temp_dir)],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            cwd=str(REPO_ROOT),
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable", proc.stderr)
+        self.assertEqual(tg.read_text(encoding="utf-8"), initial_tg)
+
+    def test_atomic_claim_and_missing_file_error_corrupted_frontmatter(self) -> None:
+        """
+        [ERR-CLAIM-01]: Target ticket with corrupted unparseable markdown frontmatter
+        aborts transaction, emits '🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable',
+        exit code 1, and leaves task-graph.md completely unmodified.
+        """
+        bad_file = self.issues_dir / "01-bad.md"
+        bad_file.write_text(
+            '---\ntitle: "unclosed quote\nstatus: ready-for-agent\n---\n# 01: Bad\n',
+            encoding="utf-8",
+        )
+        tg = self._create_task_graph([
+            ("01", "Bad Ticket", "None", "⏳ ready-for-agent"),
+        ])
+        initial_tg = tg.read_text(encoding="utf-8")
+        initial_bad = bad_file.read_text(encoding="utf-8")
+
+        # Direct seam
+        res = claim_tickets_atomic(["01"], root_dir=self.temp_dir)
+        self.assertFalse(res.success)
+        self.assertIn("🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable", res.diagnostic)
+        self.assertEqual(tg.read_text(encoding="utf-8"), initial_tg)
+        self.assertEqual(bad_file.read_text(encoding="utf-8"), initial_bad)
+
+        # Entrypoint
+        status = implement_spawn_entrypoint(["01", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 1)
+        self.assertIn("🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable", status.message)
+        self.assertEqual(tg.read_text(encoding="utf-8"), initial_tg)
+        self.assertEqual(bad_file.read_text(encoding="utf-8"), initial_bad)
+
+    def test_atomic_claim_and_missing_file_error_multi_target_rollback(self) -> None:
+        """
+        [CLAIM-01] & [ERR-CLAIM-01]: Transaction rollback across multiple targets.
+        If first ticket is valid but second is missing/corrupt, the transaction aborts,
+        rolls back state, and leaves disk completely unmodified.
+        """
+        t01 = self._create_ticket("01-core.md", "01", "Core Architecture", "ready-for-agent", "None")
+        tg = self._create_task_graph([
+            ("01", "Core Architecture", "None", "⏳ ready-for-agent"),
+            ("02", "Missing Ticket", "None", "⏳ ready-for-agent"),
+        ])
+        initial_t01 = t01.read_text(encoding="utf-8")
+        initial_tg = tg.read_text(encoding="utf-8")
+
+        # Claim [01, 99] where 99 does not exist
+        res = claim_tickets_atomic(["01", "99"], root_dir=self.temp_dir)
+        self.assertFalse(res.success)
+        self.assertIn("🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable", res.diagnostic)
+
+        # Verify rollback: ticket 01 must STILL be ready-for-agent and task-graph unchanged
+        self.assertEqual(t01.read_text(encoding="utf-8"), initial_t01)
+        self.assertEqual(tg.read_text(encoding="utf-8"), initial_tg)
+
+    def test_atomic_claim_and_missing_file_error_result_unpacking_and_bool(self) -> None:
+        """
+        Validates ClaimResult truthiness, iteration/unpacking, and structured metadata.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "ready-for-agent", "None")
+        res = claim_tickets_atomic("01", root_dir=self.temp_dir)
+
+        # Truthiness
+        self.assertTrue(bool(res))
+        self.assertTrue(res.success)
+
+        # Tuple unpacking: success, diagnostic
+        success, diag = res
+        self.assertTrue(success)
+        self.assertIn("01", diag)
+        self.assertEqual(res.claimed_tickets, ["01"])
 
 
 if __name__ == "__main__":
