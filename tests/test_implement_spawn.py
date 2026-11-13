@@ -25,6 +25,7 @@ from scripts.internal.implement_spawn import (
     ClaimResult,
     SpawnExitStatus,
     UnclaimResult,
+    build_worker_prompt,
     check_claim_conflicts,
     claim_tickets_atomic,
     extract_quoted_tickets,
@@ -33,8 +34,10 @@ from scripts.internal.implement_spawn import (
     parse_targets,
     reconcile_preflight,
     resolve_active_frontier,
+    resolve_worker_model,
     unclaim_tickets_atomic,
     validate_ticket_blockers,
+    validate_worker_model,
 )
 
 
@@ -1374,6 +1377,218 @@ class TestAtomicTicketUnclaim(unittest.TestCase):
         success, diag = res
         self.assertTrue(success)
         self.assertIn("01", diag)
+
+
+class TestStarterPromptAndModelConfig(unittest.TestCase):
+    """
+    Ticket 09: Ultra-Lean Starter Prompt & Model Parameter Overrides.
+    Validates [SPAWN-02] and [EDGE-SPAWN-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_model_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str,
+        blockers: str = "None",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n\n"
+            f"## Details\n"
+            f"Implementation details for {title}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_starter_prompt_and_model_overrides(self) -> None:
+        """
+        [SPAWN-02] & [EDGE-SPAWN-01]: Validates ultra-lean 1-line starter prompt synthesis
+        and model parameter resolution precedence and non-empty validation.
+        """
+        # =========================================================================
+        # 1. [SPAWN-02]: Ultra-lean starter prompt generation
+        # =========================================================================
+        t01 = self._create_ticket("01-core.md", "01", "Core Architecture", "ready-for-agent", "None")
+        expected_rel_path = f".scratch/test-feature/issues/01-core.md"
+
+        # Case 1A: Direct relative path string
+        prompt1 = build_worker_prompt(f".scratch/test-feature/issues/01-core.md")
+        self.assertEqual(prompt1, f"/implement {expected_rel_path}")
+
+        # Case 1B: Path object
+        prompt2 = build_worker_prompt(t01)
+        self.assertEqual(prompt2, f"/implement {expected_rel_path}")
+
+        # Case 1C: Absolute path string
+        prompt3 = build_worker_prompt(str(t01.resolve()))
+        self.assertEqual(prompt3, f"/implement {expected_rel_path}")
+
+        # Case 1D: Shorthand ticket ID with root_dir / feature_dir context
+        prompt4 = build_worker_prompt("01", feature_dir=self.feature_dir)
+        self.assertEqual(prompt4, f"/implement {expected_rel_path}")
+
+        prompt4_root = build_worker_prompt("01", root_dir=self.temp_dir)
+        self.assertEqual(prompt4_root, f"/implement {expected_rel_path}")
+
+        # Case 1E: Padded or quoted ticket path
+        prompt5 = build_worker_prompt("  ' .scratch/test-feature/issues/01-core.md '  ")
+        self.assertEqual(prompt5, f"/implement {expected_rel_path}")
+
+        # Invariant checks: strictly 1-line, no markdown code fence, no Indonesian conversational text, no metadata sediment
+        for p in (prompt1, prompt2, prompt3, prompt4, prompt5):
+            self.assertNotIn("\n", p)
+            self.assertNotIn("```", p)
+            self.assertNotIn("Saya ingin", p)
+            self.assertNotIn("Instruksi", p)
+            self.assertNotIn("## Completion Protocol", p)
+            self.assertNotIn("**Status:**", p)
+            self.assertTrue(p.startswith("/implement .scratch/"))
+
+        # Case 1F: Prompt sediment extraction
+        sediment_input = (
+            "> /implement .scratch/test-feature/issues/01-core.md\n"
+            "Tolong kerjakan tiket ini segera sesuai spesifikasi."
+        )
+        prompt_from_sediment = build_worker_prompt(sediment_input)
+        self.assertEqual(prompt_from_sediment, f"/implement {expected_rel_path}")
+
+        # Case 1G: Empty or invalid ticket path raises ValueError
+        with self.assertRaises(ValueError):
+            build_worker_prompt("")
+        with self.assertRaises(ValueError):
+            build_worker_prompt("   ")
+
+        # =========================================================================
+        # 2. [EDGE-SPAWN-01]: Model parameter override precedence & validation
+        # =========================================================================
+        # Precedence Priority 3: Default "flash" when no override and no env var
+        clean_env: dict[str, str] = {}
+        self.assertEqual(resolve_worker_model(None, env=clean_env), "flash")
+        self.assertEqual(resolve_worker_model(env=clean_env), "flash")
+
+        # Precedence Priority 2: AGY_WORKER_MODEL environment variable
+        env_with_model = {"AGY_WORKER_MODEL": "flash_lite"}
+        self.assertEqual(resolve_worker_model(None, env=env_with_model), "flash_lite")
+        self.assertEqual(resolve_worker_model(env=env_with_model), "flash_lite")
+
+        env_inherit = {"AGY_WORKER_MODEL": "inherit"}
+        self.assertEqual(resolve_worker_model(None, env=env_inherit), "inherit")
+
+        # Precedence Priority 1: Explicit CLI argument / override wins over env var and default
+        self.assertEqual(resolve_worker_model("pro", env=clean_env), "pro")
+        self.assertEqual(resolve_worker_model("pro", env=env_with_model), "pro")
+        self.assertEqual(resolve_worker_model("opus", env=env_inherit), "opus")
+
+        # Empty string handling:
+        # Empty explicit override falls back to env var
+        self.assertEqual(resolve_worker_model("", env=env_with_model), "flash_lite")
+        self.assertEqual(resolve_worker_model("   ", env=env_with_model), "flash_lite")
+
+        # Empty explicit override and empty env var fall back to default "flash"
+        env_empty = {"AGY_WORKER_MODEL": ""}
+        env_ws = {"AGY_WORKER_MODEL": "   "}
+        self.assertEqual(resolve_worker_model("", env=env_empty), "flash")
+        self.assertEqual(resolve_worker_model("   ", env=env_ws), "flash")
+        self.assertEqual(resolve_worker_model(None, env=env_empty), "flash")
+
+        # Non-empty validation:
+        # validate_worker_model validates non-empty string
+        self.assertEqual(validate_worker_model("pro"), "pro")
+        self.assertEqual(validate_worker_model("  flash  "), "flash")
+        with self.assertRaises(ValueError):
+            validate_worker_model("")
+        with self.assertRaises(ValueError):
+            validate_worker_model("   ")
+        with self.assertRaises(ValueError):
+            validate_worker_model(None)
+
+        # resolve_worker_model with empty default raises ValueError if nothing resolved
+        with self.assertRaises(ValueError):
+            resolve_worker_model("", env=env_empty, default_model="")
+
+        # =========================================================================
+        # 3. CLI Entrypoint Integration: --model parameter propagation
+        # =========================================================================
+        # 3A: Explicit --model flag
+        st_cli = implement_spawn_entrypoint(["01", "--model", "pro", "--root", str(self.temp_dir)])
+        self.assertEqual(st_cli.exit_code, 0)
+        self.assertEqual(st_cli.model, "pro")
+
+        # 3B: Environment variable propagation when --model flag omitted
+        self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "None")
+        old_env = os.environ.get("AGY_WORKER_MODEL")
+        try:
+            os.environ["AGY_WORKER_MODEL"] = "flash_lite"
+            st_env = implement_spawn_entrypoint(["02", "--root", str(self.temp_dir)])
+            self.assertEqual(st_env.exit_code, 0)
+            self.assertEqual(st_env.model, "flash_lite")
+        finally:
+            if old_env is not None:
+                os.environ["AGY_WORKER_MODEL"] = old_env
+            else:
+                os.environ.pop("AGY_WORKER_MODEL", None)
+
+    def test_starter_prompt_and_model_overrides_markdown_links_and_shorthands(self) -> None:
+        """
+        Validates markdown link syntax, raw filename, and integer/shorthand ticket identifiers.
+        """
+        self._create_ticket("03-api.md", "03", "API Routing", "ready-for-agent", "None")
+        expected = "/implement .scratch/test-feature/issues/03-api.md"
+
+        # Markdown link
+        p_link = build_worker_prompt("[03](.scratch/test-feature/issues/03-api.md)")
+        self.assertEqual(p_link, expected)
+
+        # Raw filename with feature_dir
+        p_file = build_worker_prompt("03-api.md", feature_dir=self.feature_dir)
+        self.assertEqual(p_file, expected)
+
+        # Prefixed shorthand #03, ticket-03
+        p_hash = build_worker_prompt("#03", root_dir=self.temp_dir)
+        self.assertEqual(p_hash, expected)
+
+        p_prefixed = build_worker_prompt("ticket-03", root_dir=self.temp_dir)
+        self.assertEqual(p_prefixed, expected)
+
+    def test_starter_prompt_and_model_overrides_matrix(self) -> None:
+        """
+        Validates full precedence matrix of explicit flag, env var, and default model.
+        """
+        matrix = [
+            # (flag, env_val, expected)
+            (None, None, "flash"),
+            (None, "", "flash"),
+            (None, "   ", "flash"),
+            (None, "flash_lite", "flash_lite"),
+            (None, "inherit", "inherit"),
+            ("", None, "flash"),
+            ("", "", "flash"),
+            ("   ", "flash_lite", "flash_lite"),
+            ("pro", None, "pro"),
+            ("pro", "", "pro"),
+            ("pro", "flash_lite", "pro"),  # Flag overrides env var
+            ("pro", "inherit", "pro"),     # Flag overrides env var
+            ("inherit", "pro", "inherit"),
+        ]
+
+        for flag, env_val, expected in matrix:
+            env = {"AGY_WORKER_MODEL": env_val} if env_val is not None else {}
+            with self.subTest(flag=flag, env_val=env_val, expected=expected):
+                resolved = resolve_worker_model(flag, env=env)
+                self.assertEqual(resolved, expected)
 
 
 if __name__ == "__main__":

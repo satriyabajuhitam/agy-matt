@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -73,6 +73,7 @@ class SpawnExitStatus(int):
     message: str
     target_tickets: list[str]
     spawned_conversations: dict[str, str]
+    model: str
 
     def __new__(
         cls,
@@ -80,6 +81,7 @@ class SpawnExitStatus(int):
         message: str = "",
         target_tickets: Sequence[str] | None = None,
         spawned_conversations: dict[str, str] | None = None,
+        model: str | None = None,
     ) -> SpawnExitStatus:
         inst = super().__new__(cls, code)
         inst.code = code
@@ -87,6 +89,7 @@ class SpawnExitStatus(int):
         inst.message = message
         inst.target_tickets = list(target_tickets or [])
         inst.spawned_conversations = dict(spawned_conversations or {})
+        inst.model = model or "flash"
         return inst
 
 
@@ -1262,6 +1265,155 @@ def resolve_active_frontier(root_dir: Path | str | None = None) -> list[str]:
     return sorted(frontier, key=lambda x: int(x) if x.isdigit() else x)
 
 
+def validate_worker_model(model: str | None) -> str:
+    """
+    [EDGE-SPAWN-01]: Validates that a worker model parameter is a non-empty string.
+    Raises ValueError if None, empty, or whitespace-only.
+    """
+    if model is None or not str(model).strip():
+        raise ValueError("Model argument cannot be empty string.")
+    return str(model).strip()
+
+
+def resolve_worker_model(
+    model_override: str | None = None,
+    env: Mapping[str, str] | None = None,
+    default_model: str = "flash",
+) -> str:
+    """
+    [EDGE-SPAWN-01]: Resolves the worker LLM model tier following strict precedence:
+    1. Explicit model_override CLI flag/argument (if provided and non-empty)
+    2. AGY_WORKER_MODEL environment variable (if set and non-empty)
+    3. Default model ('flash')
+
+    Validates that the resolved model string is non-empty.
+    """
+    resolved: str | None = None
+
+    if model_override is not None and model_override.strip():
+        resolved = model_override.strip()
+    else:
+        active_env = os.environ if env is None else env
+        env_val = active_env.get("AGY_WORKER_MODEL")
+        if env_val is not None and env_val.strip():
+            resolved = env_val.strip()
+        elif default_model and default_model.strip():
+            resolved = default_model.strip()
+
+    if not resolved or not resolved.strip():
+        raise ValueError("Resolved worker model cannot be empty string.")
+
+    return resolved
+
+
+def build_worker_prompt(
+    ticket_path: str | Path,
+    *,
+    feature_dir: Path | str | None = None,
+    root_dir: Path | str | None = None,
+) -> str:
+    """
+    [SPAWN-02]: Synthesizes the ultra-lean 1-line starter prompt for agentapi new-conversation:
+    '/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md'
+    Excludes all narrative prompt sediment, conversational text, and duplicated metadata blocks per ADR 0047.
+    """
+    if ticket_path is None:
+        raise ValueError("Ticket path cannot be empty.")
+
+    raw = str(ticket_path).strip()
+    if not raw:
+        raise ValueError("Ticket path cannot be empty.")
+
+    # [SPAWN-02]: Extract target issue path if wrapped in natural language prompt sediment
+    if "\n" in raw:
+        m_cmd = re.search(r"/implement\s+([^\s`'\"]+)", raw)
+        if m_cmd:
+            raw = m_cmd.group(1).strip()
+        else:
+            m_path = re.search(r"(\.scratch/[^\s`'\"]+issues/[0-9]{1,3}[^\s`'\"]*\.md)", raw)
+            if m_path:
+                raw = m_path.group(1).strip()
+            else:
+                m_issue = ISSUE_FILE_PATH_RE.search(raw)
+                if m_issue:
+                    raw = m_issue.group(0).strip()
+                else:
+                    raise ValueError("Unable to extract ticket path from prompt sediment.")
+
+    raw = raw.strip().strip("'\"`").strip()
+    if raw.startswith("/implement "):
+        raw = raw[len("/implement "):].strip().strip("'\"`").strip()
+
+    m_link = re.match(r"^\[.*?\]\((.*?)\)$", raw)
+    if m_link:
+        raw = m_link.group(1).strip().strip("'\"`").strip()
+
+    # 1. Direct path containing .scratch
+    p = Path(raw)
+    parts = p.parts
+    if ".scratch" in parts:
+        idx = parts.index(".scratch")
+        rel_path = Path(*parts[idx:]).as_posix()
+        return f"/implement {rel_path}"
+
+    # 2. Resolving shorthand or relative path against feature_dir or root_dir
+    resolved_feature_dir: Path | None = None
+    if feature_dir:
+        resolved_feature_dir = Path(feature_dir).resolve()
+    else:
+        resolved_feature_dir = find_feature_dir(root_dir)
+
+    if resolved_feature_dir:
+        issues_dir = resolved_feature_dir / "issues" if (resolved_feature_dir / "issues").is_dir() else resolved_feature_dir
+        ticket_file: Path | None = None
+        cand = issues_dir / Path(raw).name
+        if cand.is_file():
+            ticket_file = cand
+        else:
+            try:
+                validator = ManifestValidator()
+                ticket_file = validator.resolve_ticket_shorthand(issues_dir, raw)
+            except Exception:
+                clean_id = raw.lstrip("#")
+                if clean_id.lower().startswith("ticket-"):
+                    clean_id = clean_id[7:].strip()
+                if clean_id.isdigit():
+                    clean_id = f"{int(clean_id):02d}"
+                matches = sorted(issues_dir.glob(f"{clean_id}-*.md")) or sorted(issues_dir.glob(f"*{clean_id}*.md"))
+                if matches:
+                    ticket_file = matches[0]
+
+        if ticket_file and ".scratch" in ticket_file.parts:
+            idx = ticket_file.parts.index(".scratch")
+            rel_path = Path(*ticket_file.parts[idx:]).as_posix()
+            return f"/implement {rel_path}"
+        elif ticket_file:
+            feat_name = resolved_feature_dir.name
+            return f"/implement .scratch/{feat_name}/issues/{ticket_file.name}"
+        else:
+            feat_name = resolved_feature_dir.name
+            filename = Path(raw).name
+            if ".scratch" in resolved_feature_dir.parts:
+                idx = resolved_feature_dir.parts.index(".scratch")
+                rel_base = Path(*resolved_feature_dir.parts[idx:]).as_posix()
+                return f"/implement {rel_base}/issues/{filename}"
+            return f"/implement .scratch/{feat_name}/issues/{filename}"
+
+    # 3. Fallback normalization
+    clean_path = p.as_posix().lstrip("./")
+    if not clean_path.startswith(".scratch/"):
+        if "issues/" in clean_path:
+            idx_iss = clean_path.index("issues/")
+            before = clean_path[:idx_iss].strip("/")
+            slug = before.split("/")[-1] if before else "feature"
+            after = clean_path[idx_iss:]
+            clean_path = f".scratch/{slug}/{after}"
+        else:
+            clean_path = f".scratch/feature/issues/{clean_path}"
+
+    return f"/implement {clean_path}"
+
+
 def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
     """
     Builds the argument parser for implement-spawn.
@@ -1293,7 +1445,7 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--model",
-        default=os.environ.get("AGY_WORKER_MODEL", "flash"),
+        default=None,
         help="LLM model name to supply to agentapi new-conversation (default: flash).",
     )
     parser.add_argument(
@@ -1331,6 +1483,12 @@ def implement_spawn_entrypoint(
 
     root_path = Path(args.root).resolve() if args.root else discovered_root
 
+    # [EDGE-SPAWN-01]: Resolve worker model tier following CLI override > env var > default
+    try:
+        resolved_model = resolve_worker_model(getattr(args, "model", None))
+    except ValueError as exc:
+        return SpawnExitStatus(1, message=f"🛑 [ERR-CONFIG-FAILED] Invalid model configuration: {exc}")
+
     # [GATE-01]: Autonomous pre-flight reconciliation before computing candidate tickets
     reconcile_preflight(root_path)
 
@@ -1361,6 +1519,7 @@ def implement_spawn_entrypoint(
                     "🛑 [ERR-UNCLAIM-FAILED] Ticket identifier is required for --unclaim/--reset.\n"
                     "Usage: ./scripts/implement-spawn.sh --unclaim <ticket-id> or <ticket-id> --unclaim"
                 ),
+                model=resolved_model,
             )
 
         unclaim_res = unclaim_tickets_atomic(targets=targets_to_unclaim, root_dir=root_path)
@@ -1368,6 +1527,7 @@ def implement_spawn_entrypoint(
             0 if unclaim_res.success else 1,
             message=unclaim_res.diagnostic,
             target_tickets=unclaim_res.unclaimed_tickets or targets_to_unclaim,
+            model=resolved_model,
         )
 
     # Resolve target tickets from explicit inputs, quote mode, or --frontier
@@ -1399,25 +1559,25 @@ def implement_spawn_entrypoint(
             "  - Frontier mode:      /implement-spawn --frontier\n"
             "  - Quote mode:         /implement-spawn '> /implement .scratch/.../issues/06-name.md\\n/implement-spawn kerjakan tiket ini'"
         )
-        return SpawnExitStatus(1, message=err_msg)
+        return SpawnExitStatus(1, message=err_msg, model=resolved_model)
 
     # [ERR-GATE-02]: Autonomous circular dependency guard halts execution before ticket processing
     cycle_check = validate_ticket_blockers(root_dir=root_path)
     if cycle_check.cycle_detected:
-        return SpawnExitStatus(1, message=cycle_check.diagnostic)
+        return SpawnExitStatus(1, message=cycle_check.diagnostic, model=resolved_model)
 
     # [EDGE-GATE-01] & [ERR-GATE-01]: Check claim conflicts and candidate ticket blockers
     if target_tickets:
         conflict = check_claim_conflicts(targets=target_tickets, root_dir=root_path)
         if conflict.has_conflict:
-            return SpawnExitStatus(1, message=conflict.diagnostic)
+            return SpawnExitStatus(1, message=conflict.diagnostic, model=resolved_model)
 
         # [CLAIM-01] & [ERR-CLAIM-01]: Atomic disk claiming and task graph synchronization
         feature_dir = find_feature_dir(root_path)
         if feature_dir and (feature_dir / "issues").is_dir():
             claim_res = claim_tickets_atomic(targets=target_tickets, root_dir=root_path)
             if not claim_res.success:
-                return SpawnExitStatus(1, message=claim_res.diagnostic)
+                return SpawnExitStatus(1, message=claim_res.diagnostic, model=resolved_model)
 
     if is_frontier and not target_tickets:
         msg = "⏳ Standby: No unblocked frontier tickets ready for execution."
@@ -1430,6 +1590,7 @@ def implement_spawn_entrypoint(
         message=msg,
         target_tickets=target_tickets,
         spawned_conversations={},
+        model=resolved_model,
     )
 
 
