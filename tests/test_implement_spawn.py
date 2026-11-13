@@ -45,6 +45,7 @@ from scripts.internal.implement_spawn import (
     main as implement_spawn_main,
     parse_targets,
     reconcile_preflight,
+    render_command_center_feedback,
     resolve_active_frontier,
     resolve_worker_model,
     spawn_conversation_tab,
@@ -2887,6 +2888,328 @@ class TestSeamCollisionRejectionAndClaimRace(unittest.TestCase):
 
         # Ticket 08 was claimed on disk
         self.assertIn("**Status:** in-progress", t08.read_text(encoding="utf-8"))
+
+
+class TestConversationLinksAndPartialRollback(unittest.TestCase):
+    """
+    Ticket 14: Clickable Conversation Links & Partial Spawn Rollback.
+    Validates [FEED-01] and [EDGE-FEED-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_feedback_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.log_file = Path(self.temp_dir) / "mock_agentapi.log"
+
+        # Mock agentapi script that supports selective failure via MOCK_AGENTAPI_FAIL_TICKETS
+        mock_code = (
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "import os\n"
+            "import sys\n\n"
+            f"log_file = {repr(str(self.log_file))}\n"
+            "with open(log_file, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n\n"
+            "mode = os.environ.get('MOCK_AGENTAPI_MODE', 'success')\n"
+            "fail_raw = os.environ.get('MOCK_AGENTAPI_FAIL_TICKETS', '')\n"
+            "fail_tickets = [t.strip() for t in fail_raw.split(',') if t.strip()]\n"
+            "argv_str = ' '.join(sys.argv)\n"
+            "should_fail = any(f'/{t}-' in argv_str or f'issues/{t}' in argv_str or f'Tiket-{t}' in argv_str or f'Ticket-{t}' in argv_str for t in fail_tickets)\n\n"
+            "if mode == 'error' or should_fail:\n"
+            "    sys.stderr.write('agentapi: external process failure or timeout\\n')\n"
+            "    sys.exit(1)\n"
+            "elif mode == 'success':\n"
+            "    uuid_val = os.environ.get('MOCK_AGENTAPI_UUID', '')\n"
+            "    if not uuid_val:\n"
+            "        matched_t = [t for t in ['06', '07', '08', '09', '10', '11', '12', '13', '14'] if f'Tiket-{t}' in argv_str or f'issues/{t}' in argv_str]\n"
+            "        tid = matched_t[0] if matched_t else '01'\n"
+            "        uuid_val = f'11111111-2222-3333-4444-{int(tid):012d}'\n"
+            "    res = {'response': {'newConversation': {'conversationId': uuid_val}}}\n"
+            "    sys.stdout.write(json.dumps(res) + '\\n')\n"
+            "    sys.exit(0)\n"
+            "else:\n"
+            "    sys.exit(0)\n"
+        )
+        self.mock_script.write_text(mock_code, encoding="utf-8")
+        self.mock_script.chmod(0o755)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+        if "MOCK_AGENTAPI_FAIL_TICKETS" in os.environ:
+            del os.environ["MOCK_AGENTAPI_FAIL_TICKETS"]
+        if "MOCK_AGENTAPI_UUID" in os.environ:
+            del os.environ["MOCK_AGENTAPI_UUID"]
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None",
+        seam: str = "scripts/example.py",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Context:** docs/spec.md\n"
+            f"**Seam:** {seam}\n"
+            f"**Verification:** true\n\n"
+            f"## Details\n"
+            f"Implementation details for {title}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self, tickets: Sequence[tuple[str, str, str, str]]) -> Path:
+        tg = self.feature_dir / "task-graph.md"
+        rows = []
+        for tid, title, st, commit in tickets:
+            icon = "🟡" if st == "in-progress" else ("✅" if st == "resolved" else "⏳")
+            rows.append(f"| [{tid}](issues/{tid}.md) | {title} | None | {icon} {st} | {commit} |")
+        tg_text = (
+            "# Task Graph\n\n"
+            "| Ticket | Title | Blocked By | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            + "\n".join(rows)
+            + "\n"
+        )
+        tg.write_text(tg_text, encoding="utf-8")
+        return tg
+
+    def test_conversation_links_and_partial_rollback_unit_feed_01(self) -> None:
+        """
+        Unit testing [FEED-01] in render_command_center_feedback:
+        - Clickable link formatted as [Ticket-<NN>: <Title>](conversation://<conversation-id>)
+        - Structured summary table with columns for Ticket, Title, Status, and Conversation Link
+        - Absence of concurrency advisory for single ticket vs presence for multi-ticket
+        """
+        # 1. Single-ticket success
+        res06 = SpawnTabResult(
+            success=True,
+            ticket_id="06",
+            conversation_id="11111111-2222-3333-4444-000000000006",
+            title="Diagnostics & Seam Isolation",
+        )
+        feedback_single = render_command_center_feedback([res06], root_dir=self.temp_dir)
+        self.assertIn(
+            "[Ticket-06: Diagnostics & Seam Isolation](conversation://11111111-2222-3333-4444-000000000006)",
+            feedback_single,
+        )
+        # Summary table header & row
+        self.assertIn("| Ticket | Title | Status | Worker Conversation |", feedback_single)
+        self.assertIn("Ticket-06", feedback_single)
+        self.assertIn("Diagnostics & Seam Isolation", feedback_single)
+        self.assertIn("in-progress", feedback_single)
+        # Single ticket does not emit Concurrency Advisory
+        self.assertNotIn("Concurrency Advisory", feedback_single)
+
+        # 2. Multi-ticket success
+        res10 = SpawnTabResult(
+            success=True,
+            ticket_id="10",
+            conversation_id="11111111-2222-3333-4444-000000000010",
+            title="Conversation Spawner",
+        )
+        feedback_multi = render_command_center_feedback([res06, res10], root_dir=self.temp_dir)
+        self.assertIn(
+            "[Ticket-06: Diagnostics & Seam Isolation](conversation://11111111-2222-3333-4444-000000000006)",
+            feedback_multi,
+        )
+        self.assertIn(
+            "[Ticket-10: Conversation Spawner](conversation://11111111-2222-3333-4444-000000000010)",
+            feedback_multi,
+        )
+        # Concurrency advisory present for multi-ticket
+        self.assertIn("Concurrency Advisory", feedback_multi)
+        self.assertIn("shared working tree risks", feedback_multi.lower())
+
+    def test_conversation_links_and_partial_rollback_unit_edge_feed_01(self) -> None:
+        """
+        Unit testing [EDGE-FEED-01] in render_command_center_feedback:
+        - Output active link for succeeded ticket
+        - Unclaim / rollback failed ticket to ready-for-agent
+        - Actionable copy-pasteable 4-backtick bash fallback command
+        - Structured partial-success report and table
+        """
+        # Create ticket files on disk
+        t06 = self._create_ticket("06-diagnostics.md", "06", "Diagnostics & Seam Isolation")
+        t10 = self._create_ticket("10-spawner.md", "10", "Conversation Spawner", status="in-progress")
+        self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "in-progress", "-"),
+            ("10", "Conversation Spawner", "in-progress", "-"),
+        ])
+
+        res06 = SpawnTabResult(
+            success=True,
+            ticket_id="06",
+            conversation_id="11111111-2222-3333-4444-000000000006",
+            title="Diagnostics & Seam Isolation",
+        )
+        res10 = SpawnTabResult(
+            success=False,
+            ticket_id="10",
+            conversation_id=None,
+            title="Conversation Spawner",
+            fallback_command="````bash\n/implement .scratch/test-feature/issues/10-spawner.md\n````",
+            diagnostic="agentapi exited with code 1: external process failure or timeout",
+        )
+
+        feedback_partial = render_command_center_feedback(
+            [res06],
+            failed_results=[res10],
+            root_dir=self.temp_dir,
+        )
+
+        # 1. Outputs active link for succeeded ticket
+        self.assertIn(
+            "[Ticket-06: Diagnostics & Seam Isolation](conversation://11111111-2222-3333-4444-000000000006)",
+            feedback_partial,
+        )
+        # 2. Confirms ticket 10 rollback to ready-for-agent
+        self.assertIn("Ticket 10 has been rolled back to ready-for-agent", feedback_partial)
+        # Verify rollback on disk
+        self.assertIn("**Status:** ready-for-agent", t10.read_text(encoding="utf-8"))
+
+        # 3. Prints manual fallback command in 4-backtick code block
+        self.assertIn("````bash", feedback_partial)
+        self.assertIn("/implement .scratch/test-feature/issues/10-spawner.md", feedback_partial)
+
+        # 4. Structured summary table lists both tickets
+        self.assertIn("| Ticket | Title | Status | Worker Conversation |", feedback_partial)
+        self.assertIn("Ticket-06", feedback_partial)
+        self.assertIn("Ticket-10", feedback_partial)
+        self.assertIn("ready-for-agent", feedback_partial)
+
+        # 5. Recommend-and-Stop handoff
+        self.assertIn("Recommend-and-Stop", feedback_partial)
+
+    def test_conversation_links_and_partial_rollback(self) -> None:
+        """
+        Master integration test exercising both [FEED-01] and [EDGE-FEED-01] through implement_spawn_entrypoint:
+        1. [FEED-01]: Multi-ticket success (/implement-spawn 06 10) outputs clickable links formatted as
+           [Ticket-<NN>: <Title>](conversation://<conversation-id>) alongside structured summary table.
+        2. [EDGE-FEED-01]: Partial spawn failure (06 succeeds, 10 fails):
+           - Emits clickable conversation link for 06
+           - Automatically rolls back ticket 10 to ready-for-agent on disk and in task graph
+           - Outputs copy-pasteable manual fallback command for ticket 10
+           - Emits structured summary table
+           - Concludes under Recommend-and-Stop without raising an uncaught exception.
+        """
+        t06 = self._create_ticket("06-diagnostics.md", "06", "Diagnostics & Seam Isolation", seam="scripts/diag.py")
+        t10 = self._create_ticket("10-spawner.md", "10", "Conversation Spawner", seam="scripts/spawn.py")
+        self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "ready-for-agent", "-"),
+            ("10", "Conversation Spawner", "ready-for-agent", "-"),
+        ])
+
+        # =========================================================================
+        # 1. [FEED-01]: Multi-Ticket Successful Spawning
+        # =========================================================================
+        status_multi = implement_spawn_entrypoint(
+            ["06", "10", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertEqual(status_multi.exit_code, 0)
+        self.assertEqual(len(status_multi.spawned_conversations), 2)
+        uuid06 = status_multi.spawned_conversations.get("06")
+        uuid10 = status_multi.spawned_conversations.get("10")
+        self.assertTrue(uuid06)
+        self.assertTrue(uuid10)
+
+        # Asserts clickable links formatted as [Ticket-<NN>: <Title>](conversation://<conversation-id>)
+        self.assertIn(
+            f"[Ticket-06: Diagnostics & Seam Isolation](conversation://{uuid06})",
+            status_multi.message,
+        )
+        self.assertIn(
+            f"[Ticket-10: Conversation Spawner](conversation://{uuid10})",
+            status_multi.message,
+        )
+
+        # Asserts structured summary table
+        self.assertIn("| Ticket | Title | Status | Worker Conversation |", status_multi.message)
+        self.assertIn("Ticket-06", status_multi.message)
+        self.assertIn("Ticket-10", status_multi.message)
+        self.assertIn("in-progress", status_multi.message)
+
+        # Asserts Concurrency Advisory
+        self.assertIn("Concurrency Advisory", status_multi.message)
+        self.assertIn("shared working tree risks", status_multi.message.lower())
+
+        # Asserts Recommend-and-Stop
+        self.assertIn("Recommend-and-Stop", status_multi.message)
+
+        # =========================================================================
+        # 2. [EDGE-FEED-01]: Partial Tab Spawn Failure
+        # =========================================================================
+        # Reset both tickets to ready-for-agent
+        t06.write_text(
+            "# 06: Diagnostics & Seam Isolation\n\n**Status:** ready-for-agent\n**Blocked by:** None\n**Seam:** scripts/diag.py\n",
+            encoding="utf-8",
+        )
+        t10.write_text(
+            "# 10: Conversation Spawner\n\n**Status:** ready-for-agent\n**Blocked by:** None\n**Seam:** scripts/spawn.py\n",
+            encoding="utf-8",
+        )
+        self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "ready-for-agent", "-"),
+            ("10", "Conversation Spawner", "ready-for-agent", "-"),
+        ])
+
+        # Configure mock agentapi to fail selectively on ticket 10
+        os.environ["MOCK_AGENTAPI_FAIL_TICKETS"] = "10"
+
+        # Execute entrypoint targeting both tickets 06 and 10
+        status_partial = implement_spawn_entrypoint(
+            ["06", "10", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        # Concludes without uncaught exception
+        self.assertIn(status_partial.exit_code, (0, 1))
+        # Ticket 06 was launched successfully
+        self.assertEqual(len(status_partial.spawned_conversations), 1)
+        self.assertIn("06", status_partial.spawned_conversations)
+        uuid_partial_06 = status_partial.spawned_conversations["06"]
+
+        # Output contains active link for ticket 06
+        self.assertIn(
+            f"[Ticket-06: Diagnostics & Seam Isolation](conversation://{uuid_partial_06})",
+            status_partial.message,
+        )
+
+        # Ticket 06 on disk remains in-progress
+        self.assertIn("**Status:** in-progress", t06.read_text(encoding="utf-8"))
+
+        # Ticket 10 rolled back to ready-for-agent on disk
+        self.assertIn("**Status:** ready-for-agent", t10.read_text(encoding="utf-8"))
+
+        # Task graph reflects ticket 06 in-progress and ticket 10 ready-for-agent
+        tg_after = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("🟡 in-progress", tg_after)
+        self.assertIn("⏳ ready-for-agent", tg_after)
+
+        # Status message contains rollback notification
+        self.assertIn("Ticket 10 has been rolled back to ready-for-agent", status_partial.message)
+
+        # Status message contains manual fallback command in 4-backtick code block
+        self.assertIn("````bash", status_partial.message)
+        self.assertIn("/implement .scratch/test-feature/issues/10-spawner.md", status_partial.message)
+
+        # Status message contains structured summary table showing both tickets
+        self.assertIn("| Ticket | Title | Status | Worker Conversation |", status_partial.message)
+        self.assertIn("Ticket-06", status_partial.message)
+        self.assertIn("Ticket-10", status_partial.message)
+
+        # Concludes under Recommend-and-Stop
+        self.assertIn("Recommend-and-Stop", status_partial.message)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -2089,6 +2089,202 @@ def spawn_conversation_tab(
 DEFAULT_MAX_CONCURRENCY: int = 5
 
 
+def _clean_ticket_title(raw_title: str, ticket_id: str) -> str:
+    """
+    Cleans raw ticket title by stripping redundant Ticket-NN prefixes, markdown headers, and symbols.
+    """
+    clean = raw_title.strip()
+    if clean.startswith("#"):
+        clean = clean.lstrip("#").strip()
+    prefix_match = re.match(
+        r"^(?:ticket|tiket)[-_ ]*\d+[:\- ]*(.*)$", clean, re.IGNORECASE
+    )
+    if prefix_match and prefix_match.group(1).strip():
+        clean = prefix_match.group(1).strip()
+    numeric_match = re.match(r"^\d+[:\- ]*(.*)$", clean)
+    if numeric_match and numeric_match.group(1).strip():
+        clean = numeric_match.group(1).strip()
+    if not clean or clean.lower() in (f"ticket-{ticket_id.lower()}", f"tiket-{ticket_id.lower()}"):
+        clean = f"Ticket {ticket_id}"
+    return clean
+
+
+def render_command_center_feedback(
+    results: Sequence[SpawnTabResult] | Mapping[str, str] | SpawnTabResult,
+    *,
+    failed_results: Sequence[SpawnTabResult] | None = None,
+    root_dir: Path | str | None = None,
+    feature_dir: Path | str | None = None,
+    include_advisory: bool | None = None,
+    advisory_text: str | None = None,
+) -> str:
+    """
+    [FEED-01] & [EDGE-FEED-01]:
+    Renders Command Center feedback output for spawned conversation worker tabs.
+    - Formats clickable conversation links as [Ticket-<NN>: <Title>](conversation://<conversation-id>)
+    - Synthesizes a structured Markdown status table of worker tabs
+    - Includes multi-tab Concurrency Advisory when >1 worker tabs are active
+    - Handles partial spawn failures gracefully: emits active links for succeeded tickets,
+      rolls back failed tickets to ready-for-agent, and outputs copy-pasteable 4-backtick manual fallbacks.
+    - Concludes turn under Recommend-and-Stop.
+    """
+    resolved_root = Path(root_dir).resolve() if root_dir else find_workspace_root()
+    resolved_feature = Path(feature_dir).resolve() if feature_dir else find_feature_dir(resolved_root)
+
+    succeeded: list[SpawnTabResult] = []
+    failed: list[SpawnTabResult] = []
+
+    if isinstance(results, SpawnTabResult):
+        if results.success:
+            succeeded.append(results)
+        else:
+            failed.append(results)
+    elif isinstance(results, Mapping):
+        for tid, cid in results.items():
+            tid_clean, t_title, _ = resolve_ticket_metadata_for_spawn(
+                str(tid), root_dir=resolved_root, feature_dir=resolved_feature
+            )
+            succeeded.append(
+                SpawnTabResult(
+                    success=True,
+                    ticket_id=tid_clean,
+                    conversation_id=str(cid),
+                    title=t_title or f"Ticket-{tid_clean}",
+                )
+            )
+    elif isinstance(results, Sequence):
+        for item in results:
+            if isinstance(item, SpawnTabResult):
+                if item.success:
+                    succeeded.append(item)
+                else:
+                    failed.append(item)
+            elif isinstance(item, tuple) and len(item) == 2:
+                tid, cid = item
+                tid_clean, t_title, _ = resolve_ticket_metadata_for_spawn(
+                    str(tid), root_dir=resolved_root, feature_dir=resolved_feature
+                )
+                succeeded.append(
+                    SpawnTabResult(
+                        success=True,
+                        ticket_id=tid_clean,
+                        conversation_id=str(cid),
+                        title=t_title or f"Ticket-{tid_clean}",
+                    )
+                )
+
+    if failed_results:
+        for f in failed_results:
+            if isinstance(f, SpawnTabResult):
+                failed.append(f)
+
+    # [EDGE-FEED-01]: Ensure failed tickets are rolled back to ready-for-agent
+    for f in failed:
+        if not f.rolled_back:
+            unclaim_res = unclaim_tickets_atomic([f.ticket_id], root_dir=resolved_root)
+            f.rolled_back = unclaim_res.unclaimed_tickets if unclaim_res.unclaimed_tickets else [f.ticket_id]
+        if not f.fallback_command:
+            prompt_val = f.prompt
+            if not prompt_val:
+                tid_clean, _, t_path = resolve_ticket_metadata_for_spawn(
+                    f.ticket_id, root_dir=resolved_root, feature_dir=resolved_feature
+                )
+                prompt_val = build_worker_prompt(
+                    t_path or tid_clean,
+                    feature_dir=resolved_feature,
+                    root_dir=resolved_root,
+                )
+            f.fallback_command = f"````bash\n{prompt_val}\n````"
+
+    lines: list[str] = []
+
+    # Section 1: Outcome header
+    if succeeded and not failed:
+        if len(succeeded) == 1:
+            s = succeeded[0]
+            lines.append(
+                f"🚀 Successfully spawned worker tab for ticket {s.ticket_id} (conversationId: {s.conversation_id})."
+            )
+        else:
+            spawned_ids = ", ".join(s.ticket_id for s in succeeded)
+            lines.append(f"🚀 Successfully spawned {len(succeeded)} worker tabs: {spawned_ids}")
+    elif succeeded and failed:
+        lines.append(
+            f"⚠️ [WARN-PARTIAL-SPAWN] Partial tab spawn completed with {len(succeeded)} worker launched and {len(failed)} failure."
+        )
+    elif failed and not succeeded:
+        lines.append(
+            f"🛑 [ERR-SPAWN-FAILED] Failed to spawn worker tabs ({len(failed)} failures)."
+        )
+    else:
+        lines.append("ℹ️ No worker tabs spawned.")
+
+    # Section 2: Active Worker Links
+    succeeded_links: list[tuple[str, str, str]] = []
+    for s in succeeded:
+        nn = f"{int(s.ticket_id):02d}" if s.ticket_id.isdigit() else s.ticket_id
+        raw_title = s.title
+        if not raw_title:
+            _, raw_title, _ = resolve_ticket_metadata_for_spawn(
+                s.ticket_id, root_dir=resolved_root, feature_dir=resolved_feature
+            )
+        clean_title = _clean_ticket_title(raw_title, nn)
+        link = f"[Ticket-{nn}: {clean_title}](conversation://{s.conversation_id})"
+        succeeded_links.append((f"Ticket-{nn}", clean_title, link))
+
+    if succeeded_links:
+        lines.append("\n**Active Worker Conversations:**")
+        for _, _, link in succeeded_links:
+            lines.append(f"- {link}")
+
+    # Section 3: Structured Summary Table
+    lines.append("\n### Worker Tabs Summary")
+    lines.append("| Ticket | Title | Status | Worker Conversation |")
+    lines.append("| :--- | :--- | :--- | :--- |")
+
+    for tag, ctitle, link in succeeded_links:
+        lines.append(f"| {tag} | {ctitle} | 🟡 in-progress | {link} |")
+
+    for f in failed:
+        f_nn = f"{int(f.ticket_id):02d}" if f.ticket_id.isdigit() else f.ticket_id
+        f_raw_title = f.title
+        if not f_raw_title:
+            _, f_raw_title, _ = resolve_ticket_metadata_for_spawn(
+                f.ticket_id, root_dir=resolved_root, feature_dir=resolved_feature
+            )
+        f_clean_title = _clean_ticket_title(f_raw_title, f_nn)
+        lines.append(
+            f"| Ticket-{f_nn} | {f_clean_title} | ⏳ ready-for-agent | ❌ Spawn Failed (Rolled Back) |"
+        )
+
+    # Section 4: Concurrency Advisory (if multi-ticket)
+    should_include_advisory = (
+        include_advisory if include_advisory is not None else (len(succeeded) > 1)
+    )
+    if should_include_advisory and len(succeeded) > 1:
+        advisory = advisory_text or format_concurrency_advisory([s.ticket_id for s in succeeded])
+        lines.append(f"\n{advisory}")
+
+    # Section 5: Failed Tickets Rollback Notice & Manual Fallback Command
+    if failed:
+        for f in failed:
+            f_nn = f"{int(f.ticket_id):02d}" if f.ticket_id.isdigit() else f.ticket_id
+            lines.append(
+                f"\n🛑 Ticket {f_nn} has been rolled back to ready-for-agent due to spawn failure."
+            )
+            lines.append(
+                f"Execute the following manual command in a new tab:\n\n{f.fallback_command}"
+            )
+
+    # Section 6: Recommend-and-Stop Turn Conclusion
+    lines.append(
+        "\nExecution running in isolated tab under One-Way Contract (ADR 0049).\n"
+        "Recommend-and-Stop: Worker tabs launched. Await operator inspection before subsequent actions."
+    )
+
+    return "\n".join(lines)
+
+
 def format_concurrency_advisory(
     targets: Sequence[str] | None = None,
     *,
@@ -2137,7 +2333,7 @@ class BatchGovernorResult:
     def __bool__(self) -> bool:
         return self.allowed
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[bool | str]:
         return iter((self.allowed, self.diagnostic))
 
     def __eq__(self, other: object) -> bool:
@@ -2610,22 +2806,27 @@ def implement_spawn_entrypoint(
                         )
                     cid = spawn_res.conversation_id or ""
                     spawned_conversations = {target: cid}
-                    msg = (
-                        f"🚀 Successfully spawned worker tab for ticket {target} (conversationId: {cid}).\n"
-                        f"Execution running in isolated tab under One-Way Contract (Recommend-and-Stop upon resolution)."
+                    feedback = render_command_center_feedback(
+                        [spawn_res],
+                        root_dir=root_path,
+                        feature_dir=feature_dir,
                     )
                     if seam_collision_diag:
-                        msg = f"{seam_collision_diag}\n\n{msg}"
+                        feedback = f"{seam_collision_diag}\n\n{feedback}"
                     return SpawnExitStatus(
                         0,
-                        message=msg,
+                        message=feedback,
                         target_tickets=target_tickets,
                         spawned_conversations=spawned_conversations,
                         model=resolved_model,
                     )
                 else:
                     # Multi-ticket spawning (Ticket 12 handles Concurrency Advisory and batch governor)
+                    # Ticket 14: Clickable Conversation Links & Partial Spawn Rollback ([FEED-01], [EDGE-FEED-01])
+                    succeeded_results: list[SpawnTabResult] = []
+                    failed_results: list[SpawnTabResult] = []
                     multi_spawned: dict[str, str] = {}
+
                     for target in target_tickets:
                         spawn_res = spawn_conversation_tab(
                             target,
@@ -2634,26 +2835,35 @@ def implement_spawn_entrypoint(
                             feature_dir=feature_dir,
                             executable=executable,
                         )
-                        if not spawn_res.success:
-                            return SpawnExitStatus(
-                                1,
-                                message=spawn_res.diagnostic,
-                                target_tickets=target_tickets,
-                                spawned_conversations=multi_spawned,
-                                model=resolved_model,
-                            )
-                        multi_spawned[target] = spawn_res.conversation_id or ""
+                        if spawn_res.success:
+                            succeeded_results.append(spawn_res)
+                            multi_spawned[target] = spawn_res.conversation_id or ""
+                        else:
+                            failed_results.append(spawn_res)
 
-                    advisory = format_concurrency_advisory(list(multi_spawned.keys()))
-                    msg = (
-                        f"🚀 Successfully spawned {len(multi_spawned)} worker tabs: {', '.join(multi_spawned.keys())}\n\n"
-                        f"{advisory}"
+                    if not succeeded_results and failed_results:
+                        diag = "\n\n".join(f.diagnostic for f in failed_results)
+                        if seam_collision_diag:
+                            diag = f"{seam_collision_diag}\n\n{diag}"
+                        return SpawnExitStatus(
+                            1,
+                            message=diag,
+                            target_tickets=target_tickets,
+                            spawned_conversations={},
+                            model=resolved_model,
+                        )
+
+                    feedback = render_command_center_feedback(
+                        succeeded_results,
+                        failed_results=failed_results,
+                        root_dir=root_path,
+                        feature_dir=feature_dir,
                     )
                     if seam_collision_diag:
-                        msg = f"{seam_collision_diag}\n\n{msg}"
+                        feedback = f"{seam_collision_diag}\n\n{feedback}"
                     return SpawnExitStatus(
                         0,
-                        message=msg,
+                        message=feedback,
                         target_tickets=target_tickets,
                         spawned_conversations=multi_spawned,
                         model=resolved_model,
