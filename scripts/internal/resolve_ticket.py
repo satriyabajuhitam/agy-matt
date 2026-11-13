@@ -608,6 +608,87 @@ def _mark_execution_state_completed(state_dir: Path) -> None:
         pass
 
 
+def generate_signal_token(
+    feature_dir: Path | str,
+    ticket_id: str,
+    commit_sha: str,
+    command_center_conv_id: str | None = None,
+) -> Path:
+    """
+    [HOOK-TOKEN-01] Writes a pending signal token file (.scratch/<feature-slug>/.pending_signal_<ticket-id>.json)
+    containing ticketId, commitSha, and commandCenterConvId (read from session.json, session state, or parameter)
+    without dispatching IPC directly from the worker turn.
+    """
+    feat_path = Path(feature_dir).resolve()
+    clean_id = str(ticket_id).strip()
+    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", clean_id)
+    canonical_id = f"{int(m.group(1)):02d}" if m else clean_id
+    clean_sha = str(commit_sha).strip()
+
+    resolved_conv_id = ""
+    if command_center_conv_id and str(command_center_conv_id).strip():
+        resolved_conv_id = str(command_center_conv_id).strip()
+    else:
+        # 1. Inspect session.json in feature directory (or search candidates)
+        session_file = feat_path / "session.json"
+        if not session_file.is_file():
+            if (feat_path / ".scratch").is_dir():
+                for sub in (feat_path / ".scratch").iterdir():
+                    if sub.is_dir() and (sub / "session.json").is_file():
+                        session_file = sub / "session.json"
+                        feat_path = sub
+                        break
+        if session_file.is_file():
+            try:
+                s_data = json.loads(session_file.read_text(encoding="utf-8"))
+                if isinstance(s_data, dict):
+                    resolved_conv_id = str(
+                        s_data.get("commandCenterConvId")
+                        or s_data.get("commandCenterConversationId")
+                        or s_data.get("commandCenterId")
+                        or ""
+                    ).strip()
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+
+        # 2. Inspect execution-state.json
+        if not resolved_conv_id:
+            state_file = feat_path / "execution-state.json"
+            if state_file.is_file():
+                try:
+                    st_data = json.loads(state_file.read_text(encoding="utf-8"))
+                    if isinstance(st_data, dict):
+                        resolved_conv_id = str(
+                            st_data.get("commandCenterConvId")
+                            or st_data.get("commandCenterConversationId")
+                            or st_data.get("commandCenterId")
+                            or ""
+                        ).strip()
+                except (OSError, json.JSONDecodeError, ValueError):
+                    pass
+
+        # 3. Environment variables fallback
+        if not resolved_conv_id:
+            resolved_conv_id = (
+                os.environ.get("COMMAND_CENTER_CONV_ID")
+                or os.environ.get("COMMAND_CENTER_CONVERSATION_ID")
+                or os.environ.get("ANTIGRAVITY_COMMAND_CENTER_CONV_ID")
+                or ""
+            ).strip()
+
+    token_payload: dict[str, str] = {
+        "ticketId": canonical_id,
+        "commitSha": clean_sha,
+        "commandCenterConvId": resolved_conv_id,
+    }
+
+    feat_path.mkdir(parents=True, exist_ok=True)
+    token_file = feat_path / f".pending_signal_{canonical_id}.json"
+    content = json.dumps(token_payload, indent=2) + "\n"
+    _atomic_write_file(token_file, content, raise_on_error=True)
+    return token_file
+
+
 class ResolutionResult(tuple):
     """
     Structured outcome of resolve_ticket_atomic.
@@ -7586,12 +7667,14 @@ def resolve_ticket_atomic(
     artifact_path: Path | str | None = None,
     lean_stream: bool = False,
     emit_briefs: bool = False,
+    command_center_conv_id: str | None = None,
 ) -> ResolutionResult:
     """
-    [RES-01] [RES-02] [IDEMP-01] [RUN-02] [PRUNE-01] [SNTZ-01] [EDGE-SNTZ-02] [API-01] [API-02]
-    Atomically updates ticket status to resolved on disk.
+    [RES-01] [RES-02] [IDEMP-01] [RUN-02] [PRUNE-01] [SNTZ-01] [EDGE-SNTZ-02] [API-01] [API-02] [HOOK-TOKEN-01]
+    Atomically updates ticket status to resolved on disk and generates pending signal token file.
     Executes without referencing socket ports or network timeouts; ConnectRPC signal dispatch
-    is decommissioned in favor of localized on-disk state updates and terminal output guidance.
+    is decommissioned in favor of localized on-disk state updates, pending signal token generation ([HOOK-TOKEN-01]),
+    and terminal output guidance.
     When emit_briefs is False (default in single-ticket mode), suppresses downstream /implement
     commands and /code-review starter briefs to prevent worker tab prompt bleed.
     The artifact_path parameter is deprecated as a safe no-op for backward compatibility ([API-01]).
@@ -7810,6 +7893,15 @@ def resolve_ticket_atomic(
                 f"{return_directive}"
             )
         _mark_execution_state_completed(state_dir)
+        try:
+            generate_signal_token(
+                feature_dir=feature_dir,
+                ticket_id=canonical_id,
+                commit_sha=clean_sha,
+                command_center_conv_id=command_center_conv_id,
+            )
+        except Exception:
+            pass
         return ResolutionResult(0, idemp_msg, dispatched=False, suppressed=True)
 
     try:
@@ -7917,6 +8009,15 @@ def resolve_ticket_atomic(
             f"{return_directive}"
         )
     _mark_execution_state_completed(state_dir)
+    try:
+        generate_signal_token(
+            feature_dir=feature_dir,
+            ticket_id=canonical_id,
+            commit_sha=clean_sha,
+            command_center_conv_id=command_center_conv_id,
+        )
+    except Exception:
+        pass
     return ResolutionResult(0, confirm_msg, dispatched=False, suppressed=False)
 
 
@@ -8784,6 +8885,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--client-path", default="", help=argparse.SUPPRESS)
     parser.add_argument("--timeout", type=float, default=15.0, help=argparse.SUPPRESS)
     parser.add_argument("--current-conversation-id", default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--command-center-conv-id", "--cc-conv-id", default=None, help="Command center conversation ID for pending signal token ([HOOK-TOKEN-01])")
     parser.add_argument("--app-data-dir", default=None, help=argparse.SUPPRESS)
 
     args = parser.parse_args(argv)
@@ -9197,6 +9299,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         lean_stream=args.lean_stream,
         app_data_dir=args.app_data_dir,
         emit_briefs=getattr(args, "emit_briefs", False),
+        command_center_conv_id=getattr(args, "command_center_conv_id", None),
     )
 
     if exit_code == 0:

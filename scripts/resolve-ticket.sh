@@ -50,6 +50,7 @@ Options:
   --branch <name>             Active git branch name (default: auto-detected)
   --root <path>               Repository or workspace root directory (default: auto-detected)
   --tracker-dir <path>        Explicit path to issues tracker directory
+  --command-center-conv-id <id> Command Center conversation ID for pending signal token ([HOOK-TOKEN-01])
   --lean, --lean-summary      Format handoff under Lean 3-Line Summary Protocol
   --stream, --lean-stream     Format handoff under Lean 2-Line Progress Stream Protocol ([LEAN-01])
   --claim                     Claim a ticket atomically (mark in-progress on disk)

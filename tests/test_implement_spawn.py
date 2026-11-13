@@ -3684,8 +3684,264 @@ class TestTaskGraphRecoveryAndTermProtocol(unittest.TestCase):
         self.assertFalse(res == False)
 
 
+class TestSignalTokenGeneration(unittest.TestCase):
+    """
+    [HOOK-TOKEN-01] & [ERR-HOOK-HOLD]
+    Tests Pending Signal Token Generation in resolve_ticket.sh and Stop Hook Hold invariants.
+    """
+
+    def setUp(self) -> None:
+        self.test_dir = tempfile.mkdtemp(prefix="agy_signal_token_test_")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def _scaffold_feature(
+        self,
+        feature_name: str = "test-feature",
+        conv_id: str = "conv-cc-12345",
+        include_conv_in_session: bool = True,
+        include_conv_in_state: bool = False,
+    ) -> Path:
+        feature_dir = Path(self.test_dir) / ".scratch" / feature_name
+        issues_dir = feature_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+
+        session_data: dict[str, Any] = {
+            "feature": feature_name,
+            "createdAt": "2026-11-13T00:00:00Z",
+            "activePhase": "implementation",
+            "fixLoopCount": 0,
+            "reviewedCommits": [],
+        }
+        if include_conv_in_session:
+            session_data["commandCenterConvId"] = conv_id
+
+        (feature_dir / "session.json").write_text(json.dumps(session_data, indent=2), encoding="utf-8")
+
+        state_data: dict[str, Any] = {
+            "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+            "ticketId": "16",
+            "status": "in-progress",
+        }
+        if include_conv_in_state:
+            state_data["commandCenterConvId"] = conv_id
+
+        (feature_dir / "execution-state.json").write_text(json.dumps(state_data, indent=2), encoding="utf-8")
+
+        ticket_content = (
+            "---\n"
+            "id: 16\n"
+            "title: Pending Signal Token Generation\n"
+            "status: in-progress\n"
+            "---\n"
+            "# 16: Pending Signal Token Generation\n"
+        )
+        (issues_dir / "16-pending-signal-token-generation.md").write_text(ticket_content, encoding="utf-8")
+
+        task_graph_content = (
+            "# 🧭 Task Graph: Test Feature\n\n"
+            "### Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [16](issues/16-pending-signal-token-generation.md) | Pending Signal Token Generation | None | 🟡 in-progress | - |\n\n"
+        )
+        (feature_dir / "task-graph.md").write_text(task_graph_content, encoding="utf-8")
+
+        return feature_dir
+
+    def test_signal_token_generation_unit_function(self) -> None:
+        """
+        [HOOK-TOKEN-01] Tests direct generate_signal_token function:
+        - Writes .scratch/<feature-slug>/.pending_signal_<ticket-id>.json
+        - Contains ticketId, commitSha, and commandCenterConvId
+        - Handles shorthand normalization (#16, ticket-16 -> 16)
+        - Falls back to session.json, execution-state.json, or empty string.
+        """
+        from scripts.internal.resolve_ticket import generate_signal_token
+
+        feature_dir = self._scaffold_feature(conv_id="conv-cc-unit-1")
+
+        # 1. Explicit command_center_conv_id overrides
+        token_path = generate_signal_token(
+            feature_dir=feature_dir,
+            ticket_id="16",
+            commit_sha="sha-explicit-111",
+            command_center_conv_id="conv-cc-override-99",
+        )
+        self.assertTrue(token_path.is_file())
+        self.assertEqual(token_path.name, ".pending_signal_16.json")
+        data = json.loads(token_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["ticketId"], "16")
+        self.assertEqual(data["commitSha"], "sha-explicit-111")
+        self.assertEqual(data["commandCenterConvId"], "conv-cc-override-99")
+
+        # 2. Shorthand normalization: ticket-16, reads conv_id from session.json
+        token_path_2 = generate_signal_token(
+            feature_dir=feature_dir,
+            ticket_id="ticket-16",
+            commit_sha="sha-session-222",
+        )
+        self.assertEqual(token_path_2.name, ".pending_signal_16.json")
+        data_2 = json.loads(token_path_2.read_text(encoding="utf-8"))
+        self.assertEqual(data_2["ticketId"], "16")
+        self.assertEqual(data_2["commitSha"], "sha-session-222")
+        self.assertEqual(data_2["commandCenterConvId"], "conv-cc-unit-1")
+
+        # 3. Shorthand normalization: #16
+        token_path_3 = generate_signal_token(
+            feature_dir=feature_dir,
+            ticket_id="#16",
+            commit_sha="sha-hash-333",
+        )
+        self.assertEqual(token_path_3.name, ".pending_signal_16.json")
+        data_3 = json.loads(token_path_3.read_text(encoding="utf-8"))
+        self.assertEqual(data_3["ticketId"], "16")
+        self.assertEqual(data_3["commitSha"], "sha-hash-333")
+
+        # 4. Fallback to execution-state.json when session.json does not contain commandCenterConvId
+        feature_dir_state = self._scaffold_feature(
+            feature_name="feat-state",
+            conv_id="conv-cc-state-only",
+            include_conv_in_session=False,
+            include_conv_in_state=True,
+        )
+        token_path_4 = generate_signal_token(
+            feature_dir=feature_dir_state,
+            ticket_id="16",
+            commit_sha="sha-state-444",
+        )
+        data_4 = json.loads(token_path_4.read_text(encoding="utf-8"))
+        self.assertEqual(data_4["commandCenterConvId"], "conv-cc-state-only")
+
+        # 5. Default to empty string when neither has commandCenterConvId
+        feature_dir_none = self._scaffold_feature(
+            feature_name="feat-none",
+            conv_id="",
+            include_conv_in_session=False,
+            include_conv_in_state=False,
+        )
+        token_path_5 = generate_signal_token(
+            feature_dir=feature_dir_none,
+            ticket_id="16",
+            commit_sha="sha-none-555",
+        )
+        data_5 = json.loads(token_path_5.read_text(encoding="utf-8"))
+        self.assertEqual(data_5["commandCenterConvId"], "")
+
+    def test_signal_token_generation_hook_token_01(self) -> None:
+        """
+        [HOOK-TOKEN-01]: GIVEN a worker session resolving a ticket at Step 5,
+        WHEN resolve-ticket.sh <ticket-id> <commit-sha> verifies commit on HEAD,
+        THEN it writes .scratch/<feature-slug>/.pending_signal_<ticket-id>.json
+        containing ticketId, commitSha, and commandCenterConvId without dispatching IPC directly.
+        """
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        feature_dir = self._scaffold_feature(conv_id="conv-cc-step5-test")
+
+        res = resolve_ticket_atomic(
+            ticket_ref="16",
+            commit_sha="ba8d7cc4200a368059749fb6b10cca316bef002f",
+            root_dir=self.test_dir,
+        )
+
+        self.assertEqual(res.exit_code, 0)
+        self.assertFalse(res.dispatched, "Must not dispatch IPC directly from worker turn [HOOK-TOKEN-01]")
+
+        token_file = feature_dir / ".pending_signal_16.json"
+        self.assertTrue(token_file.is_file(), f"Expected token file at '{token_file}'")
+
+        token_data = json.loads(token_file.read_text(encoding="utf-8"))
+        self.assertEqual(token_data.get("ticketId"), "16")
+        self.assertEqual(token_data.get("commitSha"), "ba8d7cc4200a368059749fb6b10cca316bef002f")
+        self.assertEqual(token_data.get("commandCenterConvId"), "conv-cc-step5-test")
+
+        # Idempotent re-resolution maintains the token file
+        res_idemp = resolve_ticket_atomic(
+            ticket_ref="16",
+            commit_sha="ba8d7cc4200a368059749fb6b10cca316bef002f",
+            root_dir=self.test_dir,
+        )
+        self.assertEqual(res_idemp.exit_code, 0)
+        self.assertTrue(token_file.is_file())
+        idemp_data = json.loads(token_file.read_text(encoding="utf-8"))
+        self.assertEqual(idemp_data.get("ticketId"), "16")
+        self.assertEqual(idemp_data.get("commitSha"), "ba8d7cc4200a368059749fb6b10cca316bef002f")
+
+    def test_signal_token_generation_cli(self) -> None:
+        """
+        Tests CLI invocation of resolve-ticket helper generating the pending signal token file.
+        """
+        from scripts.internal.resolve_ticket import main as resolve_ticket_main
+
+        feature_dir = self._scaffold_feature(conv_id="conv-cc-cli-test")
+
+        exit_code = resolve_ticket_main([
+            "16",
+            "49407f0cfb19356e1c78b6de96157ec409b24010",
+            "--root",
+            str(self.test_dir),
+        ])
+
+        self.assertEqual(exit_code, 0)
+        token_file = feature_dir / ".pending_signal_16.json"
+        self.assertTrue(token_file.is_file())
+        token_data = json.loads(token_file.read_text(encoding="utf-8"))
+        self.assertEqual(token_data.get("ticketId"), "16")
+        self.assertEqual(token_data.get("commitSha"), "49407f0cfb19356e1c78b6de96157ec409b24010")
+        self.assertEqual(token_data.get("commandCenterConvId"), "conv-cc-cli-test")
+
+    def test_signal_token_generation_err_hook_hold(self) -> None:
+        """
+        [ERR-HOOK-HOLD]: GIVEN a pending signal token on disk,
+        WHEN the session attempts to terminate but adaptive gate detects test/type failures,
+        THEN the token is preserved on disk without dispatching any message to Command Center until all checks pass.
+        """
+        from scripts.internal.adaptive_gate import run_adaptive_gate
+
+        feature_dir = self._scaffold_feature(conv_id="conv-cc-err-hold")
+        token_file = feature_dir / ".pending_signal_16.json"
+        initial_payload = {
+            "ticketId": "16",
+            "commitSha": "deadbeef1234567890",
+            "commandCenterConvId": "conv-cc-err-hold",
+        }
+        token_file.write_text(json.dumps(initial_payload, indent=2), encoding="utf-8")
+        self.assertTrue(token_file.is_file())
+
+        # Create a ticket in issues with failing verification command
+        ticket_file = feature_dir / "issues" / "16-pending-signal-token-generation.md"
+        ticket_file.write_text(
+            "---\n"
+            "id: 16\n"
+            "status: in-progress\n"
+            "Verification: exit 1\n"
+            "---\n"
+            "# Ticket 16 with failing verification\n",
+            encoding="utf-8",
+        )
+
+        # Run adaptive gate: verification command will fail with exit code 1
+        gate_res = run_adaptive_gate(
+            repo_dir=self.test_dir,
+            stdin_text=json.dumps({"terminationReason": "NO_TOOL_CALL"}),
+            ticket_path=ticket_file,
+        )
+
+        # Gate must issue "continue" decision
+        self.assertEqual(gate_res.get("decision"), "continue")
+        self.assertIn("Adaptive Quality Gate: Command 'exit 1' failed", gate_res.get("reason", ""))
+
+        # Token must remain preserved on disk
+        self.assertTrue(token_file.is_file(), "Token file must be preserved on disk under [ERR-HOOK-HOLD]")
+        preserved_data = json.loads(token_file.read_text(encoding="utf-8"))
+        self.assertEqual(preserved_data, initial_payload)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
