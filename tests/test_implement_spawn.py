@@ -7,6 +7,7 @@ Validates [FOUNDATION-01] and [FOUNDATION-02].
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -24,6 +26,7 @@ from scripts.internal.implement_spawn import (
     ClaimConflictResult,
     ClaimResult,
     SpawnExitStatus,
+    SpawnTabResult,
     UnclaimResult,
     build_worker_prompt,
     check_claim_conflicts,
@@ -35,6 +38,7 @@ from scripts.internal.implement_spawn import (
     reconcile_preflight,
     resolve_active_frontier,
     resolve_worker_model,
+    spawn_conversation_tab,
     unclaim_tickets_atomic,
     validate_ticket_blockers,
     validate_worker_model,
@@ -1589,6 +1593,413 @@ class TestStarterPromptAndModelConfig(unittest.TestCase):
             with self.subTest(flag=flag, env_val=env_val, expected=expected):
                 resolved = resolve_worker_model(flag, env=env)
                 self.assertEqual(resolved, expected)
+
+
+class TestProgrammaticConversationSpawnerAndFallback(unittest.TestCase):
+    """
+    Ticket 10: Programmatic Conversation Spawner & Binary Fallback.
+    Validates [SPAWN-01] and [ERR-SPAWN-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_spawner_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.log_file = Path(self.temp_dir) / "mock_agentapi.log"
+
+        # Create mock agentapi runner script
+        self.mock_script.write_text(
+            f"""#!/usr/bin/env python3
+import json
+import os
+import sys
+
+log_file = {repr(str(self.log_file))}
+with open(log_file, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv) + "\\n")
+
+mode = os.environ.get("MOCK_AGENTAPI_MODE", "success")
+if mode == "success":
+    schema = os.environ.get("MOCK_AGENTAPI_SCHEMA", "nested")
+    uuid_val = os.environ.get("MOCK_AGENTAPI_UUID", "11111111-2222-3333-4444-555555555555")
+    if schema == "nested":
+        res = {{"response": {{"newConversation": {{"prompt": sys.argv[-1] if len(sys.argv) > 1 else "", "conversationId": uuid_val}}}}}}
+    elif schema == "direct":
+        res = {{"conversationId": uuid_val}}
+    elif schema == "response_direct":
+        res = {{"response": {{"conversationId": uuid_val}}}}
+    elif schema == "raw_uuid":
+        sys.stdout.write(uuid_val + "\\n")
+        sys.exit(0)
+    elif schema == "invalid_json":
+        sys.stdout.write("Not json output\\n")
+        sys.exit(0)
+    elif schema == "missing_id":
+        res = {{"response": {{"newConversation": {{"status": "ok"}}}}}}
+    else:
+        res = {{"conversationId": uuid_val}}
+    sys.stdout.write(json.dumps(res) + "\\n")
+    sys.exit(0)
+elif mode == "error":
+    sys.stderr.write("agentapi: daemon unreachable: connection refused\\n")
+    sys.exit(1)
+elif mode == "permission_error":
+    sys.stderr.write("PermissionDenied: invalid session token\\n")
+    sys.exit(2)
+else:
+    sys.exit(0)
+""",
+            encoding="utf-8",
+        )
+        self.mock_script.chmod(0o755)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n\n"
+            f"## Details\n"
+            f"Implementation details for {title}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self, tickets: Sequence[tuple[str, str, str, str]]) -> Path:
+        tg = self.feature_dir / "task-graph.md"
+        rows = []
+        for tid, title, st, commit in tickets:
+            icon = "🟡" if st == "in-progress" else ("✅" if st == "resolved" else "⏳")
+            rows.append(f"| [{tid}](issues/{tid}.md) | {title} | None | {icon} {st} | {commit} |")
+        tg_text = (
+            "# Task Graph\n\n"
+            "| Ticket | Title | Blocked By | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            + "\n".join(rows)
+            + "\n"
+        )
+        tg.write_text(tg_text, encoding="utf-8")
+        return tg
+
+    def test_tab_spawn_and_binary_fallback(self) -> None:
+        """
+        Master test case covering [SPAWN-01] and [ERR-SPAWN-01]:
+        1. Subprocess agentapi invocation, JSON response parsing, and UUID extraction.
+        2. CLI argument serialization (--title, --model, prompt).
+        3. Binary missing (FileNotFoundError) handling and unclaim rollback.
+        4. Non-zero exit code (CalledProcessError) handling and unclaim rollback.
+        5. Invalid/missing conversationId handling and unclaim rollback.
+        6. Actionable copy-pasteable 4-backtick bash fallback output.
+        """
+        # =========================================================================
+        # 1. [SPAWN-01]: Successful Spawning and UUID Extraction Across Schemas
+        # =========================================================================
+        self._create_ticket(
+            "10-programmatic-conversation-spawner.md",
+            "10",
+            "Programmatic Conversation Spawner & Binary Fallback",
+            status="in-progress",
+        )
+        self._create_task_graph([
+            ("10", "Programmatic Conversation Spawner & Binary Fallback", "in-progress", "-")
+        ])
+
+        # 1A: Standard nested schema response.newConversation.conversationId
+        expected_uuid = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+        os.environ["MOCK_AGENTAPI_MODE"] = "success"
+        os.environ["MOCK_AGENTAPI_SCHEMA"] = "nested"
+        os.environ["MOCK_AGENTAPI_UUID"] = expected_uuid
+
+        res = spawn_conversation_tab(
+            "10",
+            root_dir=self.temp_dir,
+            model="flash",
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertIsInstance(res, SpawnTabResult)
+        self.assertTrue(res.success)
+        self.assertTrue(res.is_success)
+        self.assertTrue(bool(res))
+        self.assertEqual(res.ticket_id, "10")
+        self.assertEqual(res.conversation_id, expected_uuid)
+        self.assertEqual(res.conversationId, expected_uuid)
+        self.assertIsNone(res.fallback_command)
+        self.assertEqual(res.rolled_back, [])
+
+        # Verify tuple unpacking (success, conversation_id)
+        s, c = res
+        self.assertTrue(s)
+        self.assertEqual(c, expected_uuid)
+
+        # 1B: Verify captured CLI arguments
+        self.assertTrue(self.log_file.exists())
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        last_args = json.loads(lines[-1])
+        # last_args should contain: ["...mock_agentapi.py", "new-conversation", "--title=...", "--model=...", prompt]
+        self.assertIn("new-conversation", last_args)
+        title_arg = [arg for arg in last_args if arg.startswith("--title=")]
+        self.assertTrue(len(title_arg) > 0)
+        self.assertIn("Tiket-10: Programmatic Conversation Spawner & Binary Fallback", title_arg[0])
+        model_arg = [arg for arg in last_args if arg.startswith("--model=")]
+        self.assertTrue(len(model_arg) > 0)
+        self.assertEqual(model_arg[0], "--model=flash")
+        prompt_arg = last_args[-1]
+        self.assertEqual(
+            prompt_arg,
+            "/implement .scratch/test-feature/issues/10-programmatic-conversation-spawner.md",
+        )
+
+        # 1C: Direct schema {"conversationId": uuid}
+        os.environ["MOCK_AGENTAPI_SCHEMA"] = "direct"
+        os.environ["MOCK_AGENTAPI_UUID"] = "direct-uuid-2222-3333-4444-555555555555"
+        res_direct = spawn_conversation_tab(
+            "10",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_direct.success)
+        self.assertEqual(res_direct.conversation_id, "direct-uuid-2222-3333-4444-555555555555")
+
+        # 1D: Direct response schema {"response": {"conversationId": uuid}}
+        os.environ["MOCK_AGENTAPI_SCHEMA"] = "response_direct"
+        os.environ["MOCK_AGENTAPI_UUID"] = "resp-uuid-3333-4444-5555-666666666666"
+        res_resp = spawn_conversation_tab(
+            "10",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_resp.success)
+        self.assertEqual(res_resp.conversation_id, "resp-uuid-3333-4444-5555-666666666666")
+
+        # 1E: Custom model override and custom title override
+        os.environ["MOCK_AGENTAPI_SCHEMA"] = "nested"
+        res_custom = spawn_conversation_tab(
+            "10",
+            root_dir=self.temp_dir,
+            model="pro",
+            title="Tiket-10: Custom Spawner Test",
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_custom.success)
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        last_args = json.loads(lines[-1])
+        self.assertIn("--model=pro", last_args)
+        self.assertIn("--title=Tiket-10: Custom Spawner Test", last_args)
+
+        # =========================================================================
+        # 2. [ERR-SPAWN-01]: Missing Binary (FileNotFoundError) & Unclaim Rollback
+        # =========================================================================
+        # Reset ticket 10 to in-progress to verify rollback
+        t10_path = self.issues_dir / "10-programmatic-conversation-spawner.md"
+        t10_path.write_text(
+            "# 10: Programmatic Conversation Spawner & Binary Fallback\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** None\n\n"
+            "Implementation details.\n",
+            encoding="utf-8",
+        )
+        self._create_task_graph([
+            ("10", "Programmatic Conversation Spawner & Binary Fallback", "in-progress", "-")
+        ])
+
+        missing_bin = str(Path(self.temp_dir) / "nonexistent_agentapi_bin_xyz")
+        res_missing = spawn_conversation_tab(
+            "10",
+            root_dir=self.temp_dir,
+            executable=missing_bin,
+        )
+
+        self.assertFalse(res_missing.success)
+        self.assertFalse(res_missing.is_success)
+        self.assertFalse(bool(res_missing))
+        self.assertIsNone(res_missing.conversation_id)
+        self.assertEqual(res_missing.ticket_id, "10")
+        self.assertEqual(res_missing.rolled_back, ["10"])
+
+        # Verify 4-backtick bash block format in fallback_command
+        self.assertIsNotNone(res_missing.fallback_command)
+        expected_fallback = (
+            "````bash\n"
+            "/implement .scratch/test-feature/issues/10-programmatic-conversation-spawner.md\n"
+            "````"
+        )
+        self.assertEqual(res_missing.fallback_command, expected_fallback)
+        self.assertIn("🛑 [ERR-SPAWN-FAILED]", res_missing.diagnostic)
+        self.assertIn(expected_fallback, res_missing.diagnostic)
+
+        # Verify disk unclaim rollback: ticket frontmatter transitioned to ready-for-agent
+        c10_after = t10_path.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", c10_after)
+
+        # Verify task-graph.md transitioned to ⏳ ready-for-agent
+        tg_after = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("⏳ ready-for-agent", tg_after)
+
+        # =========================================================================
+        # 3. [ERR-SPAWN-01]: Process Non-Zero Exit (CalledProcessError) & Rollback
+        # =========================================================================
+        # Set ticket back to in-progress
+        t10_path.write_text(
+            "# 10: Programmatic Conversation Spawner & Binary Fallback\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** None\n\n"
+            "Implementation details.\n",
+            encoding="utf-8",
+        )
+        self._create_task_graph([
+            ("10", "Programmatic Conversation Spawner & Binary Fallback", "in-progress", "-")
+        ])
+
+        os.environ["MOCK_AGENTAPI_MODE"] = "error"
+        res_error = spawn_conversation_tab(
+            "10",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertFalse(res_error.success)
+        self.assertIsNone(res_error.conversation_id)
+        self.assertEqual(res_error.rolled_back, ["10"])
+        self.assertIsNotNone(res_error.fallback_command)
+        self.assertIn("daemon unreachable", res_error.diagnostic)
+        self.assertIn(expected_fallback, res_error.diagnostic)
+
+        # Verify disk unclaim rollback
+        c10_err_after = t10_path.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", c10_err_after)
+        tg_err_after = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("⏳ ready-for-agent", tg_err_after)
+
+        # =========================================================================
+        # 4. [ERR-SPAWN-01]: Invalid JSON / Missing conversationId & Rollback
+        # =========================================================================
+        t10_path.write_text(
+            "# 10: Programmatic Conversation Spawner & Binary Fallback\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** None\n\n"
+            "Implementation details.\n",
+            encoding="utf-8",
+        )
+        self._create_task_graph([
+            ("10", "Programmatic Conversation Spawner & Binary Fallback", "in-progress", "-")
+        ])
+
+        os.environ["MOCK_AGENTAPI_MODE"] = "success"
+        os.environ["MOCK_AGENTAPI_SCHEMA"] = "missing_id"
+        res_missing_id = spawn_conversation_tab(
+            "10",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertFalse(res_missing_id.success)
+        self.assertIsNone(res_missing_id.conversation_id)
+        self.assertEqual(res_missing_id.rolled_back, ["10"])
+        self.assertIn("conversationId", res_missing_id.diagnostic)
+        self.assertEqual(res_missing_id.fallback_command, expected_fallback)
+
+        # Verify disk unclaim rollback
+        c10_missing_after = t10_path.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", c10_missing_after)
+        tg_missing_after = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("⏳ ready-for-agent", tg_missing_after)
+
+    def test_tab_spawn_and_binary_fallback_edge_cases(self) -> None:
+        """
+        Validates edge cases for spawn_conversation_tab:
+        1. Invocation with Path object directly.
+        2. Invocation with ticket metadata dict directly.
+        3. rollback_on_failure=False preserves in-progress state.
+        4. Idempotent unclaim when ticket already neutral.
+        5. display_fallback=True writes diagnostic to stderr.
+        """
+        t_path = self._create_ticket(
+            "06-diagnostics.md",
+            "06",
+            "Diagnostics & Seam Isolation",
+            status="in-progress",
+        )
+        self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "in-progress", "-")
+        ])
+
+        # 1. Invocation with Path object
+        os.environ["MOCK_AGENTAPI_MODE"] = "success"
+        os.environ["MOCK_AGENTAPI_SCHEMA"] = "direct"
+        os.environ["MOCK_AGENTAPI_UUID"] = "path-uuid-4444-5555-6666-777777777777"
+        res_path = spawn_conversation_tab(
+            t_path,
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_path.success)
+        self.assertEqual(res_path.ticket_id, "06")
+        self.assertEqual(res_path.conversation_id, "path-uuid-4444-5555-6666-777777777777")
+
+        # 2. Invocation with dict object
+        ticket_dict = {
+            "id": "06",
+            "title": "Diagnostics & Seam Isolation",
+            "path": t_path,
+            "status": "in-progress",
+        }
+        res_dict = spawn_conversation_tab(
+            ticket_dict,
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_dict.success)
+        self.assertEqual(res_dict.ticket_id, "06")
+
+        # 3. rollback_on_failure=False preserves in-progress status
+        t_path.write_text(
+            "# 06: Diagnostics & Seam Isolation\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** None\n\n"
+            "Details.\n",
+            encoding="utf-8",
+        )
+        os.environ["MOCK_AGENTAPI_MODE"] = "error"
+        res_no_rollback = spawn_conversation_tab(
+            "06",
+            root_dir=self.temp_dir,
+            rollback_on_failure=False,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertFalse(res_no_rollback.success)
+        self.assertEqual(res_no_rollback.rolled_back, [])
+        # Ticket remains in-progress
+        c_no_rb = t_path.read_text(encoding="utf-8")
+        self.assertIn("**Status:** in-progress", c_no_rb)
+
+        # 4. display_fallback=True writes to stderr
+        import io
+        from contextlib import redirect_stderr
+        stderr_buf = io.StringIO()
+        with redirect_stderr(stderr_buf):
+            res_disp = spawn_conversation_tab(
+                "06",
+                root_dir=self.temp_dir,
+                display_fallback=True,
+                executable=[sys.executable, str(self.mock_script)],
+            )
+        self.assertFalse(res_disp.success)
+        err_output = stderr_buf.getvalue()
+        self.assertIn("🛑 [ERR-SPAWN-FAILED]", err_output)
+        self.assertIn("````bash", err_output)
 
 
 if __name__ == "__main__":

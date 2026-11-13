@@ -9,6 +9,7 @@ Zero third-party dependencies; implements [FOUNDATION-01], [FOUNDATION-02], [ING
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -227,6 +228,66 @@ class UnclaimResult(ClaimResult):
         )
         self.unclaimed_tickets = list(unclaimed_tickets or [])
         self.already_neutral_tickets = list(already_neutral_tickets or [])
+
+
+class SpawnTabResult:
+    """
+    [SPAWN-01] & [ERR-SPAWN-01]:
+    Structured outcome of programmatic conversation tab spawning.
+    Carries execution pass/fail status, ticket identifier, conversation ID UUID,
+    fallback command in 4-backtick bash block, starter prompt, resolved model,
+    title, diagnostic messages, and rolled back ticket identifiers.
+    """
+    success: bool
+    is_success: bool
+    ticket_id: str
+    conversation_id: str | None
+    fallback_command: str | None
+    raw_command: str
+    prompt: str
+    model: str
+    title: str
+    diagnostic: str
+    message: str
+    rolled_back: list[str]
+
+    def __init__(
+        self,
+        success: bool,
+        ticket_id: str,
+        conversation_id: str | None = None,
+        fallback_command: str | None = None,
+        prompt: str = "",
+        model: str = "flash",
+        title: str = "",
+        diagnostic: str = "",
+        rolled_back: Sequence[str] | None = None,
+    ) -> None:
+        self.success = success
+        self.is_success = success
+        self.ticket_id = ticket_id
+        self.conversation_id = conversation_id
+        self.fallback_command = fallback_command
+        self.raw_command = prompt
+        self.prompt = prompt
+        self.model = model
+        self.title = title
+        self.diagnostic = diagnostic
+        self.message = diagnostic
+        self.rolled_back = list(rolled_back or [])
+
+    @property
+    def conversationId(self) -> str | None:
+        return self.conversation_id
+
+    def __bool__(self) -> bool:
+        return self.success
+
+    def __iter__(self) -> Any:
+        return iter((self.success, self.conversation_id))
+
+    def __str__(self) -> str:
+        return self.diagnostic
 
 
 def is_status_resolved(status: str) -> bool:
@@ -1412,6 +1473,311 @@ def build_worker_prompt(
             clean_path = f".scratch/feature/issues/{clean_path}"
 
     return f"/implement {clean_path}"
+
+
+def extract_conversation_id_from_payload(payload: Any) -> str | None:
+    """
+    [SPAWN-01]: Extracts the conversation UUID from agentapi stdout or JSON payload.
+    Supports nested schema (response.newConversation.conversationId), flat schemas,
+    and plain text UUIDs.
+    """
+    if not payload:
+        return None
+
+    data: Any = None
+    if isinstance(payload, str):
+        raw_str = payload.strip()
+        uuid_match = re.search(
+            r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
+            raw_str,
+        )
+        try:
+            data = json.loads(raw_str)
+        except Exception:
+            start = raw_str.find("{")
+            end = raw_str.rfind("}")
+            if start != -1 and end != -1 and end > start:
+                try:
+                    data = json.loads(raw_str[start : end + 1])
+                except Exception:
+                    data = None
+
+        if data is None and uuid_match:
+            return uuid_match.group(0)
+    elif isinstance(payload, dict):
+        data = payload
+
+    if isinstance(data, dict):
+        # 1. response.newConversation.conversationId / response.conversationId
+        resp = data.get("response")
+        if isinstance(resp, dict):
+            new_conv = resp.get("newConversation") or resp.get("new_conversation")
+            if isinstance(new_conv, dict):
+                cid = new_conv.get("conversationId") or new_conv.get("conversation_id")
+                if cid and isinstance(cid, str):
+                    return cid.strip()
+            cid = resp.get("conversationId") or resp.get("conversation_id")
+            if cid and isinstance(cid, str):
+                return cid.strip()
+
+        # 2. newConversation.conversationId
+        new_conv = data.get("newConversation") or data.get("new_conversation")
+        if isinstance(new_conv, dict):
+            cid = new_conv.get("conversationId") or new_conv.get("conversation_id")
+            if cid and isinstance(cid, str):
+                return cid.strip()
+
+        # 3. Direct conversationId or conversation_id
+        cid = data.get("conversationId") or data.get("conversation_id")
+        if cid and isinstance(cid, str):
+            return cid.strip()
+
+    if isinstance(payload, str):
+        uuid_match = re.search(
+            r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
+            payload,
+        )
+        if uuid_match:
+            return uuid_match.group(0)
+
+    return None
+
+
+def extract_title_from_file(path: Path) -> str:
+    """
+    Extracts human-readable ticket title from the first Markdown heading of an issue file.
+    """
+    try:
+        content = path.read_text(encoding="utf-8")
+        for line in content.splitlines():
+            line = line.strip()
+            if line.startswith("#"):
+                m = re.match(r"^#+\s*(?:(?:Ticket|Tiket)\s*[-:]?\s*)?(?:\d+)?[:\-\s]*(.*)$", line, re.IGNORECASE)
+                if m and m.group(1).strip():
+                    return m.group(1).strip()
+                title_clean = line.lstrip("#").strip()
+                return title_clean
+    except Exception:
+        pass
+    return ""
+
+
+def resolve_ticket_metadata_for_spawn(
+    ticket: str | Path | dict[str, Any] | Sequence[Any],
+    root_dir: Path | None = None,
+    feature_dir: Path | None = None,
+) -> tuple[str, str, Path | None]:
+    """
+    Resolves (ticket_id, ticket_title, ticket_path) from various ticket representations:
+    numeric ID shorthand ('10', '#10'), file Path, or dictionary.
+    """
+    if isinstance(ticket, (list, tuple)):
+        if not ticket:
+            raise ValueError("Target ticket cannot be empty.")
+        ticket = ticket[0]
+
+    if isinstance(ticket, dict):
+        ticket_id = str(ticket.get("id", "")).strip()
+        ticket_path_val = ticket.get("path")
+        ticket_path = Path(ticket_path_val) if ticket_path_val else None
+        ticket_title = str(ticket.get("title", "")).strip()
+        if not ticket_id and ticket_path:
+            m = re.match(r"^(\d+)", ticket_path.name)
+            ticket_id = f"{int(m.group(1)):02d}" if m else ticket_path.stem
+        if not ticket_title and ticket_path and ticket_path.is_file():
+            ticket_title = extract_title_from_file(ticket_path)
+        return ticket_id, ticket_title, ticket_path
+
+    if isinstance(ticket, Path):
+        ticket_path = ticket
+        m = re.match(r"^(\d+)", ticket.name)
+        ticket_id = f"{int(m.group(1)):02d}" if m else ticket.stem
+        ticket_title = extract_title_from_file(ticket_path) if ticket_path.is_file() else ""
+        return ticket_id, ticket_title, ticket_path
+
+    raw = str(ticket).strip()
+    if "/" in raw or "\\" in raw or raw.endswith(".md"):
+        p = Path(raw)
+        if not p.is_absolute() and root_dir:
+            cand = root_dir / p
+            if cand.exists():
+                p = cand
+        return resolve_ticket_metadata_for_spawn(p, root_dir=root_dir, feature_dir=feature_dir)
+
+    clean = raw.lstrip("#").strip()
+    if clean.lower().startswith("ticket-"):
+        clean = clean[len("ticket-"):].strip()
+    elif clean.lower().startswith("tiket-"):
+        clean = clean[len("tiket-"):].strip()
+
+    ticket_id = f"{int(clean):02d}" if clean.isdigit() else clean
+    ticket_path = None
+    ticket_title = ""
+
+    f_dir = feature_dir or (find_feature_dir(root_dir) if root_dir else None)
+    if f_dir:
+        issues_dir = f_dir / "issues"
+        if issues_dir.is_dir():
+            matches = sorted(issues_dir.glob(f"{ticket_id}*.md"))
+            if not matches and clean.isdigit():
+                matches = sorted(issues_dir.glob(f"{int(clean)}*.md"))
+            if matches:
+                ticket_path = matches[0]
+                ticket_title = extract_title_from_file(ticket_path)
+
+    return ticket_id, ticket_title, ticket_path
+
+
+def spawn_conversation_tab(
+    ticket: str | Path | dict[str, Any] | Sequence[Any],
+    *,
+    prompt: str | None = None,
+    model: str = "flash",
+    title: str | None = None,
+    root_dir: Path | str | None = None,
+    feature_dir: Path | str | None = None,
+    executable: str | Sequence[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    timeout: float = 30.0,
+    rollback_on_failure: bool = True,
+    display_fallback: bool = False,
+) -> SpawnTabResult:
+    """
+    [SPAWN-01] & [ERR-SPAWN-01]:
+    Spawns a fresh conversation tab for the specified ticket using 'agentapi new-conversation'.
+    Captures stdout JSON and extracts conversationId UUID.
+    If agentapi execution fails, missing on PATH, exits non-zero, or returns invalid payload:
+    catches error, rolls back claimed tickets via unclaim protocol, and formats manual
+    copy-pasteable 4-backtick bash fallback command.
+    """
+    resolved_root = Path(root_dir).resolve() if root_dir else find_workspace_root()
+    resolved_feature = Path(feature_dir).resolve() if feature_dir else find_feature_dir(resolved_root)
+
+    ticket_id, ticket_title, ticket_path = resolve_ticket_metadata_for_spawn(
+        ticket,
+        root_dir=resolved_root,
+        feature_dir=resolved_feature,
+    )
+
+    resolved_model = validate_worker_model(model)
+
+    if prompt is not None and str(prompt).strip():
+        prompt_val = str(prompt).strip()
+    else:
+        target_for_prompt: str | Path = ticket_path if ticket_path else ticket_id
+        prompt_val = build_worker_prompt(
+            target_for_prompt,
+            feature_dir=resolved_feature,
+            root_dir=resolved_root,
+        )
+
+    if title is not None and str(title).strip():
+        title_val = str(title).strip()
+    else:
+        if ticket_title:
+            clean_title = ticket_title.strip()
+            m_prefix = re.match(r"^(?:Tiket|Ticket)[-_ ]*(\d+)?[:\- ]*(.*)$", clean_title, re.IGNORECASE)
+            if m_prefix and m_prefix.group(2).strip():
+                clean_title = m_prefix.group(2).strip()
+            title_val = f"Tiket-{ticket_id}: {clean_title}"
+        else:
+            title_val = f"Tiket-{ticket_id}"
+
+    active_exec = executable
+    if active_exec is None:
+        active_exec = os.environ.get("ANTIGRAVITY_AGENTAPI_EXE") or os.environ.get("AGENTAPI_PATH") or "agentapi"
+
+    if isinstance(active_exec, (list, tuple)):
+        cmd: list[str] = list(active_exec) + [
+            "new-conversation",
+            f"--title={title_val}",
+            f"--model={resolved_model}",
+            prompt_val,
+        ]
+    else:
+        cmd = [
+            str(active_exec),
+            "new-conversation",
+            f"--title={title_val}",
+            f"--model={resolved_model}",
+            prompt_val,
+        ]
+
+    active_env = dict(os.environ) if env is None else dict(env)
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=active_env,
+            cwd=str(resolved_root),
+        )
+        if proc.returncode != 0:
+            err_txt = proc.stderr.strip() or proc.stdout.strip()
+            raise subprocess.CalledProcessError(
+                proc.returncode,
+                cmd,
+                output=proc.stdout,
+                stderr=proc.stderr,
+            )
+
+        conv_id = extract_conversation_id_from_payload(proc.stdout)
+        if not conv_id:
+            raise ValueError(f"No conversationId found in agentapi response: {proc.stdout.strip()}")
+
+        diagnostic = f"Conversation tab spawned successfully for ticket {ticket_id} (conversationId: {conv_id})."
+        return SpawnTabResult(
+            success=True,
+            ticket_id=ticket_id,
+            conversation_id=conv_id,
+            fallback_command=None,
+            prompt=prompt_val,
+            model=resolved_model,
+            title=title_val,
+            diagnostic=diagnostic,
+            rolled_back=[],
+        )
+    except Exception as exc:
+        if isinstance(exc, FileNotFoundError):
+            reason = f"agentapi executable not found: {cmd[0]}"
+        elif isinstance(exc, subprocess.CalledProcessError):
+            err_txt = (exc.stderr or "").strip() or (exc.output or "").strip() or f"exit code {exc.returncode}"
+            reason = f"agentapi exited with code {exc.returncode}: {err_txt}"
+        elif isinstance(exc, subprocess.TimeoutExpired):
+            reason = f"agentapi timed out after {exc.timeout}s"
+        elif isinstance(exc, ValueError):
+            reason = str(exc)
+        else:
+            reason = f"{type(exc).__name__}: {exc}"
+
+        rolled_back: list[str] = []
+        if rollback_on_failure:
+            unclaim_res = unclaim_tickets_atomic([ticket_id], root_dir=resolved_root)
+            rolled_back = unclaim_res.unclaimed_tickets if unclaim_res.unclaimed_tickets else [ticket_id]
+
+        fallback_block = f"````bash\n{prompt_val}\n````"
+        diagnostic = (
+            f"🛑 [ERR-SPAWN-FAILED] Failed to spawn conversation tab for ticket {ticket_id}: {reason}\n"
+            f"Ticket {ticket_id} has been rolled back to ready-for-agent.\n"
+            f"Execute the following manual command in a new tab:\n\n"
+            f"{fallback_block}"
+        )
+        if display_fallback:
+            sys.stderr.write(diagnostic + "\n")
+
+        return SpawnTabResult(
+            success=False,
+            ticket_id=ticket_id,
+            conversation_id=None,
+            fallback_command=fallback_block,
+            prompt=prompt_val,
+            model=resolved_model,
+            title=title_val,
+            diagnostic=diagnostic,
+            rolled_back=rolled_back,
+        )
 
 
 def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
