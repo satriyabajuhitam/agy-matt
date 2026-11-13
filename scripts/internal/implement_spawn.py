@@ -100,6 +100,49 @@ class BlockerValidationResult:
         return iter((self.is_valid, self.diagnostic))
 
 
+class ClaimConflictResult:
+    """
+    [EDGE-GATE-01] & [ERR-GATE-01]:
+    Structured outcome of ticket claim conflict and blocker validation.
+    """
+    has_conflict: bool
+    is_valid: bool
+    diagnostic: str
+    conflicts: list[dict[str, str]]
+    unresolved_blockers: dict[str, list[dict[str, str]]]
+
+    def __init__(
+        self,
+        has_conflict: bool = False,
+        diagnostic: str = "",
+        conflicts: Sequence[dict[str, str]] | None = None,
+        unresolved_blockers: dict[str, list[dict[str, str]]] | None = None,
+    ) -> None:
+        self.has_conflict = has_conflict
+        self.is_valid = not has_conflict
+        self.diagnostic = diagnostic
+        self.conflicts = list(conflicts or [])
+        self.unresolved_blockers = dict(unresolved_blockers or {})
+
+    def __bool__(self) -> bool:
+        return self.has_conflict
+
+    def __iter__(self) -> Any:
+        return iter((self.has_conflict, self.diagnostic))
+
+
+def is_status_resolved(status: str) -> bool:
+    """Returns True if status string represents a resolved/completed ticket."""
+    clean = status.strip().lower()
+    return any(term in clean for term in ("resolved", "closed", "completed", "done", "✅"))
+
+
+def is_status_in_progress(status: str) -> bool:
+    """Returns True if status string represents an actively claimed/in-progress ticket."""
+    clean = status.strip().lower().replace("_", "-")
+    return "in-progress" in clean or "in progress" in clean or "claimed" in clean or "🟡" in clean
+
+
 TICKET_PATTERN = re.compile(
     r"^(?:#|(?:ticket|issue|tiket)[-_:]?#?)?(\d+)(?:[-_].*)?$",
     re.IGNORECASE,
@@ -514,6 +557,106 @@ def validate_ticket_blockers(
     )
 
 
+def check_claim_conflicts(
+    targets: Sequence[str] | str | None = None,
+    root_dir: Path | str | None = None,
+    check_blockers: bool = True,
+    tickets: dict[str, dict[str, Any]] | None = None,
+) -> ClaimConflictResult:
+    """
+    [EDGE-GATE-01] & [ERR-GATE-01]:
+    Validates ticket claim conflicts (in-progress or resolved) and unresolved upstream blockers.
+    Halts execution and reports diagnostics to Command Center without modifying disk state.
+    """
+    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
+    feature_dir = find_feature_dir(root_path)
+
+    if not feature_dir or not (feature_dir / "issues").is_dir():
+        return ClaimConflictResult(
+            has_conflict=False,
+            diagnostic="No feature issues directory found.",
+            conflicts=[],
+            unresolved_blockers={},
+        )
+
+    if tickets is None:
+        tickets = scan_feature_tickets(feature_dir)
+
+    target_list = [targets] if isinstance(targets, str) else list(targets or [])
+    if not target_list:
+        return ClaimConflictResult(
+            has_conflict=False,
+            diagnostic="No target tickets specified.",
+            conflicts=[],
+            unresolved_blockers={},
+        )
+
+    normalized_targets = parse_targets(target_list)
+    if not normalized_targets and target_list:
+        for t in target_list:
+            clean = str(t).strip().lstrip("#")
+            if clean:
+                normalized_targets.append(f"{int(clean):02d}" if clean.isdigit() else clean)
+
+    # 1. [EDGE-GATE-01]: Check if candidate ticket is already in-progress or resolved
+    conflicts: list[dict[str, str]] = []
+    for tid in normalized_targets:
+        tdata = tickets.get(tid)
+        if not tdata:
+            continue
+        raw_status = str(tdata.get("status", "")).strip()
+        if is_status_in_progress(raw_status):
+            conflicts.append({
+                "id": tid,
+                "status": raw_status,
+                "reason": f"Ticket {tid} is currently '{raw_status}'. Cannot allocate duplicate worker tab.",
+            })
+        elif is_status_resolved(raw_status):
+            conflicts.append({
+                "id": tid,
+                "status": raw_status,
+                "reason": f"Ticket {tid} is currently '{raw_status}'. Spawning halted without modifying disk state.",
+            })
+
+    if conflicts:
+        if len(conflicts) == 1:
+            diag = (
+                f"⚠️ Ticket is already in-progress/resolved: "
+                f"Ticket {conflicts[0]['id']} is currently '{conflicts[0]['status']}'. "
+                f"Spawning halted without modifying disk state."
+            )
+        else:
+            lines = ["⚠️ Ticket is already in-progress/resolved:"]
+            for c in conflicts:
+                lines.append(f"  - Ticket {c['id']} is currently '{c['status']}'")
+            lines.append("Spawning halted without modifying disk state.")
+            diag = "\n".join(lines)
+        return ClaimConflictResult(
+            has_conflict=True,
+            diagnostic=diag,
+            conflicts=conflicts,
+            unresolved_blockers={},
+        )
+
+    # 2. [ERR-GATE-01]: Check if candidate ticket blockers remain unresolved
+    if check_blockers:
+        blocker_res = validate_ticket_blockers(targets=normalized_targets, root_dir=root_path)
+        if not blocker_res.is_valid:
+            return ClaimConflictResult(
+                has_conflict=True,
+                diagnostic=blocker_res.diagnostic,
+                conflicts=[],
+                unresolved_blockers=blocker_res.unresolved_blockers,
+            )
+
+    return ClaimConflictResult(
+        has_conflict=False,
+        diagnostic="All blocker dependencies satisfied.",
+        conflicts=[],
+        unresolved_blockers={},
+    )
+
+
 def reconcile_preflight(
     root_dir: Path | str | None = None,
     tracker_dir: Path | str | None = None,
@@ -708,6 +851,12 @@ def implement_spawn_entrypoint(
         cycle_check = validate_ticket_blockers(root_dir=root_path)
         if cycle_check.cycle_detected:
             return SpawnExitStatus(1, message=cycle_check.diagnostic)
+
+        # [EDGE-GATE-01] & [ERR-GATE-01]: Check claim conflicts and candidate ticket blockers
+        if target_tickets:
+            conflict = check_claim_conflicts(targets=target_tickets, root_dir=root_path)
+            if conflict.has_conflict:
+                return SpawnExitStatus(1, message=conflict.diagnostic)
 
     if is_frontier and not target_tickets:
         msg = "⏳ Standby: No unblocked frontier tickets ready for execution."

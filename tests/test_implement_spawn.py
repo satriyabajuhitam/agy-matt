@@ -21,7 +21,9 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.internal.implement_spawn import (
     BlockerValidationResult,
+    ClaimConflictResult,
     SpawnExitStatus,
+    check_claim_conflicts,
     extract_quoted_tickets,
     implement_spawn_entrypoint,
     main as implement_spawn_main,
@@ -38,8 +40,12 @@ class TestImplementSpawnScaffolding(unittest.TestCase):
     """
 
     def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_scaffold_")
         self.script_path = REPO_ROOT / "scripts" / "implement-spawn.sh"
         self.py_path = REPO_ROOT / "scripts" / "internal" / "implement_spawn.py"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_cli_scaffolding(self) -> None:
         """
@@ -98,7 +104,7 @@ class TestImplementSpawnScaffolding(unittest.TestCase):
 
     def test_entrypoint_with_target_tickets(self) -> None:
         """Asserts implement_spawn_entrypoint accepts positional ticket arguments."""
-        status = implement_spawn_entrypoint(["01", "02", "--root", str(REPO_ROOT)])
+        status = implement_spawn_entrypoint(["01", "02", "--root", str(self.temp_dir)])
         self.assertEqual(status.exit_code, 0)
         self.assertEqual(status.target_tickets, ["01", "02"])
 
@@ -110,7 +116,7 @@ class TestImplementSpawnScaffolding(unittest.TestCase):
     def test_cli_forwarding_via_bash_wrapper(self) -> None:
         """Asserts ./scripts/implement-spawn.sh passes arguments cleanly to python backend."""
         proc = subprocess.run(
-            [str(self.script_path), "01", "--root", str(REPO_ROOT)],
+            [str(self.script_path), "01", "--root", str(self.temp_dir)],
             capture_output=True,
             text=True,
             timeout=5.0,
@@ -124,6 +130,12 @@ class TestNumericAndEdgeTargetIngestion(unittest.TestCase):
     """
     Validates [ING-01] and [EDGE-ING-01] numeric and formatted target ingestion.
     """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_numeric_")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_parse_numeric_and_edge_targets(self) -> None:
         """
@@ -176,13 +188,13 @@ class TestNumericAndEdgeTargetIngestion(unittest.TestCase):
 
         # Integration with implement_spawn_entrypoint
         status_conv = implement_spawn_entrypoint(
-            ["kerjakan", "tiket", "06", "dan", "10", "--root", str(REPO_ROOT)]
+            ["kerjakan", "tiket", "06", "dan", "10", "--root", str(self.temp_dir)]
         )
         self.assertEqual(status_conv.exit_code, 0)
         self.assertEqual(status_conv.target_tickets, ["06", "10"])
 
         status_prefixes = implement_spawn_entrypoint(
-            ["#06", "ticket-10", "007-slug.md", "--root", str(REPO_ROOT)]
+            ["#06", "ticket-10", "007-slug.md", "--root", str(self.temp_dir)]
         )
         self.assertEqual(status_prefixes.exit_code, 0)
         self.assertEqual(status_prefixes.target_tickets, ["06", "10", "07"])
@@ -194,7 +206,11 @@ class TestQuoteModeAndMalformedErrors(unittest.TestCase):
     """
 
     def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_quote_")
         self.script_path = REPO_ROOT / "scripts" / "implement-spawn.sh"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_quote_mode_and_malformed_errors(self) -> None:
         """
@@ -246,7 +262,7 @@ class TestQuoteModeAndMalformedErrors(unittest.TestCase):
         # [ING-02]: Entrypoint integration with Quote Mode
         status_quote_path = implement_spawn_entrypoint([
             "> /implement .scratch/my-feature/issues/03-auth-seam.md\n/implement-spawn kerjakan tiket ini",
-            "--root", str(REPO_ROOT),
+            "--root", str(self.temp_dir),
         ])
         self.assertEqual(status_quote_path.exit_code, 0)
         self.assertEqual(status_quote_path.target_tickets, ["03"])
@@ -254,7 +270,7 @@ class TestQuoteModeAndMalformedErrors(unittest.TestCase):
         status_quote_multi = implement_spawn_entrypoint([
             "> /implement 06\n> /implement 07",
             "kerjakan", "tiket", "ini",
-            "--root", str(REPO_ROOT),
+            "--root", str(self.temp_dir),
         ])
         self.assertEqual(status_quote_multi.exit_code, 0)
         self.assertEqual(status_quote_multi.target_tickets, ["06", "07"])
@@ -298,7 +314,7 @@ class TestQuoteModeAndMalformedErrors(unittest.TestCase):
                 str(self.script_path),
                 "> /implement .scratch/my-feature/issues/03-auth-seam.md",
                 "kerjakan", "tiket", "ini",
-                "--root", str(REPO_ROOT),
+                "--root", str(self.temp_dir),
             ],
             capture_output=True,
             text=True,
@@ -734,6 +750,206 @@ class TestBlockerValidationAndCircularGuard(unittest.TestCase):
         self.assertNotIn("02", result.unresolved_blockers)
         self.assertIn("04", result.unresolved_blockers)
         self.assertIn("04 blocked by", result.diagnostic)
+
+
+class TestInProgressAndBlockedRejections(unittest.TestCase):
+    """
+    Validates [EDGE-GATE-01] and [ERR-GATE-01]:
+    In-progress claim collision, resolved ticket collision, and blocked ticket launch diagnostics.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_conflicts_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "implement-spawn.sh"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str,
+        blockers: str = "None",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Context:** docs/spec.md\n"
+            f"**Seam:** src/{ticket_id}.py\n"
+            f"**Verification:** true\n\n"
+            f"Description for ticket {ticket_id}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_in_progress_and_blocked_rejections_edge_gate_01_in_progress(self) -> None:
+        """
+        [EDGE-GATE-01]: Rejects tab creation when candidate ticket is already in-progress.
+        Outputs '⚠️ Ticket is already in-progress/resolved' and halts without mutating disk state.
+        """
+        t01 = self._create_ticket("01-core.md", "01", "Core Architecture", "in-progress", "None")
+
+        # 1. Direct seam check_claim_conflicts
+        conflict = check_claim_conflicts("01", root_dir=self.temp_dir)
+        self.assertIsInstance(conflict, ClaimConflictResult)
+        self.assertTrue(conflict.has_conflict)
+        self.assertFalse(conflict.is_valid)
+        self.assertTrue(bool(conflict))
+        self.assertIn("⚠️ Ticket is already in-progress/resolved", conflict.diagnostic)
+        self.assertIn("01", conflict.diagnostic)
+        self.assertIn("in-progress", conflict.diagnostic)
+
+        # 2. Entrypoint rejection
+        status = implement_spawn_entrypoint(["01", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 1)
+        self.assertIn("⚠️ Ticket is already in-progress/resolved", status.message)
+        self.assertIn("01", status.message)
+
+        # 3. CLI bash wrapper execution
+        proc = subprocess.run(
+            [str(self.script_path), "01", f"--root={self.temp_dir}"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            cwd=str(REPO_ROOT),
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("⚠️ Ticket is already in-progress/resolved", proc.stderr)
+
+        # 4. Verify disk state remains unmutated
+        content = t01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** in-progress", content)
+
+    def test_in_progress_and_blocked_rejections_edge_gate_01_resolved(self) -> None:
+        """
+        [EDGE-GATE-01]: Rejects tab creation when candidate ticket is already resolved.
+        Outputs '⚠️ Ticket is already in-progress/resolved' and halts without mutating disk state.
+        """
+        t01 = self._create_ticket("01-core.md", "01", "Core Architecture", "resolved", "None")
+
+        # 1. Direct seam check_claim_conflicts
+        conflict = check_claim_conflicts("01", root_dir=self.temp_dir)
+        self.assertIsInstance(conflict, ClaimConflictResult)
+        self.assertTrue(conflict.has_conflict)
+        self.assertFalse(conflict.is_valid)
+        self.assertIn("⚠️ Ticket is already in-progress/resolved", conflict.diagnostic)
+        self.assertIn("01", conflict.diagnostic)
+        self.assertIn("resolved", conflict.diagnostic)
+
+        # 2. Entrypoint rejection
+        status = implement_spawn_entrypoint(["01", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 1)
+        self.assertIn("⚠️ Ticket is already in-progress/resolved", status.message)
+        self.assertIn("01", status.message)
+
+        # 3. CLI bash wrapper execution
+        proc = subprocess.run(
+            [str(self.script_path), "01", f"--root={self.temp_dir}"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            cwd=str(REPO_ROOT),
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("⚠️ Ticket is already in-progress/resolved", proc.stderr)
+
+        # 4. Verify disk state remains unmutated
+        content = t01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", content)
+
+    def test_in_progress_and_blocked_rejections_err_gate_01_unresolved_blockers(self) -> None:
+        """
+        [ERR-GATE-01]: Blocked ticket launch rejection and diagnostic reporting.
+        Rejects candidate ticket whose blockers remain unresolved with exit code 1,
+        outputting '🛑 [ERR-TICKET-BLOCKED] Ticket is blocked by unresolved ticket(s)'.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "ready-for-agent", "None")
+        t02 = self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
+
+        # 1. Direct seam check_claim_conflicts
+        conflict = check_claim_conflicts("02", root_dir=self.temp_dir)
+        self.assertIsInstance(conflict, ClaimConflictResult)
+        self.assertTrue(conflict.has_conflict)
+        self.assertFalse(conflict.is_valid)
+        self.assertIn("🛑 [ERR-TICKET-BLOCKED] Ticket is blocked by unresolved ticket(s)", conflict.diagnostic)
+        self.assertIn("01", conflict.diagnostic)
+        self.assertIn("ready-for-agent", conflict.diagnostic)
+
+        # 2. Entrypoint rejection
+        status = implement_spawn_entrypoint(["02", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 1)
+        self.assertIn("🛑 [ERR-TICKET-BLOCKED] Ticket is blocked by unresolved ticket(s)", status.message)
+        self.assertIn("01", status.message)
+
+        # 3. CLI bash wrapper execution
+        proc = subprocess.run(
+            [str(self.script_path), "02", f"--root={self.temp_dir}"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            cwd=str(REPO_ROOT),
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("🛑 [ERR-TICKET-BLOCKED] Ticket is blocked by unresolved ticket(s)", proc.stderr)
+
+        # 4. Verify disk state remains unmutated
+        content = t02.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", content)
+
+    def test_in_progress_and_blocked_rejections_unblocked_success(self) -> None:
+        """
+        Validates unblocked ticket passes check_claim_conflicts and proceeds cleanly.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "resolved", "None")
+        t02 = self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
+
+        conflict = check_claim_conflicts("02", root_dir=self.temp_dir)
+        self.assertFalse(conflict.has_conflict)
+        self.assertTrue(conflict.is_valid)
+        self.assertEqual(conflict.conflicts, [])
+
+        status = implement_spawn_entrypoint(["02", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 0)
+        self.assertEqual(status.target_tickets, ["02"])
+
+    def test_in_progress_and_blocked_rejections_multiple_targets_partial_conflict(self) -> None:
+        """
+        Validates multiple targets where one is in-progress or blocked rejects with exit code 1.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "resolved", "None")
+        self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
+        self._create_ticket("03-db.md", "03", "DB Schema", "in-progress", "01")
+
+        conflict = check_claim_conflicts(["02", "03"], root_dir=self.temp_dir)
+        self.assertTrue(conflict.has_conflict)
+        self.assertIn("⚠️ Ticket is already in-progress/resolved", conflict.diagnostic)
+        self.assertIn("03", conflict.diagnostic)
+
+        status = implement_spawn_entrypoint(["02", "03", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 1)
+        self.assertIn("⚠️ Ticket is already in-progress/resolved", status.message)
+
+    def test_in_progress_and_blocked_rejections_result_unpacking_and_bool(self) -> None:
+        """
+        Validates ClaimConflictResult truthiness, iteration, and structured metadata.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "in-progress", "None")
+        conflict = check_claim_conflicts("01", root_dir=self.temp_dir)
+
+        # Truthiness
+        self.assertTrue(bool(conflict))
+
+        # Iteration / tuple unpacking: has_conflict, diagnostic
+        has_conflict, diag = conflict
+        self.assertTrue(has_conflict)
+        self.assertIn("⚠️ Ticket is already in-progress/resolved", diag)
 
 
 if __name__ == "__main__":
