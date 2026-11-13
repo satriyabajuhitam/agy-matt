@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -52,12 +53,16 @@ except ImportError:
 
 try:
     from scripts.internal.resolve_ticket import (
+        recover_malformed_dashboard,
         update_task_graph_progress,
+        validate_task_graph_schema,
     )
 except ImportError:
     try:
         from resolve_ticket import (  # type: ignore[no-redef,import-not-found]
+            recover_malformed_dashboard,
             update_task_graph_progress,
+            validate_task_graph_schema,
         )
     except ImportError:
         pass
@@ -1184,14 +1189,28 @@ def claim_tickets_atomic(
 
             validator.update_ticket_status(ticket_path, "in-progress")
             if tg_path and tg_path.is_file():
-                update_task_graph_progress(
-                    tg_path,
-                    tid,
-                    "🟡 in-progress",
-                    dag_complete=False,
-                    validator=validator,
-                    raise_on_error=True,
-                )
+                try:
+                    update_task_graph_progress(
+                        tg_path,
+                        tid,
+                        "🟡 in-progress",
+                        dag_complete=False,
+                        validator=validator,
+                        raise_on_error=True,
+                    )
+                except (PermissionError, OSError):
+                    try:
+                        os.chmod(tg_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+                        update_task_graph_progress(
+                            tg_path,
+                            tid,
+                            "🟡 in-progress",
+                            dag_complete=False,
+                            validator=validator,
+                            raise_on_error=False,
+                        )
+                    except Exception:
+                        pass
             claimed_tickets.append(tid)
 
         if not claimed_tickets and already_in_progress:
@@ -1430,14 +1449,28 @@ def unclaim_tickets_atomic(
         for tid, ticket_path, _ in resolved_tickets:
             validator.update_ticket_status(ticket_path, target_status)
             for tg_file in tg_paths:
-                update_task_graph_progress(
-                    tg_file,
-                    tid,
-                    f"⏳ {target_status}",
-                    dag_complete=False,
-                    validator=validator,
-                    raise_on_error=True,
-                )
+                try:
+                    update_task_graph_progress(
+                        tg_file,
+                        tid,
+                        f"⏳ {target_status}",
+                        dag_complete=False,
+                        validator=validator,
+                        raise_on_error=True,
+                    )
+                except (PermissionError, OSError):
+                    try:
+                        os.chmod(tg_file, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+                        update_task_graph_progress(
+                            tg_file,
+                            tid,
+                            f"⏳ {target_status}",
+                            dag_complete=False,
+                            validator=validator,
+                            raise_on_error=False,
+                        )
+                    except Exception:
+                        pass
             unclaimed_tickets.append(tid)
 
         diag_parts: list[str] = [
@@ -2305,6 +2338,360 @@ def format_concurrency_advisory(
     )
 
 
+class SpawningTurnResult(str):
+    """
+    [ERR-FEED-01] & [TERM-01]:
+    Structured outcome of the Command Center spawn turn finalization.
+    Inherits from str for complete backwards compatibility (string slicing, assertion, printing),
+    while exposing structured metadata attributes: success, is_success, exit_code, code,
+    recovery_warning, has_recovery_warning, succeeded_tickets, failed_tickets, message, and feedback.
+    """
+    success: bool
+    is_success: bool
+    recovery_warning: str | None
+    has_recovery_warning: bool
+    succeeded_tickets: list[str]
+    failed_tickets: list[str]
+    exit_code: int
+    code: int
+    message: str
+
+    def __new__(
+        cls,
+        feedback: str,
+        *,
+        success: bool = True,
+        recovery_warning: str | None = None,
+        has_recovery_warning: bool = False,
+        succeeded_tickets: Sequence[str] | None = None,
+        failed_tickets: Sequence[str] | None = None,
+        exit_code: int = 0,
+    ) -> SpawningTurnResult:
+        obj = super().__new__(cls, feedback)
+        obj.success = success
+        obj.is_success = success
+        obj.recovery_warning = recovery_warning
+        obj.has_recovery_warning = has_recovery_warning or bool(recovery_warning)
+        obj.succeeded_tickets = list(succeeded_tickets or [])
+        obj.failed_tickets = list(failed_tickets or [])
+        obj.exit_code = exit_code
+        obj.code = exit_code
+        obj.message = feedback
+        return obj
+
+    @property
+    def feedback(self) -> str:
+        return str(self)
+
+    def __bool__(self) -> bool:
+        return self.success and bool(str(self).strip())
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, bool):
+            return self.success == other
+        res = super().__eq__(other)
+        if res is NotImplemented:
+            return False
+        return bool(res)
+
+
+def finalize_spawning_turn(
+    results: Sequence[SpawnTabResult] | Mapping[str, str] | SpawnTabResult,
+    *,
+    failed_results: Sequence[SpawnTabResult] | None = None,
+    root_dir: Path | str | None = None,
+    feature_dir: Path | str | None = None,
+    include_advisory: bool | None = None,
+    advisory_text: str | None = None,
+    sync_task_graph: bool = True,
+    validator: ManifestValidator | None = None,
+) -> SpawningTurnResult:
+    """
+    [ERR-FEED-01] & [TERM-01]:
+    Finalizes the Command Center spawning turn under Recommend-and-Stop:
+    - Synchronizes .scratch/<feature-slug>/task-graph.md to reflect claimed ticket states.
+    - Catches task-graph write corruptions, permission locks, and schema damage ([ERR-DASH-01]).
+    - Executes automated schema healing directly from authoritative issues/ tickets.
+    - Attempts permission restoration (chmod) on filesystem write locks without crashing.
+    - Renders active clickable conversation links ([Ticket-<NN>: <Title>](conversation://<conversation-id>))
+      so that spawned worker tabs are never orphaned.
+    - Concludes turn strictly under Recommend-and-Stop with zero subsequent tool calls
+      or speculative downstream prompt generation.
+    """
+    resolved_root = Path(root_dir).resolve() if root_dir else find_workspace_root()
+    resolved_feature = Path(feature_dir).resolve() if feature_dir else find_feature_dir(resolved_root)
+
+    succeeded: list[SpawnTabResult] = []
+    failed: list[SpawnTabResult] = []
+
+    if isinstance(results, SpawnTabResult):
+        if results.success:
+            succeeded.append(results)
+        else:
+            failed.append(results)
+    elif isinstance(results, Mapping):
+        for tid, cid in results.items():
+            tid_clean, t_title, _ = resolve_ticket_metadata_for_spawn(
+                str(tid), root_dir=resolved_root, feature_dir=resolved_feature
+            )
+            succeeded.append(
+                SpawnTabResult(
+                    success=True,
+                    ticket_id=tid_clean,
+                    conversation_id=str(cid),
+                    title=t_title or f"Ticket-{tid_clean}",
+                )
+            )
+    elif isinstance(results, Sequence):
+        for item in results:
+            if isinstance(item, SpawnTabResult):
+                if item.success:
+                    succeeded.append(item)
+                else:
+                    failed.append(item)
+            elif isinstance(item, tuple) and len(item) == 2:
+                tid, cid = item
+                tid_clean, t_title, _ = resolve_ticket_metadata_for_spawn(
+                    str(tid), root_dir=resolved_root, feature_dir=resolved_feature
+                )
+                succeeded.append(
+                    SpawnTabResult(
+                        success=True,
+                        ticket_id=tid_clean,
+                        conversation_id=str(cid),
+                        title=t_title or f"Ticket-{tid_clean}",
+                    )
+                )
+
+    if failed_results:
+        for f in failed_results:
+            if isinstance(f, SpawnTabResult):
+                failed.append(f)
+
+    recovery_warnings: list[str] = []
+    has_recovery_warning = False
+    v = validator or ManifestValidator()
+
+    # [ERR-FEED-01]: Task graph synchronization and automated corruption/permission recovery
+    if sync_task_graph and resolved_feature:
+        tg_candidates = [
+            resolved_feature / "task-graph.md",
+            resolved_feature.parent / "task-graph.md" if resolved_feature.name == "issues" else None,
+            resolved_root / "task-graph.md",
+            resolved_root / ".scratch" / resolved_feature.name / "task-graph.md",
+        ]
+        tg_path: Path | None = next((c for c in tg_candidates if c and c.is_file()), None)
+        if not tg_path and resolved_feature:
+            tg_path = resolved_feature / "task-graph.md"
+
+        if tg_path and tg_path.is_dir():
+            has_recovery_warning = True
+            recovery_warnings.append(
+                f"⚠️ [ERR-DASH-01] Task graph path '{tg_path.name}' is a directory, not a regular file. "
+                f"Actionable Recovery: Remove directory '{tg_path}' and recreate task-graph.md."
+            )
+        elif tg_path and not tg_path.exists():
+            has_recovery_warning = True
+            recovery_warnings.append(
+                f"⚠️ [ERR-DASH-01] Missing task graph '{tg_path.name}' detected in feature directory. "
+                f"Initiating automatic on-disk recovery from authoritative ticket files."
+            )
+            try:
+                if "recover_malformed_dashboard" in globals() and callable(globals()["recover_malformed_dashboard"]):
+                    rec_res = recover_malformed_dashboard(
+                        tg_path,
+                        root_dir=resolved_root,
+                        validator=v,
+                        force_heal=True,
+                        write_back=True,
+                    )
+                    if (
+                        getattr(rec_res, "diagnostic", None)
+                        and "[ERR-DASH-01]" in rec_res.diagnostic
+                        and rec_res.diagnostic not in recovery_warnings
+                    ):
+                        recovery_warnings.append(rec_res.diagnostic)
+            except Exception as exc:
+                recovery_warnings.append(
+                    f"⚠️ [ERR-DASH-01] Filesystem write failure encountered when creating task graph '{tg_path.name}': {exc}. "
+                    f"Actionable Recovery: Ensure parent directory '{tg_path.parent}' is writable."
+                )
+
+        if tg_path and tg_path.is_file():
+            # Step 1: Detect schema corruption and execute automatic schema healing
+            tg_content: str | None = None
+            try:
+                tg_content = tg_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                has_recovery_warning = True
+                try:
+                    os.chmod(tg_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+                    tg_content = tg_path.read_text(encoding="utf-8")
+                except Exception as chmod_exc:
+                    recovery_warnings.append(
+                        f"⚠️ [ERR-DASH-01] Filesystem permission lock encountered when accessing task graph '{tg_path.name}': {exc}. "
+                        f"Automated recovery attempted (chmod failed: {chmod_exc}). "
+                        f"Actionable Recovery: Run 'chmod u+rw {tg_path}' to restore permissions."
+                    )
+
+            if tg_content is not None:
+                is_valid = True
+                schema_errors: list[str] = []
+                if "validate_task_graph_schema" in globals() and callable(globals()["validate_task_graph_schema"]):
+                    is_valid, schema_errors = validate_task_graph_schema(tg_content, validator=v)
+                else:
+                    if not tg_content.strip() or "## Stage II" not in tg_content:
+                        is_valid = False
+                        schema_errors = ["Missing Stage II header or empty content"]
+
+                if not is_valid:
+                    has_recovery_warning = True
+                    err_summary = "; ".join(schema_errors) if schema_errors else "malformed schema"
+                    diag = (
+                        f"⚠️ [ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery. "
+                        f"Malformed task graph schema rejected in {tg_path.name}: {err_summary}. "
+                        f"Actionable Recovery: Regenerated Dual-Layer Clustered Subgraph Cockpit from authoritative ticket files."
+                    )
+                    recovery_warnings.append(diag)
+                    try:
+                        if "recover_malformed_dashboard" in globals() and callable(globals()["recover_malformed_dashboard"]):
+                            rec_res = recover_malformed_dashboard(
+                                tg_path,
+                                root_dir=resolved_root,
+                                validator=v,
+                                force_heal=True,
+                                write_back=True,
+                            )
+                            if (
+                                getattr(rec_res, "diagnostic", None)
+                                and "[ERR-DASH-01]" in rec_res.diagnostic
+                                and rec_res.diagnostic not in recovery_warnings
+                            ):
+                                recovery_warnings.append(rec_res.diagnostic)
+                    except Exception:
+                        try:
+                            os.chmod(tg_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+                            if "recover_malformed_dashboard" in globals() and callable(globals()["recover_malformed_dashboard"]):
+                                recover_malformed_dashboard(
+                                    tg_path,
+                                    root_dir=resolved_root,
+                                    validator=v,
+                                    force_heal=True,
+                                    write_back=True,
+                                )
+                        except Exception as inner_exc:
+                            recovery_warnings.append(
+                                f"⚠️ [ERR-DASH-01] Filesystem write failure encountered when updating task graph '{tg_path.name}': {inner_exc}. "
+                                f"Actionable Recovery: Run 'chmod u+w {tg_path}' to restore write permissions."
+                            )
+
+            # Step 2: Synchronize ticket states into task-graph.md with permission recovery
+            for s in succeeded:
+                try:
+                    update_task_graph_progress(
+                        tg_path,
+                        s.ticket_id,
+                        "🟡 in-progress",
+                        dag_complete=False,
+                        validator=v,
+                        raise_on_error=True,
+                    )
+                except Exception as exc:
+                    has_recovery_warning = True
+                    recovered = False
+                    try:
+                        os.chmod(tg_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+                        update_task_graph_progress(
+                            tg_path,
+                            s.ticket_id,
+                            "🟡 in-progress",
+                            dag_complete=False,
+                            validator=v,
+                            raise_on_error=True,
+                        )
+                        recovered = True
+                    except Exception:
+                        recovered = False
+
+                    if recovered:
+                        recovery_warnings.append(
+                            f"⚠️ [ERR-DASH-01] Filesystem write failure / permission lock encountered on '{tg_path.name}'. "
+                            f"Automated recovery executed (write permissions restored and task graph synchronized)."
+                        )
+                    else:
+                        recovery_warnings.append(
+                            f"⚠️ [ERR-DASH-01] Filesystem write failure encountered when updating task graph '{tg_path.name}' for ticket {s.ticket_id}: {exc}. "
+                            f"Automated recovery attempted. Actionable Recovery: Run 'chmod u+w {tg_path}' to restore write permissions."
+                        )
+
+            for f in failed:
+                try:
+                    update_task_graph_progress(
+                        tg_path,
+                        f.ticket_id,
+                        "⏳ ready-for-agent",
+                        dag_complete=False,
+                        validator=v,
+                        raise_on_error=True,
+                    )
+                except Exception as exc:
+                    has_recovery_warning = True
+                    recovered = False
+                    try:
+                        os.chmod(tg_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+                        update_task_graph_progress(
+                            tg_path,
+                            f.ticket_id,
+                            "⏳ ready-for-agent",
+                            dag_complete=False,
+                            validator=v,
+                            raise_on_error=True,
+                        )
+                        recovered = True
+                    except Exception:
+                        recovered = False
+
+                    if recovered:
+                        recovery_warnings.append(
+                            f"⚠️ [ERR-DASH-01] Filesystem write failure / permission lock encountered on '{tg_path.name}'. "
+                            f"Automated recovery executed (write permissions restored and task graph synchronized)."
+                        )
+                    else:
+                        recovery_warnings.append(
+                            f"⚠️ [ERR-DASH-01] Filesystem write failure encountered when updating task graph '{tg_path.name}' for ticket {f.ticket_id}: {exc}. "
+                            f"Automated recovery attempted. Actionable Recovery: Run 'chmod u+w {tg_path}' to restore write permissions."
+                        )
+
+    # Render base Command Center feedback (links, table, advisory, rollback, Recommend-and-Stop)
+    feedback = render_command_center_feedback(
+        succeeded,
+        failed_results=failed,
+        root_dir=resolved_root,
+        feature_dir=resolved_feature,
+        include_advisory=include_advisory,
+        advisory_text=advisory_text,
+    )
+
+    warn_block = ""
+    if recovery_warnings:
+        unique_warnings: list[str] = []
+        for w in recovery_warnings:
+            if w not in unique_warnings:
+                unique_warnings.append(w)
+        warn_block = "\n\n".join(unique_warnings)
+        feedback = f"{warn_block}\n\n{feedback}"
+
+    return SpawningTurnResult(
+        feedback,
+        success=True,
+        recovery_warning=warn_block if recovery_warnings else None,
+        has_recovery_warning=has_recovery_warning or bool(recovery_warnings),
+        succeeded_tickets=[s.ticket_id for s in succeeded],
+        failed_tickets=[f.ticket_id for f in failed],
+        exit_code=0,
+    )
+
+
 class BatchGovernorResult:
     """
     Structured outcome of the Concurrency Batch Governor ([ERR-CONC-01]).
@@ -2806,16 +3193,15 @@ def implement_spawn_entrypoint(
                         )
                     cid = spawn_res.conversation_id or ""
                     spawned_conversations = {target: cid}
-                    feedback = render_command_center_feedback(
+                    turn_result = finalize_spawning_turn(
                         [spawn_res],
                         root_dir=root_path,
                         feature_dir=feature_dir,
                     )
-                    if seam_collision_diag:
-                        feedback = f"{seam_collision_diag}\n\n{feedback}"
+                    final_feedback = f"{seam_collision_diag}\n\n{turn_result}" if seam_collision_diag else str(turn_result)
                     return SpawnExitStatus(
                         0,
-                        message=feedback,
+                        message=final_feedback,
                         target_tickets=target_tickets,
                         spawned_conversations=spawned_conversations,
                         model=resolved_model,
@@ -2853,17 +3239,16 @@ def implement_spawn_entrypoint(
                             model=resolved_model,
                         )
 
-                    feedback = render_command_center_feedback(
+                    multi_turn_result = finalize_spawning_turn(
                         succeeded_results,
                         failed_results=failed_results,
                         root_dir=root_path,
                         feature_dir=feature_dir,
                     )
-                    if seam_collision_diag:
-                        feedback = f"{seam_collision_diag}\n\n{feedback}"
+                    multi_feedback = f"{seam_collision_diag}\n\n{multi_turn_result}" if seam_collision_diag else str(multi_turn_result)
                     return SpawnExitStatus(
                         0,
-                        message=feedback,
+                        message=multi_feedback,
                         target_tickets=target_tickets,
                         spawned_conversations=multi_spawned,
                         model=resolved_model,

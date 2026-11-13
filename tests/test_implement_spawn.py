@@ -40,6 +40,7 @@ from scripts.internal.implement_spawn import (
     enforce_one_way_contract,
     extract_quoted_tickets,
     extract_seam_file_path,
+    finalize_spawning_turn,
     format_concurrency_advisory,
     implement_spawn_entrypoint,
     main as implement_spawn_main,
@@ -49,6 +50,7 @@ from scripts.internal.implement_spawn import (
     resolve_active_frontier,
     resolve_worker_model,
     spawn_conversation_tab,
+    SpawningTurnResult,
     unclaim_tickets_atomic,
     validate_ticket_blockers,
     validate_worker_model,
@@ -3210,6 +3212,476 @@ class TestConversationLinksAndPartialRollback(unittest.TestCase):
 
         # Concludes under Recommend-and-Stop
         self.assertIn("Recommend-and-Stop", status_partial.message)
+
+
+class TestTaskGraphRecoveryAndTermProtocol(unittest.TestCase):
+    """
+    Ticket 15: Corrupted Task Graph Recovery & Recommend-and-Stop Turn Conclusion.
+    Validates [ERR-FEED-01] and [TERM-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_recovery_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.log_file = Path(self.temp_dir) / "mock_agentapi.log"
+
+        mock_code = (
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "import os\n"
+            "import sys\n\n"
+            f"log_file = {repr(str(self.log_file))}\n"
+            "with open(log_file, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n\n"
+            "mode = os.environ.get('MOCK_AGENTAPI_MODE', 'success')\n"
+            "fail_raw = os.environ.get('MOCK_AGENTAPI_FAIL_TICKETS', '')\n"
+            "fail_tickets = [t.strip() for t in fail_raw.split(',') if t.strip()]\n"
+            "argv_str = ' '.join(sys.argv)\n"
+            "should_fail = any(f'/{t}-' in argv_str or f'issues/{t}' in argv_str or f'Tiket-{t}' in argv_str or f'Ticket-{t}' in argv_str for t in fail_tickets)\n\n"
+            "if mode == 'error' or should_fail:\n"
+            "    sys.stderr.write('agentapi: external process failure or timeout\\n')\n"
+            "    sys.exit(1)\n"
+            "elif mode == 'success':\n"
+            "    uuid_val = os.environ.get('MOCK_AGENTAPI_UUID', '')\n"
+            "    if not uuid_val:\n"
+            "        matched_t = [t for t in ['06', '07', '08', '09', '10', '11', '12', '13', '14', '15'] if f'Tiket-{t}' in argv_str or f'issues/{t}' in argv_str]\n"
+            "        tid = matched_t[0] if matched_t else '01'\n"
+            "        uuid_val = f'11111111-2222-3333-4444-{int(tid):012d}'\n"
+            "    res = {'response': {'newConversation': {'conversationId': uuid_val}}}\n"
+            "    sys.stdout.write(json.dumps(res) + '\\n')\n"
+            "    sys.exit(0)\n"
+            "else:\n"
+            "    sys.exit(0)\n"
+        )
+        self.mock_script.write_text(mock_code, encoding="utf-8")
+        self.mock_script.chmod(0o755)
+
+    def tearDown(self) -> None:
+        # Restore permissions in case any file was left read-only before cleanup
+        tg = self.feature_dir / "task-graph.md"
+        if tg.exists():
+            try:
+                tg.chmod(0o644)
+            except OSError:
+                pass
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+        if "MOCK_AGENTAPI_FAIL_TICKETS" in os.environ:
+            del os.environ["MOCK_AGENTAPI_FAIL_TICKETS"]
+        if "MOCK_AGENTAPI_UUID" in os.environ:
+            del os.environ["MOCK_AGENTAPI_UUID"]
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None",
+        seam: str = "scripts/example.py",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Context:** docs/spec.md\n"
+            f"**Seam:** {seam}\n"
+            f"**Verification:** true\n\n"
+            f"## Details\n"
+            f"Implementation details for {title}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self, tickets: Sequence[tuple[str, str, str, str]]) -> Path:
+        tg = self.feature_dir / "task-graph.md"
+        lines = [
+            "# 🧭 Task Graph: test-feature",
+            "",
+            "> **Mission**: Test feature implementation.",
+            "> **Current Stage**: Stage II — Implementation Swarm",
+            "",
+            "## Stage I: Inception & Architecture (Command Center)",
+            "| Phase | Name | Status |",
+            "| :--- | :--- | :--- |",
+            "| 1 | Specification | ✅ completed |",
+            "| 2 | Ticketing | ✅ completed |",
+            "",
+            "## Stage II: Implementation Swarm",
+            "| Ticket | Title | Blockers | Status | Commit |",
+            "| :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for tid, title, st, commit in tickets:
+            lines.append(f"| #{tid} | {title} | None | {st} | {commit} |")
+        lines.extend([
+            "",
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)",
+            "| Phase | Name | Status |",
+            "| :--- | :--- | :--- |",
+            "| 5 | Code Review | ⏳ pending |",
+            "",
+            "## Stage IV: Retrospective",
+            "| Phase | Name | Status |",
+            "| :--- | :--- | :--- |",
+            "| 8 | Retrospective | ⏳ pending |",
+            "",
+        ])
+        tg.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return tg
+
+    def test_task_graph_recovery_unit_corrupted_schema(self) -> None:
+        """
+        [ERR-FEED-01]: GIVEN corrupted task-graph.md schema (e.g. malformed markdown, missing headers),
+        WHEN finalize_spawning_turn is invoked, THEN the engine emits diagnostic [ERR-DASH-01],
+        executes automated schema healing from issues/, and still presents the clickable conversation link.
+        """
+        self._create_ticket("06-diagnostics.md", "06", "Diagnostics & Seam Isolation", status="in-progress")
+        tg = self.feature_dir / "task-graph.md"
+        # Write corrupted schema missing mission block, table header, etc.
+        tg.write_text("CORRUPTED TASK GRAPH CONTENT\nBroken table | without pipes\n", encoding="utf-8")
+
+        res06 = SpawnTabResult(
+            success=True,
+            ticket_id="06",
+            conversation_id="11111111-2222-3333-4444-000000000006",
+            title="Diagnostics & Seam Isolation",
+        )
+
+        feedback = finalize_spawning_turn([res06], root_dir=self.temp_dir)
+
+        # 1. Emits diagnostic [ERR-DASH-01]
+        self.assertIn("[ERR-DASH-01]", feedback)
+
+        # 2. Still presents clickable conversation link so worker tab is not orphaned
+        self.assertIn(
+            "[Ticket-06: Diagnostics & Seam Isolation](conversation://11111111-2222-3333-4444-000000000006)",
+            feedback,
+        )
+
+        # 3. Executes automated schema healing on disk
+        healed_tg = tg.read_text(encoding="utf-8")
+        self.assertIn("# 🧭 Task Graph", healed_tg)
+        self.assertIn("## Stage II: Implementation Swarm", healed_tg)
+        self.assertIn("🟡 in-progress", healed_tg)
+
+        # 4. [TERM-01] Concludes under Recommend-and-Stop
+        self.assertIn("Recommend-and-Stop", feedback)
+        self.assertNotIn("/code-review", feedback)
+        self.assertNotIn("/pr", feedback)
+
+    def test_task_graph_recovery_unit_permission_lock(self) -> None:
+        """
+        [ERR-FEED-01]: GIVEN a write failure / filesystem permission lock (0o444) on task-graph.md,
+        WHEN finalize_spawning_turn is invoked, THEN the engine emits diagnostic [ERR-DASH-01],
+        executes automated recovery, and still presents the clickable conversation link.
+        """
+        self._create_ticket("06-diagnostics.md", "06", "Diagnostics & Seam Isolation", status="in-progress")
+        tg = self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "⏳ ready-for-agent", "-"),
+        ])
+        # Lock file with read-only permissions
+        tg.chmod(0o444)
+
+        res06 = SpawnTabResult(
+            success=True,
+            ticket_id="06",
+            conversation_id="11111111-2222-3333-4444-000000000006",
+            title="Diagnostics & Seam Isolation",
+        )
+
+        try:
+            feedback = finalize_spawning_turn([res06], root_dir=self.temp_dir)
+
+            # 1. Emits diagnostic [ERR-DASH-01]
+            self.assertIn("[ERR-DASH-01]", feedback)
+
+            # 2. Still presents clickable conversation link so worker tab is not orphaned
+            self.assertIn(
+                "[Ticket-06: Diagnostics & Seam Isolation](conversation://11111111-2222-3333-4444-000000000006)",
+                feedback,
+            )
+
+            # 3. Automated recovery restored write permissions and synchronized task graph
+            updated_tg = tg.read_text(encoding="utf-8")
+            self.assertIn("🟡 in-progress", updated_tg)
+
+            # 4. Concludes under Recommend-and-Stop
+            self.assertIn("Recommend-and-Stop", feedback)
+        finally:
+            try:
+                tg.chmod(0o644)
+            except OSError:
+                pass
+
+    def test_task_graph_recovery_and_term_protocol(self) -> None:
+        """
+        Master integration test verifying [ERR-FEED-01] and [TERM-01] end-to-end:
+        1. [ERR-FEED-01]: When task-graph.md has corrupted schema during spawn finalization,
+           the engine emits [ERR-DASH-01], auto-heals task-graph.md on disk, and presents
+           clickable conversation links so active worker tabs are not orphaned.
+        2. [TERM-01]: Spawning transaction concludes immediately under Recommend-and-Stop,
+           with exit code 0 and zero speculative prompt generation or subsequent tool calls.
+        """
+        t06 = self._create_ticket("06-diagnostics.md", "06", "Diagnostics & Seam Isolation", seam="scripts/diag.py")
+        tg = self.feature_dir / "task-graph.md"
+        # Write corrupted schema
+        tg.write_text("MALFORMED TASK GRAPH ::: broken schema\n", encoding="utf-8")
+
+        status = implement_spawn_entrypoint(
+            ["06", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        # Strict exit code 0 under Recommend-and-Stop
+        self.assertEqual(status.exit_code, 0)
+        self.assertIn("06", status.spawned_conversations)
+        cid = status.spawned_conversations["06"]
+
+        # [ERR-FEED-01]: Diagnostic [ERR-DASH-01] emitted
+        self.assertIn("[ERR-DASH-01]", status.message)
+
+        # [ERR-FEED-01]: Clickable link presented to prevent orphan tab
+        self.assertIn(
+            f"[Ticket-06: Diagnostics & Seam Isolation](conversation://{cid})",
+            status.message,
+        )
+
+        # [ERR-FEED-01]: task-graph.md auto-healed on disk
+        healed_tg = tg.read_text(encoding="utf-8")
+        self.assertIn("# 🧭 Task Graph", healed_tg)
+        self.assertIn("🟡 in-progress", healed_tg)
+
+        # [TERM-01]: Concludes immediately under Recommend-and-Stop
+        self.assertIn("Recommend-and-Stop", status.message)
+        # [TERM-01]: Zero speculative prompt generation
+        self.assertNotIn("/code-review", status.message)
+        self.assertNotIn("/pr", status.message)
+
+    def test_spawning_turn_result_attributes(self) -> None:
+        """
+        Tests structured properties and string subclass inheritance of SpawningTurnResult.
+        """
+        res06 = SpawnTabResult(
+            success=True,
+            ticket_id="06",
+            conversation_id="11111111-2222-3333-4444-000000000006",
+            title="Diagnostics & Seam Isolation",
+        )
+        self._create_ticket("06-diagnostics.md", "06", "Diagnostics & Seam Isolation", status="in-progress")
+        self._create_task_graph([("06", "Diagnostics & Seam Isolation", "in-progress", "-")])
+
+        result = finalize_spawning_turn([res06], root_dir=self.temp_dir)
+        self.assertIsInstance(result, str)
+        self.assertIsInstance(result, SpawningTurnResult)
+        self.assertTrue(result.success)
+        self.assertEqual(result.exit_code, 0)
+        self.assertFalse(result.has_recovery_warning)
+        self.assertIsNone(result.recovery_warning)
+        self.assertEqual(result.succeeded_tickets, ["06"])
+        self.assertEqual(result.failed_tickets, [])
+        self.assertEqual(result.message, str(result))
+
+    def test_task_graph_recovery_partial_spawn_with_recovery(self) -> None:
+        """
+        [ERR-FEED-01] & [EDGE-FEED-01]: Partial spawn failure where task-graph.md schema is corrupted:
+        - Auto-heals task-graph.md on disk emitting [ERR-DASH-01]
+        - Renders active conversation link for succeeded ticket (06)
+        - Rolls back failed ticket (10) to ready-for-agent on disk and in task graph
+        - Concludes turn under Recommend-and-Stop without exception.
+        """
+        t06 = self._create_ticket("06-diagnostics.md", "06", "Diagnostics & Seam Isolation", seam="scripts/diag.py")
+        t10 = self._create_ticket("10-spawner.md", "10", "Conversation Spawner", seam="scripts/spawn.py")
+        tg = self.feature_dir / "task-graph.md"
+        tg.write_text("MALFORMED SCHEMA ::: Corrupted tables\n", encoding="utf-8")
+
+        res06 = SpawnTabResult(
+            success=True,
+            ticket_id="06",
+            conversation_id="11111111-2222-3333-4444-000000000006",
+            title="Diagnostics & Seam Isolation",
+        )
+        res10 = SpawnTabResult(
+            success=False,
+            ticket_id="10",
+            conversation_id=None,
+            title="Conversation Spawner",
+            fallback_command="````bash\n/implement .scratch/test-feature/issues/10-spawner.md\n````",
+            diagnostic="agentapi exited with code 1",
+        )
+
+        result = finalize_spawning_turn([res06], failed_results=[res10], root_dir=self.temp_dir)
+
+        # 1. Emits [ERR-DASH-01]
+        self.assertIn("[ERR-DASH-01]", result)
+        self.assertTrue(result.has_recovery_warning)
+
+        # 2. Renders active conversation link for 06
+        self.assertIn(
+            "[Ticket-06: Diagnostics & Seam Isolation](conversation://11111111-2222-3333-4444-000000000006)",
+            result,
+        )
+
+        # 3. Rolls back 10 to ready-for-agent
+        self.assertIn("Ticket 10 has been rolled back to ready-for-agent", result)
+        self.assertIn("**Status:** ready-for-agent", t10.read_text(encoding="utf-8"))
+
+        # 4. Auto-healed task graph on disk contains both statuses
+        healed_tg = tg.read_text(encoding="utf-8")
+        self.assertIn("🟡 in-progress", healed_tg)
+        self.assertIn("⏳ ready-for-agent", healed_tg)
+
+        # 5. Concludes under Recommend-and-Stop
+        self.assertIn("Recommend-and-Stop", result)
+        self.assertEqual(result.exit_code, 0)
+
+    def test_task_graph_recovery_chmod_failure_read_only_fs(self) -> None:
+        """
+        [ERR-FEED-01] Adversarial edge-case:
+        When task-graph.md is write-protected (0o444) AND os.chmod fails
+        (e.g. read-only filesystem or host OS disallows chmod):
+        - finalize_spawning_turn catches the chmod failure cleanly without crashing
+        - Emits [ERR-DASH-01] with actionable advice: 'Run chmod u+w'
+        - Sets has_recovery_warning to True
+        - Exit code remains 0
+        - Presents clickable conversation links so worker tabs are not orphaned
+        - Concludes turn under Recommend-and-Stop
+        """
+        from unittest.mock import patch
+
+        self._create_ticket("06-diagnostics.md", "06", "Diagnostics & Seam Isolation", status="in-progress")
+        tg = self._create_task_graph([
+            ("06", "Diagnostics & Seam Isolation", "⏳ ready-for-agent", "-"),
+        ])
+        tg.chmod(0o444)
+
+        res06 = SpawnTabResult(
+            success=True,
+            ticket_id="06",
+            conversation_id="11111111-2222-3333-4444-000000000006",
+            title="Diagnostics & Seam Isolation",
+        )
+
+        try:
+            with patch("os.chmod", side_effect=OSError(30, "Read-only file system")):
+                result = finalize_spawning_turn([res06], root_dir=self.temp_dir)
+
+            self.assertIn("[ERR-DASH-01]", result)
+            self.assertIn("Actionable Recovery: Run 'chmod u+w", result)
+            self.assertTrue(result.has_recovery_warning)
+            self.assertEqual(result.exit_code, 0)
+            self.assertIn(
+                "[Ticket-06: Diagnostics & Seam Isolation](conversation://11111111-2222-3333-4444-000000000006)",
+                result,
+            )
+            self.assertIn("Recommend-and-Stop", result)
+        finally:
+            try:
+                tg.chmod(0o644)
+            except OSError:
+                pass
+
+    def test_task_graph_recovery_directory_collision(self) -> None:
+        """
+        [ERR-FEED-01] Edge case: task-graph.md is a directory instead of a file.
+        - finalize_spawning_turn detects the directory collision without crashing
+        - Emits [ERR-DASH-01] diagnostic noting it is a directory with actionable recovery
+        - Sets has_recovery_warning to True
+        - Exit code remains 0
+        - Still presents clickable conversation links to avoid orphan tabs
+        """
+        self._create_ticket("06-diagnostics.md", "06", "Diagnostics & Seam Isolation", status="in-progress")
+        tg_dir = self.feature_dir / "task-graph.md"
+        tg_dir.mkdir(parents=True, exist_ok=True)
+
+        res06 = SpawnTabResult(
+            success=True,
+            ticket_id="06",
+            conversation_id="11111111-2222-3333-4444-000000000006",
+            title="Diagnostics & Seam Isolation",
+        )
+
+        try:
+            result = finalize_spawning_turn([res06], root_dir=self.temp_dir)
+
+            self.assertIn("[ERR-DASH-01]", result)
+            self.assertIn("is a directory", result)
+            self.assertIn("Actionable Recovery", result)
+            self.assertTrue(result.has_recovery_warning)
+            self.assertEqual(result.exit_code, 0)
+            self.assertIn(
+                "[Ticket-06: Diagnostics & Seam Isolation](conversation://11111111-2222-3333-4444-000000000006)",
+                result,
+            )
+            self.assertIn("Recommend-and-Stop", result)
+        finally:
+            shutil.rmtree(tg_dir, ignore_errors=True)
+
+    def test_task_graph_recovery_missing_file_auto_healed(self) -> None:
+        """
+        [ERR-FEED-01] Edge case: task-graph.md does not exist at all in feature directory.
+        - finalize_spawning_turn detects the missing task graph
+        - Automatically regenerates task-graph.md on disk from authoritative ticket files
+        - Emits [ERR-DASH-01] recovery diagnostic
+        - Synchronizes ticket state to 🟡 in-progress in the newly generated task-graph.md
+        - Exit code remains 0 and presents clickable conversation links
+        """
+        self._create_ticket("06-diagnostics.md", "06", "Diagnostics & Seam Isolation", status="ready-for-agent")
+        tg = self.feature_dir / "task-graph.md"
+        if tg.exists():
+            if tg.is_dir():
+                shutil.rmtree(tg)
+            else:
+                tg.unlink()
+
+        res06 = SpawnTabResult(
+            success=True,
+            ticket_id="06",
+            conversation_id="11111111-2222-3333-4444-000000000006",
+            title="Diagnostics & Seam Isolation",
+        )
+
+        result = finalize_spawning_turn([res06], root_dir=self.temp_dir)
+
+        self.assertIn("[ERR-DASH-01]", result)
+        self.assertTrue(result.has_recovery_warning)
+        self.assertEqual(result.exit_code, 0)
+        self.assertTrue(tg.is_file())
+        healed_tg = tg.read_text(encoding="utf-8")
+        self.assertIn("🟡 in-progress", healed_tg)
+        self.assertIn(
+            "[Ticket-06: Diagnostics & Seam Isolation](conversation://11111111-2222-3333-4444-000000000006)",
+            result,
+        )
+        self.assertIn("Recommend-and-Stop", result)
+
+    def test_spawning_turn_result_rich_interface(self) -> None:
+        """
+        Tests SpawningTurnResult rich properties, boolean truthiness, equality, and feedback property.
+        """
+        res = SpawningTurnResult(
+            "🚀 Spawning completed\nRecommend-and-Stop",
+            success=True,
+            recovery_warning="⚠️ [ERR-DASH-01] Warning",
+            succeeded_tickets=["06"],
+            failed_tickets=["10"],
+            exit_code=0,
+        )
+        self.assertTrue(res.is_success)
+        self.assertTrue(res.success)
+        self.assertEqual(res.code, 0)
+        self.assertEqual(res.exit_code, 0)
+        self.assertEqual(res.feedback, str(res))
+        self.assertEqual(res.succeeded_tickets, ["06"])
+        self.assertEqual(res.failed_tickets, ["10"])
+        self.assertTrue(res.has_recovery_warning)
+        self.assertEqual(res.recovery_warning, "⚠️ [ERR-DASH-01] Warning")
+        self.assertTrue(bool(res))
+        self.assertTrue(res == "🚀 Spawning completed\nRecommend-and-Stop")
+        self.assertTrue(res == True)
+        self.assertFalse(res == False)
 
 
 if __name__ == "__main__":
