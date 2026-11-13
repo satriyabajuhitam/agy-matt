@@ -26,7 +26,7 @@ except ImportError:
     try:
         from execution_state import parse_ticket_blockers  # type: ignore[no-redef,import-not-found]
     except ImportError:
-        def parse_ticket_blockers(blocked_by_raw: Any) -> list[str]:  # type: ignore[misc]
+        def parse_ticket_blockers(blocked_by_raw: Any) -> list[str]:
             if not blocked_by_raw:
                 return []
             raw = str(blocked_by_raw).strip()
@@ -36,16 +36,26 @@ except ImportError:
             return [f"{int(n):02d}" for n in nums]
 
 try:
-    from scripts.internal.resolve_ticket import (
+    from scripts.internal.verify_integrity import (
         ManifestValidator,
         parse_frontmatter,
+    )
+except ImportError:
+    try:
+        from verify_integrity import (  # type: ignore[no-redef,import-not-found]
+            ManifestValidator,
+            parse_frontmatter,
+        )
+    except ImportError:
+        pass
+
+try:
+    from scripts.internal.resolve_ticket import (
         update_task_graph_progress,
     )
 except ImportError:
     try:
         from resolve_ticket import (  # type: ignore[no-redef,import-not-found]
-            ManifestValidator,
-            parse_frontmatter,
             update_task_graph_progress,
         )
     except ImportError:
@@ -183,6 +193,37 @@ class ClaimResult:
 
     def __iter__(self) -> Any:
         return iter((self.success, self.diagnostic))
+
+
+class UnclaimResult(ClaimResult):
+    """
+    [CLAIM-02] & [EDGE-CLAIM-01]:
+    Structured outcome of atomic ticket unclaiming transaction.
+    Carries transaction pass/fail status, actionable diagnostics,
+    unclaimed ticket identifiers, already-neutral ticket identifiers,
+    failed ticket (if any), and rolled back tickets.
+    """
+    unclaimed_tickets: list[str]
+    already_neutral_tickets: list[str]
+
+    def __init__(
+        self,
+        success: bool,
+        diagnostic: str = "",
+        unclaimed_tickets: Sequence[str] | None = None,
+        already_neutral_tickets: Sequence[str] | None = None,
+        failed_ticket: str | None = None,
+        rolled_back: Sequence[str] | None = None,
+    ) -> None:
+        super().__init__(
+            success=success,
+            diagnostic=diagnostic,
+            claimed_tickets=unclaimed_tickets,
+            failed_ticket=failed_ticket,
+            rolled_back=rolled_back,
+        )
+        self.unclaimed_tickets = list(unclaimed_tickets or [])
+        self.already_neutral_tickets = list(already_neutral_tickets or [])
 
 
 def is_status_resolved(status: str) -> bool:
@@ -900,6 +941,241 @@ def claim_tickets_atomic(
         )
 
 
+def unclaim_tickets_atomic(
+    targets: Sequence[str] | str,
+    root_dir: Path | str | None = None,
+    target_status: str = "ready-for-agent",
+) -> UnclaimResult:
+    """
+    [CLAIM-02] & [EDGE-CLAIM-01]:
+    Executes atomic ticket unclaiming on disk for target tickets.
+    Transitions target ticket frontmatter back to 'Status: ready-for-agent' and
+    synchronizes .scratch/<feature-slug>/task-graph.md to reflect '⏳ ready-for-agent'
+    (and clears verified commit column to '-').
+
+    If target tickets are already in a neutral state ('ready-for-agent' or 'resolved'),
+    detects the neutral state, logs an informational notice, and returns clean success
+    without mutating files (idempotent no-op).
+
+    If any target ticket file is missing or contains unparseable frontmatter,
+    aborts the transaction, rolls back state, and emits 🛑 [ERR-UNCLAIM-FAILED].
+    """
+    target_list = [targets] if isinstance(targets, str) else list(targets or [])
+    if not target_list:
+        return UnclaimResult(
+            success=True,
+            diagnostic="No target tickets specified.",
+            unclaimed_tickets=[],
+        )
+
+    normalized_targets = parse_targets(target_list)
+    if not normalized_targets and target_list:
+        for t in target_list:
+            clean = str(t).strip().lstrip("#")
+            if clean:
+                normalized_targets.append(f"{int(clean):02d}" if clean.isdigit() else clean)
+
+    if not normalized_targets:
+        return UnclaimResult(
+            success=True,
+            diagnostic="No target tickets specified.",
+            unclaimed_tickets=[],
+        )
+
+    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
+    feature_dir = find_feature_dir(root_path)
+
+    if not feature_dir or not (feature_dir / "issues").is_dir():
+        return UnclaimResult(
+            success=False,
+            diagnostic=(
+                f"🛑 [ERR-UNCLAIM-FAILED] Ticket file missing or unparseable: "
+                f"Issues directory not found in '{root_path}'."
+            ),
+            failed_ticket=normalized_targets[0] if normalized_targets else None,
+        )
+
+    issues_dir = feature_dir / "issues"
+    validator = ManifestValidator()
+
+    resolved_tickets: list[tuple[str, Path, str]] = []
+    already_neutral: list[tuple[str, str]] = []
+
+    # 1. Pre-validate all target tickets before mutating anything
+    for tid in normalized_targets:
+        try:
+            ticket_path = validator.resolve_ticket_shorthand(issues_dir, tid)
+        except (FileNotFoundError, ValueError) as exc:
+            return UnclaimResult(
+                success=False,
+                diagnostic=(
+                    f"🛑 [ERR-UNCLAIM-FAILED] Ticket file missing or unparseable: "
+                    f"Ticket '{tid}' not found in {issues_dir}: {exc}"
+                ),
+                failed_ticket=tid,
+            )
+        except Exception as exc:
+            return UnclaimResult(
+                success=False,
+                diagnostic=(
+                    f"🛑 [ERR-UNCLAIM-FAILED] Ticket file missing or unparseable: "
+                    f"Error resolving ticket '{tid}': {exc}"
+                ),
+                failed_ticket=tid,
+            )
+
+        if not ticket_path.is_file():
+            return UnclaimResult(
+                success=False,
+                diagnostic=(
+                    f"🛑 [ERR-UNCLAIM-FAILED] Ticket file missing or unparseable: "
+                    f"Ticket path '{ticket_path}' does not exist on disk."
+                ),
+                failed_ticket=tid,
+            )
+
+        # Validate ticket content and YAML frontmatter
+        try:
+            content = ticket_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            return UnclaimResult(
+                success=False,
+                diagnostic=(
+                    f"🛑 [ERR-UNCLAIM-FAILED] Ticket file missing or unparseable: "
+                    f"Cannot read ticket file '{ticket_path.name}': {exc}"
+                ),
+                failed_ticket=tid,
+            )
+
+        if not content.strip():
+            return UnclaimResult(
+                success=False,
+                diagnostic=(
+                    f"🛑 [ERR-UNCLAIM-FAILED] Ticket file missing or unparseable: "
+                    f"Ticket file '{ticket_path.name}' is empty."
+                ),
+                failed_ticket=tid,
+            )
+
+        if content.strip().startswith("---"):
+            try:
+                parse_frontmatter(content.strip())
+            except Exception as exc:
+                return UnclaimResult(
+                    success=False,
+                    diagnostic=(
+                        f"🛑 [ERR-UNCLAIM-FAILED] Ticket file missing or unparseable: "
+                        f"Malformed YAML frontmatter in '{ticket_path.name}': {exc}"
+                    ),
+                    failed_ticket=tid,
+                )
+
+        try:
+            meta = validator._parse_ticket_markdown(content, ticket_path.stem)
+            existing_status = str(meta.get("Status", meta.get("status", ""))).strip()
+        except Exception:
+            existing_status = ""
+
+        # [EDGE-CLAIM-01]: Check neutral states (ready-for-agent or resolved)
+        if is_status_resolved(existing_status) or validator._is_status_resolved(existing_status):
+            already_neutral.append((tid, existing_status or "resolved"))
+        elif not is_status_in_progress(existing_status) and not validator._is_status_in_progress(existing_status):
+            already_neutral.append((tid, existing_status or "ready-for-agent"))
+        else:
+            resolved_tickets.append((tid, ticket_path, existing_status))
+
+    # If all targets are already in neutral state, return idempotent success immediately
+    if not resolved_tickets:
+        neutral_notices = [
+            f"Ticket '{t_id}' is already in neutral state (status: '{st}'). Unclaim is an idempotent no-op."
+            for t_id, st in already_neutral
+        ]
+        return UnclaimResult(
+            success=True,
+            diagnostic="ℹ️ " + " ".join(neutral_notices),
+            unclaimed_tickets=[],
+            already_neutral_tickets=[t_id for t_id, _ in already_neutral],
+        )
+
+    # 2. Capture state snapshot for atomic rollback
+    original_ticket_contents: dict[Path, str] = {}
+    for tid, ticket_path, _ in resolved_tickets:
+        try:
+            original_ticket_contents[ticket_path] = ticket_path.read_text(encoding="utf-8")
+        except OSError:
+            pass
+
+    tg_candidates = [
+        feature_dir / "task-graph.md",
+        issues_dir / "task-graph.md",
+        root_path / "task-graph.md",
+        root_path / ".scratch" / feature_dir.name / "task-graph.md",
+    ]
+    tg_paths: list[Path] = []
+    original_tg_contents: dict[Path, str] = {}
+    for cand in tg_candidates:
+        if cand.is_file() and cand not in tg_paths:
+            tg_paths.append(cand)
+            try:
+                original_tg_contents[cand] = cand.read_text(encoding="utf-8")
+            except OSError:
+                pass
+
+    # 3. Apply unclaim updates in transaction
+    unclaimed_tickets: list[str] = []
+    try:
+        for tid, ticket_path, _ in resolved_tickets:
+            validator.update_ticket_status(ticket_path, target_status)
+            for tg_file in tg_paths:
+                update_task_graph_progress(
+                    tg_file,
+                    tid,
+                    f"⏳ {target_status}",
+                    dag_complete=False,
+                    validator=validator,
+                    raise_on_error=True,
+                )
+            unclaimed_tickets.append(tid)
+
+        diag_parts: list[str] = [
+            f"✅ Unclaimed {len(unclaimed_tickets)} ticket(s) on disk (status reset to '{target_status}'): {', '.join(unclaimed_tickets)}"
+        ]
+        if already_neutral:
+            neutral_notices = [
+                f"Ticket '{t_id}' was already in neutral state (status: '{st}')."
+                for t_id, st in already_neutral
+            ]
+            diag_parts.append("ℹ️ " + " ".join(neutral_notices))
+
+        return UnclaimResult(
+            success=True,
+            diagnostic="\n".join(diag_parts),
+            unclaimed_tickets=unclaimed_tickets,
+            already_neutral_tickets=[t_id for t_id, _ in already_neutral],
+        )
+    except Exception as exc:
+        # Atomic rollback on transaction failure
+        for tpath, orig_text in original_ticket_contents.items():
+            try:
+                tpath.write_text(orig_text, encoding="utf-8")
+            except Exception:
+                pass
+        for tg_file, orig_text in original_tg_contents.items():
+            try:
+                tg_file.write_text(orig_text, encoding="utf-8")
+            except Exception:
+                pass
+        return UnclaimResult(
+            success=False,
+            diagnostic=(
+                f"🛑 [ERR-UNCLAIM-FAILED] Ticket file missing or unparseable: "
+                f"Transaction aborted during unclaim update: {exc}"
+            ),
+            failed_ticket=unclaimed_tickets[-1] if unclaimed_tickets else (normalized_targets[0] if normalized_targets else None),
+            rolled_back=unclaimed_tickets,
+        )
+
+
 def reconcile_preflight(
     root_dir: Path | str | None = None,
     tracker_dir: Path | str | None = None,
@@ -1009,6 +1285,9 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
         "--unclaim",
         "--reset",
         dest="unclaim",
+        nargs="?",
+        const=True,
+        default=None,
         metavar="TICKET_ID",
         help="Release ticket claim and reset frontmatter to ready-for-agent.",
     )
@@ -1056,7 +1335,40 @@ def implement_spawn_entrypoint(
     reconcile_preflight(root_path)
 
     is_frontier = getattr(args, "frontier", False)
-    is_unclaim = bool(getattr(args, "unclaim", None))
+    is_unclaim = getattr(args, "unclaim", None) is not None
+
+    if is_unclaim:
+        unclaim_targets: list[str] = []
+        if isinstance(args.unclaim, str) and args.unclaim:
+            unclaim_targets.append(args.unclaim)
+        if args.tickets:
+            quoted = extract_quoted_tickets(args.tickets)
+            if quoted:
+                unclaim_targets.extend(quoted)
+            unclaim_targets.extend(args.tickets)
+
+        targets_to_unclaim = parse_targets(unclaim_targets)
+        if not targets_to_unclaim and unclaim_targets:
+            for t in unclaim_targets:
+                clean = str(t).strip().lstrip("#")
+                if clean:
+                    targets_to_unclaim.append(f"{int(clean):02d}" if clean.isdigit() else clean)
+
+        if not targets_to_unclaim:
+            return SpawnExitStatus(
+                1,
+                message=(
+                    "🛑 [ERR-UNCLAIM-FAILED] Ticket identifier is required for --unclaim/--reset.\n"
+                    "Usage: ./scripts/implement-spawn.sh --unclaim <ticket-id> or <ticket-id> --unclaim"
+                ),
+            )
+
+        unclaim_res = unclaim_tickets_atomic(targets=targets_to_unclaim, root_dir=root_path)
+        return SpawnExitStatus(
+            0 if unclaim_res.success else 1,
+            message=unclaim_res.diagnostic,
+            target_tickets=unclaim_res.unclaimed_tickets or targets_to_unclaim,
+        )
 
     # Resolve target tickets from explicit inputs, quote mode, or --frontier
     target_tickets: list[str] = []
@@ -1078,7 +1390,7 @@ def implement_spawn_entrypoint(
                 target_tickets.append(t)
 
     # [ERR-ING-01]: Validate that targets could be resolved if not in autonomous frontier or unclaim mode
-    if not target_tickets and not is_frontier and not is_unclaim:
+    if not target_tickets and not is_frontier:
         err_msg = (
             "🛑 [ERR-PARSE-EMPTY] Unable to resolve target ticket from prompt.\n"
             "No extractable ticket number, issue file path, or quote block detected.\n"
@@ -1090,23 +1402,22 @@ def implement_spawn_entrypoint(
         return SpawnExitStatus(1, message=err_msg)
 
     # [ERR-GATE-02]: Autonomous circular dependency guard halts execution before ticket processing
-    if not is_unclaim:
-        cycle_check = validate_ticket_blockers(root_dir=root_path)
-        if cycle_check.cycle_detected:
-            return SpawnExitStatus(1, message=cycle_check.diagnostic)
+    cycle_check = validate_ticket_blockers(root_dir=root_path)
+    if cycle_check.cycle_detected:
+        return SpawnExitStatus(1, message=cycle_check.diagnostic)
 
-        # [EDGE-GATE-01] & [ERR-GATE-01]: Check claim conflicts and candidate ticket blockers
-        if target_tickets:
-            conflict = check_claim_conflicts(targets=target_tickets, root_dir=root_path)
-            if conflict.has_conflict:
-                return SpawnExitStatus(1, message=conflict.diagnostic)
+    # [EDGE-GATE-01] & [ERR-GATE-01]: Check claim conflicts and candidate ticket blockers
+    if target_tickets:
+        conflict = check_claim_conflicts(targets=target_tickets, root_dir=root_path)
+        if conflict.has_conflict:
+            return SpawnExitStatus(1, message=conflict.diagnostic)
 
-            # [CLAIM-01] & [ERR-CLAIM-01]: Atomic disk claiming and task graph synchronization
-            feature_dir = find_feature_dir(root_path)
-            if feature_dir and (feature_dir / "issues").is_dir():
-                claim_res = claim_tickets_atomic(targets=target_tickets, root_dir=root_path)
-                if not claim_res.success:
-                    return SpawnExitStatus(1, message=claim_res.diagnostic)
+        # [CLAIM-01] & [ERR-CLAIM-01]: Atomic disk claiming and task graph synchronization
+        feature_dir = find_feature_dir(root_path)
+        if feature_dir and (feature_dir / "issues").is_dir():
+            claim_res = claim_tickets_atomic(targets=target_tickets, root_dir=root_path)
+            if not claim_res.success:
+                return SpawnExitStatus(1, message=claim_res.diagnostic)
 
     if is_frontier and not target_tickets:
         msg = "⏳ Standby: No unblocked frontier tickets ready for execution."

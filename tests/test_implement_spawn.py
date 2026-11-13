@@ -24,6 +24,7 @@ from scripts.internal.implement_spawn import (
     ClaimConflictResult,
     ClaimResult,
     SpawnExitStatus,
+    UnclaimResult,
     check_claim_conflicts,
     claim_tickets_atomic,
     extract_quoted_tickets,
@@ -32,6 +33,7 @@ from scripts.internal.implement_spawn import (
     parse_targets,
     reconcile_preflight,
     resolve_active_frontier,
+    unclaim_tickets_atomic,
     validate_ticket_blockers,
 )
 
@@ -1162,6 +1164,216 @@ class TestAtomicTicketClaiming(unittest.TestCase):
         self.assertTrue(success)
         self.assertIn("01", diag)
         self.assertEqual(res.claimed_tickets, ["01"])
+
+
+class TestAtomicTicketUnclaim(unittest.TestCase):
+    """
+    Validates [CLAIM-02] and [EDGE-CLAIM-01] atomic unclaim protocol and idempotent release.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_unclaim_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-unclaim"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str,
+        blockers: str = "None",
+        yaml_style: bool = False,
+    ) -> Path:
+        p = self.issues_dir / filename
+        if yaml_style:
+            content = (
+                f"---\n"
+                f"title: \"{ticket_id}: {title}\"\n"
+                f"status: {status}\n"
+                f"blocked_by: {blockers}\n"
+                f"---\n\n"
+                f"# {ticket_id}: {title}\n\n"
+                f"Description for ticket {ticket_id}.\n"
+            )
+        else:
+            content = (
+                f"# {ticket_id}: {title}\n\n"
+                f"**Status:** {status}\n"
+                f"**Blocked by:** {blockers}\n"
+                f"**Context:** docs/spec.md\n"
+                f"**Seam:** src/{ticket_id}.py\n"
+                f"**Verification:** true\n\n"
+                f"Description for ticket {ticket_id}.\n"
+            )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self, rows: list[tuple[str, str, str, str, str]]) -> Path:
+        tg = self.feature_dir / "task-graph.md"
+        lines = [
+            "# 🧭 Task Graph: Test Feature",
+            "",
+            "### Status Progress Table",
+            "| Ticket | Title | Blockers | Status | Verified Commit |",
+            "| :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for tid, title, blockers, status, commit in rows:
+            lines.append(f"| [{tid}](issues/{tid}.md) | {title} | {blockers} | {status} | {commit} |")
+        lines.append("")
+        tg.write_text("\n".join(lines), encoding="utf-8")
+        return tg
+
+    def test_atomic_unclaim_and_idempotence_in_progress_reset(self) -> None:
+        """
+        [CLAIM-02]: Transitions in-progress ticket frontmatter back to 'Status: ready-for-agent'
+        and resets task-graph.md (row marked '⏳ ready-for-agent', commit reset to '-').
+        Tests both markdown bold and YAML frontmatter formats.
+        """
+        t01 = self._create_ticket("01-core.md", "01", "Core Architecture", "in-progress", "None")
+        t02 = self._create_ticket("02-auth.md", "02", "Auth Service", "in-progress", "None", yaml_style=True)
+        tg = self._create_task_graph([
+            ("01", "Core Architecture", "None", "🟡 in-progress", "-"),
+            ("02", "Auth Service", "None", "🟡 in-progress", "-"),
+        ])
+
+        # 1. Unclaim 01 via direct unclaim_tickets_atomic
+        res = unclaim_tickets_atomic(["01"], root_dir=self.temp_dir)
+        self.assertIsInstance(res, UnclaimResult)
+        self.assertTrue(res.success)
+        self.assertEqual(res.unclaimed_tickets, ["01"])
+        self.assertIn("✅", res.diagnostic)
+
+        # Verify ticket 01 frontmatter
+        c01 = t01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", c01)
+        self.assertNotIn("in-progress", c01)
+
+        # Verify task-graph.md for 01
+        tg_text = tg.read_text(encoding="utf-8")
+        self.assertIn("| [01](issues/01.md) | Core Architecture | None | ⏳ ready-for-agent | - |", tg_text)
+        self.assertIn("| [02](issues/02.md) | Auth Service | None | 🟡 in-progress | - |", tg_text)
+
+        # 2. Unclaim 02 (YAML frontmatter) via CLI entrypoint with --unclaim
+        status = implement_spawn_entrypoint(["--unclaim", "02", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 0)
+        self.assertIn("02", status.target_tickets)
+
+        # Verify ticket 02 YAML frontmatter
+        c02 = t02.read_text(encoding="utf-8")
+        self.assertIn("status: ready-for-agent", c02)
+        self.assertNotIn("status: in-progress", c02)
+
+        # Verify task-graph.md for 02
+        tg_text2 = tg.read_text(encoding="utf-8")
+        self.assertIn("| [02](issues/02.md) | Auth Service | None | ⏳ ready-for-agent | - |", tg_text2)
+
+    def test_atomic_unclaim_and_idempotence_already_ready_and_resolved(self) -> None:
+        """
+        [EDGE-CLAIM-01]: When unclaiming a ticket that is already 'ready-for-agent' or 'resolved',
+        the engine detects the neutral state, logs an informational notice, exits cleanly with
+        code 0 (idempotent no-op), and leaves files completely unmodified.
+        """
+        t01 = self._create_ticket("01-core.md", "01", "Core Architecture", "ready-for-agent", "None")
+        t02 = self._create_ticket("02-auth.md", "02", "Auth Service", "resolved", "None")
+        tg = self._create_task_graph([
+            ("01", "Core Architecture", "None", "⏳ ready-for-agent", "-"),
+            ("02", "Auth Service", "None", "✅ resolved", "abc1234"),
+        ])
+
+        initial_t01 = t01.read_text(encoding="utf-8")
+        initial_t02 = t02.read_text(encoding="utf-8")
+        initial_tg = tg.read_text(encoding="utf-8")
+
+        # 1. Unclaim ticket already ready-for-agent
+        res01 = unclaim_tickets_atomic(["01"], root_dir=self.temp_dir)
+        self.assertTrue(res01.success)
+        self.assertIn("01", res01.already_neutral_tickets)
+        self.assertEqual(res01.unclaimed_tickets, [])
+        self.assertIn("neutral state", res01.diagnostic.lower())
+        self.assertEqual(t01.read_text(encoding="utf-8"), initial_t01)
+        self.assertEqual(tg.read_text(encoding="utf-8"), initial_tg)
+
+        # 2. Unclaim ticket already resolved
+        res02 = unclaim_tickets_atomic(["02"], root_dir=self.temp_dir)
+        self.assertTrue(res02.success)
+        self.assertIn("02", res02.already_neutral_tickets)
+        self.assertEqual(res02.unclaimed_tickets, [])
+        self.assertIn("neutral state", res02.diagnostic.lower())
+        self.assertEqual(t02.read_text(encoding="utf-8"), initial_t02)
+        self.assertEqual(tg.read_text(encoding="utf-8"), initial_tg)
+
+        # 3. Via entrypoint --unclaim on ready ticket
+        st01 = implement_spawn_entrypoint(["--unclaim", "01", "--root", str(self.temp_dir)])
+        self.assertEqual(st01.exit_code, 0)
+        self.assertIn("neutral state", st01.message.lower())
+
+        # 4. Via entrypoint --reset alias on resolved ticket
+        st02 = implement_spawn_entrypoint(["--reset", "02", "--root", str(self.temp_dir)])
+        self.assertEqual(st02.exit_code, 0)
+        self.assertIn("neutral state", st02.message.lower())
+
+        # Files remain untouched
+        self.assertEqual(t01.read_text(encoding="utf-8"), initial_t01)
+        self.assertEqual(t02.read_text(encoding="utf-8"), initial_t02)
+        self.assertEqual(tg.read_text(encoding="utf-8"), initial_tg)
+
+    def test_atomic_unclaim_and_idempotence_cli_options_and_errors(self) -> None:
+        """
+        Validates CLI flag permutations (--unclaim, --reset, positional before/after),
+        missing ticket validation, and rollback on non-existent ticket.
+        """
+        t01 = self._create_ticket("01-core.md", "01", "Core Architecture", "in-progress", "None")
+        self._create_task_graph([
+            ("01", "Core Architecture", "None", "🟡 in-progress", "-"),
+        ])
+
+        # Test positional before flag: /implement-spawn 01 --unclaim
+        st_pos = implement_spawn_entrypoint(["01", "--unclaim", "--root", str(self.temp_dir)])
+        self.assertEqual(st_pos.exit_code, 0)
+        c01 = t01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", c01)
+
+        # Re-set to in-progress for next test
+        t01.write_text(t01.read_text(encoding="utf-8").replace("ready-for-agent", "in-progress"), encoding="utf-8")
+
+        # Test --reset alias
+        st_reset = implement_spawn_entrypoint(["--reset", "01", "--root", str(self.temp_dir)])
+        self.assertEqual(st_reset.exit_code, 0)
+        c01_after_reset = t01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", c01_after_reset)
+
+        # Missing ticket error when --unclaim passed without any ticket
+        st_err = implement_spawn_entrypoint(["--unclaim", "--root", str(self.temp_dir)])
+        self.assertEqual(st_err.exit_code, 1)
+        self.assertIn("🛑 [ERR-UNCLAIM-FAILED]", st_err.message)
+
+        # Non-existent ticket error
+        res_nonexistent = unclaim_tickets_atomic(["99"], root_dir=self.temp_dir)
+        self.assertFalse(res_nonexistent.success)
+        self.assertIn("🛑 [ERR-UNCLAIM-FAILED]", res_nonexistent.diagnostic)
+
+    def test_atomic_unclaim_and_idempotence_result_structure(self) -> None:
+        """
+        Validates UnclaimResult inheritance, truthiness, iteration/unpacking, and attributes.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "in-progress", "None")
+        res = unclaim_tickets_atomic("01", root_dir=self.temp_dir)
+
+        self.assertIsInstance(res, ClaimResult)
+        self.assertIsInstance(res, UnclaimResult)
+        self.assertTrue(bool(res))
+        self.assertTrue(res.success)
+        self.assertEqual(res.unclaimed_tickets, ["01"])
+
+        # Unpack as tuple
+        success, diag = res
+        self.assertTrue(success)
+        self.assertIn("01", diag)
 
 
 if __name__ == "__main__":
