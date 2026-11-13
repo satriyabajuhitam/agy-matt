@@ -64,6 +64,42 @@ class SpawnExitStatus(int):
         return inst
 
 
+class BlockerValidationResult:
+    """
+    Structured outcome of blocker and dependency graph validation.
+    Carries validation pass/fail status, actionable diagnostics, cycle detection
+    traces and participants, and unresolved blocker metadata per target ticket.
+    """
+    is_valid: bool
+    diagnostic: str
+    cycle_detected: bool
+    cycle_participants: list[str]
+    cycle_path: list[str]
+    unresolved_blockers: dict[str, list[dict[str, str]]]
+
+    def __init__(
+        self,
+        is_valid: bool,
+        diagnostic: str = "",
+        cycle_detected: bool = False,
+        cycle_participants: Sequence[str] | None = None,
+        cycle_path: Sequence[str] | None = None,
+        unresolved_blockers: dict[str, list[dict[str, str]]] | None = None,
+    ) -> None:
+        self.is_valid = is_valid
+        self.diagnostic = diagnostic
+        self.cycle_detected = cycle_detected
+        self.cycle_participants = list(cycle_participants or [])
+        self.cycle_path = list(cycle_path or [])
+        self.unresolved_blockers = dict(unresolved_blockers or {})
+
+    def __bool__(self) -> bool:
+        return self.is_valid
+
+    def __iter__(self) -> Any:
+        return iter((self.is_valid, self.diagnostic))
+
+
 TICKET_PATTERN = re.compile(
     r"^(?:#|(?:ticket|issue|tiket)[-_:]?#?)?(\d+)(?:[-_].*)?$",
     re.IGNORECASE,
@@ -226,6 +262,258 @@ def find_workspace_root(start_path: Path | None = None) -> Path:
     return REPO_ROOT
 
 
+def find_feature_dir(root_dir: Path | str | None = None) -> Path | None:
+    """
+    Discovers the active feature directory under .scratch or repository root.
+    """
+    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
+
+    if (root_path / "issues").is_dir():
+        return root_path
+    if root_path.name == "issues" and root_path.parent.is_dir():
+        return root_path.parent
+    if (root_path / ".scratch").is_dir():
+        scratch_p = root_path / ".scratch"
+        feat_dirs = [d for d in sorted(scratch_p.iterdir()) if d.is_dir() and (d / "issues").is_dir()]
+        if len(feat_dirs) == 1:
+            return feat_dirs[0]
+        elif len(feat_dirs) > 1:
+            branch_name = ""
+            try:
+                proc = subprocess.run(
+                    ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                    cwd=str(root_path),
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if proc.returncode == 0:
+                    branch_name = proc.stdout.strip()
+            except Exception:
+                pass
+            matching = [d for d in feat_dirs if d.name in branch_name] if branch_name else []
+            return matching[0] if len(matching) == 1 else feat_dirs[0]
+    if (root_path / "task-graph.md").is_file():
+        return root_path
+    return None
+
+
+def scan_feature_tickets(feature_dir: Path) -> dict[str, dict[str, Any]]:
+    """
+    Scans feature issue markdown files and parses structured ticket metadata.
+    """
+    issues_dir = feature_dir / "issues"
+    if not issues_dir.is_dir():
+        return {}
+
+    scanned: dict[str, dict[str, Any]] = {}
+    for f in sorted(issues_dir.glob("*.md")):
+        if not f.is_file():
+            continue
+        try:
+            content = f.read_text(encoding="utf-8")
+        except OSError:
+            continue
+
+        m_id = re.match(r"^(\d+)", f.name)
+        ticket_id = f"{int(m_id.group(1)):02d}" if m_id else f.stem
+
+        status = "ready-for-agent"
+        m_status = re.search(r"\*\*Status:\*\*\s*([^\n\r]+)", content, re.IGNORECASE)
+        if not m_status:
+            m_status = re.search(r"^status:\s*([^\n\r]+)", content, re.IGNORECASE | re.MULTILINE)
+        if m_status:
+            status = m_status.group(1).strip()
+
+        raw_blockers: str = "None"
+        m_block = re.search(r"\*\*Blocked by:\*\*\s*([^\n\r]+)", content, re.IGNORECASE)
+        if not m_block:
+            m_block = re.search(r"^(?:blocked[-_]by|blockers):\s*([^\n\r]+)", content, re.IGNORECASE | re.MULTILINE)
+        if m_block:
+            raw_blockers = m_block.group(1).strip()
+
+        blockers = parse_ticket_blockers(raw_blockers)
+
+        scanned[ticket_id] = {
+            "id": ticket_id,
+            "filename": f.name,
+            "path": f,
+            "status": status,
+            "blockers": blockers,
+        }
+
+    tg_path = feature_dir / "task-graph.md"
+    if tg_path.is_file():
+        try:
+            tg_text = tg_path.read_text(encoding="utf-8")
+            for line in tg_text.splitlines():
+                if "|" in line and ("resolved" in line.lower() or "✅" in line):
+                    m = re.search(r"\[(\d{1,3})\]", line)
+                    if m:
+                        tid = f"{int(m.group(1)):02d}"
+                        if tid in scanned:
+                            st = scanned[tid]["status"].strip().lower()
+                            if not any(term in st for term in ("resolved", "closed", "completed", "done")):
+                                scanned[tid]["status"] = "resolved"
+        except Exception:
+            pass
+
+    return scanned
+
+
+def detect_circular_dependencies(
+    tickets: dict[str, dict[str, Any]],
+) -> tuple[bool, list[str], list[str], str]:
+    """
+    [ERR-GATE-02] Topological cycle detection for ticket dependencies.
+    Identifies cycles in the blocker graph using depth-first search traversal.
+    Returns (has_cycle, cycle_path, cycle_participants, diagnostic).
+    """
+    graph: dict[str, list[str]] = {}
+    for tid, tdata in tickets.items():
+        graph[tid] = list(tdata.get("blockers") or [])
+
+    for node, edges in list(graph.items()):
+        for target_node in edges:
+            if target_node not in graph:
+                graph[target_node] = []
+
+    visited: set[str] = set()
+    rec_stack: list[str] = []
+    rec_set: set[str] = set()
+    detected_cycles: list[list[str]] = []
+    seen_sigs: set[frozenset[str]] = set()
+
+    def dfs(node: str) -> None:
+        visited.add(node)
+        rec_stack.append(node)
+        rec_set.add(node)
+
+        for neighbor in sorted(graph.get(node, [])):
+            if neighbor in rec_set:
+                cycle_start = rec_stack.index(neighbor)
+                cycle_path = rec_stack[cycle_start:] + [neighbor]
+                sig = frozenset(rec_stack[cycle_start:])
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    detected_cycles.append(cycle_path)
+            elif neighbor not in visited:
+                dfs(neighbor)
+
+        rec_stack.pop()
+        rec_set.remove(node)
+
+    for start_node in sorted(graph.keys()):
+        if start_node not in visited:
+            dfs(start_node)
+
+    if detected_cycles:
+        primary_cycle = detected_cycles[0]
+        participants = sorted({node for c in detected_cycles for node in c})
+        traces = [" -> ".join(c) for c in detected_cycles]
+        trace_str = "; ".join(traces)
+        diag = (
+            f"🛑 [ERR-DAG-CYCLE] Circular blocker dependency detected: {trace_str} "
+            f"(participants: {', '.join(participants)})."
+        )
+        return True, primary_cycle, participants, diag
+
+    return False, [], [], ""
+
+
+def validate_ticket_blockers(
+    targets: Sequence[str] | str | None = None,
+    root_dir: Path | str | None = None,
+) -> BlockerValidationResult:
+    """
+    [GATE-02], [ERR-GATE-01], and [ERR-GATE-02]:
+    Topological blocker validation and circular dependency guard.
+    """
+    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
+    feature_dir = find_feature_dir(root_path)
+
+    if not feature_dir or not (feature_dir / "issues").is_dir():
+        return BlockerValidationResult(is_valid=True)
+
+    tickets = scan_feature_tickets(feature_dir)
+
+    # 1. Topological cycle detection across task graph
+    has_cycle, cycle_path, cycle_participants, cycle_diag = detect_circular_dependencies(tickets)
+    if has_cycle:
+        return BlockerValidationResult(
+            is_valid=False,
+            diagnostic=cycle_diag,
+            cycle_detected=True,
+            cycle_participants=cycle_participants,
+            cycle_path=cycle_path,
+        )
+
+    # 2. Candidate ticket upstream blocker validation
+    if targets is None:
+        return BlockerValidationResult(is_valid=True)
+
+    target_list = [targets] if isinstance(targets, str) else list(targets)
+    if not target_list:
+        return BlockerValidationResult(is_valid=True)
+
+    normalized_targets = parse_targets(target_list)
+    if not normalized_targets:
+        for t in target_list:
+            clean = str(t).strip().lstrip("#")
+            if clean:
+                normalized_targets.append(f"{int(clean):02d}" if clean.isdigit() else clean)
+
+    def is_ticket_resolved(tdata: dict[str, Any]) -> bool:
+        st = str(tdata.get("status", "")).strip().lower()
+        return any(term in st for term in ("resolved", "closed", "completed", "done"))
+
+    unresolved: dict[str, list[dict[str, str]]] = {}
+    for tid in normalized_targets:
+        tdata = tickets.get(tid)
+        if not tdata:
+            continue
+
+        blockers = list(tdata.get("blockers") or [])
+        for bid in blockers:
+            bdata = tickets.get(bid)
+            if not bdata:
+                unresolved.setdefault(tid, []).append({
+                    "id": bid,
+                    "status": "missing",
+                    "reason": f"prerequisite ticket {bid} issue file not found on disk",
+                })
+            elif not is_ticket_resolved(bdata):
+                b_status = bdata.get("status", "unknown")
+                unresolved.setdefault(tid, []).append({
+                    "id": bid,
+                    "status": b_status,
+                    "reason": f"prerequisite ticket {bid} is currently {b_status}; must be resolved before launching ticket {tid}",
+                })
+
+    if unresolved:
+        diag_lines = ["🛑 [ERR-TICKET-BLOCKED] Ticket is blocked by unresolved ticket(s):"]
+        for tid, blocker_list in sorted(unresolved.items()):
+            diag_lines.append(f"  - Target Ticket {tid} blocked by:")
+            for b in blocker_list:
+                diag_lines.append(
+                    f"    * Blocker Ticket {b['id']} (Status: {b['status']}) - Prerequisite action: {b['reason']}"
+                )
+        return BlockerValidationResult(
+            is_valid=False,
+            diagnostic="\n".join(diag_lines),
+            cycle_detected=False,
+            unresolved_blockers=unresolved,
+        )
+
+    return BlockerValidationResult(
+        is_valid=True,
+        diagnostic="All blocker dependencies satisfied.",
+        cycle_detected=False,
+        cycle_participants=[],
+        unresolved_blockers={},
+    )
+
+
 def reconcile_preflight(
     root_dir: Path | str | None = None,
     tracker_dir: Path | str | None = None,
@@ -287,101 +575,25 @@ def resolve_active_frontier(root_dir: Path | str | None = None) -> list[str]:
     and whose status is 'ready-for-agent'.
     """
     root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
-
-    feature_dir: Path | None = None
-    if (root_path / "issues").is_dir():
-        feature_dir = root_path
-    elif root_path.name == "issues" and root_path.parent.is_dir():
-        feature_dir = root_path.parent
-    elif (root_path / ".scratch").is_dir():
-        scratch_p = root_path / ".scratch"
-        feat_dirs = [d for d in sorted(scratch_p.iterdir()) if d.is_dir() and (d / "issues").is_dir()]
-        if len(feat_dirs) == 1:
-            feature_dir = feat_dirs[0]
-        elif len(feat_dirs) > 1:
-            branch_name = ""
-            try:
-                proc = subprocess.run(
-                    ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-                    cwd=str(root_path),
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                )
-                if proc.returncode == 0:
-                    branch_name = proc.stdout.strip()
-            except Exception:
-                pass
-            matching = [d for d in feat_dirs if d.name in branch_name] if branch_name else []
-            feature_dir = matching[0] if len(matching) == 1 else feat_dirs[0]
-    elif (root_path / "task-graph.md").is_file():
-        feature_dir = root_path
-
+    feature_dir = find_feature_dir(root_path)
     if not feature_dir or not (feature_dir / "issues").is_dir():
         return []
 
-    issues_dir = feature_dir / "issues"
-
-    scanned_tickets: list[dict[str, Any]] = []
-    for f in sorted(issues_dir.glob("*.md")):
-        if not f.is_file():
-            continue
-        try:
-            content = f.read_text(encoding="utf-8")
-        except OSError:
-            continue
-
-        m_id = re.match(r"^(\d+)", f.name)
-        ticket_id = f"{int(m_id.group(1)):02d}" if m_id else f.stem
-
-        status = "ready-for-agent"
-        m_status = re.search(r"\*\*Status:\*\*\s*([^\n\r]+)", content, re.IGNORECASE)
-        if not m_status:
-            m_status = re.search(r"^status:\s*([^\n\r]+)", content, re.IGNORECASE | re.MULTILINE)
-        if m_status:
-            status = m_status.group(1).strip()
-
-        raw_blockers: str = "None"
-        m_block = re.search(r"\*\*Blocked by:\*\*\s*([^\n\r]+)", content, re.IGNORECASE)
-        if not m_block:
-            m_block = re.search(r"^(?:blocked[-_]by|blockers):\s*([^\n\r]+)", content, re.IGNORECASE | re.MULTILINE)
-        if m_block:
-            raw_blockers = m_block.group(1).strip()
-
-        blockers = parse_ticket_blockers(raw_blockers)
-
-        scanned_tickets.append({
-            "id": ticket_id,
-            "status": status,
-            "blockers": blockers,
-        })
+    tickets = scan_feature_tickets(feature_dir)
 
     resolved_ids: set[str] = set()
-    tg_path = feature_dir / "task-graph.md"
-    if tg_path.is_file():
-        try:
-            tg_text = tg_path.read_text(encoding="utf-8")
-            for line in tg_text.splitlines():
-                if "|" in line and ("resolved" in line.lower() or "✅" in line):
-                    m = re.search(r"\[(\d{1,3})\]", line)
-                    if m:
-                        resolved_ids.add(f"{int(m.group(1)):02d}")
-        except Exception:
-            pass
-
-    for t in scanned_tickets:
-        st_clean = t["status"].strip().lower()
+    for tid, tdata in tickets.items():
+        st_clean = tdata["status"].strip().lower()
         if any(term in st_clean for term in ("resolved", "closed", "completed", "done")):
-            resolved_ids.add(t["id"])
+            resolved_ids.add(tid)
 
     frontier: list[str] = []
-    for t in scanned_tickets:
-        tid = t["id"]
-        st_clean = t["status"].strip().lower().replace(" ", "-").replace("_", "-")
+    for tid, tdata in tickets.items():
+        st_clean = tdata["status"].strip().lower().replace(" ", "-").replace("_", "-")
         if not (st_clean == "ready-for-agent" or st_clean.startswith("ready-for-agent") or st_clean == "ready"):
             continue
 
-        blockers = t["blockers"]
+        blockers = tdata["blockers"]
         if all(b in resolved_ids for b in blockers):
             frontier.append(tid)
 
@@ -490,6 +702,12 @@ def implement_spawn_entrypoint(
             "  - Quote mode:         /implement-spawn '> /implement .scratch/.../issues/06-name.md\\n/implement-spawn kerjakan tiket ini'"
         )
         return SpawnExitStatus(1, message=err_msg)
+
+    # [ERR-GATE-02]: Autonomous circular dependency guard halts execution before ticket processing
+    if not is_unclaim:
+        cycle_check = validate_ticket_blockers(root_dir=root_path)
+        if cycle_check.cycle_detected:
+            return SpawnExitStatus(1, message=cycle_check.diagnostic)
 
     if is_frontier and not target_tickets:
         msg = "⏳ Standby: No unblocked frontier tickets ready for execution."

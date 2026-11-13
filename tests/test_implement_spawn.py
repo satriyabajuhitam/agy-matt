@@ -20,6 +20,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.internal.implement_spawn import (
+    BlockerValidationResult,
     SpawnExitStatus,
     extract_quoted_tickets,
     implement_spawn_entrypoint,
@@ -27,6 +28,7 @@ from scripts.internal.implement_spawn import (
     parse_targets,
     reconcile_preflight,
     resolve_active_frontier,
+    validate_ticket_blockers,
 )
 
 
@@ -463,6 +465,275 @@ class TestFrontierDiscoveryAndReconcile(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
         self.assertIn("02", proc.stdout)
+
+
+class TestBlockerValidationAndCircularGuard(unittest.TestCase):
+    """
+    Validates [GATE-02], [ERR-GATE-01], and [ERR-GATE-02]:
+    Topological blocker validation and circular dependency guard.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_blocker_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "implement-spawn.sh"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str,
+        blockers: str = "None",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Context:** docs/spec.md\n"
+            f"**Seam:** src/{ticket_id}.py\n"
+            f"**Verification:** true\n\n"
+            f"Description for ticket {ticket_id}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_blocker_validation_and_circular_guard_all_resolved(self) -> None:
+        """
+        [GATE-02]: Upstream blocker resolution check.
+        Permits candidate ticket launch when all declared blockers are verified Status: resolved.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "resolved", "None")
+        t02 = self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
+
+        result = validate_ticket_blockers(["02"], root_dir=self.temp_dir)
+        self.assertIsInstance(result, BlockerValidationResult)
+        self.assertTrue(result.is_valid)
+        self.assertTrue(bool(result))
+        self.assertFalse(result.cycle_detected)
+        self.assertEqual(result.unresolved_blockers, {})
+
+        status = implement_spawn_entrypoint(["02", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 0)
+        self.assertIn("02", status.target_tickets)
+
+    def test_blocker_validation_and_circular_guard_unresolved_rejection(self) -> None:
+        """
+        [ERR-GATE-01]: Blocked ticket launch rejection and diagnostic reporting.
+        Rejects spawning request when upstream dependencies are ready-for-agent or in-progress,
+        emits diagnostic listing unresolved blockers with status and prerequisite actions,
+        and leaves ticket frontmatter unmutated.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "resolved", "None")
+        self._create_ticket("02-auth.md", "02", "Auth Service", "in-progress", "01")
+        self._create_ticket("03-api.md", "03", "API Routing", "ready-for-agent", "01")
+        t04 = self._create_ticket("04-ui.md", "04", "UI Dashboard", "ready-for-agent", "02, 03")
+
+        result = validate_ticket_blockers(["04"], root_dir=self.temp_dir)
+        self.assertFalse(result.is_valid)
+        self.assertFalse(bool(result))
+        self.assertFalse(result.cycle_detected)
+        self.assertIn("04", result.unresolved_blockers)
+        self.assertIn("🛑 [ERR-TICKET-BLOCKED] Ticket is blocked by unresolved ticket(s)", result.diagnostic)
+        self.assertIn("02", result.diagnostic)
+        self.assertIn("in-progress", result.diagnostic)
+        self.assertIn("03", result.diagnostic)
+        self.assertIn("ready-for-agent", result.diagnostic)
+        self.assertIn("prerequisite", result.diagnostic.lower())
+
+        content = t04.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", content, "Blocked ticket file must remain ready-for-agent")
+
+    def test_blocker_validation_and_circular_guard_circular_dependency(self) -> None:
+        """
+        [ERR-GATE-02]: Circular dependency detection in ticket blocker DAG.
+        Detects cyclic dependency references (02 blocks 03, 03 blocks 02),
+        halts execution with exit code 1, and emits diagnostic highlighting cycle participants.
+        """
+        self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "03")
+        self._create_ticket("03-api.md", "03", "API Routing", "ready-for-agent", "02")
+
+        result = validate_ticket_blockers(["02"], root_dir=self.temp_dir)
+        self.assertFalse(result.is_valid)
+        self.assertTrue(result.cycle_detected)
+        self.assertIn("🛑 [ERR-DAG-CYCLE] Circular blocker dependency detected", result.diagnostic)
+        self.assertIn("02", result.cycle_participants)
+        self.assertIn("03", result.cycle_participants)
+
+        status = implement_spawn_entrypoint(["02", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 1)
+        self.assertIn("🛑 [ERR-DAG-CYCLE] Circular blocker dependency detected", status.message)
+
+        proc = subprocess.run(
+            [str(self.script_path), "02", f"--root={self.temp_dir}"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            cwd=str(REPO_ROOT),
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("🛑 [ERR-DAG-CYCLE] Circular blocker dependency detected", proc.stderr)
+
+    def test_blocker_validation_and_circular_guard_three_node_cycle(self) -> None:
+        """
+        [ERR-GATE-02]: Validates multi-node (3-node) cycle detection: 01 -> 02 -> 03 -> 01.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "ready-for-agent", "03")
+        self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
+        self._create_ticket("03-api.md", "03", "API Routing", "ready-for-agent", "02")
+
+        result = validate_ticket_blockers(root_dir=self.temp_dir)
+        self.assertFalse(result.is_valid)
+        self.assertTrue(result.cycle_detected)
+        self.assertIn("🛑 [ERR-DAG-CYCLE] Circular blocker dependency detected", result.diagnostic)
+        self.assertTrue({"01", "02", "03"}.issubset(set(result.cycle_participants)))
+
+    def test_blocker_validation_and_circular_guard_unblocked_ticket_without_blockers(self) -> None:
+        """
+        [GATE-02]: Asserts candidate tickets with no blockers ('None' / empty) pass validation.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "ready-for-agent", "None")
+
+        result = validate_ticket_blockers(["01"], root_dir=self.temp_dir)
+        self.assertTrue(result.is_valid)
+        self.assertFalse(result.cycle_detected)
+        self.assertEqual(result.unresolved_blockers, {})
+
+    def test_blocker_validation_complex_disconnected_forest_multiple_cycles(self) -> None:
+        """
+        [ERR-GATE-02]: Stress-test cycle detection across disconnected forest subgraphs
+        with concurrent cross-tree cycle loops, figure-eight loops, and self-loops.
+        """
+        # Tree A: 2-node cycle (01 <-> 02)
+        self._create_ticket("01-tree-a.md", "01", "Tree A 1", "ready-for-agent", "02")
+        self._create_ticket("02-tree-a.md", "02", "Tree A 2", "ready-for-agent", "01")
+
+        # Tree B: 3-node cycle (10 -> 11 -> 12 -> 10)
+        self._create_ticket("10-tree-b.md", "10", "Tree B 1", "ready-for-agent", "11")
+        self._create_ticket("11-tree-b.md", "11", "Tree B 2", "ready-for-agent", "12")
+        self._create_ticket("12-tree-b.md", "12", "Tree B 3", "ready-for-agent", "10")
+
+        # Tree C: Disconnected clean DAG (20 -> 21 -> 22)
+        self._create_ticket("20-tree-c.md", "20", "Tree C 1", "resolved", "None")
+        self._create_ticket("21-tree-c.md", "21", "Tree C 2", "resolved", "20")
+        self._create_ticket("22-tree-c.md", "22", "Tree C 3", "ready-for-agent", "21")
+
+        # Tree D: Self-referential loop (30 -> 30)
+        self._create_ticket("30-tree-d.md", "30", "Tree D Self", "ready-for-agent", "30")
+
+        # Tree E: Figure-eight cycles sharing node 41 (40 -> 41 -> 42 -> 40 and 41 -> 43 -> 41)
+        self._create_ticket("40-tree-e.md", "40", "Tree E 1", "ready-for-agent", "41")
+        self._create_ticket("41-tree-e.md", "41", "Tree E 2", "ready-for-agent", "42, 43")
+        self._create_ticket("42-tree-e.md", "42", "Tree E 3", "ready-for-agent", "40")
+        self._create_ticket("43-tree-e.md", "43", "Tree E 4", "ready-for-agent", "41")
+
+        # Tree F: Cross-tree edge into Tree B (50 -> 10)
+        self._create_ticket("50-tree-f.md", "50", "Tree F Cross", "ready-for-agent", "10")
+
+        result = validate_ticket_blockers(root_dir=self.temp_dir)
+        self.assertFalse(result.is_valid)
+        self.assertTrue(result.cycle_detected)
+        self.assertIn("🛑 [ERR-DAG-CYCLE] Circular blocker dependency detected", result.diagnostic)
+
+        # All cycle participants must be identified
+        expected_participants = {"01", "02", "10", "11", "12", "30", "40", "41", "42", "43"}
+        self.assertTrue(expected_participants.issubset(set(result.cycle_participants)))
+
+        # Clean DAG node 22 and non-cycle cross-tree node 50 must NOT be classified as cycle participants
+        self.assertNotIn("20", result.cycle_participants)
+        self.assertNotIn("21", result.cycle_participants)
+        self.assertNotIn("22", result.cycle_participants)
+        self.assertNotIn("50", result.cycle_participants)
+
+        # Entrypoint halts with exit code 1
+        status = implement_spawn_entrypoint(["22", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 1)
+        self.assertIn("🛑 [ERR-DAG-CYCLE]", status.message)
+
+        # CLI wrapper halts with exit code 1
+        proc = subprocess.run(
+            [str(self.script_path), "22", f"--root={self.temp_dir}"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            cwd=str(REPO_ROOT),
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("🛑 [ERR-DAG-CYCLE]", proc.stderr)
+
+    def test_blocker_validation_missing_blocker_file(self) -> None:
+        """
+        [GATE-02] & [ERR-GATE-01]: Missing prerequisite issue file on disk is flagged as unresolved blocker.
+        """
+        self._create_ticket("03-api.md", "03", "API Routing", "ready-for-agent", "99")
+
+        result = validate_ticket_blockers(["03"], root_dir=self.temp_dir)
+        self.assertFalse(result.is_valid)
+        self.assertFalse(result.cycle_detected)
+        self.assertIn("03", result.unresolved_blockers)
+        self.assertIn("prerequisite ticket 99 issue file not found on disk", result.diagnostic)
+
+    def test_blocker_validation_self_referential_cycle(self) -> None:
+        """
+        [ERR-GATE-02]: Direct self-loop (Ticket 07 blocked by 07) is detected as a circular blocker.
+        """
+        self._create_ticket("07-loop.md", "07", "Self Loop", "ready-for-agent", "07")
+
+        result = validate_ticket_blockers(root_dir=self.temp_dir)
+        self.assertFalse(result.is_valid)
+        self.assertTrue(result.cycle_detected)
+        self.assertIn("🛑 [ERR-DAG-CYCLE] Circular blocker dependency detected", result.diagnostic)
+        self.assertIn("07", result.cycle_participants)
+        self.assertIn("07 -> 07", result.diagnostic)
+
+        status = implement_spawn_entrypoint(["07", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 1)
+        self.assertIn("🛑 [ERR-DAG-CYCLE]", status.message)
+
+    def test_blocker_validation_diamond_dag_no_false_positive_cycle(self) -> None:
+        """
+        [GATE-02]: Diamond DAG structure with multiple converging and cross paths does not trigger false positive.
+        01 -> 02, 01 -> 03
+        02 -> 04, 03 -> 04
+        04 -> 05
+        02 -> 05 (cross edge)
+        """
+        self._create_ticket("01-core.md", "01", "Core", "resolved", "None")
+        self._create_ticket("02-auth.md", "02", "Auth", "resolved", "01")
+        self._create_ticket("03-db.md", "03", "DB", "resolved", "01")
+        self._create_ticket("04-api.md", "04", "API", "resolved", "02, 03")
+        self._create_ticket("05-ui.md", "05", "UI", "ready-for-agent", "04, 02")
+
+        result = validate_ticket_blockers(["05"], root_dir=self.temp_dir)
+        self.assertTrue(result.is_valid)
+        self.assertFalse(result.cycle_detected)
+        self.assertEqual(result.unresolved_blockers, {})
+
+        status = implement_spawn_entrypoint(["05", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 0)
+        self.assertIn("05", status.target_tickets)
+
+    def test_blocker_validation_multiple_targets_partial_blocked(self) -> None:
+        """
+        [ERR-GATE-01]: When multiple targets are passed, validation fails if any target is blocked.
+        """
+        self._create_ticket("01-core.md", "01", "Core", "resolved", "None")
+        self._create_ticket("02-auth.md", "02", "Auth", "ready-for-agent", "01")
+        self._create_ticket("03-db.md", "03", "DB", "in-progress", "01")
+        self._create_ticket("04-api.md", "04", "API", "ready-for-agent", "03")
+
+        result = validate_ticket_blockers(["02", "04"], root_dir=self.temp_dir)
+        self.assertFalse(result.is_valid)
+        self.assertFalse(result.cycle_detected)
+        self.assertNotIn("02", result.unresolved_blockers)
+        self.assertIn("04", result.unresolved_blockers)
+        self.assertIn("04 blocked by", result.diagnostic)
 
 
 if __name__ == "__main__":
