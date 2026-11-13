@@ -19,6 +19,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.internal.implement_spawn import (
     SpawnExitStatus,
+    extract_quoted_tickets,
     implement_spawn_entrypoint,
     main as implement_spawn_main,
     parse_targets,
@@ -179,6 +180,127 @@ class TestNumericAndEdgeTargetIngestion(unittest.TestCase):
         )
         self.assertEqual(status_prefixes.exit_code, 0)
         self.assertEqual(status_prefixes.target_tickets, ["06", "10", "07"])
+
+
+class TestQuoteModeAndMalformedErrors(unittest.TestCase):
+    """
+    Validates [ING-02] Quote Mode ticket extraction and [ERR-ING-01] input validation errors.
+    """
+
+    def setUp(self) -> None:
+        self.script_path = REPO_ROOT / "scripts" / "implement-spawn.sh"
+
+    def test_quote_mode_and_malformed_errors(self) -> None:
+        """
+        [ING-02] & [ERR-ING-01]:
+        - Asserts extract_quoted_tickets parses issue file paths from markdown blockquotes.
+        - Asserts extract_quoted_tickets parses ticket identifiers (#06, ticket-06, tiket:06, 06) from blockquotes.
+        - Asserts extract_quoted_tickets handles multiline blockquotes and deduplicates tickets.
+        - Asserts extract_quoted_tickets returns empty list when no blockquotes or no tickets in quotes.
+        - Asserts implement_spawn_entrypoint extracts quoted tickets when conversational prompt is supplied.
+        - Asserts implement_spawn_entrypoint halts with exit code 1 and diagnostic 🛑 [ERR-PARSE-EMPTY]
+          when given empty input, non-numeric garbage, or prompt lacking ticket targets.
+        - Asserts CLI wrapper scripts/implement-spawn.sh exits 1 and emits 🛑 [ERR-PARSE-EMPTY] on malformed input.
+        """
+        # [ING-02]: Quote Mode unit extractions
+        self.assertEqual(
+            extract_quoted_tickets("> /implement .scratch/my-feature/issues/03-auth-seam.md\n/implement-spawn kerjakan tiket ini"),
+            ["03"],
+        )
+        self.assertEqual(
+            extract_quoted_tickets(["> /implement .scratch/.../issues/06-name.md", "kerjakan", "tiket", "ini"]),
+            ["06"],
+        )
+        self.assertEqual(
+            extract_quoted_tickets("> [03](issues/03-auth-seam.md)"),
+            ["03"],
+        )
+        self.assertEqual(
+            extract_quoted_tickets("> tiket #06\n/implement-spawn kerjakan tiket ini"),
+            ["06"],
+        )
+        self.assertEqual(
+            extract_quoted_tickets("> ticket-10: implementation details"),
+            ["10"],
+        )
+        self.assertEqual(
+            extract_quoted_tickets("> /implement 07\n> /implement 08\nkerjakan ini"),
+            ["07", "08"],
+        )
+        self.assertEqual(
+            extract_quoted_tickets("> #03, #04, #03"),
+            ["03", "04"],
+        )
+        self.assertEqual(extract_quoted_tickets("> no ticket mentioned here"), [])
+        self.assertEqual(extract_quoted_tickets("kerjakan tiket ini"), [])
+        self.assertEqual(extract_quoted_tickets(None), [])
+        self.assertEqual(extract_quoted_tickets(""), [])
+        self.assertEqual(extract_quoted_tickets([]), [])
+
+        # [ING-02]: Entrypoint integration with Quote Mode
+        status_quote_path = implement_spawn_entrypoint([
+            "> /implement .scratch/my-feature/issues/03-auth-seam.md\n/implement-spawn kerjakan tiket ini",
+            "--root", str(REPO_ROOT),
+        ])
+        self.assertEqual(status_quote_path.exit_code, 0)
+        self.assertEqual(status_quote_path.target_tickets, ["03"])
+
+        status_quote_multi = implement_spawn_entrypoint([
+            "> /implement 06\n> /implement 07",
+            "kerjakan", "tiket", "ini",
+            "--root", str(REPO_ROOT),
+        ])
+        self.assertEqual(status_quote_multi.exit_code, 0)
+        self.assertEqual(status_quote_multi.target_tickets, ["06", "07"])
+
+        # [ERR-ING-01]: Empty, conversational, or non-numeric input diagnostics
+        status_empty = implement_spawn_entrypoint([], root_dir=REPO_ROOT)
+        self.assertEqual(status_empty.exit_code, 1)
+        self.assertEqual(status_empty.code, 1)
+        self.assertIn("🛑 [ERR-PARSE-EMPTY] Unable to resolve target ticket from prompt", status_empty.message)
+        self.assertIn("/implement-spawn <NN>", status_empty.message)
+        self.assertIn("/implement-spawn --frontier", status_empty.message)
+        self.assertIn("quote mode", status_empty.message.lower())
+
+        status_conv_missing = implement_spawn_entrypoint(
+            ["kerjakan", "tiket", "ini", "--root", str(REPO_ROOT)]
+        )
+        self.assertEqual(status_conv_missing.exit_code, 1)
+        self.assertEqual(status_conv_missing.code, 1)
+        self.assertIn("🛑 [ERR-PARSE-EMPTY] Unable to resolve target ticket from prompt", status_conv_missing.message)
+
+        status_garbage = implement_spawn_entrypoint(
+            ["foobar", "invalid-target", "--root", str(REPO_ROOT)]
+        )
+        self.assertEqual(status_garbage.exit_code, 1)
+        self.assertIn("🛑 [ERR-PARSE-EMPTY]", status_garbage.message)
+
+        # [ERR-ING-01]: CLI script wrapper error behavior
+        proc_err = subprocess.run(
+            [str(self.script_path), "kerjakan", "tiket", "ini", "--root", str(REPO_ROOT)],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            cwd=str(REPO_ROOT),
+        )
+        self.assertEqual(proc_err.returncode, 1)
+        self.assertIn("🛑 [ERR-PARSE-EMPTY] Unable to resolve target ticket from prompt", proc_err.stderr)
+
+        # CLI script wrapper quote mode success behavior
+        proc_ok = subprocess.run(
+            [
+                str(self.script_path),
+                "> /implement .scratch/my-feature/issues/03-auth-seam.md",
+                "kerjakan", "tiket", "ini",
+                "--root", str(REPO_ROOT),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            cwd=str(REPO_ROOT),
+        )
+        self.assertEqual(proc_ok.returncode, 0)
+        self.assertIn("implement-spawn initialized", proc_ok.stdout)
 
 
 if __name__ == "__main__":
