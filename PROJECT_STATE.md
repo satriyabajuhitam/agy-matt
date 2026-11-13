@@ -1026,14 +1026,14 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 ---
 
 ### Track 57: Command Center Tab Spawner & One-Way Ticket Orchestration Engine (ADR 0049) 🚀
-- **Status**: 🟡 **In-Progress** (6 / 17 tickets resolved)
+- **Status**: 🟡 **In-Progress** (9 / 18 tickets resolved)
 - **Active Branch**: `feat/implement-spawn`
 - **Active Phase**: Phase 4 (Implementation Swarm)
 - **Task Graph**: [`.scratch/implement-spawn/task-graph.md`](./.scratch/implement-spawn/task-graph.md)
 - **Delta Specification**: [`.scratch/implement-spawn/spec.md`](./.scratch/implement-spawn/spec.md)
 - **Authoritative ADR**: [`docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md`](./docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md)
 
-#### Deconstructed Tickets (7/17 Resolved)
+#### Deconstructed Tickets (9/18 Resolved)
 - [x] [**`01-foundation-cli-scaffolding.md`**](./.scratch/implement-spawn/issues/01-foundation-cli-scaffolding.md) *(Resolved in `ba8d7cc`)*: Greenfield CLI Scaffolding & Dispatcher Contract.
 - [x] [**`02-numeric-target-ingestion.md`**](./.scratch/implement-spawn/issues/02-numeric-target-ingestion.md) *(Resolved in `748dd03`)*: Explicit Numeric & Formatted Target Ingestion.
 - [x] [**`03-quote-mode-extraction.md`**](./.scratch/implement-spawn/issues/03-quote-mode-extraction.md) *(Resolved in `8835811`)*: Quote Mode Extraction & Input Validation Errors.
@@ -1041,6 +1041,8 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`05-blocker-validation-and-cycle-guard.md`**](./.scratch/implement-spawn/issues/05-blocker-validation-and-cycle-guard.md) *(Resolved in `38be700`)*: Blocker Validation Gate & Circular Dependency Guard.
 - [x] [**`06-in-progress-and-blocked-diagnostics.md`**](./.scratch/implement-spawn/issues/06-in-progress-and-blocked-diagnostics.md) *(Resolved in `a2d35b9`)*: In-Progress Collision & Blocked Launch Diagnostics (`[EDGE-GATE-01]`, `[ERR-GATE-01]`).
 - [x] [**`07-atomic-ticket-claiming.md`**](./.scratch/implement-spawn/issues/07-atomic-ticket-claiming.md) *(Resolved in `959b9f0`)*: Atomic Disk Claiming & Task Graph Synchronization (`[CLAIM-01]`, `[ERR-CLAIM-01]`).
+- [x] [**`08-atomic-unclaim-protocol.md`**](./.scratch/implement-spawn/issues/08-atomic-unclaim-protocol.md) *(Resolved in `481fde1`)*: Atomic Unclaim Protocol & Idempotent Release (`[UNCLAIM-01]`, `[EDGE-UNCLAIM-01]`).
+- [x] [**`09-starter-prompt-and-model-config.md`**](./.scratch/implement-spawn/issues/09-starter-prompt-and-model-config.md) *(Resolved in `f513a0d`)*: Ultra-Lean Starter Prompt & Model Parameter Overrides (`[SPAWN-02]`, `[EDGE-SPAWN-01]`).
 
 
 
