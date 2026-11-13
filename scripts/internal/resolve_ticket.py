@@ -9041,9 +9041,74 @@ def main(argv: Sequence[str] | None = None) -> int:
     if is_batch_or_reconcile:
         cmd_name = "--batch" if getattr(args, "batch_mode", False) else "--reconcile"
         if not args.ticket_id:
-            parser.print_usage(sys.stderr)
-            sys.stderr.write(f"Error: <ticket-id> is required for {cmd_name}.\n")
-            return 1
+            if args.reconcile and not getattr(args, "batch_mode", False):
+                # [GATE-01] Autonomous commit and disk state reconciliation:
+                # Audit Git commit messages on HEAD (feat(<slug>): ... [NN]) and update on-disk issue frontmatter to Status: resolved.
+                v = ManifestValidator()
+                search_dir = Path(tracker_arg).resolve() if tracker_arg else (Path(root_arg).resolve() if root_arg else Path.cwd().resolve())
+                git_root = root_arg or search_dir
+
+                scanned = v.scan_tickets_from_tracker(search_dir)
+                if not scanned and (search_dir / ".scratch").is_dir():
+                    scratch_p = search_dir / ".scratch"
+                    feat_dirs = [d for d in sorted(scratch_p.iterdir()) if d.is_dir() and (d / "issues").is_dir()]
+                    if len(feat_dirs) == 1:
+                        scanned = v.scan_tickets_from_tracker(feat_dirs[0] / "issues")
+                    elif len(feat_dirs) > 1:
+                        active_br = v._detect_active_branch(search_dir)
+                        matching = [d for d in feat_dirs if d.name in active_br] if active_br else []
+                        target_feat = matching[0] if len(matching) == 1 else feat_dirs[0]
+                        scanned = v.scan_tickets_from_tracker(target_feat / "issues")
+
+                candidates_to_reconcile: list[str] = []
+                unresolved = [t for t in scanned if not v._is_status_resolved(t.get("status", ""))]
+                if unresolved:
+                    log_proc = subprocess.run(
+                        ["git", "log", "-n", "50", "--format=%H|%s"],
+                        cwd=str(git_root),
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    if log_proc.returncode == 0 and log_proc.stdout.strip():
+                        lines = [ln.strip() for ln in log_proc.stdout.strip().splitlines() if ln.strip()]
+                        commit_subjects = [line.split("|", 1)[1].strip() for line in lines if "|" in line]
+                        for t in unresolved:
+                            raw_id = t.get("id") or t.get("ticket") or t.get("number")
+                            tid = str(raw_id or "").strip().lstrip("#")
+                            if tid.isdigit():
+                                num_id = int(tid)
+                                pat = rf"(?i)\b(?:ticket|issue|feat|fix|refactor|test)?[^a-zA-Z0-9]*(?:0*{num_id}|{tid})\b"
+                            else:
+                                pat = rf"(?i)\b{re.escape(tid)}\b"
+                            for subj in commit_subjects:
+                                if re.search(pat, subj) or f"[{tid}]" in subj or f"({tid})" in subj or f"#{tid}" in subj:
+                                    candidates_to_reconcile.append(tid)
+                                    break
+
+                if candidates_to_reconcile:
+                    batch_res = batch_reconcile_tickets(
+                        ticket_refs=candidates_to_reconcile,
+                        root_dir=root_arg,
+                        tracker_dir=tracker_arg,
+                        branch=args.branch,
+                        lean_summary=args.lean_summary,
+                        app_data_dir=args.app_data_dir,
+                        lean_stream=getattr(args, "lean_stream", False),
+                        emit_briefs=False,
+                    )
+                    if batch_res.exit_code == 0:
+                        sys.stdout.write(batch_res.message + "\n")
+                    else:
+                        sys.stderr.write(batch_res.message + "\n")
+                    return batch_res.exit_code
+                else:
+                    sys.stdout.write("ℹ️ [GATE-01] Pre-flight reconciliation complete: all tickets are up to date with Git HEAD.\n")
+                    return 0
+            else:
+                parser.print_usage(sys.stderr)
+                sys.stderr.write(f"Error: <ticket-id> is required for {cmd_name}.\n")
+                return 1
 
         raw_candidates = [args.ticket_id]
         explicit_sha: str | None = None

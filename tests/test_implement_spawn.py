@@ -8,8 +8,10 @@ Validates [FOUNDATION-01] and [FOUNDATION-02].
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -23,6 +25,8 @@ from scripts.internal.implement_spawn import (
     implement_spawn_entrypoint,
     main as implement_spawn_main,
     parse_targets,
+    reconcile_preflight,
+    resolve_active_frontier,
 )
 
 
@@ -301,6 +305,164 @@ class TestQuoteModeAndMalformedErrors(unittest.TestCase):
         )
         self.assertEqual(proc_ok.returncode, 0)
         self.assertIn("implement-spawn initialized", proc_ok.stdout)
+
+
+class TestFrontierDiscoveryAndReconcile(unittest.TestCase):
+    """
+    Validates [ING-03] Autonomous Active Frontier Discovery and [GATE-01] Pre-Flight Reconcile.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_frontier_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "implement-spawn.sh"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str,
+        blockers: str = "None",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Context:** docs/spec.md\n"
+            f"**Seam:** src/{ticket_id}.py\n"
+            f"**Verification:** true\n\n"
+            f"Description for ticket {ticket_id}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self, rows: list[tuple[str, str, str, str]]) -> Path:
+        tg = self.feature_dir / "task-graph.md"
+        lines = [
+            "# 🧭 Task Graph: Test Feature",
+            "",
+            "### Status Progress Table",
+            "| Ticket | Title | Blockers | Status | Verified Commit |",
+            "| :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for tid, title, blockers, status in rows:
+            lines.append(f"| [{tid}](issues/{tid}.md) | {title} | {blockers} | {status} | - |")
+        lines.append("")
+        tg.write_text("\n".join(lines), encoding="utf-8")
+        return tg
+
+    def test_frontier_discovery_and_reconcile_dag_filtering(self) -> None:
+        """
+        [ING-03]: Validates resolve_active_frontier discovers all unblocked tickets whose blockers
+        are marked resolved and whose status is ready-for-agent.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "resolved", "None")
+        self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
+        self._create_ticket("03-api.md", "03", "API Routing", "ready-for-agent", "01")
+        self._create_ticket("04-ui.md", "04", "UI Dashboard", "ready-for-agent", "02, 03")
+        self._create_ticket("05-db.md", "05", "Database Schema", "in-progress", "01")
+        self._create_ticket("06-admin.md", "06", "Admin Console", "ready-for-agent", "05")
+
+        self._create_task_graph([
+            ("01", "Core Architecture", "None", "✅ resolved"),
+            ("02", "Auth Service", "01", "ready-for-agent"),
+            ("03", "API Routing", "01", "ready-for-agent"),
+            ("04", "UI Dashboard", "02, 03", "ready-for-agent"),
+            ("05", "Database Schema", "01", "🟡 in-progress"),
+            ("06", "Admin Console", "05", "ready-for-agent"),
+        ])
+
+        frontier = resolve_active_frontier(self.temp_dir)
+        # 01 is resolved -> excluded
+        # 02 is ready-for-agent and blocker 01 is resolved -> included
+        # 03 is ready-for-agent and blocker 01 is resolved -> included
+        # 04 is ready-for-agent but blockers 02 & 03 are not resolved -> excluded
+        # 05 is in-progress -> excluded
+        # 06 is ready-for-agent but blocker 05 is in-progress -> excluded
+        self.assertEqual(frontier, ["02", "03"])
+
+    def test_frontier_discovery_and_reconcile_entrypoint(self) -> None:
+        """
+        [ING-03]: Validates implement_spawn_entrypoint with --frontier populates target_tickets.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "resolved", "None")
+        self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
+        self._create_ticket("03-api.md", "03", "API Routing", "ready-for-agent", "01")
+
+        status = implement_spawn_entrypoint(["--frontier", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 0)
+        self.assertEqual(status.target_tickets, ["02", "03"])
+
+    def test_frontier_discovery_and_reconcile_empty_frontier(self) -> None:
+        """
+        [ING-03]: Validates behavior when all tickets are resolved or no tickets are ready-for-agent.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "resolved", "None")
+        self._create_ticket("02-auth.md", "02", "Auth Service", "resolved", "01")
+
+        frontier = resolve_active_frontier(self.temp_dir)
+        self.assertEqual(frontier, [])
+
+        status = implement_spawn_entrypoint(["--frontier", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 0)
+        self.assertEqual(status.target_tickets, [])
+
+    def test_frontier_discovery_and_reconcile_gate01_preflight(self) -> None:
+        """
+        [GATE-01]: Validates pre-flight reconciliation synchronizes Git commits before computing frontier.
+        """
+        git_dir = Path(self.temp_dir)
+        subprocess.run(["git", "init"], cwd=str(git_dir), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(git_dir), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(git_dir), check=True, capture_output=True)
+
+        t01 = self._create_ticket("01-core.md", "01", "Core Architecture", "ready-for-agent", "None")
+        t02 = self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
+
+        subprocess.run(["git", "add", "."], cwd=str(git_dir), check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-m", "feat(test-feature): implement core architecture [01]"],
+            cwd=str(git_dir),
+            check=True,
+            capture_output=True,
+        )
+
+        # Before reconcile: ticket 01 is ready-for-agent on disk, ticket 02 is blocked by 01
+        self.assertIn("**Status:** ready-for-agent", t01.read_text(encoding="utf-8"))
+
+        reconcile_ok = reconcile_preflight(git_dir)
+        self.assertTrue(reconcile_ok)
+
+        # After reconcile: ticket 01 must be resolved on disk
+        self.assertIn("**Status:** resolved", t01.read_text(encoding="utf-8"))
+
+        # Frontier now includes ticket 02 because 01 is resolved
+        frontier = resolve_active_frontier(git_dir)
+        self.assertEqual(frontier, ["02"])
+
+    def test_frontier_discovery_and_reconcile_cli_wrapper(self) -> None:
+        """
+        [ING-03]: Validates CLI scripts/implement-spawn.sh --frontier executes cleanly.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "resolved", "None")
+        self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
+
+        proc = subprocess.run(
+            [str(self.script_path), "--frontier", f"--root={self.temp_dir}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            cwd=str(REPO_ROOT),
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("02", proc.stdout)
 
 
 if __name__ == "__main__":

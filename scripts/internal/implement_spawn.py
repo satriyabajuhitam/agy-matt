@@ -11,13 +11,29 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+try:
+    from scripts.internal.execution_state import parse_ticket_blockers
+except ImportError:
+    try:
+        from execution_state import parse_ticket_blockers  # type: ignore[no-redef,import-not-found]
+    except ImportError:
+        def parse_ticket_blockers(blocked_by_raw: Any) -> list[str]:  # type: ignore[misc]
+            if not blocked_by_raw:
+                return []
+            raw = str(blocked_by_raw).strip()
+            if raw.lower() in ("none", "null", "n/a", "na", "unblocked", "frontier", "[]", "-"):
+                return []
+            nums = re.findall(r"\b\d{1,3}\b", raw)
+            return [f"{int(n):02d}" for n in nums]
 
 
 class SpawnExitStatus(int):
@@ -210,6 +226,168 @@ def find_workspace_root(start_path: Path | None = None) -> Path:
     return REPO_ROOT
 
 
+def reconcile_preflight(
+    root_dir: Path | str | None = None,
+    tracker_dir: Path | str | None = None,
+) -> bool:
+    """
+    [GATE-01] Autonomous commit and disk state reconciliation pre-flight gate.
+    Executes ./scripts/resolve-ticket.sh --reconcile (or resolve_ticket.py --reconcile)
+    to synchronize uncommitted Git commits before computing candidate tickets.
+    """
+    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
+
+    candidates = [
+        root_path / "scripts" / "resolve-ticket.sh",
+        root_path / ".agents" / "plugins" / "agy-matt" / "scripts" / "resolve-ticket.sh",
+        REPO_ROOT / "scripts" / "resolve-ticket.sh",
+    ]
+    script_path = next((c for c in candidates if c.is_file() and os.access(c, os.X_OK)), None)
+    if not script_path:
+        script_path = next((c for c in candidates if c.is_file()), None)
+
+    cmd: list[str] = []
+    if script_path:
+        cmd = [str(script_path), "--reconcile", f"--root={root_path}"]
+        if tracker_dir:
+            cmd.append(f"--tracker-dir={tracker_dir}")
+    else:
+        py_candidates = [
+            root_path / "scripts" / "internal" / "resolve_ticket.py",
+            root_path / ".agents" / "plugins" / "agy-matt" / "scripts" / "internal" / "resolve_ticket.py",
+            REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py",
+        ]
+        py_path = next((c for c in py_candidates if c.is_file()), None)
+        if py_path:
+            cmd = [sys.executable, str(py_path), "--reconcile", f"--root={root_path}"]
+            if tracker_dir:
+                cmd.append(f"--tracker-dir={tracker_dir}")
+
+    if not cmd:
+        return False
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            cwd=str(root_path),
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def resolve_active_frontier(root_dir: Path | str | None = None) -> list[str]:
+    """
+    [ING-03] Autonomous active frontier resolution.
+    Queries the task graph DAG and issue files on disk to discover all unblocked tickets
+    currently ready for execution whose upstream blocker dependencies are fully resolved
+    and whose status is 'ready-for-agent'.
+    """
+    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
+
+    feature_dir: Path | None = None
+    if (root_path / "issues").is_dir():
+        feature_dir = root_path
+    elif root_path.name == "issues" and root_path.parent.is_dir():
+        feature_dir = root_path.parent
+    elif (root_path / ".scratch").is_dir():
+        scratch_p = root_path / ".scratch"
+        feat_dirs = [d for d in sorted(scratch_p.iterdir()) if d.is_dir() and (d / "issues").is_dir()]
+        if len(feat_dirs) == 1:
+            feature_dir = feat_dirs[0]
+        elif len(feat_dirs) > 1:
+            branch_name = ""
+            try:
+                proc = subprocess.run(
+                    ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                    cwd=str(root_path),
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if proc.returncode == 0:
+                    branch_name = proc.stdout.strip()
+            except Exception:
+                pass
+            matching = [d for d in feat_dirs if d.name in branch_name] if branch_name else []
+            feature_dir = matching[0] if len(matching) == 1 else feat_dirs[0]
+    elif (root_path / "task-graph.md").is_file():
+        feature_dir = root_path
+
+    if not feature_dir or not (feature_dir / "issues").is_dir():
+        return []
+
+    issues_dir = feature_dir / "issues"
+
+    scanned_tickets: list[dict[str, Any]] = []
+    for f in sorted(issues_dir.glob("*.md")):
+        if not f.is_file():
+            continue
+        try:
+            content = f.read_text(encoding="utf-8")
+        except OSError:
+            continue
+
+        m_id = re.match(r"^(\d+)", f.name)
+        ticket_id = f"{int(m_id.group(1)):02d}" if m_id else f.stem
+
+        status = "ready-for-agent"
+        m_status = re.search(r"\*\*Status:\*\*\s*([^\n\r]+)", content, re.IGNORECASE)
+        if not m_status:
+            m_status = re.search(r"^status:\s*([^\n\r]+)", content, re.IGNORECASE | re.MULTILINE)
+        if m_status:
+            status = m_status.group(1).strip()
+
+        raw_blockers: str = "None"
+        m_block = re.search(r"\*\*Blocked by:\*\*\s*([^\n\r]+)", content, re.IGNORECASE)
+        if not m_block:
+            m_block = re.search(r"^(?:blocked[-_]by|blockers):\s*([^\n\r]+)", content, re.IGNORECASE | re.MULTILINE)
+        if m_block:
+            raw_blockers = m_block.group(1).strip()
+
+        blockers = parse_ticket_blockers(raw_blockers)
+
+        scanned_tickets.append({
+            "id": ticket_id,
+            "status": status,
+            "blockers": blockers,
+        })
+
+    resolved_ids: set[str] = set()
+    tg_path = feature_dir / "task-graph.md"
+    if tg_path.is_file():
+        try:
+            tg_text = tg_path.read_text(encoding="utf-8")
+            for line in tg_text.splitlines():
+                if "|" in line and ("resolved" in line.lower() or "✅" in line):
+                    m = re.search(r"\[(\d{1,3})\]", line)
+                    if m:
+                        resolved_ids.add(f"{int(m.group(1)):02d}")
+        except Exception:
+            pass
+
+    for t in scanned_tickets:
+        st_clean = t["status"].strip().lower()
+        if any(term in st_clean for term in ("resolved", "closed", "completed", "done")):
+            resolved_ids.add(t["id"])
+
+    frontier: list[str] = []
+    for t in scanned_tickets:
+        tid = t["id"]
+        st_clean = t["status"].strip().lower().replace(" ", "-").replace("_", "-")
+        if not (st_clean == "ready-for-agent" or st_clean.startswith("ready-for-agent") or st_clean == "ready"):
+            continue
+
+        blockers = t["blockers"]
+        if all(b in resolved_ids for b in blockers):
+            frontier.append(tid)
+
+    return sorted(frontier, key=lambda x: int(x) if x.isdigit() else x)
+
+
 def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
     """
     Builds the argument parser for implement-spawn.
@@ -276,11 +454,20 @@ def implement_spawn_entrypoint(
 
     root_path = Path(args.root).resolve() if args.root else discovered_root
 
+    # [GATE-01]: Autonomous pre-flight reconciliation before computing candidate tickets
+    reconcile_preflight(root_path)
+
     is_frontier = getattr(args, "frontier", False)
     is_unclaim = bool(getattr(args, "unclaim", None))
 
-    # Resolve target tickets from explicit inputs or quote mode
+    # Resolve target tickets from explicit inputs, quote mode, or --frontier
     target_tickets: list[str] = []
+    if is_frontier:
+        frontier_tickets = resolve_active_frontier(root_path)
+        for t in frontier_tickets:
+            if t not in target_tickets:
+                target_tickets.append(t)
+
     if args.tickets:
         # Check Quote Mode first
         quoted = extract_quoted_tickets(args.tickets)
@@ -304,7 +491,12 @@ def implement_spawn_entrypoint(
         )
         return SpawnExitStatus(1, message=err_msg)
 
-    msg = f"implement-spawn initialized at {root_path}"
+    if is_frontier and not target_tickets:
+        msg = "⏳ Standby: No unblocked frontier tickets ready for execution."
+    elif target_tickets:
+        msg = f"implement-spawn initialized at {root_path} (targets: {', '.join(target_tickets)})"
+    else:
+        msg = f"implement-spawn initialized at {root_path}"
     return SpawnExitStatus(
         0,
         message=msg,
