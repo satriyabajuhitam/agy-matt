@@ -1043,6 +1043,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`07-atomic-ticket-claiming.md`**](./.scratch/implement-spawn/issues/07-atomic-ticket-claiming.md) *(Resolved in `959b9f0`)*: Atomic Disk Claiming & Task Graph Synchronization (`[CLAIM-01]`, `[ERR-CLAIM-01]`).
 - [x] [**`08-atomic-unclaim-protocol.md`**](./.scratch/implement-spawn/issues/08-atomic-unclaim-protocol.md) *(Resolved in `481fde1`)*: Atomic Unclaim Protocol & Idempotent Release (`[UNCLAIM-01]`, `[EDGE-UNCLAIM-01]`).
 - [x] [**`09-starter-prompt-and-model-config.md`**](./.scratch/implement-spawn/issues/09-starter-prompt-and-model-config.md) *(Resolved in `f513a0d`)*: Ultra-Lean Starter Prompt & Model Parameter Overrides (`[SPAWN-02]`, `[EDGE-SPAWN-01]`).
+- [x] [**`10-programmatic-conversation-spawner.md`**](./.scratch/implement-spawn/issues/10-programmatic-conversation-spawner.md) *(Resolved in `ffa993b`)*: Programmatic Conversation Spawner & Binary Fallback (`[SPAWN-01]`, `[ERR-SPAWN-01]`).
 
 
 
