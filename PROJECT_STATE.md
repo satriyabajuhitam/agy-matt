@@ -1033,13 +1033,14 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - **Delta Specification**: [`.scratch/implement-spawn/spec.md`](./.scratch/implement-spawn/spec.md)
 - **Authoritative ADR**: [`docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md`](./docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md)
 
-#### Deconstructed Tickets (6/17 Resolved)
+#### Deconstructed Tickets (7/17 Resolved)
 - [x] [**`01-foundation-cli-scaffolding.md`**](./.scratch/implement-spawn/issues/01-foundation-cli-scaffolding.md) *(Resolved in `ba8d7cc`)*: Greenfield CLI Scaffolding & Dispatcher Contract.
 - [x] [**`02-numeric-target-ingestion.md`**](./.scratch/implement-spawn/issues/02-numeric-target-ingestion.md) *(Resolved in `748dd03`)*: Explicit Numeric & Formatted Target Ingestion.
 - [x] [**`03-quote-mode-extraction.md`**](./.scratch/implement-spawn/issues/03-quote-mode-extraction.md) *(Resolved in `8835811`)*: Quote Mode Extraction & Input Validation Errors.
 - [x] [**`04-frontier-discovery-and-reconcile.md`**](./.scratch/implement-spawn/issues/04-frontier-discovery-and-reconcile.md) *(Resolved in `8f3107b`)*: Autonomous Frontier Discovery & Pre-Flight Reconcile.
 - [x] [**`05-blocker-validation-and-cycle-guard.md`**](./.scratch/implement-spawn/issues/05-blocker-validation-and-cycle-guard.md) *(Resolved in `38be700`)*: Blocker Validation Gate & Circular Dependency Guard.
 - [x] [**`06-in-progress-and-blocked-diagnostics.md`**](./.scratch/implement-spawn/issues/06-in-progress-and-blocked-diagnostics.md) *(Resolved in `a2d35b9`)*: In-Progress Collision & Blocked Launch Diagnostics (`[EDGE-GATE-01]`, `[ERR-GATE-01]`).
+- [x] [**`07-atomic-ticket-claiming.md`**](./.scratch/implement-spawn/issues/07-atomic-ticket-claiming.md) *(Resolved in `959b9f0`)*: Atomic Disk Claiming & Task Graph Synchronization (`[CLAIM-01]`, `[ERR-CLAIM-01]`).
 
 
 
