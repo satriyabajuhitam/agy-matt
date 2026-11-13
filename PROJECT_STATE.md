@@ -1026,14 +1026,14 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 ---
 
 ### Track 57: Command Center Tab Spawner & One-Way Ticket Orchestration Engine (ADR 0049) 🚀
-- **Status**: 🟡 **In-Progress** (14 / 18 tickets resolved)
+- **Status**: 🟡 **In-Progress** (15 / 18 tickets resolved)
 - **Active Branch**: `feat/implement-spawn`
 - **Active Phase**: Phase 4 (Implementation Swarm)
 - **Task Graph**: [`.scratch/implement-spawn/task-graph.md`](./.scratch/implement-spawn/task-graph.md)
 - **Delta Specification**: [`.scratch/implement-spawn/spec.md`](./.scratch/implement-spawn/spec.md)
 - **Authoritative ADR**: [`docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md`](./docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md)
 
-#### Deconstructed Tickets (14/18 Resolved)
+#### Deconstructed Tickets (15/18 Resolved)
 - [x] [**`01-foundation-cli-scaffolding.md`**](./.scratch/implement-spawn/issues/01-foundation-cli-scaffolding.md) *(Resolved in `ba8d7cc`)*: Greenfield CLI Scaffolding & Dispatcher Contract.
 - [x] [**`02-numeric-target-ingestion.md`**](./.scratch/implement-spawn/issues/02-numeric-target-ingestion.md) *(Resolved in `748dd03`)*: Explicit Numeric & Formatted Target Ingestion.
 - [x] [**`03-quote-mode-extraction.md`**](./.scratch/implement-spawn/issues/03-quote-mode-extraction.md) *(Resolved in `8835811`)*: Quote Mode Extraction & Input Validation Errors.
@@ -1048,6 +1048,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`12-concurrency-advisory-and-governor.md`**](./.scratch/implement-spawn/issues/12-concurrency-advisory-and-governor.md) *(Resolved in `af5b26d`)*: Concurrency Advisory & Excessive Batch Governor (`[CONC-02]`, `[ERR-CONC-01]`).
 - [x] [**`13-seam-collision-rejection.md`**](./.scratch/implement-spawn/issues/13-seam-collision-rejection.md) *(Resolved in `f8bef43`)*: Physical Seam Collision Rejection & Concurrent Claim Race (`[ERR-CONC-02]`, `[EDGE-CONC-01]`).
 - [x] [**`14-conversation-links-and-partial-rollback.md`**](./.scratch/implement-spawn/issues/14-conversation-links-and-partial-rollback.md) *(Resolved in `a618a99`)*: Clickable Conversation Links & Partial Spawn Rollback (`[FEED-01]`, `[EDGE-FEED-01]`).
+- [x] [**`15-task-graph-recovery-and-term-protocol.md`**](./.scratch/implement-spawn/issues/15-task-graph-recovery-and-term-protocol.md) *(Resolved in `49407f0`)*: Corrupted Task Graph Recovery & Recommend-and-Stop Turn Conclusion (`[ERR-FEED-01]`, `[TERM-01]`).
 
 
 
