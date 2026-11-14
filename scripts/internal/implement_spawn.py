@@ -475,6 +475,58 @@ class ReactiveSignalResult:
         }
 
 
+class AutoForkResult:
+    """
+    [AUTO-SPAWN-BG-01] & [ERR-AUTO-BG-01]: Structured outcome of auto_fork_background_watcher.
+    """
+    success: bool
+    pid: int | None
+    is_existing: bool
+    diagnostic: str
+    fallback_command: str
+    log_file: Path | None
+    pid_file: Path | None
+
+    def __init__(
+        self,
+        success: bool,
+        *,
+        pid: int | None = None,
+        is_existing: bool = False,
+        diagnostic: str = "",
+        fallback_command: str = "./scripts/implement-spawn.sh --watch",
+        log_file: Path | None = None,
+        pid_file: Path | None = None,
+    ) -> None:
+        self.success = success
+        self.pid = pid
+        self.is_existing = is_existing
+        self.diagnostic = diagnostic
+        self.fallback_command = fallback_command
+        self.log_file = log_file
+        self.pid_file = pid_file
+
+    def __bool__(self) -> bool:
+        return self.success
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter((self.success, self.diagnostic))
+
+    def __str__(self) -> str:
+        return self.diagnostic
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "success": self.success,
+            "pid": self.pid,
+            "is_existing": self.is_existing,
+            "diagnostic": self.diagnostic,
+            "fallback_command": self.fallback_command,
+            "log_file": str(self.log_file) if self.log_file else None,
+            "pid_file": str(self.pid_file) if self.pid_file else None,
+        }
+
+
 def is_status_resolved(status: str) -> bool:
     """Returns True if status string represents a resolved/completed ticket."""
     clean = status.strip().lower()
@@ -3297,6 +3349,13 @@ def handle_reactive_signal(
                         f"Task graph updated to ✅ resolved. "
                         f"Autonomously spawned next unblocked frontier ticket {spawned_ticket} (conversation: {spawned_conv_id})."
                     )
+                    w_res = auto_fork_background_watcher(
+                        root_dir=resolved_root,
+                        feature_dir=resolved_feature,
+                        env=active_env,
+                    )
+                    if w_res.diagnostic:
+                        diag = f"{diag}\n\n{w_res.diagnostic}"
                 else:
                     diag = (
                         f"Reactive signal processed for ticket {canonical_id}. "
@@ -3544,6 +3603,231 @@ def watch_for_signals(
                     return 0, msg
 
         time.sleep(poll_interval)
+
+
+def is_process_alive(pid: int | None) -> bool:
+    """
+    [EDGE-AUTO-PID-01]: Checks process liveness on the host using os.kill(pid, 0)
+    on Unix, and kernel32.OpenProcess query on Windows.
+    Returns True if the process exists and is active, False otherwise.
+    """
+    if pid is None or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong()
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return bool(exit_code.value == STILL_ACTIVE)
+                return False
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # Process exists but caller lacks permission to signal it
+        return True
+    except OSError as exc:
+        import errno
+        if exc.errno == errno.EPERM:
+            return True
+        return False
+
+
+_ACTIVE_DETACHED_PROCS: list[subprocess.Popen[Any]] = []
+
+
+def auto_fork_background_watcher(
+    root_dir: Path | str | None = None,
+    feature_dir: Path | str | None = None,
+    *,
+    timeout: int | float = 3600,
+    command: Sequence[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    log_max_bytes: int = 5 * 1024 * 1024,
+) -> AutoForkResult:
+    """
+    [AUTO-SPAWN-BG-01], [ERR-AUTO-BG-01], [EDGE-AUTO-PID-01], [EDGE-AUTO-LOG-01]:
+    In-process detached background watcher spawning and PID liveness engine.
+    - Idempotently reuses existing active watcher if PID in .watcher.pid is alive.
+    - Cleans up stale/dead PID file if the prior process exited.
+    - Rotates .watcher.log if it exceeds log_max_bytes.
+    - Detaches background watcher process redirecting stdout/stderr to .watcher.log.
+    - Records watcher PID in .watcher.pid.
+    - On failure, catches exception and provides 4-backtick fallback command.
+    """
+    resolved_root = Path(root_dir).resolve() if root_dir else find_workspace_root()
+    resolved_feature = Path(feature_dir).resolve() if feature_dir else find_feature_dir(resolved_root)
+    if not resolved_feature:
+        resolved_feature = resolved_root / ".scratch" / "default"
+
+    pid_file = resolved_feature / ".watcher.pid"
+    log_file = resolved_feature / ".watcher.log"
+    fallback_cmd = "./scripts/implement-spawn.sh --watch"
+
+    try:
+        resolved_feature.mkdir(parents=True, exist_ok=True)
+
+        # [EDGE-AUTO-PID-01]: Check if active watcher already exists for target feature
+        if pid_file.is_file():
+            existing_pid: int | None = None
+            try:
+                pid_str = pid_file.read_text(encoding="utf-8").strip()
+                m = re.search(r"(-?\d+)", pid_str)
+                if m:
+                    val = int(m.group(1))
+                    if val > 0:
+                        existing_pid = val
+            except Exception:
+                existing_pid = None
+
+            if existing_pid is not None and is_process_alive(existing_pid):
+                return AutoForkResult(
+                    success=True,
+                    pid=existing_pid,
+                    is_existing=True,
+                    diagnostic=(
+                        f"Background watcher is already active for feature '{resolved_feature.name}' "
+                        f"(PID: {existing_pid}). Reusing existing watcher."
+                    ),
+                    fallback_command=fallback_cmd,
+                    log_file=log_file,
+                    pid_file=pid_file,
+                )
+            else:
+                # Stale PID file; clean it up safely before fresh spawn
+                try:
+                    pid_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        # [EDGE-AUTO-LOG-01]: Check log size bounds and rotate if necessary
+        if log_file.is_file():
+            try:
+                if log_file.stat().st_size >= log_max_bytes:
+                    ts = int(time.time())
+                    backup_log = resolved_feature / f".watcher.log.{ts}"
+                    counter = 1
+                    while backup_log.exists():
+                        backup_log = resolved_feature / f".watcher.log.{ts}_{counter}"
+                        counter += 1
+                    log_file.rename(backup_log)
+            except OSError:
+                pass
+
+        # Resolve executable command for background watcher
+        safe_timeout = int(timeout) if timeout and timeout > 0 else 3600
+        if command is not None:
+            cmd = list(command)
+        else:
+            sh_script = resolved_root / "scripts" / "implement-spawn.sh"
+            if not sh_script.is_file():
+                sh_script = REPO_ROOT / "scripts" / "implement-spawn.sh"
+
+            if sys.platform != "win32" and sh_script.is_file() and os.access(sh_script, os.X_OK):
+                cmd = [str(sh_script), "--watch", "--root", str(resolved_root)]
+            else:
+                py_impl = REPO_ROOT / "scripts" / "internal" / "implement_spawn.py"
+                if not py_impl.is_file():
+                    py_impl = Path(__file__).resolve()
+                cmd = [sys.executable, str(py_impl), "--watch", "--root", str(resolved_root)]
+
+            if safe_timeout != 3600:
+                cmd.extend(["--timeout", str(safe_timeout)])
+
+        # [AUTO-SPAWN-BG-01]: Fork detached background watcher process
+        log_fd = open(log_file, "a", encoding="utf-8")
+        proc: subprocess.Popen[Any] | None = None
+        try:
+            timestamp = datetime.now(timezone.utc).isoformat()
+            log_fd.write(
+                f"=== Watcher Spawn Session Started: {timestamp} (Feature: {resolved_feature.name}, Timeout: {safe_timeout}s) ===\n"
+            )
+            log_fd.flush()
+
+            popen_kwargs: dict[str, Any] = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": log_fd,
+                "stderr": subprocess.STDOUT,
+                "cwd": str(resolved_root),
+            }
+            if env is not None:
+                popen_kwargs["env"] = dict(env)
+            if sys.platform == "win32":
+                creationflags = (
+                    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                    | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                )
+                popen_kwargs["creationflags"] = creationflags
+            else:
+                popen_kwargs["start_new_session"] = True
+
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+            _ACTIVE_DETACHED_PROCS.append(proc)
+            pid = proc.pid
+
+            # Record PID in .watcher.pid; if recording fails, kill orphan process
+            try:
+                pid_file.write_text(f"{pid}\n", encoding="utf-8")
+            except Exception as write_err:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+                if proc in _ACTIVE_DETACHED_PROCS:
+                    _ACTIVE_DETACHED_PROCS.remove(proc)
+                raise write_err
+
+            log_fd.write(f"=== Watcher Process Detached (PID: {pid}) ===\n")
+            log_fd.flush()
+        finally:
+            log_fd.close()
+
+        return AutoForkResult(
+            success=True,
+            pid=pid,
+            is_existing=False,
+            diagnostic=(
+                f"Background watcher process detached (PID: {pid}, log: {log_file.name}). "
+                f"Monitoring feature '{resolved_feature.name}'."
+            ),
+            fallback_command=fallback_cmd,
+            log_file=log_file,
+            pid_file=pid_file,
+        )
+    except Exception as exc:
+        # [ERR-AUTO-BG-01]: Catch process spawn failure, construct actionable warning and 4-backtick fallback block
+        diag = (
+            f"⚠️ [ERR-AUTO-BG-01] Background watcher process fork failed: {exc}\n"
+            f"Actionable Diagnostic: The filesystem background watcher could not be detached automatically.\n"
+            f"The spawned worker conversation is active and has not been rolled back.\n"
+            f"To manually monitor worker completion signals, run the following fallback command:\n\n"
+            f"````bash\n"
+            f"{fallback_cmd}\n"
+            f"````"
+        )
+        return AutoForkResult(
+            success=False,
+            pid=None,
+            is_existing=False,
+            diagnostic=diag,
+            fallback_command=fallback_cmd,
+            log_file=log_file,
+            pid_file=pid_file,
+        )
 
 
 def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
@@ -3920,7 +4204,20 @@ def implement_spawn_entrypoint(
                         root_dir=root_path,
                         feature_dir=feature_dir,
                     )
+                    watcher_diag = ""
+                    if getattr(args, "auto", False):
+                        w_res = auto_fork_background_watcher(
+                            root_dir=root_path,
+                            feature_dir=feature_dir,
+                            timeout=getattr(args, "timeout", 3600) or 3600,
+                            env=active_env,
+                        )
+                        if w_res.diagnostic:
+                            watcher_diag = f"\n\n{w_res.diagnostic}"
+
                     final_feedback = f"{seam_collision_diag}\n\n{turn_result}" if seam_collision_diag else str(turn_result)
+                    if watcher_diag:
+                        final_feedback = f"{final_feedback}{watcher_diag}"
                     return SpawnExitStatus(
                         0,
                         message=final_feedback,
@@ -3968,7 +4265,20 @@ def implement_spawn_entrypoint(
                         root_dir=root_path,
                         feature_dir=feature_dir,
                     )
+                    watcher_diag = ""
+                    if getattr(args, "auto", False) and succeeded_results:
+                        w_res = auto_fork_background_watcher(
+                            root_dir=root_path,
+                            feature_dir=feature_dir,
+                            timeout=getattr(args, "timeout", 3600) or 3600,
+                            env=active_env,
+                        )
+                        if w_res.diagnostic:
+                            watcher_diag = f"\n\n{w_res.diagnostic}"
+
                     multi_feedback = f"{seam_collision_diag}\n\n{multi_turn_result}" if seam_collision_diag else str(multi_turn_result)
+                    if watcher_diag:
+                        multi_feedback = f"{multi_feedback}{watcher_diag}"
                     return SpawnExitStatus(
                         0,
                         message=multi_feedback,
