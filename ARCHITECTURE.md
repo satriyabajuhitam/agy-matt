@@ -53,11 +53,11 @@ flowchart TD
             SA8["security-auditor.md<br/>(Semantic Security Auditor)"]
         end
 
-        subgraph SkillsSuite["Skills Ecosystem (skills/ — 25 Skills)"]
+        subgraph SkillsSuite["Skills Ecosystem (skills/ — 26 Skills)"]
             S_GETTING["Getting Started (2)<br/>setup-matt-pocock-skills, ask-matt"]
             S_MAIN["Main Flow (6)<br/>grill-with-docs, to-spec, to-tickets, implement, code-review, retro"]
             S_SHAPING["Shaping (3)<br/>wayfinder, prototype, research"]
-            S_ENG["Engineering (8)<br/>improve-codebase-architecture, diagnosing-bugs, triage, wizard, implement-spec, codemod, scenario, security-audit"]
+            S_ENG["Engineering (9)<br/>improve-codebase-architecture, diagnosing-bugs, triage, wizard, implement-spec, implement-spawn, codemod, scenario, security-audit"]
             S_REF["Reference Skills (5)<br/>pr, codebase-design, domain-modeling, grilling, tdd"]
             S_PROD["Productivity Skills (1)<br/>writing-for-agents"]
         end
@@ -138,13 +138,21 @@ Complex architecture demands active stress-testing and deep exploratory planning
   - **Mermaid Task DAGs**: Renders decision trees, domain glossary maps, and tracer-bullet DAGs visually in Antigravity Markdown Artifacts.
   - **Cognitive Boost Mode**: Activates `/boost` mode (deep multi-perspective reasoning) during `/wayfinder` to systematically map greenfield uncertainty.
 
+### 4.8 Command Center Tab Spawner & Filesystem Background Watcher (`/implement-spawn`)
+Multi-ticket execution across complex DAGs suffers from manual clipboard fatigue and inter-session communication bottlenecks.
+- **Antigravity Upgrade**:
+  - **Programmatic Tab Spawning**: Spawns isolated worker tabs via `agentapi new-conversation` with an ultra-lean starter prompt (`/implement .scratch/<slug>/issues/<NN>-<name>.md`).
+  - **Filesystem Background Watcher (`--watch`)**: Command Center runs `./scripts/implement-spawn.sh --watch` as a background task (`WaitMsBeforeAsync: 500`) and sleeps peacefully. Avoids fragile network ConnectRPC IPC (`PermissionDenied`). When workers complete tickets (`.pending_signal_<tid>.json` or `task-graph.md`), the watcher exits 0, and Antigravity delivers a native `<SYSTEM_MESSAGE>` to reactively wake the Command Center.
+  - **Claim Authorization Tokens (`.spawn_claim_<tid>`)**: Atomically writes authorization tokens on pre-claim, redeemed by worker sessions at Step 1 to eliminate false-positive self-collision rejections (`[ERR-EXCL-03]`).
+  - **Command Center Stop Hook Disarm**: Exempts the Command Center session from the Adaptive Quality Gate Stop hook (`adaptive-gate.sh`) via `commandCenterConvId` matching and dirty source code inspection, preventing infinite termination blocks.
+
 ---
 
 ## 5. Plugin Directory Layout
 
 ```text
 /srv/agy-workspaces/booster/agy-matt/
-├── plugin.json               # Plugin manifest (25 skills, 8 agents, suggested prompts)
+├── plugin.json               # Plugin manifest (26 skills, 8 agents, suggested prompts)
 ├── README.md                 # Public documentation and usage instructions
 ├── ARCHITECTURE.md           # Authoritative architectural blueprint (this document)
 ├── PROJECT_STATE.md          # Real-time roadmap tracker & completed tracks
@@ -172,7 +180,7 @@ Complex architecture demands active stress-testing and deep exploratory planning
 │   ├── prototype-builder.md  # Throwaway logic & UI spike builder
 │   ├── security-auditor.md   # Semantic security auditor (5 vectors & severity gate)
 │   └── spec-implementer.md   # Autonomous ticket builder on Git worktrees
-├── skills/                   # 25 Standalone skill runbooks across 6 categories
+├── skills/                   # 26 Standalone skill runbooks across 6 categories
 │   ├── ask-matt/             # Master flow router & phase boundaries guide
 │   ├── code-review/          # 2-Axis reviewer (Standards & Spec)
 │   ├── codebase-design/      # Deep modules, seams & Design It Twice
@@ -183,6 +191,7 @@ Complex architecture demands active stress-testing and deep exploratory planning
 │   ├── grilling/             # Design tree interview primitive
 │   ├── implement/            # Single-ticket TDD execution engine
 │   ├── implement-spec/       # Multi-ticket Git worktree swarm orchestrator
+│   ├── implement-spawn/      # Command Center tab spawner & filesystem watcher
 │   ├── improve-codebase-architecture/ # Deepening survey & visual HTML report
 │   ├── pr/                   # Evidence-driven PR generator & Pre-Release gate
 │   ├── prototype/            # Logic & UI prototype spikes with switcher

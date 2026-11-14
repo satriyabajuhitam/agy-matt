@@ -282,31 +282,37 @@ The `/implement-spawn` engine MUST provide direct clickable conversation navigat
 ---
 
 ### Requirement: Mechanical Hook-Gated Signaling & Reactive Auto-Chaining
-The `/implement-spawn` orchestration pipeline MUST decouple signal dispatch from LLM agent decision-making, binding ticket completion messages exclusively to mechanical Stop Hook clearance (`adaptive-gate.sh`) after Git commit verification (`resolve-ticket.sh`), and waking the Command Center to automatically advance the unblocked DAG frontier.
+The `/implement-spawn` orchestration pipeline MUST decouple signal dispatch from LLM agent decision-making, binding ticket completion detection exclusively to mechanical on-disk signals, filesystem background watchers (`--watch`), and Antigravity native task wakeups, automatically advancing the unblocked DAG frontier without fragile network IPC or cross-project permission boundaries.
 
 #### Scenario: [HOOK-TOKEN-01] Pending signal token generation upon verified ticket commit
 - GIVEN a worker session resolving a ticket at Step 5 of `/implement`
 - WHEN `resolve-ticket.sh <ticket-id> <commit-sha>` verifies physical commit existence on HEAD and marks the ticket `resolved`
 - THEN the script writes a temporary signal token `.scratch/<feature-slug>/.pending_signal_<ticket-id>.json` containing `ticketId`, `commitSha`, and `commandCenterConvId`
-- AND does NOT immediately dispatch `agentapi send-message` from the worker turn
+- AND updates `task-graph.md` on disk to `Status: resolved`
 
-#### Scenario: [HOOK-RELEASE-01] Stop hook clearance verification and mechanical signal dispatch
-- GIVEN a worker session concluding its turn and triggering the Antigravity `Stop` lifecycle hook (`scripts/adaptive-gate.sh`)
-- WHEN the Adaptive Quality Gate executes physical compiler checks and test suites and certifies exit code 0 (`decision: "allow"`)
-- THEN `adaptive-gate.sh` detects `.scratch/<feature-slug>/.pending_signal_<ticket-id>.json`
-- AND executes `agentapi send-message <commandCenterConvId> 'DONE:<ticketId> commit=<commitSha>'`
-- AND deletes the pending signal token file
-- AND permits the worker session to cleanly terminate and enter idle state
+#### Scenario: [WATCH-01] Filesystem background watcher for worker completion signals
+- GIVEN the Command Center session in standby state awaiting worker completion
+- WHEN Command Center launches `./scripts/implement-spawn.sh --watch` as a background task
+- THEN the watcher polls local disk every 2.0 seconds for `.pending_signal_*.json`, `task-graph.md` resolved updates, or 100% DAG resolution
+- AND upon detecting a completion token or status change, unlinks the token and exits with code 0
+- AND Antigravity delivers a native `<SYSTEM_MESSAGE>` into the Command Center context to reactively wake the session
 
-#### Scenario: [ERR-HOOK-HOLD] Stop hook failure holding signal token without dispatch
-- GIVEN a worker session attempting to stop while unresolved compilation or test suite regressions exist
-- WHEN the Adaptive Quality Gate detects errors and issues `decision: "continue"` to force worker remediation
-- THEN `adaptive-gate.sh` retains the pending signal token file without dispatching any message to the Command Center
-- AND ensures the Command Center is never awakened on premature or broken implementations
+#### Scenario: [CLAIM-AUTH-01] One-time claim authorization token preventing self-collision false positives
+- GIVEN a ticket transition to `Status: in-progress` during `/implement-spawn` pre-claiming
+- WHEN `/implement-spawn` claims candidate tickets prior to worker conversation creation
+- THEN the engine writes a one-time authorization token `.scratch/<feature-slug>/.spawn_claim_<ticket-id>`
+- AND WHEN the spawned worker runs `resolve-ticket.sh --validate-concurrency <ticket-id>`, the presence of `.spawn_claim_<ticket-id>` redeems the claim, deletes the token, and bypasses `[ERR-EXCL-03]`, permitting worker execution
+
+#### Scenario: [DISARM-CC-01] Command Center session exemption from Adaptive Quality Gate
+- GIVEN a Command Center session concluding its turn under Recommend-and-Stop
+- WHEN the Antigravity `Stop` lifecycle hook (`scripts/adaptive-gate.sh`) executes
+- THEN the gate inspects `session.json` and exempts the session if `payload.conversationId == commandCenterConvId`
+- AND if git status indicates no uncommitted modifications to source files outside `.scratch/`, the gate skips in-progress ticket verification
+- AND returns `{}` (`decision: "allow"`), guaranteeing Command Center can never be trapped by in-progress worker tests
 
 #### Scenario: [REAC-SPAWN-01] Command Center reactive wakeup and automatic next-ticket frontier spawn
 - GIVEN the Command Center session in standby state awaiting worker completion
-- WHEN an inbound reactive system message `'DONE:<ticketId> commit=<commitSha>'` is delivered via `agentapi send-message`
+- WHEN the background watcher task exits 0 and Antigravity delivers the `<SYSTEM_MESSAGE>` completion notification
 - THEN the Command Center awakens, verifies the commit on HEAD, updates the on-disk task graph (`Status: resolved`), and calculates the newly unblocked active frontier
 - AND if `--auto` mode is enabled, immediately spawns the next unblocked frontier ticket via `agentapi new-conversation` without manual operator re-prompting
 
