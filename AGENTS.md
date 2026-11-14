@@ -15,7 +15,7 @@ This repository houses the official **Antigravity Plugin (`plugin.json`)** porti
 4. **Session Startup Protocol**: On turn 1 of every new session, immediately inspect `PROJECT_STATE.md` and `ARCHITECTURE.md` to restore full context and resume work seamlessly without asking Bang Ben for reminders.
 5. **Pure Plugin Layout**: This repository is a 100% standalone Antigravity Plugin (`plugin.json` + Python 3 stdlib + Bash + JSON/Markdown). There is **no `package.json`, `npm`, or `node_modules`**. All mechanical verification is executed via `./scripts/verify-plugin-integrity.sh`.
 
-## Standalone Skills Completed (25 / 25) — 100% Milestone Reached! 🎉
+## Standalone Skills Completed (26 / 26) — 100% Milestone Reached! 🎉
 
 ### Getting Started (2)
 - [`skills/setup-matt-pocock-skills/`](./skills/setup-matt-pocock-skills/): Repo scaffolding for issue trackers and domain docs.
@@ -34,12 +34,13 @@ This repository houses the official **Antigravity Plugin (`plugin.json`)** porti
 - [`skills/prototype/`](./skills/prototype/): Throwaway spike engine settling design questions via Logic Prototypes (shareable HTML demos) or UI Prototypes (3 structural variants with floating switcher).
 - [`skills/research/`](./skills/research/): Delegated background fact-finding engine tracing primary sources into cited Markdown notes with bounded subagents.
 
-### Engineering (8)
+### Engineering (9)
 - [`skills/improve-codebase-architecture/`](./skills/improve-codebase-architecture/): Architectural survey engine proposing deepening opportunities (turning shallow modules into deep modules) via visual Before/After HTML reports.
 - [`skills/diagnosing-bugs/`](./skills/diagnosing-bugs/): Tight feedback loop for hard bugs, flakiness, and regressions with red-capable pass/fail commands and tagged probe instrumentation.
 - [`skills/triage/`](./skills/triage/): Inbound issue and external PR triage engine with 5-state machine, claim verification, redundancy check, .out-of-scope/ knowledge base, and agent briefs.
 - [`skills/wizard/`](./skills/wizard/): Interactive bash wizard generator for human-only steps (secrets, cloud infra, OAuth, cutovers). Features cross-platform browser opening, idempotent .env writes, and GitHub Actions secret synchronization.
 - [`skills/implement-spec/`](./skills/implement-spec/): Multi-ticket task graph orchestrator driving parallel worker subagents on Git worktrees (`Workspace: "share"`).
+- [`skills/implement-spawn/`](./skills/implement-spawn/): Programmatic one-way tab spawner and ticket orchestration engine for the Command Center.
 - [`skills/codemod/`](./skills/codemod/): Targeted TypeScript Abstract Syntax Tree (AST) transformer (<2s execution) protected by a deterministic 3-step auto-rollback gate.
 - [`skills/scenario/`](./skills/scenario/): Dual-mode, type-safe fixture and state generator synthesizing TypeScript factory functions from ORM domain models (in-memory mocks and relational DB seeders).
 - [`skills/security-audit/`](./skills/security-audit/): Semantic defense-in-depth security auditor evaluating diffs and attack surfaces against 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, boundary input validation, mass assignment, client secret leaks).

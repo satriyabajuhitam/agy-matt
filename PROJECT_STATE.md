@@ -14,9 +14,9 @@
 
 ---
 
-## 2. Completed Skills (25 / 25) — 100% Core Milestone Reached! 🎉
+## 2. Completed Skills (26 / 26) — 100% Core Milestone Reached! 🎉
 
-The 25 engineering skills are organized into 6 distinct, cohesive architectural categories:
+The 26 engineering skills are organized into 6 distinct, cohesive architectural categories:
 
 ### 🚀 Getting Started (2 Skills)
 | Skill | Path | Category | Core Responsibility |
@@ -41,7 +41,7 @@ The 25 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`prototype`** | [`skills/prototype/`](./skills/prototype/) | `shaping` | Throwaway spike engine settling design questions. Routes to Logic Prototypes (single-file HTML demo pushing state models) or UI Prototypes (3 radically different variants with floating switcher). |
 | **`research`** | [`skills/research/`](./skills/research/) | `shaping` | Delegated background fact-finding engine. Traces claims to high-trust primary sources (Tier 1/2), generates cited Markdown notes, and enforces bounded subagents to prevent recursive loops. |
 
-### ⚙️ Engineering (8 Skills)
+### ⚙️ Engineering (9 Skills)
 | Skill | Path | Category | Core Responsibility |
 | :--- | :--- | :--- | :--- |
 | **`improve-codebase-architecture`** | [`skills/improve-codebase-architecture/`](./skills/improve-codebase-architecture/) | `engineering` | Architectural survey engine proposing deepening opportunities (turning shallow modules into deep modules). Generates standalone visual HTML reports with side-by-side Before/After diagrams and runs grilling loops. |
@@ -49,6 +49,7 @@ The 25 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`triage`** | [`skills/triage/`](./skills/triage/) | `engineering` | Inbound issue and external PR triage engine. Manages 5-state FSM (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), verifies claims empirically, detects redundancy and `.out-of-scope/` prior rejections, and writes durable agent briefs. |
 | **`wizard`** | [`skills/wizard/`](./skills/wizard/) | `engineering` | Interactive bash wizard generator for human-only steps (secrets, cloud infra, OAuth, cutovers). Features cross-platform browser opening, idempotent `.env` writes, and GitHub Actions secret synchronization. |
 | **`implement-spec`** | [`skills/implement-spec/`](./skills/implement-spec/) | `engineering` | Multi-ticket task graph orchestrator: computes unblocked frontiers, runs concurrent worker subagents on Git worktrees (`Workspace: "share"`), integrates continuously, and closes specs. |
+| **`implement-spawn`** | [`skills/implement-spawn/`](./skills/implement-spawn/) | `engineering` | Programmatic one-way tab spawner and ticket orchestration engine for the Command Center. Initializes fresh conversation tabs via agentapi new-conversation, enforces pre-flight reconcile, blocker validation gates, atomic claiming, seam collision guards, and mechanical hook-gated auto-chaining. |
 | **`codemod`** | [`skills/codemod/`](./skills/codemod/) | `engineering` | Targeted TypeScript Abstract Syntax Tree (AST) transformer (<2s execution) protected by a deterministic 3-step auto-rollback gate. |
 | **`scenario`** | [`skills/scenario/`](./skills/scenario/) | `engineering` | Dual-mode, type-safe fixture and state generator synthesizing TypeScript factory functions from ORM domain models (in-memory mocks and relational DB seeders). |
 | **`security-audit`** | [`skills/security-audit/`](./skills/security-audit/) | `engineering` | Semantic defense-in-depth security auditor: evaluates diffs against 5 full-stack threat vectors via isolated subagents (`agents/security-auditor.md`), persisting reports directly and exclusively to `.scratch/<feature-slug>/security-audit.md` with zero Brain UI Artifact mirroring. |
@@ -1022,6 +1023,40 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`05-downstream-readiness-cascade-and-io-lock-resilience.md`**](./.scratch/eval-phase-readiness/issues/05-downstream-readiness-cascade-and-io-lock-resilience.md) *(Resolved in `d6d145b`)*: Downstream Readiness Cascades and I/O Lock Resilience. Cascades downstream phases to `⏳ ready-for-<phase>` upon PASS and hardens index lock handling.
 - [x] [**`06-runbook-integration-and-integrity-verification.md`**](./.scratch/eval-phase-readiness/issues/06-runbook-integration-and-integrity-verification.md) *(Resolved in `e61ac54`)*: Runbook Integration and Plugin Integrity Verification. Integrates `--start` into evaluation skill runbooks and validates 100% plugin integrity.
 - [x] **Post-Merge Hotfix**: Resilient Phase 7 Completion & Retrospective Transition (`scripts/internal/verify_integrity.py`, `scripts/internal/resolve_ticket.py`, `scripts/internal/report_phase.py`). Fixed `read_session_anchor` to decouple legacy `commandCenterConversationId` validation in pure on-disk schema, supported `retro` / `retrospective` in `phase_map_lookup` and downstream readiness cascading in `render_task_dashboard`, synchronized evaluation brief emission to emit `/retro` upon PR completion, and added Phase 8 (`retro`) support to `_validate_phase_start_prerequisites` and `report_phase_atomic`. Enforced strict `⏳ ready-for-retro` state upon Phase 7 completion, reserving `🟡 in-progress` strictly for active `--start` claims. Verified 400+ unit tests pass and 100% plugin integrity.
+
+---
+
+### Track 57: Command Center Tab Spawner & One-Way Ticket Orchestration Engine (ADR 0049) 🚀
+- **Status**: 🟢 **Completed & Published** (20 / 20 tickets resolved, PR #52 updated)
+- **Pull Request**: [PR #52 (`feat/implement-spawn`)](https://github.com/satriyabajuhitam/agy-matt/pull/52)
+- **Active Branch**: `feat/implement-spawn`
+- **Active Phase**: Phase 8 (Retrospective — ⏳ ready-for-retro)
+- **Task Graph**: [`.scratch/implement-spawn/task-graph.md`](./.scratch/implement-spawn/task-graph.md)
+- **Delta Specification**: [`.scratch/implement-spawn/spec.md`](./.scratch/implement-spawn/spec.md)
+- **Authoritative ADR**: [`docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md`](./docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md)
+
+#### Deconstructed Tickets (20/20 Resolved)
+- [x] [**`01-foundation-cli-scaffolding.md`**](./.scratch/implement-spawn/issues/01-foundation-cli-scaffolding.md) *(Resolved in `ba8d7cc`)*: Greenfield CLI Scaffolding & Dispatcher Contract.
+- [x] [**`02-numeric-target-ingestion.md`**](./.scratch/implement-spawn/issues/02-numeric-target-ingestion.md) *(Resolved in `748dd03`)*: Explicit Numeric & Formatted Target Ingestion.
+- [x] [**`03-quote-mode-extraction.md`**](./.scratch/implement-spawn/issues/03-quote-mode-extraction.md) *(Resolved in `8835811`)*: Quote Mode Extraction & Input Validation Errors.
+- [x] [**`04-frontier-discovery-and-reconcile.md`**](./.scratch/implement-spawn/issues/04-frontier-discovery-and-reconcile.md) *(Resolved in `8f3107b`)*: Autonomous Frontier Discovery & Pre-Flight Reconcile.
+- [x] [**`05-blocker-validation-and-cycle-guard.md`**](./.scratch/implement-spawn/issues/05-blocker-validation-and-cycle-guard.md) *(Resolved in `38be700`)*: Blocker Validation Gate & Circular Dependency Guard.
+- [x] [**`06-in-progress-and-blocked-diagnostics.md`**](./.scratch/implement-spawn/issues/06-in-progress-and-blocked-diagnostics.md) *(Resolved in `a2d35b9`)*: In-Progress Collision & Blocked Launch Diagnostics (`[EDGE-GATE-01]`, `[ERR-GATE-01]`).
+- [x] [**`07-atomic-ticket-claiming.md`**](./.scratch/implement-spawn/issues/07-atomic-ticket-claiming.md) *(Resolved in `959b9f0`)*: Atomic Disk Claiming & Task Graph Synchronization (`[CLAIM-01]`, `[ERR-CLAIM-01]`).
+- [x] [**`08-atomic-unclaim-protocol.md`**](./.scratch/implement-spawn/issues/08-atomic-unclaim-protocol.md) *(Resolved in `481fde1`)*: Atomic Unclaim Protocol & Idempotent Release (`[UNCLAIM-01]`, `[EDGE-UNCLAIM-01]`).
+- [x] [**`09-starter-prompt-and-model-config.md`**](./.scratch/implement-spawn/issues/09-starter-prompt-and-model-config.md) *(Resolved in `f513a0d`)*: Ultra-Lean Starter Prompt & Model Parameter Overrides (`[SPAWN-02]`, `[EDGE-SPAWN-01]`).
+- [x] [**`10-programmatic-conversation-spawner.md`**](./.scratch/implement-spawn/issues/10-programmatic-conversation-spawner.md) *(Resolved in `ffa993b`)*: Programmatic Conversation Spawner & Binary Fallback (`[SPAWN-01]`, `[ERR-SPAWN-01]`).
+- [x] [**`11-one-way-contract-and-single-safety.md`**](./.scratch/implement-spawn/issues/11-one-way-contract-and-single-safety.md) *(Resolved in `31193fa`)*: One-Way Worker Termination & Single-Ticket Safety (`[SPAWN-03]`, `[CONC-01]`).
+- [x] [**`12-concurrency-advisory-and-governor.md`**](./.scratch/implement-spawn/issues/12-concurrency-advisory-and-governor.md) *(Resolved in `af5b26d`)*: Concurrency Advisory & Excessive Batch Governor (`[CONC-02]`, `[ERR-CONC-01]`).
+- [x] [**`13-seam-collision-rejection.md`**](./.scratch/implement-spawn/issues/13-seam-collision-rejection.md) *(Resolved in `f8bef43`)*: Physical Seam Collision Rejection & Concurrent Claim Race (`[ERR-CONC-02]`, `[EDGE-CONC-01]`).
+- [x] [**`14-conversation-links-and-partial-rollback.md`**](./.scratch/implement-spawn/issues/14-conversation-links-and-partial-rollback.md) *(Resolved in `a618a99`)*: Clickable Conversation Links & Partial Spawn Rollback (`[FEED-01]`, `[EDGE-FEED-01]`).
+- [x] [**`15-task-graph-recovery-and-term-protocol.md`**](./.scratch/implement-spawn/issues/15-task-graph-recovery-and-term-protocol.md) *(Resolved in `49407f0`)*: Corrupted Task Graph Recovery & Recommend-and-Stop Turn Conclusion (`[ERR-FEED-01]`, `[TERM-01]`).
+- [x] [**`16-pending-signal-token-generation.md`**](./.scratch/implement-spawn/issues/16-pending-signal-token-generation.md) *(Resolved in `29a9c6f`)*: Pending Signal Token Generation in resolve-ticket.sh (`[HOOK-TOKEN-01]`, `[ERR-HOOK-HOLD]`).
+- [x] [**`17-stop-hook-dispatch-and-auto-chain.md`**](./.scratch/implement-spawn/issues/17-stop-hook-dispatch-and-auto-chain.md) *(Resolved in `1f8452d`)*: Stop Hook Clearance & Reactive Auto-Chaining Spawner (`[HOOK-RELEASE-01]`, `[REAC-SPAWN-01]`).
+- [x] [**`18-standardize-commit-sha-normalization.md`**](./.scratch/implement-spawn/issues/18-standardize-commit-sha-normalization.md) *(Resolved in `5990c16`)*: Standardize Commit SHA Normalization in resolve-ticket.sh and Task Graph (`[NORM-01]`, `[NORM-02]`).
+- [x] [**`19-cli-test-isolation-and-agentapi-boundary.md`**](./.scratch/implement-spawn/issues/19-cli-test-isolation-and-agentapi-boundary.md) *(Resolved in `5ffd836`)*: CLI Test Isolation & External AgentAPI Boundary Mocking (`[TEST-ISO-01]`, `[TEST-ISO-02]`).
+- [x] [**`20-skill-manifest-packaging.md`**](./.scratch/implement-spawn/issues/20-skill-manifest-packaging.md) *(Resolved in `31976b4`)*: Skill Manifest Packaging, Runbook & Routing Evals.
+
 
 
 

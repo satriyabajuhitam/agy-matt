@@ -19,10 +19,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 # Ensure repository root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -920,6 +921,151 @@ def handle_stop(
     )
 
 
+def dispatch_pending_signal(
+    repo_dir: Optional[Union[Path, str]] = None,
+    feature_dir: Optional[Union[Path, str]] = None,
+    token_file: Optional[Union[Path, str]] = None,
+    *,
+    executable: Optional[Union[str, Sequence[str]]] = None,
+    timeout: float = 15.0,
+) -> List[Dict[str, Any]]:
+    """
+    [HOOK-RELEASE-01]: When the Adaptive Quality Gate certifies exit code 0,
+    detects any .pending_signal_<ticket-id>.json, dispatches:
+    'agentapi send-message <commandCenterConvId> 'DONE:<ticketId> commit=<commitSha>''
+    and deletes the token file upon successful execution.
+    """
+    target_dir = Path(repo_dir).resolve() if repo_dir else Path.cwd().resolve()
+    target_feat = Path(feature_dir).resolve() if feature_dir else None
+
+    tokens_to_process: List[Path] = []
+
+    if token_file:
+        tf = Path(token_file).resolve()
+        if tf.is_file():
+            tokens_to_process.append(tf)
+    else:
+        # 1. Search in explicit feature_dir if provided
+        if target_feat and target_feat.is_dir():
+            for p in sorted(target_feat.glob(".pending_signal_*.json")):
+                if p.is_file() and p not in tokens_to_process:
+                    tokens_to_process.append(p)
+
+        # 2. Search .scratch directory hierarchy
+        scratch_dir: Optional[Path] = None
+        curr: Path = target_dir
+        while True:
+            if (curr / ".scratch").is_dir():
+                scratch_dir = curr / ".scratch"
+                break
+            if curr.parent == curr:
+                break
+            curr = curr.parent
+
+        if scratch_dir and scratch_dir.is_dir():
+            for feat_path in sorted(scratch_dir.iterdir()):
+                if feat_path.is_dir():
+                    for p in sorted(feat_path.glob(".pending_signal_*.json")):
+                        if p.is_file() and p not in tokens_to_process:
+                            tokens_to_process.append(p)
+
+        # 3. Check target_dir directly
+        for p in sorted(target_dir.glob(".pending_signal_*.json")):
+            if p.is_file() and p not in tokens_to_process:
+                tokens_to_process.append(p)
+
+    results: List[Dict[str, Any]] = []
+    active_exec = executable or os.environ.get("AGENTAPI_PATH") or os.environ.get("AGENTAPI_BIN") or "agentapi"
+
+    for tok_path in tokens_to_process:
+        try:
+            content = tok_path.read_text(encoding="utf-8")
+            data = json.loads(content)
+        except Exception as exc:
+            results.append({
+                "dispatched": False,
+                "error": f"Failed to read token file {tok_path}: {exc}",
+                "token_path": str(tok_path),
+            })
+            continue
+
+        if not isinstance(data, dict):
+            continue
+
+        ticket_id = str(data.get("ticketId", "")).strip()
+        commit_sha = str(data.get("commitSha", "")).strip()
+        conv_id = str(data.get("commandCenterConvId", "")).strip()
+
+        if not conv_id:
+            conv_id = (
+                os.environ.get("COMMAND_CENTER_CONV_ID")
+                or os.environ.get("COMMAND_CENTER_CONVERSATION_ID")
+                or os.environ.get("ANTIGRAVITY_COMMAND_CENTER_CONV_ID")
+                or ""
+            ).strip()
+
+        if not conv_id:
+            results.append({
+                "dispatched": False,
+                "ticket_id": ticket_id,
+                "commit_sha": commit_sha,
+                "token_path": str(tok_path),
+                "diagnostic": "No commandCenterConvId found in token or environment.",
+            })
+            continue
+
+        msg = f"DONE:{ticket_id} commit={commit_sha}"
+
+        if isinstance(active_exec, (list, tuple)):
+            cmd = list(active_exec) + ["send-message", conv_id, msg]
+        elif isinstance(active_exec, str) and " " in active_exec:
+            cmd = shlex.split(active_exec) + ["send-message", conv_id, msg]
+        else:
+            cmd = [str(active_exec), "send-message", conv_id, msg]
+
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                cwd=str(target_dir),
+            )
+            if proc.returncode == 0:
+                try:
+                    tok_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                results.append({
+                    "dispatched": True,
+                    "ticket_id": ticket_id,
+                    "commit_sha": commit_sha,
+                    "command_center_conv_id": conv_id,
+                    "token_path": str(tok_path),
+                    "diagnostic": f"Dispatched signal to conversation {conv_id} and deleted token file.",
+                })
+            else:
+                results.append({
+                    "dispatched": False,
+                    "ticket_id": ticket_id,
+                    "commit_sha": commit_sha,
+                    "command_center_conv_id": conv_id,
+                    "token_path": str(tok_path),
+                    "diagnostic": f"agentapi send-message exited with code {proc.returncode}: {proc.stderr or proc.stdout}",
+                })
+        except Exception as exc:
+            results.append({
+                "dispatched": False,
+                "ticket_id": ticket_id,
+                "commit_sha": commit_sha,
+                "command_center_conv_id": conv_id,
+                "token_path": str(tok_path),
+                "diagnostic": f"agentapi execution failed: {exc}",
+            })
+
+    return results
+
+
 def format_gate_response(decision: Optional[str] = None, reason: Optional[str] = None) -> str:
     """Format standard protojson response for Antigravity Stop hooks."""
     if decision == "continue" and reason:
@@ -931,6 +1077,8 @@ def run_adaptive_gate(
     repo_dir: Optional[Union[Path, str]],
     stdin_text: str,
     ticket_path: Optional[Union[Path, str]] = None,
+    *,
+    executable: Optional[Union[str, Sequence[str]]] = None,
 ) -> Dict[str, Any]:
     """
     Execute the adaptive gate against the specified repository directory.
@@ -979,6 +1127,7 @@ def run_adaptive_gate(
 
     cmd, timeout = resolve_verification_runner(target_dir, ticket_path=ticket_path)
     if not cmd:
+        dispatch_pending_signal(target_dir, executable=executable)
         return {}
 
     try:
@@ -991,6 +1140,7 @@ def run_adaptive_gate(
             timeout=timeout,
         )
         if proc.returncode == 0:
+            dispatch_pending_signal(target_dir, executable=executable)
             return {}
 
         output = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
@@ -1020,11 +1170,17 @@ def main() -> None:
     parser.add_argument("--root", type=str, default=None, help="Repository root path")
     parser.add_argument("--ticket", type=str, default=None, help="Optional active ticket path for ticket-first verification")
     parser.add_argument("--handle-stop", "--check-unsignaled-ticket-commits", action="store_true", dest="handle_stop", help="Execute auto-healing Stop gate signal check directly")
+    parser.add_argument("--dispatch-pending-signal", action="store_true", help="Execute pending signal dispatch directly")
     parser.add_argument("--current-conversation-id", type=str, default=None, help="Current active conversation ID for self-guard evaluation")
     args, _ = parser.parse_known_args()
 
     explicit_root = Path(args.root).resolve() if args.root else None
     explicit_ticket = Path(args.ticket).resolve() if getattr(args, "ticket", None) else None
+
+    if getattr(args, "dispatch_pending_signal", False):
+        sig_res = dispatch_pending_signal(explicit_root)
+        print(json.dumps(sig_res, indent=2))
+        sys.exit(0)
 
     if getattr(args, "handle_stop", False):
         heal_res = handle_stop(

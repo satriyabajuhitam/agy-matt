@@ -70,3 +70,12 @@ The repository organizes architectural and behavioral knowledge into three autho
   - Do NOT create or edit production source files, scripts, or test suites.
   - Only the explicit invocation of `/implement` or `/implement-spec` by the user unseals the implementation phase under strict TDD discipline.
 
+---
+
+## 6. Physical Seam Mutual Exclusion Invariant ([SEAM-MUTEX-01])
+
+- **Resource Contention Awareness**: DAG task graphs must evaluate physical file contention across candidate tickets.
+- **The Same-File Frontier Ban**: Two or more tickets declaring the same physical source file path in their `**Seam:**` metadata MUST NEVER occupy the active unblocked frontier simultaneously.
+- **Mandatory Serialization**: If multiple tickets modify the same source file, downstream tickets MUST declare explicit `Blocked by:` dependencies on upstream tickets, serializing execution to prevent working tree thrashing, test pollution, and `.git/index.lock` collisions. Parallel worker execution is strictly reserved for orthogonal, distinct file seams.
+
+

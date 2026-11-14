@@ -51,6 +51,52 @@ except ImportError:
 MAX_EXPANDED_RULE_BYTES: int = 20_000
 
 
+def normalize_commit_sha(commit_sha: str, repo_root: Path | str | None = None) -> str:
+    """
+    [NORM-01] [NORM-02] Normalizes full 40-character or variable-length Git commit SHA
+    to canonical 7-character short format (sha[:7] or git rev-parse --short=7).
+    """
+    if not commit_sha:
+        return ""
+    clean = str(commit_sha).strip().strip("` \t\r\n")
+    if not clean or clean == "-":
+        return clean
+    if clean.lower().startswith("commit:"):
+        clean = clean[7:].strip().strip("` \t\r\n")
+
+    cwd: Path | None = None
+    if repo_root:
+        p = Path(repo_root).resolve()
+        cwd = p if p.is_dir() else (p.parent if p.is_file() else None)
+    if cwd is None:
+        cwd = REPO_ROOT if REPO_ROOT.is_dir() else Path.cwd()
+
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--short=7", clean],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if proc.returncode == 0:
+            parsed = proc.stdout.strip()
+            if parsed:
+                return parsed[:7].lower()
+    except (subprocess.SubprocessError, OSError, ValueError):
+        pass
+
+    if re.match(r"^[0-9a-fA-F]{7,}$", clean):
+        return clean[:7].lower()
+
+    if len(clean) >= 7:
+        return clean[:7].lower()
+
+    return clean.lower()
+
+
+
 class FrontmatterParseError(Exception):
     """Raised when YAML frontmatter is missing, unclosed, or invalid."""
 
@@ -527,6 +573,7 @@ class ManifestValidator:
     """Validates plugin.json manifest conformance and hooks.json lifecycle definitions."""
 
     MAX_EXPANDED_RULE_BYTES: int = 20_000
+
 
     CORE_TEMPLATE_ASSETS: tuple[str, ...] = (
         "report-template.html",
@@ -3779,9 +3826,15 @@ class ManifestValidator:
 
         return meta
 
-    def update_ticket_status(self, ticket_input: Path | str, new_status: str) -> str:
+    def update_ticket_status(
+        self,
+        ticket_input: Path | str,
+        new_status: str,
+        commit_sha: str | None = None,
+    ) -> str:
         """
-        [LIFE-01] [LIFE-02] Updates the on-disk ticket status (e.g. 'ready-for-agent' -> 'in-progress' -> 'resolved').
+        [LIFE-01] [LIFE-02] [NORM-01] Updates the on-disk ticket status (e.g. 'ready-for-agent' -> 'in-progress' -> 'resolved')
+        and synchronizes the canonical 7-character short verified commit SHA frontmatter when commit_sha is provided.
         Supports a Path, file path string, or raw ticket markdown content string.
         Replaces '**Status:** <old>' or 'Status: <old>' while preserving all surrounding metadata,
         formatting, bullets, inline comments, and line endings (CRLF/LF).
@@ -3824,7 +3877,7 @@ class ManifestValidator:
             re.MULTILINE | re.IGNORECASE,
         )
 
-        def _replace_status(m: re.Match) -> str:
+        def _replace_status(m: re.Match[str]) -> str:
             vm = m.group("val_marker") or ""
             vmp = m.group("val_marker_post") or ""
             if vm or vmp:
@@ -3847,6 +3900,47 @@ class ManifestValidator:
                 updated_text = title_pattern.sub(rf"\g<1>**Status:** {new_status}{newline}{newline}", raw_text, count=1)
             else:
                 updated_text = f"**Status:** {new_status}{newline}{newline}" + raw_text
+
+        # [NORM-01] Synchronize verified commit SHA frontmatter if commit_sha is provided
+        if commit_sha is not None and str(commit_sha).strip():
+            repo_hint = target_path.parent if target_path else None
+            norm_commit = normalize_commit_sha(str(commit_sha).strip(), repo_root=repo_hint)
+            commit_pattern = re.compile(
+                r"^(?P<prefix>[ \t]*(?:[-*][ \t]+)?)(?P<key>\*{0,2}(?:Verified Commit|Verified Commit SHA|commit sha|commit)(?::\*{0,2}|\*{0,2}:))[ \t]*(?P<val_marker>[\*`\"]*)[ \t]*(?P<val>.*?)(?P<val_marker_post>[\*`\"]*)(?P<comment>[ \t]*<!--.*?-->)?[ \t]*(?P<cr>\r?)$",
+                re.MULTILINE | re.IGNORECASE,
+            )
+
+            def _replace_commit(cm: re.Match[str]) -> str:
+                vm = cm.group("val_marker") or ""
+                vmp = cm.group("val_marker_post") or ""
+                marker_close = vmp if vmp else vm
+                formatted_c = f"{vm}{norm_commit}{marker_close}" if vm or vmp else norm_commit
+                comm = f" {cm.group('comment').strip()}" if cm.group("comment") else ""
+                cr = cm.group("cr") or ""
+                return f"{cm.group('prefix')}{cm.group('key')} {formatted_c}{comm}{cr}"
+
+            if commit_pattern.search(updated_text):
+                updated_text = commit_pattern.sub(_replace_commit, updated_text, count=1)
+            else:
+                newline = "\r\n" if "\r\n" in updated_text else "\n"
+                status_line_m = re.search(
+                    r"^(?P<prefix>[ \t]*(?:[-*][ \t]+)?)(?P<key>\*{0,2}Status(?::\*{0,2}|\*{0,2}:))[ \t]*.*?(?P<cr>\r?)$",
+                    updated_text,
+                    re.MULTILINE | re.IGNORECASE,
+                )
+                if status_line_m:
+                    matched_line = status_line_m.group(0)
+                    key = status_line_m.group("key")
+                    prefix = status_line_m.group("prefix")
+                    if "**" in key:
+                        commit_line = f"{prefix}**Verified Commit:** {norm_commit}"
+                    else:
+                        commit_line = f"{prefix}Verified Commit: {norm_commit}"
+                    updated_text = updated_text.replace(
+                        matched_line,
+                        f"{matched_line}{newline}{commit_line}",
+                        1,
+                    )
 
         if is_file_target and target_path is not None:
             with target_path.open("w", encoding="utf-8", newline="") as f:
@@ -3956,10 +4050,18 @@ class ManifestValidator:
         if reviewed_commits is not None:
             if not isinstance(reviewed_commits, list):
                 raise ValueError("reviewed_commits must be a list of commit SHAs")
-            resolved_commits = [str(c).strip() for c in reviewed_commits if str(c).strip()]
+            resolved_commits = [
+                normalize_commit_sha(str(c).strip(), repo_root=feature_dir)
+                for c in reviewed_commits
+                if str(c).strip()
+            ]
         else:
             raw_rc = existing_data.get("reviewedCommits", [])
-            resolved_commits = [str(c).strip() for c in raw_rc if str(c).strip()] if isinstance(raw_rc, list) else []
+            resolved_commits = [
+                normalize_commit_sha(str(c).strip(), repo_root=feature_dir)
+                for c in raw_rc
+                if str(c).strip()
+            ] if isinstance(raw_rc, list) else []
 
         data: dict[str, Any] = {
             "feature": resolved_slug,
@@ -6896,7 +6998,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 display_status = f"🟡 {status}"
 
             commit_val = str(t.get("commit") or t.get("commit_sha") or t.get("verified_commit") or t.get("Verified Commit") or t.get("sha") or "").strip()
-            commit_display = commit_val if commit_val else "-"
+            norm_c = normalize_commit_sha(commit_val) if commit_val and commit_val != "-" else ""
+            commit_display = norm_c if norm_c else "-"
 
             escaped_clean_id = clean_id.replace("|", "\\|")
             escaped_display_status = display_status.replace("|", "\\|")

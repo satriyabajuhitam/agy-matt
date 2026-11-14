@@ -1,0 +1,26 @@
+{
+  "skill_name": "implement-spawn",
+  "trigger": {
+    "positive": [
+      "Spawn isolated worker conversation tabs for unblocked tickets from the Command Center",
+      "Programmatic ticket tab spawner launching isolated workers with fire-and-forget one-way handoff",
+      "Spawn fresh worker tab for unblocked ticket with pre-flight reconciliation and blocker validation gate",
+      "One-way tab spawner and ticket orchestration engine for Command Center",
+      "Spawn conversation tabs for unblocked frontier tickets using agentapi new-conversation"
+    ],
+    "negative": [
+      {
+        "prompt": "Execute and deliver work based on assigned ticket with TDD",
+        "owner": "implement"
+      },
+      {
+        "prompt": "Orchestrate multi-ticket implementation across parallel Git worktree swarm",
+        "owner": "implement-spec"
+      },
+      {
+        "prompt": "Deconstruct technical specification into DAG of tracer-bullet tickets",
+        "owner": "to-tickets"
+      }
+    ]
+  }
+}
