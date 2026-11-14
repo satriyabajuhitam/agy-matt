@@ -605,6 +605,13 @@ def _mark_execution_state_completed(state_dir: Path) -> None:
     and preserves the completed execution record for auditability.
     """
     try:
+        disarm_file = state_dir / ".spawn_disarm"
+        if disarm_file.is_file():
+            disarm_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    try:
         if complete_execution_state:
             complete_execution_state(state_dir)
         else:

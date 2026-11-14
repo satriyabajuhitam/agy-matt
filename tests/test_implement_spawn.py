@@ -3554,6 +3554,10 @@ class TestTaskGraphRecoveryAndTermProtocol(unittest.TestCase):
         self.assertEqual(result.succeeded_tickets, ["06"])
         self.assertEqual(result.failed_tickets, [])
         self.assertEqual(result.message, str(result))
+        self.assertTrue((self.feature_dir / ".spawn_disarm").is_file(), "Must write .spawn_disarm token file")
+        exec_state = json.loads((self.feature_dir / "execution-state.json").read_text(encoding="utf-8"))
+        self.assertTrue(exec_state.get("commandCenterStandby"))
+        self.assertEqual(exec_state.get("activeStage"), "SPAWNED_STANDBY")
 
     def test_task_graph_recovery_partial_spawn_with_recovery(self) -> None:
         """

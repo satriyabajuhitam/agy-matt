@@ -1325,6 +1325,54 @@ class TestStateAwareStopGateDisarm(BaseStopGateTestCase):
         )
 
 
+class TestCommandCenterSpawnDisarm(BaseStopGateTestCase):
+    """
+    [DISARM-02] Command Center Spawn Disarm Protocol.
+    Verifies that run_adaptive_gate disarms the Stop quality gate when:
+    1. execution-state.json has activeStage in ['SPAWNED_STANDBY', 'COMMAND_CENTER_STANDBY'] or commandCenterStandby=True.
+    2. .spawn_disarm token file exists in feature directory, even if active in-progress ticket has failing verification command.
+    """
+
+    def test_spawned_standby_disarms_stop_gate(self):
+        """[DISARM-02] Stop gate disarms when activeStage is SPAWNED_STANDBY."""
+        t_path = self._create_sample_ticket("07-task.md", "07: Task Seven", status="in-progress")
+        t_path.write_text(
+            t_path.read_text(encoding="utf-8").replace(
+                'python3 -m unittest tests/test_adaptive_gate.py -k "TestStopGateSignalFallback"',
+                'python3 -c "import sys; sys.exit(1)"',
+            ),
+            encoding="utf-8",
+        )
+
+        state_data = {
+            "activeStage": "SPAWNED_STANDBY",
+            "commandCenterStandby": True,
+            "spawnedTickets": ["07"],
+        }
+        (self.feature_dir / "execution-state.json").write_text(json.dumps(state_data) + "\n", encoding="utf-8")
+
+        stdin_input = json.dumps({"terminationReason": "NO_TOOL_CALL"})
+        res = run_adaptive_gate(self.test_root, stdin_input)
+        self.assertEqual(res, {}, "Stop gate must disarm and return {} on SPAWNED_STANDBY")
+
+    def test_spawn_disarm_token_disarms_stop_gate(self):
+        """[DISARM-02] Stop gate disarms when .spawn_disarm token file exists in feature directory."""
+        t_path = self._create_sample_ticket("07-task.md", "07: Task Seven", status="in-progress")
+        t_path.write_text(
+            t_path.read_text(encoding="utf-8").replace(
+                'python3 -m unittest tests/test_adaptive_gate.py -k "TestStopGateSignalFallback"',
+                'python3 -c "import sys; sys.exit(1)"',
+            ),
+            encoding="utf-8",
+        )
+
+        (self.feature_dir / ".spawn_disarm").write_text(json.dumps({"commandCenterStandby": True}) + "\n", encoding="utf-8")
+
+        stdin_input = json.dumps({"terminationReason": "NO_TOOL_CALL"})
+        res = run_adaptive_gate(self.test_root, stdin_input)
+        self.assertEqual(res, {}, "Stop gate must disarm and return {} when .spawn_disarm exists")
+
+
 if __name__ == "__main__":
     unittest.main()
 

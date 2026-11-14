@@ -112,7 +112,7 @@ flowchart TD
    - Anti-False-Green Invariant (Prohibition of Premature Victory): must mandate exit code 0 before resolving the ticket. Defer full repository regression suites to pull request creation.
 4. **Bounded Verification Output Invariant ([BND-01], [BND-02])**:
    - Emits concise summary notification on clean exit 0 ([BND-01]) and does not dump hundreds of lines of passing test traces. On failure, prints error diagnostics, stack traces, and failing assertions ([BND-02]).
-5. **Coordinator Commit Authority ([ORCH-03], [PRUNE-01])**: Subagents prohibited from committing ([PRUNE-01]). Coordinator executes: `git commit -m "feat(<scope>): <summary>"`.
+5. **Coordinator Commit Authority ([ORCH-03], [PRUNE-01])**: Pipeline Coordinator retains exclusive authority to commit; subagents are prohibited from committing ([PRUNE-01]). Coordinator executes: `git commit -m "feat(<scope>): <summary>"`.
 
 ### Step 5: Completion Artifact & Branch Commit
 
@@ -120,6 +120,7 @@ flowchart TD
 2. **Runbook Resolution Command Mandate (`resolve-ticket.sh`) ([RUN-01], [RUN-02], [LIFE-02], [GATE-01], [IDEMP-01])**:
    - Under the Stage-Gated Single-Dispatch Invariant ([GATE-01]), the Pipeline Coordinator holds exclusive authority over resolution.
    - **Commit-Based Idempotency ([IDEMP-01])**: Recorded in `session.json` under `reviewedCommits` to prevent redundant ticket resolution.
+   - **Macro Phase Synchronization ([SYNC-01])**: Micro-level ticket files in `.scratch/<feature-slug>/issues/*.md` remain locked at `Status: resolved` without mass status mutations during post-implementation review phases (`code-review`, `security-audit`, `pr`, `fix`). Macro feature progression is coordinated exclusively via `activePhase` in `.scratch/<feature-slug>/session.json` ([SYNC-01]).
    - Updates the ticket metadata to `Status: resolved` on disk before rendering completion artifact via:
      `[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`
    - Document session.json resolution and state teardown in `execution-state.json`.
