@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence, TextIO
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -3342,8 +3342,10 @@ def handle_reactive_signal(
 def watch_for_signals(
     root_dir: Path,
     feature_dir: Path | None = None,
-    timeout: int = 600,
+    timeout: float = 3600,
     poll_interval: float = 2.0,
+    heartbeat_interval: float = 300.0,
+    stream: TextIO | None = None,
 ) -> tuple[int, str]:
     """
     [WATCH-01] Filesystem background watcher for worker completion signals.
@@ -3354,6 +3356,7 @@ def watch_for_signals(
     3. The entire DAG in issues/ transitions to 100% resolved.
     Exits 0 on timeout so the agent can safely check progress without crashing.
     """
+    out = stream if stream is not None else sys.stdout
     resolved_feature = feature_dir or find_feature_dir(root_dir)
     if not resolved_feature or not resolved_feature.is_dir():
         msg = f"Error: Feature directory not found under {root_dir}/.scratch"
@@ -3361,7 +3364,9 @@ def watch_for_signals(
         return 1, msg
 
     start_time = time.time()
+    last_heartbeat = start_time
     task_graph_file = resolved_feature / "task-graph.md"
+    timeout_disp = int(timeout) if timeout == int(timeout) else timeout
 
     # Capture initial resolved tickets from task-graph.md
     initial_resolved: set[str] = set()
@@ -3373,16 +3378,24 @@ def watch_for_signals(
         except Exception:
             pass
 
-    sys.stdout.write(f"Watcher started for feature '{resolved_feature.name}' (timeout: {timeout}s)...\n")
-    sys.stdout.flush()
+    out.write(f"Watcher started for feature '{resolved_feature.name}' (timeout: {timeout_disp}s)...\n")
+    out.flush()
 
     while True:
-        elapsed = time.time() - start_time
+        now = time.time()
+        elapsed = now - start_time
         if elapsed >= timeout:
-            msg = f"WATCH_TIMEOUT: No new worker signal detected after {int(elapsed)}s."
-            sys.stdout.write(f"{msg}\n")
-            sys.stdout.flush()
+            msg = f"WATCH_TIMEOUT: Maximum horizon of {timeout_disp}s reached without worker signal."
+            out.write(f"{msg}\n")
+            out.flush()
             return 0, msg
+
+        # Non-disruptive periodic heartbeat logging every 300 seconds (or heartbeat_interval)
+        if (now - last_heartbeat) >= heartbeat_interval:
+            last_heartbeat = now
+            hb_msg = f"[HEARTBEAT] Watching for active tickets in feature '{resolved_feature.name}' (elapsed: {int(elapsed)}s, timeout: {timeout_disp}s)..."
+            out.write(f"{hb_msg}\n")
+            out.flush()
 
         # Check 1: Pending signal files (.pending_signal_*.json)
         signal_files = sorted(resolved_feature.glob(".pending_signal_*.json"))
@@ -3393,8 +3406,8 @@ def watch_for_signals(
                 commit = str(data.get("commitSha", "")).strip()
                 sf.unlink(missing_ok=True)
                 msg = f"SIGNAL_RECEIVED: Ticket {tid} completed (commit: {commit})."
-                sys.stdout.write(f"{msg}\n")
-                sys.stdout.flush()
+                out.write(f"{msg}\n")
+                out.flush()
                 return 0, msg
             except Exception:
                 pass
@@ -3409,8 +3422,8 @@ def watch_for_signals(
                 new_resolved = current_resolved - initial_resolved
                 if new_resolved:
                     msg = f"TASK_GRAPH_UPDATED: Newly resolved tickets: {sorted(new_resolved)}."
-                    sys.stdout.write(f"{msg}\n")
-                    sys.stdout.flush()
+                    out.write(f"{msg}\n")
+                    out.flush()
                     return 0, msg
             except Exception:
                 pass
@@ -3432,8 +3445,8 @@ def watch_for_signals(
                         break
                 if all_done:
                     msg = "DAG_COMPLETED: All tickets in task graph are resolved."
-                    sys.stdout.write(f"{msg}\n")
-                    sys.stdout.flush()
+                    out.write(f"{msg}\n")
+                    out.flush()
                     return 0, msg
 
         time.sleep(poll_interval)
@@ -3501,8 +3514,8 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout",
         type=int,
-        default=600,
-        help="Watcher timeout in seconds (default: 600).",
+        default=3600,
+        help="Watcher timeout in seconds (default: 3600).",
     )
     parser.add_argument(
         "--model",
@@ -3611,7 +3624,7 @@ def implement_spawn_entrypoint(
     # [WATCH-SPAWN-01]: Run filesystem background watcher for worker completion signals
     if getattr(args, "watch", False):
         feat_dir = find_feature_dir(root_path)
-        timeout_val = getattr(args, "timeout", 600) or 600
+        timeout_val = getattr(args, "timeout", 3600) or 3600
         watch_code, watch_msg = watch_for_signals(
             root_dir=root_path,
             feature_dir=feat_dir,

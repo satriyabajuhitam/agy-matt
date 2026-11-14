@@ -4865,7 +4865,7 @@ class TestCodeReviewStandardsRemediation(unittest.TestCase):
 
         for cls in classes:
             with self.subTest(cls=cls.__name__):
-                hints = typing.get_type_hints(cls.__iter__)
+                hints = typing.get_type_hints(getattr(cls, "__iter__"))
                 ret = hints.get("return")
                 origin = get_origin(ret) or ret
                 self.assertTrue(
@@ -4880,6 +4880,165 @@ class TestCodeReviewStandardsRemediation(unittest.TestCase):
         target_path = REPO_ROOT / "scripts" / "internal" / "implement_spawn.py"
         content = target_path.read_text(encoding="utf-8")
         self.assertNotIn("Check if commit_sha is an ancestor or verify existence", content)
+
+
+class TestHybridWatcher(unittest.TestCase):
+    """
+    Ticket 03: Hybrid Watcher Engine & Heartbeat Logging.
+    Validates [WATCH-01] and [EDGE-WATCH-TIMEOUT-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_hybrid_watcher_")
+        self.test_dir = Path(self.temp_dir)
+        self.feature_slug = "hybrid-watcher"
+        self.feature_dir = self.test_dir / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+        self.task_graph = self.feature_dir / "task-graph.md"
+        self.task_graph.write_text(
+            "# Task Graph: hybrid-watcher\n\n| Ticket | Title | Blockers | Status | Verified Commit |\n|---|---|---|---|---|\n| [01](issues/01.md) | Ticket 1 | - | in-progress | - |\n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_hybrid_watcher_defaults_and_signature(self) -> None:
+        """
+        [WATCH-01] Validates that watch_for_signals defaults to 3600s timeout horizon,
+        2.0s poll interval, and 300.0s heartbeat interval, and CLI parser exposes 3600 default.
+        """
+        import inspect
+        from scripts.internal.implement_spawn import watch_for_signals, build_parser
+
+        sig = inspect.signature(watch_for_signals)
+        self.assertEqual(sig.parameters["timeout"].default, 3600)
+        self.assertEqual(sig.parameters["poll_interval"].default, 2.0)
+        self.assertIn("heartbeat_interval", sig.parameters)
+        self.assertEqual(sig.parameters["heartbeat_interval"].default, 300.0)
+
+        parser = build_parser(self.test_dir)
+        timeout_action = next(a for a in parser._actions if "--timeout" in a.option_strings)
+        self.assertEqual(timeout_action.default, 3600)
+
+    def test_hybrid_watcher_periodic_heartbeat_logging(self) -> None:
+        """
+        [WATCH-01] Emits a non-disruptive heartbeat log every 300 seconds (or configured interval)
+        to the output stream:
+        [HEARTBEAT] Watching for active tickets in feature '<slug>' (elapsed: <time>, timeout: 3600s)...
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        # Run with accelerated heartbeat interval and timeout to test emission
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=0.08,
+            poll_interval=0.01,
+            heartbeat_interval=0.02,
+            stream=out_stream,
+        )
+        output = out_stream.getvalue()
+        self.assertIn(f"[HEARTBEAT] Watching for active tickets in feature '{self.feature_slug}'", output)
+        self.assertIn("timeout: 0.08s", output)
+
+    def test_hybrid_watcher_heartbeat_simulated_300s_interval(self) -> None:
+        """
+        [WATCH-01] Validates heartbeat emission with mocked time simulating 300s elapsed.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        # Simulated sequence of times:
+        # 1. start_time = 1000.0
+        # 2. loop 1: now = 1000.0 (elapsed = 0, no heartbeat) -> sleeps, places signal token
+        # 3. loop 2: now = 1300.0 (elapsed = 300s, heartbeat emitted, signal token detected)
+        fake_times = [1000.0, 1000.0, 1300.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 1301.0
+
+        def fake_sleep(_sec: float) -> None:
+            # Place completion token on first sleep so loop 2 detects it and terminates
+            sig_file = self.feature_dir / ".pending_signal_01.json"
+            sig_file.write_text(json.dumps({"ticketId": "01", "commitSha": "abc1234"}), encoding="utf-8")
+
+        with patch("time.time", side_effect=fake_time), patch("time.sleep", side_effect=fake_sleep):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                heartbeat_interval=300.0,
+                stream=out_stream,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 01 completed", msg)
+        output = out_stream.getvalue()
+        expected_hb = f"[HEARTBEAT] Watching for active tickets in feature '{self.feature_slug}' (elapsed: 300s, timeout: 3600s)..."
+        self.assertIn(expected_hb, output)
+
+    def test_hybrid_watcher_token_detection_and_unlinking_within_bounds(self) -> None:
+        """
+        [WATCH-01] Validates low-latency token detection, token unlinking, and clean exit 0.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        sig_file = self.feature_dir / ".pending_signal_03.json"
+        sig_file.write_text(json.dumps({"ticketId": "03", "commitSha": "789fedc"}), encoding="utf-8")
+
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+            poll_interval=0.01,
+            stream=out_stream,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 03 completed", msg)
+        self.assertFalse(sig_file.exists(), "Pending signal token must be unlinked upon detection")
+
+    def test_hybrid_watcher_timeout_horizon_exhaustion_clean_exit_0(self) -> None:
+        """
+        [EDGE-WATCH-TIMEOUT-01] Validates that when maximum 3600s horizon is reached without signals,
+        the watcher emits timeout log and exits cleanly with return code 0 (rather than non-zero error).
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        # Simulated sequence: start at 1000.0, next check at 4600.0 (3600s elapsed)
+        fake_times = [1000.0, 1000.0, 4600.0, 4601.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 4602.0
+
+        with patch("time.time", side_effect=fake_time):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                heartbeat_interval=300.0,
+                stream=out_stream,
+            )
+
+        self.assertEqual(code, 0, "Watcher must exit cleanly with code 0 on timeout per [EDGE-WATCH-TIMEOUT-01]")
+        expected_timeout = "WATCH_TIMEOUT: Maximum horizon of 3600s reached without worker signal."
+        self.assertEqual(msg, expected_timeout)
+        self.assertIn(expected_timeout, out_stream.getvalue())
 
 
 if __name__ == "__main__":
