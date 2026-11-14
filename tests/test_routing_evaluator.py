@@ -214,15 +214,15 @@ class TestRoutingEvaluatorCLI(unittest.TestCase):
 
 
 class TestEvalsCasesIntegrity(unittest.TestCase):
-    """Verifies schema validity and full catalog coverage for all 25 skill evaluation cases."""
+    """Verifies schema validity and full catalog coverage for all 26 skill evaluation cases."""
 
-    def test_all_25_skills_have_evaluation_cases(self) -> None:
+    def test_all_26_skills_have_evaluation_cases(self) -> None:
         """Verifies every skill directory under skills/ has a corresponding evals/cases/<slug>.json."""
         skills_dir = REPO_ROOT / "skills"
         evals_dir = REPO_ROOT / "evals" / "cases"
 
         skill_slugs = {p.name for p in skills_dir.iterdir() if p.is_dir() and (p / "SKILL.md").exists()}
-        self.assertEqual(len(skill_slugs), 25)
+        self.assertEqual(len(skill_slugs), 26)
 
         for slug in skill_slugs:
             case_path = evals_dir / f"{slug}.json"
