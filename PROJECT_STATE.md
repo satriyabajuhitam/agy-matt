@@ -1026,15 +1026,15 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 ---
 
 ### Track 57: Command Center Tab Spawner & One-Way Ticket Orchestration Engine (ADR 0049) 🚀
-- **Status**: 🟢 **Completed & Published** (19 / 19 tickets resolved, PR #52 published)
+- **Status**: 🟡 **In-Progress** (19 / 20 tickets resolved, active frontier: Ticket 20)
 - **Pull Request**: [PR #52 (`feat/implement-spawn`)](https://github.com/satriyabajuhitam/agy-matt/pull/52)
 - **Active Branch**: `feat/implement-spawn`
-- **Active Phase**: Phase 8 (Retrospective — ⏳ ready-for-retro)
+- **Active Phase**: Phase 4 (Implementation Swarm — 🟡 active-frontier: Ticket 20)
 - **Task Graph**: [`.scratch/implement-spawn/task-graph.md`](./.scratch/implement-spawn/task-graph.md)
 - **Delta Specification**: [`.scratch/implement-spawn/spec.md`](./.scratch/implement-spawn/spec.md)
 - **Authoritative ADR**: [`docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md`](./docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md)
 
-#### Deconstructed Tickets (19/19 Resolved)
+#### Deconstructed Tickets (19/20 Resolved)
 - [x] [**`01-foundation-cli-scaffolding.md`**](./.scratch/implement-spawn/issues/01-foundation-cli-scaffolding.md) *(Resolved in `ba8d7cc`)*: Greenfield CLI Scaffolding & Dispatcher Contract.
 - [x] [**`02-numeric-target-ingestion.md`**](./.scratch/implement-spawn/issues/02-numeric-target-ingestion.md) *(Resolved in `748dd03`)*: Explicit Numeric & Formatted Target Ingestion.
 - [x] [**`03-quote-mode-extraction.md`**](./.scratch/implement-spawn/issues/03-quote-mode-extraction.md) *(Resolved in `8835811`)*: Quote Mode Extraction & Input Validation Errors.
@@ -1054,6 +1054,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`17-stop-hook-dispatch-and-auto-chain.md`**](./.scratch/implement-spawn/issues/17-stop-hook-dispatch-and-auto-chain.md) *(Resolved in `1f8452d`)*: Stop Hook Clearance & Reactive Auto-Chaining Spawner (`[HOOK-RELEASE-01]`, `[REAC-SPAWN-01]`).
 - [x] [**`18-standardize-commit-sha-normalization.md`**](./.scratch/implement-spawn/issues/18-standardize-commit-sha-normalization.md) *(Resolved in `5990c16`)*: Standardize Commit SHA Normalization in resolve-ticket.sh and Task Graph (`[NORM-01]`, `[NORM-02]`).
 - [x] [**`19-cli-test-isolation-and-agentapi-boundary.md`**](./.scratch/implement-spawn/issues/19-cli-test-isolation-and-agentapi-boundary.md) *(Resolved in `5ffd836`)*: CLI Test Isolation & External AgentAPI Boundary Mocking (`[TEST-ISO-01]`, `[TEST-ISO-02]`).
+- [ ] [**`20-skill-manifest-packaging.md`**](./.scratch/implement-spawn/issues/20-skill-manifest-packaging.md): Skill Manifest Packaging, Runbook & Routing Evals.
 
 
 
