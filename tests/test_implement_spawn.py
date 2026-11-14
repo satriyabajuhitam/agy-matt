@@ -6126,6 +6126,280 @@ sys.exit(0)
         self.assertEqual(second_pid, first_pid)
 
 
+class TestImplementSpawnIntegrationReactiveAutoAdvance(unittest.TestCase):
+    """
+    Ticket 07: Reactive Auto-Advance & Reconcile Integration Suite.
+    Validates [REAC-SPAWN-01] and [GATE-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_spawn_integration_")
+        self.feature_slug = "test-feature"
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.log_file = Path(self.temp_dir) / "mock_agentapi.log"
+
+        # Mock agentapi script returning valid conversation JSON payload
+        mock_code = (
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "import sys\n\n"
+            f"log_file = {repr(str(self.log_file))}\n"
+            "with open(log_file, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n\n"
+            "if len(sys.argv) > 1 and sys.argv[1] == 'new-conversation':\n"
+            "    out = {'conversationId': 'conv-auto-spawn-002', 'status': 'created'}\n"
+            "    print(json.dumps(out))\n"
+            "    sys.exit(0)\n"
+            "elif len(sys.argv) > 1 and sys.argv[1] == 'send-message':\n"
+            "    print(json.dumps({'status': 'delivered'}))\n"
+            "    sys.exit(0)\n"
+            "else:\n"
+            "    print(json.dumps({'status': 'ok'}))\n"
+            "    sys.exit(0)\n"
+        )
+        self.mock_script.write_text(mock_code, encoding="utf-8")
+        self.mock_script.chmod(0o755)
+
+        # Initialize mock git repository
+        subprocess.run(["git", "init"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.temp_dir, capture_output=True, check=True)
+        (Path(self.temp_dir) / "README.md").write_text("# Test Repo\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "initial commit"], cwd=self.temp_dir, capture_output=True, check=True)
+
+    def tearDown(self) -> None:
+        from scripts.internal.implement_spawn import _ACTIVE_DETACHED_PROCS
+
+        for proc in list(_ACTIVE_DETACHED_PROCS):
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+        _ACTIVE_DETACHED_PROCS.clear()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_reactive_auto_advance_e2e_watcher_completion_spawns_next_ticket(self) -> None:
+        """
+        [REAC-SPAWN-01]: GIVEN the Command Center session in standby state awaiting worker completion,
+        WHEN the background watcher task detects ticket completion and exits 0,
+        THEN the Command Center awakens via <SYSTEM_MESSAGE>, verifies the commit on HEAD,
+        updates the on-disk task graph, and in --auto mode immediately spawns the next frontier
+        ticket with an auto-forked watcher without manual re-prompting.
+        """
+        from scripts.internal.implement_spawn import (
+            implement_spawn_entrypoint,
+            is_process_alive,
+            watch_for_signals,
+        )
+
+        # 1. Setup session and issues: Ticket 01 in-progress, Ticket 02 ready-for-agent blocked by 01
+        session_data = {
+            "feature": self.feature_slug,
+            "createdAt": "2026-11-14T00:00:00Z",
+            "activePhase": "implementation",
+            "commandCenterConvId": "conv-cc-standby-001",
+            "fixLoopCount": 0,
+            "reviewedCommits": [],
+        }
+        (self.feature_dir / "session.json").write_text(json.dumps(session_data, indent=2), encoding="utf-8")
+
+        ticket_01 = (
+            "---\n"
+            "id: 01\n"
+            "title: Foundation Scaffolding\n"
+            "status: in-progress\n"
+            "---\n"
+            "# 01: Foundation Scaffolding\n"
+        )
+        (self.issues_dir / "01-foundation.md").write_text(ticket_01, encoding="utf-8")
+
+        ticket_02 = (
+            "---\n"
+            "id: 02\n"
+            "title: Reactive Engine\n"
+            "status: ready-for-agent\n"
+            "blocked-by: 01\n"
+            "---\n"
+            "# 02: Reactive Engine\n"
+            "**Blocked by:** 01: Foundation Scaffolding\n"
+        )
+        (self.issues_dir / "02-reactive-engine.md").write_text(ticket_02, encoding="utf-8")
+
+        task_graph = (
+            "# 🧭 Task Graph: Test Feature\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-foundation.md) | Foundation Scaffolding | None | 🟡 in-progress | - |\n"
+            "| [02](issues/02-reactive-engine.md) | Reactive Engine | 01 | ⏳ ready-for-agent | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(task_graph, encoding="utf-8")
+
+        # 2. Worker simulates completing Ticket 01: commits slice to HEAD and drops signal token
+        slice_file = Path(self.temp_dir) / "src" / "foundation.py"
+        slice_file.parent.mkdir(parents=True, exist_ok=True)
+        slice_file.write_text("# foundation slice\n", encoding="utf-8")
+        subprocess.run(["git", "add", "src/foundation.py"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "feat(01): complete foundation scaffolding"], cwd=self.temp_dir, capture_output=True, check=True)
+        head_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.temp_dir, capture_output=True, text=True, check=True).stdout.strip()
+
+        token_file = self.feature_dir / ".pending_signal_01.json"
+        token_file.write_text(
+            json.dumps({
+                "ticketId": "01",
+                "commitSha": head_sha,
+                "commandCenterConvId": "conv-cc-standby-001",
+            }),
+            encoding="utf-8",
+        )
+        self.assertTrue(token_file.is_file())
+
+        # 3. Background watcher task detects token and exits 0
+        watch_code, watch_msg = watch_for_signals(
+            root_dir=Path(self.temp_dir),
+            feature_dir=self.feature_dir,
+            timeout=10,
+        )
+        self.assertEqual(watch_code, 0)
+        self.assertIn("SIGNAL_RECEIVED: Ticket 01 completed", watch_msg)
+        self.assertFalse(token_file.exists(), "Watcher must unlink signal token upon detection")
+
+        # 4. Command Center awakens via <SYSTEM_MESSAGE> notification and executes implement-spawn in --auto mode
+        sys_message = f"<SYSTEM_MESSAGE> Background task completed: {watch_msg}"
+        status = implement_spawn_entrypoint(
+            ["--signal", sys_message, "--auto", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertEqual(status.exit_code, 0, f"Command Center auto-advance failed: {status.message}")
+        self.assertEqual(status.target_tickets, ["02"])
+        self.assertIn("02", status.spawned_conversations)
+        self.assertEqual(status.spawned_conversations["02"], "conv-auto-spawn-002")
+
+        # 5. Verify on-disk task graph updated: Ticket 01 resolved with commit SHA, Ticket 02 claimed/in-progress
+        tg_text = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("✅ resolved", tg_text)
+        self.assertIn(head_sha[:7], tg_text)
+        self.assertIn("🟡 in-progress", tg_text)
+
+        # Verify issues frontmatter updated on disk
+        t1_text = (self.issues_dir / "01-foundation.md").read_text(encoding="utf-8")
+        self.assertIn("status: resolved", t1_text.lower())
+        t2_text = (self.issues_dir / "02-reactive-engine.md").read_text(encoding="utf-8")
+        self.assertIn("status: in-progress", t2_text.lower())
+
+        # 6. Verify auto-forked background watcher spawned for next ticket
+        pid_file = self.feature_dir / ".watcher.pid"
+        log_file = self.feature_dir / ".watcher.log"
+        self.assertTrue(pid_file.is_file(), "Auto-forked watcher PID file must exist on disk")
+        self.assertTrue(log_file.is_file(), "Auto-forked watcher log file must exist on disk")
+        watcher_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        self.assertTrue(is_process_alive(watcher_pid), f"Watcher process {watcher_pid} must be running")
+
+    def test_reactive_auto_advance_preflight_reconciles_commits_with_zero_seam_inference(self) -> None:
+        """
+        [GATE-01]: GIVEN an active Command Center session before tab spawning with historical commits on HEAD,
+        WHEN /implement-spawn is invoked,
+        THEN the engine executes pre-flight reconciliation, audits commit messages for explicit
+        ticket identifiers, strictly enforces Zero Seam-Only Inference, and refreshes the active DAG frontier.
+        """
+        from scripts.internal.implement_spawn import (
+            implement_spawn_entrypoint,
+        )
+
+        # 1. Setup feature DAG:
+        # - Ticket 01: in-progress, Seam: src/auth.py
+        # - Ticket 02: ready-for-agent, blocked by 01, Seam: src/profile.py
+        # - Ticket 03: ready-for-agent, Seam: src/utils.py
+        ticket_01 = (
+            "---\n"
+            "id: 01\n"
+            "title: Auth Module\n"
+            "status: in-progress\n"
+            "---\n"
+            "# 01: Auth Module\n"
+            "**Seam:** src/auth.py\n"
+        )
+        (self.issues_dir / "01-auth.md").write_text(ticket_01, encoding="utf-8")
+
+        ticket_02 = (
+            "---\n"
+            "id: 02\n"
+            "title: Profile Service\n"
+            "status: ready-for-agent\n"
+            "blocked-by: 01\n"
+            "---\n"
+            "# 02: Profile Service\n"
+            "**Blocked by:** 01: Auth Module\n"
+            "**Seam:** src/profile.py\n"
+        )
+        (self.issues_dir / "02-profile.md").write_text(ticket_02, encoding="utf-8")
+
+        ticket_03 = (
+            "---\n"
+            "id: 03\n"
+            "title: Utility Helpers\n"
+            "status: ready-for-agent\n"
+            "---\n"
+            "# 03: Utility Helpers\n"
+            "**Seam:** src/utils.py\n"
+        )
+        (self.issues_dir / "03-utils.md").write_text(ticket_03, encoding="utf-8")
+
+        task_graph = (
+            "# 🧭 Task Graph: Test Feature\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-auth.md) | Auth Module | None | 🟡 in-progress | - |\n"
+            "| [02](issues/02-profile.md) | Profile Service | 01 | ⏳ ready-for-agent | - |\n"
+            "| [03](issues/03-utils.md) | Utility Helpers | None | ⏳ ready-for-agent | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(task_graph, encoding="utf-8")
+
+        # 2. Historical commits on HEAD:
+        # Commit A: Touches src/utils.py (Ticket 03's seam) WITHOUT explicit ticket token in commit message
+        src_dir = Path(self.temp_dir) / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "utils.py").write_text("# utility functions\n", encoding="utf-8")
+        subprocess.run(["git", "add", "src/utils.py"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "refactor(utils): incidental cleanup and optimization"], cwd=self.temp_dir, capture_output=True, check=True)
+
+        # Commit B: Touches src/auth.py WITH explicit ticket identifier [01]
+        (src_dir / "auth.py").write_text("# auth functions\n", encoding="utf-8")
+        subprocess.run(["git", "add", "src/auth.py"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "feat(ticket-01): implement auth module [01]"], cwd=self.temp_dir, capture_output=True, check=True)
+        commit_01_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.temp_dir, capture_output=True, text=True, check=True).stdout.strip()
+
+        # 3. Invoke implement-spawn in frontier mode
+        status = implement_spawn_entrypoint(
+            ["--frontier", "--limit", "1", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertEqual(status.exit_code, 0, f"Frontier execution failed: {status.message}")
+
+        # 4. Verify pre-flight reconciliation audited commit messages:
+        # Ticket 01 has explicit token -> reconciled to resolved
+        t1_text = (self.issues_dir / "01-auth.md").read_text(encoding="utf-8")
+        self.assertIn("status: resolved", t1_text.lower())
+
+        # Ticket 03 touched file seam but had NO explicit token -> strictly NOT reconciled (Zero Seam-Only Inference)
+        t3_text = (self.issues_dir / "03-utils.md").read_text(encoding="utf-8")
+        self.assertNotIn("status: resolved", t3_text.lower())
+        self.assertIn("status: ready-for-agent", t3_text.lower())
+
+        # 5. Verify task-graph.md reflects truth
+        tg_text = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("✅ resolved", tg_text)
+        self.assertIn(commit_01_sha[:7], tg_text)
+
+        # 6. Verify DAG frontier refresh: Ticket 01 resolution unblocked Ticket 02; Ticket 02 was spawned
+        self.assertEqual(status.target_tickets, ["02"])
+        self.assertIn("02", status.spawned_conversations)
+
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3184,9 +3184,15 @@ def handle_reactive_signal(
         re.IGNORECASE,
     )
     if not m:
+        m = re.search(
+            r"SIGNAL_RECEIVED:\s*Ticket\s*(?:ticket-|issue-|#)?([0-9]{1,3}|[a-zA-Z0-9_-]+)\s+completed\s*\(commit:\s*([0-9a-fA-F]+)\)",
+            clean_msg,
+            re.IGNORECASE,
+        )
+    if not m:
         return ReactiveSignalResult(
             success=False,
-            diagnostic=f"Invalid signal message format: '{signal_message}'. Expected 'DONE:<ticketId> commit=<commitSha>'.",
+            diagnostic=f"Invalid signal message format: '{signal_message}'. Expected 'DONE:<ticketId> commit=<commitSha>' or 'SIGNAL_RECEIVED: Ticket <ticketId> completed (commit: <commitSha>)'.",
         )
 
     raw_id = m.group(1).strip()
@@ -3286,18 +3292,22 @@ def handle_reactive_signal(
                 m_tf = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", ticket_file.name)
                 if m_tf and f"{int(m_tf.group(1)):02d}" == canonical_id:
                     try:
-                        tf_text = ticket_file.read_text(encoding="utf-8")
-                        new_tf_text = re.sub(
-                            r"(?m)^(status\s*:\s*).*$",
-                            r"\g<1>resolved",
-                            tf_text,
-                            count=1,
-                            flags=re.IGNORECASE,
-                        )
-                        if new_tf_text != tf_text:
-                            ticket_file.write_text(new_tf_text, encoding="utf-8")
+                        v = ManifestValidator()
+                        v.update_ticket_status(ticket_file, "resolved", commit_sha=commit_sha)
                     except Exception:
-                        pass
+                        try:
+                            tf_text = ticket_file.read_text(encoding="utf-8")
+                            new_tf_text = re.sub(
+                                r"(?m)^(status\s*:\s*).*$",
+                                r"\g<1>resolved",
+                                tf_text,
+                                count=1,
+                                flags=re.IGNORECASE,
+                            )
+                            if new_tf_text != tf_text:
+                                ticket_file.write_text(new_tf_text, encoding="utf-8")
+                        except Exception:
+                            pass
 
     # 3. Calculate newly unblocked active frontier
     unblocked_frontier = resolve_active_frontier(root_dir=resolved_root)
