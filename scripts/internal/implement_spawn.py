@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -412,6 +413,64 @@ class OneWayContractResult:
     def __str__(self) -> str:
         return self.diagnostic
 
+
+class ReactiveSignalResult:
+    """
+    [REAC-SPAWN-01]: Structured outcome of handle_reactive_signal.
+    """
+    success: bool
+    ticket_id: str
+    commit_sha: str
+    commit_verified: bool
+    task_graph_updated: bool
+    unblocked_frontier: list[str]
+    spawned_ticket: str | None
+    spawned_conversation_id: str | None
+    diagnostic: str
+
+    def __init__(
+        self,
+        success: bool,
+        ticket_id: str = "",
+        commit_sha: str = "",
+        commit_verified: bool = False,
+        task_graph_updated: bool = False,
+        unblocked_frontier: Sequence[str] | None = None,
+        spawned_ticket: str | None = None,
+        spawned_conversation_id: str | None = None,
+        diagnostic: str = "",
+    ) -> None:
+        self.success = success
+        self.ticket_id = ticket_id
+        self.commit_sha = commit_sha
+        self.commit_verified = commit_verified
+        self.task_graph_updated = task_graph_updated
+        self.unblocked_frontier = list(unblocked_frontier or [])
+        self.spawned_ticket = spawned_ticket
+        self.spawned_conversation_id = spawned_conversation_id
+        self.diagnostic = diagnostic
+
+    def __bool__(self) -> bool:
+        return self.success
+
+    def __iter__(self) -> Any:
+        return iter((self.success, self.diagnostic))
+
+    def __str__(self) -> str:
+        return self.diagnostic
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "success": self.success,
+            "ticket_id": self.ticket_id,
+            "commit_sha": self.commit_sha,
+            "commit_verified": self.commit_verified,
+            "task_graph_updated": self.task_graph_updated,
+            "unblocked_frontier": self.unblocked_frontier,
+            "spawned_ticket": self.spawned_ticket,
+            "spawned_conversation_id": self.spawned_conversation_id,
+            "diagnostic": self.diagnostic,
+        }
 
 
 def is_status_resolved(status: str) -> bool:
@@ -2030,6 +2089,13 @@ def spawn_conversation_tab(
             f"--model={resolved_model}",
             prompt_val,
         ]
+    elif isinstance(active_exec, str) and " " in active_exec:
+        cmd = shlex.split(active_exec) + [
+            "new-conversation",
+            f"--title={title_val}",
+            f"--model={resolved_model}",
+            prompt_val,
+        ]
     else:
         cmd = [
             str(active_exec),
@@ -2932,6 +2998,221 @@ def detect_seam_collisions(
     )
 
 
+def handle_reactive_signal(
+    signal_message: str,
+    *,
+    root_dir: Path | str | None = None,
+    feature_dir: Path | str | None = None,
+    auto: bool = False,
+    executable: str | Sequence[str] | None = None,
+    model: str | None = None,
+    verify_head: bool = True,
+) -> ReactiveSignalResult:
+    """
+    [REAC-SPAWN-01]: Handles inbound reactive system message:
+    'DONE:<ticketId> commit=<commitSha>'
+    1. Verifies commit on HEAD (or via git rev-parse).
+    2. Updates task-graph.md on disk (Status: resolved) and updates ticket frontmatter in issues/.
+    3. Calculates newly unblocked active frontier.
+    4. If auto=True and active frontier is not empty:
+       Autonomously claims and spawns the next unblocked ticket via agentapi new-conversation.
+    """
+    clean_msg = signal_message.strip().strip("'\"").strip()
+    m = re.search(
+        r"DONE:(?:ticket-|issue-|#)?([0-9]{1,3}|[a-zA-Z0-9_-]+)\s+commit=([0-9a-fA-F]+)",
+        clean_msg,
+        re.IGNORECASE,
+    )
+    if not m:
+        return ReactiveSignalResult(
+            success=False,
+            diagnostic=f"Invalid signal message format: '{signal_message}'. Expected 'DONE:<ticketId> commit=<commitSha>'.",
+        )
+
+    raw_id = m.group(1).strip()
+    raw_sha = m.group(2).strip()
+
+    m_id = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", raw_id)
+    canonical_id = f"{int(m_id.group(1)):02d}" if m_id else raw_id
+    commit_sha = raw_sha
+
+    resolved_root = Path(root_dir).resolve() if root_dir else find_workspace_root()
+    resolved_feature = Path(feature_dir).resolve() if feature_dir else find_feature_dir(resolved_root)
+
+    # 1. Verify commit on HEAD
+    commit_verified = False
+    head_sha = ""
+    if verify_head:
+        try:
+            head_proc = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=str(resolved_root),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if head_proc.returncode == 0:
+                head_sha = head_proc.stdout.strip()
+                if (
+                    head_sha.lower().startswith(commit_sha.lower())
+                    or commit_sha.lower().startswith(head_sha.lower())
+                ):
+                    commit_verified = True
+                else:
+                    # Check if commit_sha is an ancestor or verify existence
+                    check_proc = subprocess.run(
+                        ["git", "merge-base", "--is-ancestor", commit_sha, "HEAD"],
+                        cwd=str(resolved_root),
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    if check_proc.returncode == 0:
+                        commit_verified = True
+                    else:
+                        v_proc = subprocess.run(
+                            ["git", "rev-parse", "--verify", f"{commit_sha}^{{commit}}"],
+                            cwd=str(resolved_root),
+                            capture_output=True,
+                            text=True,
+                            timeout=5,
+                        )
+                        if v_proc.returncode == 0:
+                            commit_verified = True
+        except Exception:
+            pass
+
+        if not commit_verified:
+            diag = (
+                f"Commit '{commit_sha}' verification failed on HEAD "
+                f"(HEAD is '{head_sha}' in {resolved_root})."
+            )
+            return ReactiveSignalResult(
+                success=False,
+                ticket_id=canonical_id,
+                commit_sha=commit_sha,
+                commit_verified=False,
+                diagnostic=diag,
+            )
+    else:
+        commit_verified = True
+
+    # 2. Update task-graph.md on disk and ticket frontmatter in issues/
+    tg_updated = False
+    if resolved_feature:
+        tg_candidates = [
+            resolved_feature / "task-graph.md",
+            resolved_root / "task-graph.md",
+            resolved_root / ".scratch" / resolved_feature.name / "task-graph.md",
+        ]
+        tg_path = next((c for c in tg_candidates if c.is_file()), None)
+        if not tg_path:
+            tg_path = resolved_feature / "task-graph.md"
+
+        try:
+            update_task_graph_progress(
+                task_graph_path=tg_path,
+                ticket_ref=canonical_id,
+                new_status="✅ resolved",
+                commit_sha=commit_sha,
+            )
+            tg_updated = True
+        except Exception:
+            tg_updated = False
+
+        # Update ticket frontmatter in issues/
+        issues_dir = resolved_feature / "issues"
+        if issues_dir.is_dir():
+            for ticket_file in issues_dir.glob("*.md"):
+                m_tf = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", ticket_file.name)
+                if m_tf and f"{int(m_tf.group(1)):02d}" == canonical_id:
+                    try:
+                        tf_text = ticket_file.read_text(encoding="utf-8")
+                        new_tf_text = re.sub(
+                            r"(?m)^(status\s*:\s*).*$",
+                            r"\g<1>resolved",
+                            tf_text,
+                            count=1,
+                            flags=re.IGNORECASE,
+                        )
+                        if new_tf_text != tf_text:
+                            ticket_file.write_text(new_tf_text, encoding="utf-8")
+                    except Exception:
+                        pass
+
+    # 3. Calculate newly unblocked active frontier
+    unblocked_frontier = resolve_active_frontier(root_dir=resolved_root)
+
+    # 4. If auto=True, autonomously claim and spawn next ticket
+    spawned_ticket: str | None = None
+    spawned_conv_id: str | None = None
+
+    if auto:
+        if unblocked_frontier:
+            next_ticket = unblocked_frontier[0]
+            claim_res = claim_tickets_atomic(targets=[next_ticket], root_dir=resolved_root)
+            if claim_res.success:
+                try:
+                    resolved_worker_model = resolve_worker_model(model)
+                except Exception:
+                    resolved_worker_model = "flash"
+
+                spawn_res = spawn_conversation_tab(
+                    next_ticket,
+                    model=resolved_worker_model,
+                    root_dir=resolved_root,
+                    feature_dir=resolved_feature,
+                    executable=executable,
+                )
+                if spawn_res.success:
+                    spawned_ticket = next_ticket
+                    spawned_conv_id = spawn_res.conversation_id
+                    finalize_spawning_turn(
+                        [spawn_res],
+                        root_dir=resolved_root,
+                        feature_dir=resolved_feature,
+                    )
+                    diag = (
+                        f"Reactive signal received for ticket {canonical_id} (commit {commit_sha[:7] if len(commit_sha) >= 7 else commit_sha}). "
+                        f"Task graph updated to ✅ resolved. "
+                        f"Autonomously spawned next unblocked frontier ticket {spawned_ticket} (conversation: {spawned_conv_id})."
+                    )
+                else:
+                    diag = (
+                        f"Reactive signal processed for ticket {canonical_id}. "
+                        f"Failed to spawn next ticket {next_ticket}: {spawn_res.diagnostic}"
+                    )
+            else:
+                diag = (
+                    f"Reactive signal processed for ticket {canonical_id}. "
+                    f"Failed to claim next ticket {next_ticket}: {claim_res.diagnostic}"
+                )
+        else:
+            diag = (
+                f"Reactive signal received for ticket {canonical_id} (commit {commit_sha[:7] if len(commit_sha) >= 7 else commit_sha}). "
+                f"Task graph updated to ✅ resolved. "
+                f"Active frontier is empty; no further unblocked tickets to spawn."
+            )
+    else:
+        diag = (
+            f"Reactive signal received for ticket {canonical_id} (commit {commit_sha[:7] if len(commit_sha) >= 7 else commit_sha}). "
+            f"Task graph updated to ✅ resolved. "
+            f"Newly unblocked frontier: {unblocked_frontier} (auto-spawn disabled)."
+        )
+
+    return ReactiveSignalResult(
+        success=True,
+        ticket_id=canonical_id,
+        commit_sha=commit_sha,
+        commit_verified=commit_verified,
+        task_graph_updated=tg_updated,
+        unblocked_frontier=unblocked_frontier,
+        spawned_ticket=spawned_ticket,
+        spawned_conversation_id=spawned_conv_id,
+        diagnostic=diag,
+    )
+
+
 def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
     """
     Builds the argument parser for implement-spawn.
@@ -2973,6 +3254,18 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
         default=None,
         metavar="TICKET_ID",
         help="Release ticket claim and reset frontmatter to ready-for-agent.",
+    )
+    parser.add_argument(
+        "--auto",
+        action="store_true",
+        help="Enable autonomous reactive auto-chaining to spawn the next unblocked ticket upon completion signal.",
+    )
+    parser.add_argument(
+        "--signal",
+        "--handle-signal",
+        dest="signal",
+        default=None,
+        help="Inbound reactive completion signal string (e.g. 'DONE:16 commit=...').",
     )
     parser.add_argument(
         "--model",
@@ -3022,6 +3315,23 @@ def implement_spawn_entrypoint(
         resolved_model = resolve_worker_model(getattr(args, "model", None))
     except ValueError as exc:
         return SpawnExitStatus(1, message=f"🛑 [ERR-CONFIG-FAILED] Invalid model configuration: {exc}")
+
+    # [REAC-SPAWN-01]: Handle inbound reactive completion signal if provided
+    if getattr(args, "signal", None):
+        sig_res = handle_reactive_signal(
+            args.signal,
+            root_dir=root_path,
+            auto=bool(getattr(args, "auto", False)),
+            model=getattr(args, "model", None),
+            executable=executable,
+        )
+        return SpawnExitStatus(
+            0 if sig_res.success else 1,
+            message=sig_res.diagnostic,
+            target_tickets=[sig_res.spawned_ticket] if sig_res.spawned_ticket else [],
+            spawned_conversations={sig_res.spawned_ticket: sig_res.spawned_conversation_id} if (sig_res.spawned_ticket and sig_res.spawned_conversation_id) else {},
+            model=resolved_model,
+        )
 
     # [GATE-01]: Autonomous pre-flight reconciliation before computing candidate tickets
     reconcile_preflight(root_path)

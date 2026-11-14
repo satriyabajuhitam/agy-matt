@@ -42,9 +42,11 @@ from scripts.internal.implement_spawn import (
     extract_seam_file_path,
     finalize_spawning_turn,
     format_concurrency_advisory,
+    handle_reactive_signal,
     implement_spawn_entrypoint,
     main as implement_spawn_main,
     parse_targets,
+    ReactiveSignalResult,
     reconcile_preflight,
     render_command_center_feedback,
     resolve_active_frontier,
@@ -3939,8 +3941,357 @@ class TestSignalTokenGeneration(unittest.TestCase):
         self.assertEqual(preserved_data, initial_payload)
 
 
+class TestStopHookSignalAndAutoChain(unittest.TestCase):
+    """
+    Ticket 17: Stop Hook Clearance & Reactive Auto-Chaining Spawner.
+    Validates [HOOK-RELEASE-01], [ERR-HOOK-HOLD], and [REAC-SPAWN-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_stop_hook_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.log_file = Path(self.temp_dir) / "mock_agentapi.log"
+
+        # Mock agentapi script that captures CLI arguments and responds appropriately
+        mock_code = (
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "import os\n"
+            "import sys\n\n"
+            f"log_file = {repr(str(self.log_file))}\n"
+            "with open(log_file, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n\n"
+            "if len(sys.argv) > 1 and sys.argv[1] == 'new-conversation':\n"
+            "    # Output valid conversation JSON payload\n"
+            "    out = {'conversationId': 'conv-spawned-next-999', 'status': 'created'}\n"
+            "    print(json.dumps(out))\n"
+            "    sys.exit(0)\n"
+            "elif len(sys.argv) > 1 and sys.argv[1] == 'send-message':\n"
+            "    out = {'status': 'delivered'}\n"
+            "    print(json.dumps(out))\n"
+            "    sys.exit(0)\n"
+            "else:\n"
+            "    print(json.dumps({'status': 'ok'}))\n"
+            "    sys.exit(0)\n"
+        )
+        self.mock_script.write_text(mock_code, encoding="utf-8")
+        self.mock_script.chmod(0o755)
+
+        # Initialize mock git repository in self.temp_dir
+        subprocess.run(["git", "init"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.temp_dir, capture_output=True, check=True)
+        (Path(self.temp_dir) / "README.md").write_text("# Test Repo\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "initial commit"], cwd=self.temp_dir, capture_output=True, check=True)
+
+        head_proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.temp_dir, capture_output=True, text=True, check=True)
+        self.head_sha = head_proc.stdout.strip()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _scaffold_feature(self) -> None:
+        session_data = {
+            "feature": "test-feature",
+            "createdAt": "2026-11-13T00:00:00Z",
+            "activePhase": "implementation",
+            "commandCenterConvId": "conv-cc-standby-001",
+            "fixLoopCount": 0,
+            "reviewedCommits": [],
+        }
+        (self.feature_dir / "session.json").write_text(json.dumps(session_data, indent=2), encoding="utf-8")
+
+        ticket_16 = (
+            "---\n"
+            "id: 16\n"
+            "title: Blocker Ticket Sixteen\n"
+            "status: in-progress\n"
+            "---\n"
+            "# 16: Blocker Ticket Sixteen\n"
+        )
+        (self.issues_dir / "16-blocker-sixteen.md").write_text(ticket_16, encoding="utf-8")
+
+        ticket_17 = (
+            "---\n"
+            "id: 17\n"
+            "title: Next Unblocked Ticket Seventeen\n"
+            "status: ready-for-agent\n"
+            "blocked-by: 16\n"
+            "---\n"
+            "# 17: Next Unblocked Ticket Seventeen\n"
+            "**Blocked by:** 16: Blocker Ticket Sixteen\n"
+        )
+        (self.issues_dir / "17-next-unblocked-seventeen.md").write_text(ticket_17, encoding="utf-8")
+
+        ticket_18 = (
+            "---\n"
+            "id: 18\n"
+            "title: Downstream Ticket Eighteen\n"
+            "status: ready-for-agent\n"
+            "blocked-by: 17\n"
+            "---\n"
+            "# 18: Downstream Ticket Eighteen\n"
+            "**Blocked by:** 17: Next Unblocked Ticket Seventeen\n"
+        )
+        (self.issues_dir / "18-downstream-eighteen.md").write_text(ticket_18, encoding="utf-8")
+
+        task_graph = (
+            "# 🧭 Task Graph: Test Feature\n\n"
+            "### Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [16](issues/16-blocker-sixteen.md) | Blocker Ticket Sixteen | None | 🟡 in-progress | - |\n"
+            "| [17](issues/17-next-unblocked-seventeen.md) | Next Unblocked Ticket Seventeen | 16 | ⏳ ready-for-agent | - |\n"
+            "| [18](issues/18-downstream-eighteen.md) | Downstream Ticket Eighteen | 17 | ⏳ ready-for-agent | - |\n\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(task_graph, encoding="utf-8")
+
+    def test_stop_hook_signal_and_auto_chain_dispatch_pending_signal(self) -> None:
+        """
+        Direct test for scripts/internal/adaptive_gate.py#dispatch_pending_signal:
+        - Detects .pending_signal_<ticket-id>.json
+        - Executes agentapi send-message <commandCenterConvId> 'DONE:<ticketId> commit=<commitSha>'
+        - Deletes token file on successful dispatch
+        """
+        from scripts.internal.adaptive_gate import dispatch_pending_signal
+
+        self._scaffold_feature()
+        token_file = self.feature_dir / ".pending_signal_16.json"
+        token_file.write_text(
+            json.dumps({
+                "ticketId": "16",
+                "commitSha": self.head_sha,
+                "commandCenterConvId": "conv-cc-standby-001",
+            }, indent=2),
+            encoding="utf-8",
+        )
+        self.assertTrue(token_file.is_file())
+
+        res = dispatch_pending_signal(
+            repo_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertGreater(len(res), 0)
+        self.assertTrue(res[0]["dispatched"])
+        self.assertEqual(res[0]["ticket_id"], "16")
+        self.assertEqual(res[0]["commit_sha"], self.head_sha)
+        self.assertFalse(token_file.exists(), "Token file must be deleted upon successful dispatch")
+
+        # Verify arguments delivered to mock agentapi
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        last_args = json.loads(lines[-1])
+        self.assertIn("send-message", last_args)
+        self.assertIn("conv-cc-standby-001", last_args)
+        self.assertIn(f"DONE:16 commit={self.head_sha}", last_args)
+
+    def test_stop_hook_signal_and_auto_chain_hook_release_01(self) -> None:
+        """
+        [HOOK-RELEASE-01]: GIVEN a worker session concluding its turn,
+        WHEN adaptive-gate.sh (or adaptive_gate.py) certifies exit code 0 (`decision: "allow"`),
+        THEN it executes agentapi send-message <commandCenterConvId> 'DONE:<ticketId> commit=<commitSha>',
+        deletes the token file, and permits clean termination.
+        """
+        from scripts.internal.adaptive_gate import run_adaptive_gate
+
+        self._scaffold_feature()
+        token_file = self.feature_dir / ".pending_signal_16.json"
+        token_file.write_text(
+            json.dumps({
+                "ticketId": "16",
+                "commitSha": self.head_sha,
+                "commandCenterConvId": "conv-cc-standby-001",
+            }, indent=2),
+            encoding="utf-8",
+        )
+
+        ticket_file = self.issues_dir / "16-blocker-sixteen.md"
+        ticket_file.write_text(
+            "---\n"
+            "id: 16\n"
+            "status: in-progress\n"
+            "Verification: exit 0\n"
+            "---\n"
+            "# Ticket 16 with passing verification\n",
+            encoding="utf-8",
+        )
+
+        # Inject environment variable for agentapi binary resolution during gate execution
+        old_bin = os.environ.get("AGENTAPI_BIN")
+        os.environ["AGENTAPI_BIN"] = f"{sys.executable} {self.mock_script}"
+        try:
+            gate_res = run_adaptive_gate(
+                repo_dir=self.temp_dir,
+                stdin_text=json.dumps({"terminationReason": "NO_TOOL_CALL"}),
+                ticket_path=ticket_file,
+            )
+        finally:
+            if old_bin is None:
+                os.environ.pop("AGENTAPI_BIN", None)
+            else:
+                os.environ["AGENTAPI_BIN"] = old_bin
+
+        # Gate must certify with allow (empty dict or decision: "allow" for Stop hook)
+        self.assertNotEqual(gate_res.get("decision"), "continue", "Gate must allow termination on exit code 0")
+        self.assertFalse(token_file.exists(), "Token file must be deleted upon certified exit code 0 [HOOK-RELEASE-01]")
+
+        # Mock agentapi must have received send-message
+        self.assertTrue(self.log_file.exists())
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        last_args = json.loads(lines[-1])
+        self.assertIn("send-message", last_args)
+        self.assertIn("conv-cc-standby-001", last_args)
+        self.assertIn(f"DONE:16 commit={self.head_sha}", last_args)
+
+    def test_stop_hook_signal_and_auto_chain_err_hook_hold(self) -> None:
+        """
+        [ERR-HOOK-HOLD]: GIVEN a worker session attempting to stop while test regressions exist,
+        WHEN adaptive gate issues `decision: "continue"`,
+        THEN token file is retained on disk and no IPC message is dispatched.
+        """
+        from scripts.internal.adaptive_gate import run_adaptive_gate
+
+        self._scaffold_feature()
+        token_file = self.feature_dir / ".pending_signal_16.json"
+        initial_payload = {
+            "ticketId": "16",
+            "commitSha": self.head_sha,
+            "commandCenterConvId": "conv-cc-standby-001",
+        }
+        token_file.write_text(json.dumps(initial_payload, indent=2), encoding="utf-8")
+
+        ticket_file = self.issues_dir / "16-blocker-sixteen.md"
+        ticket_file.write_text(
+            "---\n"
+            "id: 16\n"
+            "status: in-progress\n"
+            "Verification: exit 1\n"
+            "---\n"
+            "# Ticket 16 with failing verification\n",
+            encoding="utf-8",
+        )
+
+        old_bin = os.environ.get("AGENTAPI_BIN")
+        os.environ["AGENTAPI_BIN"] = f"{sys.executable} {self.mock_script}"
+        try:
+            gate_res = run_adaptive_gate(
+                repo_dir=self.temp_dir,
+                stdin_text=json.dumps({"terminationReason": "NO_TOOL_CALL"}),
+                ticket_path=ticket_file,
+            )
+        finally:
+            if old_bin is None:
+                os.environ.pop("AGENTAPI_BIN", None)
+            else:
+                os.environ["AGENTAPI_BIN"] = old_bin
+
+        self.assertEqual(gate_res.get("decision"), "continue")
+        self.assertTrue(token_file.is_file(), "Token file must be held on disk when verification fails")
+        self.assertFalse(self.log_file.exists(), "No IPC send-message may be dispatched on failure hold")
+
+    def test_stop_hook_signal_and_auto_chain_reactive_spawn_01(self) -> None:
+        """
+        [REAC-SPAWN-01]: GIVEN the Command Center in standby,
+        WHEN an inbound 'DONE:<ticketId> commit=<commitSha>' message arrives,
+        THEN Command Center awakens, verifies commit on HEAD, updates task-graph.md on disk,
+        calculates newly unblocked active frontier, and if --auto is enabled,
+        autonomously spawns next unblocked ticket via agentapi new-conversation.
+        """
+        self._scaffold_feature()
+
+        # Commit a change so HEAD matches
+        (Path(self.temp_dir) / "dummy.txt").write_text("ticket 16 slice", encoding="utf-8")
+        subprocess.run(["git", "add", "dummy.txt"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "feat(test): ticket 16 slice"], cwd=self.temp_dir, capture_output=True, check=True)
+        head_proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.temp_dir, capture_output=True, text=True, check=True)
+        ticket_16_sha = head_proc.stdout.strip()
+
+        # --- Phase A: Auto mode DISABLED (auto=False) ---
+        res_no_auto = handle_reactive_signal(
+            f"DONE:16 commit={ticket_16_sha}",
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            auto=False,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertTrue(res_no_auto.success)
+        self.assertTrue(res_no_auto.commit_verified)
+        self.assertTrue(res_no_auto.task_graph_updated)
+        self.assertEqual(res_no_auto.ticket_id, "16")
+        self.assertEqual(res_no_auto.commit_sha, ticket_16_sha)
+        self.assertEqual(res_no_auto.unblocked_frontier, ["17"])
+        self.assertIsNone(res_no_auto.spawned_ticket, "Must not spawn next ticket when auto=False")
+
+        # Verify task-graph.md on disk shows ticket 16 resolved
+        tg_text = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("✅ resolved", tg_text)
+        self.assertIn(ticket_16_sha[:7], tg_text)
+
+        # --- Phase B: Auto mode ENABLED (auto=True) ---
+        # Now ticket 17 is unblocked. Reset ticket 17 to ready-for-agent if claimed.
+        res_auto = handle_reactive_signal(
+            f"DONE:16 commit={ticket_16_sha}",
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            auto=True,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertTrue(res_auto.success)
+        self.assertEqual(res_auto.unblocked_frontier, ["17"])
+        self.assertEqual(res_auto.spawned_ticket, "17", "Must autonomously spawn unblocked ticket 17 under --auto")
+        self.assertEqual(res_auto.spawned_conversation_id, "conv-spawned-next-999")
+
+        # Verify mock_agentapi was called with new-conversation for ticket 17
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        new_conv_calls = [json.loads(line) for line in lines if "new-conversation" in line]
+        self.assertGreater(len(new_conv_calls), 0)
+        last_new_conv = new_conv_calls[-1]
+        self.assertIn("/implement .scratch/test-feature/issues/17-next-unblocked-seventeen.md", last_new_conv[-1])
+
+    def test_stop_hook_signal_and_auto_chain_cli(self) -> None:
+        """
+        Tests CLI entrypoint for implement-spawn handling reactive signal and --auto flag.
+        """
+        self._scaffold_feature()
+
+        (Path(self.temp_dir) / "dummy.txt").write_text("ticket 16 slice", encoding="utf-8")
+        subprocess.run(["git", "add", "dummy.txt"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "feat(test): ticket 16 slice"], cwd=self.temp_dir, capture_output=True, check=True)
+        head_proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.temp_dir, capture_output=True, text=True, check=True)
+        ticket_16_sha = head_proc.stdout.strip()
+
+        old_bin = os.environ.get("AGENTAPI_BIN")
+        os.environ["AGENTAPI_BIN"] = f"{sys.executable} {self.mock_script}"
+        try:
+            exit_code = implement_spawn_main([
+                "--signal",
+                f"DONE:16 commit={ticket_16_sha}",
+                "--auto",
+                "--root",
+                str(self.temp_dir),
+            ])
+        finally:
+            if old_bin is None:
+                os.environ.pop("AGENTAPI_BIN", None)
+            else:
+                os.environ["AGENTAPI_BIN"] = old_bin
+
+        self.assertEqual(exit_code, 0)
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        new_conv_calls = [json.loads(line) for line in lines if "new-conversation" in line]
+        self.assertGreater(len(new_conv_calls), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
