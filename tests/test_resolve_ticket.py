@@ -13364,8 +13364,250 @@ class TestStrictCommitReconciliation(unittest.TestCase):
         self.assertFalse(matches_ticket_commit("feat(AUTH-010): auth", "AUTH-01"))
 
 
+class TestBareDigitRejectionAndMalformedGuard(unittest.TestCase):
+    """
+    [EDGE-RECON-BARE-01] [ERR-RECON-MALFORM-01]
+    Comprehensive verification suite for Historical Bare Digit Rejection & Malformed Identifier Guard.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "baredigit-guard-feat"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), check=True, capture_output=True)
+        (self.test_root / "init.txt").write_text("initial", encoding="utf-8")
+        subprocess.run(["git", "add", "init.txt"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "chore: initial commit"], cwd=str(self.test_root), check=True, capture_output=True)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _git_commit(self, subject: str, filename: str = "change.txt", content: str = "data", body: str = "") -> str:
+        file_path = self.test_root / filename
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(content, encoding="utf-8")
+        subprocess.run(["git", "add", str(file_path)], cwd=str(self.test_root), check=True, capture_output=True)
+        cmd = ["git", "commit", "-m", subject]
+        if body:
+            cmd.extend(["-m", body])
+        subprocess.run(cmd, cwd=str(self.test_root), check=True, capture_output=True)
+        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True)
+        return proc.stdout.strip()
+
+    def _create_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None (Frontier)",
+    ) -> Path:
+        p = self.issues_dir / filename
+        p.write_text(
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n\n"
+            f"## What to build\n"
+            f"Details for {title}.\n",
+            encoding="utf-8",
+        )
+        return p
+
+    def _create_task_graph(self, tickets: list[tuple[str, str, str, str]] | None = None) -> Path:
+        tg_path = self.feature_dir / "task-graph.md"
+        rows: list[str] = []
+        if tickets:
+            for tid, title, blockers, status in tickets:
+                rows.append(f"| {tid} | {title} | {blockers} | {status} | - |")
+        else:
+            rows.append("| 02 | Secondary Feature | None (Frontier) | ready-for-agent | - |")
+            rows.append("| 04 | Integration Feature | None (Frontier) | ready-for-agent | - |")
+        rows_str = "\n".join(rows)
+
+        tg_path.write_text(
+            f"# Task Graph: Bare Digit & Malformed Guard\n\n"
+            f"## Dependency DAG\n"
+            f"```mermaid\n"
+            f"graph TD\n"
+            f'  T02["02: Secondary Feature"]\n'
+            f'  T04["04: Integration Feature"]\n'
+            f"```\n\n"
+            f"## Status Progress Table\n"
+            f"| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            f"| :--- | :--- | :--- | :--- | :--- |\n"
+            f"{rows_str}\n",
+            encoding="utf-8",
+        )
+        return tg_path
+
+    def test_edge_recon_bare_digit_01_pr_merges_and_incidental_numbers(self):
+        """
+        [EDGE-RECON-BARE-01] Validates that commits containing incidental numeric digits
+        ('Merge pull request #4', 'Merge pull request (#4)', 'update EMA 200 period', 'release v2')
+        are safely rejected by both verify_commit_and_reconcile and resolve-ticket.sh --reconcile,
+        leaving candidate tickets (e.g. Ticket 04 or Ticket 02) unmutated.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_02 = self._create_ticket("02-secondary.md", "02: Secondary Feature", status="ready-for-agent")
+        ticket_04 = self._create_ticket("04-integration.md", "04: Integration Feature", status="ready-for-agent")
+        tg_path = self._create_task_graph()
+
+        # Commit history with incidental numbers and PR merges
+        self._git_commit("Merge pull request #4 from upstream/patch-1", "file1.txt", "1")
+        self._git_commit("Merge pull request (#4) from upstream/patch-2", "file2.txt", "2")
+        self._git_commit("Merge PR (#04) automated sync", "file3.txt", "3")
+        self._git_commit("Merge PR: #4 from hotfix", "file4.txt", "4")
+        self._git_commit("update EMA 200 period in moving average", "file5.txt", "5")
+        self._git_commit("release v2 stable build", "file6.txt", "6")
+        self._git_commit("bump version to 2.0 release", "file7.txt", "7")
+        self._git_commit("fix: set timeout to 4 seconds", "file8.txt", "8")
+
+        # Ticket 04 should NOT be matched by any PR #4 or 4s commits
+        res_04 = verify_commit_and_reconcile("04", root_dir=self.test_root)
+        self.assertEqual(res_04.exit_code, 1)
+        self.assertTrue(res_04.is_rejected)
+        self.assertIn("**Status:** ready-for-agent", ticket_04.read_text(encoding="utf-8"))
+
+        # Ticket 02 should NOT be matched by 'release v2' or 'update EMA 200 period' or '2.0'
+        res_02 = verify_commit_and_reconcile("02", root_dir=self.test_root)
+        self.assertEqual(res_02.exit_code, 1)
+        self.assertTrue(res_02.is_rejected)
+        self.assertIn("**Status:** ready-for-agent", ticket_02.read_text(encoding="utf-8"))
+
+        # Test CLI seam: resolve-ticket.sh --reconcile (pre-flight check)
+        proc = subprocess.run(
+            [str(self.script_path), "--reconcile", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+        self.assertIn("Pre-flight reconciliation complete: all tickets are up to date", proc.stdout)
+        self.assertIn("**Status:** ready-for-agent", ticket_02.read_text(encoding="utf-8"))
+        self.assertIn("**Status:** ready-for-agent", ticket_04.read_text(encoding="utf-8"))
+        self.assertNotIn("✅ resolved", tg_path.read_text(encoding="utf-8"))
+
+    def test_err_recon_malform_01_safe_rejection_and_batch_continuation(self):
+        """
+        [ERR-RECON-MALFORM-01] Validates that commits containing malformed or truncated ticket tokens
+        ('ticket #', 'issue-', 'feat():', '[]', '(#)') are safely rejected without throwing uncaught exceptions,
+        keeping candidate ticket frontmatter unmutated and continuing batch reconciliation across remaining tickets.
+        """
+        from scripts.internal.resolve_ticket import batch_reconcile_tickets, verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        ticket_02 = self._create_ticket("02-secondary.md", "02: Secondary Feature", status="ready-for-agent")
+        ticket_03 = self._create_ticket("03-service.md", "03: Service Layer", status="ready-for-agent")
+        tg_path = self._create_task_graph([
+            ("01", "Core Architecture", "None (Frontier)", "ready-for-agent"),
+            ("02", "Secondary Feature", "None (Frontier)", "ready-for-agent"),
+            ("03", "Service Layer", "None (Frontier)", "ready-for-agent"),
+        ])
+
+        # Commit history with malformed tokens and one valid commit for ticket 03
+        self._git_commit("feat: incomplete ticket # reference", "f1.txt", "1")
+        self._git_commit("fix: issue- malformed token", "f2.txt", "2")
+        self._git_commit("feat(): empty conventional commit scope", "f3.txt", "3")
+        self._git_commit("chore: empty brackets [] in commit message", "f4.txt", "4")
+        self._git_commit("docs: empty parens (#) in subject line", "f5.txt", "5")
+        valid_sha = self._git_commit("feat(03): implement valid service layer architecture", "f6.txt", "6")
+
+        # Single reconciliation for ticket 01 must fail gracefully
+        res_01 = verify_commit_and_reconcile("01", root_dir=self.test_root)
+        self.assertEqual(res_01.exit_code, 1)
+        self.assertTrue(res_01.is_rejected)
+        self.assertIn("**Status:** ready-for-agent", ticket_01.read_text(encoding="utf-8"))
+
+        # CLI preflight reconciliation: safely skips 01 and 02, and reconciles 03
+        proc = subprocess.run(
+            [str(self.script_path), "--reconcile", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+        self.assertIn("Batched reconciliation completed for tickets: '03'", proc.stdout)
+
+        # Ticket 01 and 02 remain unmutated; ticket 03 is resolved
+        self.assertIn("**Status:** ready-for-agent", ticket_01.read_text(encoding="utf-8"))
+        self.assertIn("**Status:** ready-for-agent", ticket_02.read_text(encoding="utf-8"))
+        self.assertIn("**Status:** resolved", ticket_03.read_text(encoding="utf-8"))
+        tg_text = tg_path.read_text(encoding="utf-8")
+        self.assertIn(f"| 03 | Service Layer | None (Frontier) | ✅ resolved | {valid_sha[:7]} |", tg_text)
+
+    def test_bare_digit_unit_matrix(self):
+        """
+        [EDGE-RECON-BARE-01] [ERR-RECON-MALFORM-01] Unit matrix verifying matches_ticket_commit.
+        """
+        from scripts.internal.resolve_ticket import matches_ticket_commit
+
+        # Bare digits and PR merges must not match
+        self.assertFalse(matches_ticket_commit("Merge pull request #4", "04"))
+        self.assertFalse(matches_ticket_commit("Merge pull request #4 from repo/branch", "04"))
+        self.assertFalse(matches_ticket_commit("Merge pull request (#4)", "04"))
+        self.assertFalse(matches_ticket_commit("Merge pull request (#4) from repo/branch", "04"))
+        self.assertFalse(matches_ticket_commit("Merge pull request: #4", "04"))
+        self.assertFalse(matches_ticket_commit("Merge pull request: (#4)", "04"))
+        self.assertFalse(matches_ticket_commit("Merge PR #4", "04"))
+        self.assertFalse(matches_ticket_commit("Merge PR (#4)", "04"))
+        self.assertFalse(matches_ticket_commit("Merge PR (#04)", "04"))
+        self.assertFalse(matches_ticket_commit("Merge PR: #4", "04"))
+        self.assertFalse(matches_ticket_commit("Merge PR: (#4)", "04"))
+        self.assertFalse(matches_ticket_commit("PR #4", "04"))
+        self.assertFalse(matches_ticket_commit("PR (#4)", "04"))
+        self.assertFalse(matches_ticket_commit("PR: #4", "04"))
+        self.assertFalse(matches_ticket_commit("PR: (#4)", "04"))
+        self.assertFalse(matches_ticket_commit("PR-#4", "04"))
+        self.assertFalse(matches_ticket_commit("Pull Request #4", "04"))
+        self.assertFalse(matches_ticket_commit("Pull Request (#4)", "04"))
+        self.assertFalse(matches_ticket_commit("update EMA 200 period", "02"))
+        self.assertFalse(matches_ticket_commit("update EMA 200 period", "200"))
+        self.assertFalse(matches_ticket_commit("release v2", "02"))
+        self.assertFalse(matches_ticket_commit("release v2", "2"))
+        self.assertFalse(matches_ticket_commit("bump version 2.0", "02"))
+        self.assertFalse(matches_ticket_commit("set timeout to 4 seconds", "04"))
+
+        # Malformed tokens in commit message must return False
+        self.assertFalse(matches_ticket_commit("feat: ticket #", "01"))
+        self.assertFalse(matches_ticket_commit("fix: issue-", "01"))
+        self.assertFalse(matches_ticket_commit("feat():", "01"))
+        self.assertFalse(matches_ticket_commit("[]", "01"))
+        self.assertFalse(matches_ticket_commit("(#)", "01"))
+        self.assertFalse(matches_ticket_commit("()", "01"))
+        self.assertFalse(matches_ticket_commit("[#]", "01"))
+        self.assertFalse(matches_ticket_commit("tiket:", "01"))
+        self.assertFalse(matches_ticket_commit("ticket-", "01"))
+
+        # Malformed ticket identifiers must safely return False without exception
+        self.assertFalse(matches_ticket_commit("feat: commit", "ticket #"))
+        self.assertFalse(matches_ticket_commit("feat: commit", "issue-"))
+        self.assertFalse(matches_ticket_commit("feat: commit", "feat():"))
+        self.assertFalse(matches_ticket_commit("feat: commit", "[]"))
+        self.assertFalse(matches_ticket_commit("feat: commit", "(#)"))
+        self.assertFalse(matches_ticket_commit("feat: commit", ""))
+        self.assertFalse(matches_ticket_commit("feat: commit", "   "))
+        self.assertFalse(matches_ticket_commit("feat: commit", "#"))
+
+        # Valid explicit markers must still match
+        self.assertTrue(matches_ticket_commit("feat(04): implement ticket", "04"))
+        self.assertTrue(matches_ticket_commit("fix: ticket 04 completed", "04"))
+        self.assertTrue(matches_ticket_commit("docs: [04] update spec", "04"))
+        self.assertTrue(matches_ticket_commit("chore: [ticket 04] update", "04"))
+        self.assertTrue(matches_ticket_commit("feat: Ticket-ID: 02 done", "02"))
+        self.assertTrue(matches_ticket_commit("perf: (#01) hash in parens", "01"))
+        self.assertTrue(matches_ticket_commit("feat(AUTH-01): login", "AUTH-01"))
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

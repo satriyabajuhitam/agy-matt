@@ -8164,12 +8164,12 @@ def matches_ticket_commit(
     Strict commit matching helper enforcing explicit ticket identifiers in commit text.
     Reconciles a commit to a ticket if and only if the commit subject or body contains:
     1. Keyword patterns: ticket #NN, ticket NN, issue #NN, tiket NN, ticket-NN, issue-NN, ticket/NN, Ticket-ID: NN
-    2. Delimited brackets: [NN], [#NN], [ticket NN], [issue NN]
-    3. Delimited parentheses: (NN), (#NN), (ticket NN), (issue NN)
+    2. Delimited brackets: [NN], [#NN], [ticket NN], [issue NN] (excluding PR merges: 'pull request [#NN]', 'pr [#NN]')
+    3. Delimited parentheses: (NN), (#NN), (ticket NN), (issue NN) (excluding PR merges: 'pull request (#NN)', 'pr (#NN)')
     4. Conventional commit scope: feat(NN):, fix(NN):, feat(ticket-NN):, fix(NN)!:
     5. Delimited hash: #NN (excluding PR merges: 'pull request #NN', 'pr #NN', 'PR: #NN', 'PR-#NN')
 
-    Rejects bare numbers, incidental digits, malformed tokens, and pure file-seam matches.
+    Rejects bare numbers, incidental digits, PR merges, malformed tokens, and pure file-seam matches.
     """
     if not commit_text or not str(ticket_id).strip():
         return False
@@ -8181,6 +8181,10 @@ def matches_ticket_commit(
     if not clean_id:
         return False
 
+    # [ERR-RECON-MALFORM-01] Safe rejection of malformed or non-alphanumeric ticket identifiers
+    if not re.match(r"^[a-zA-Z0-9]+(?:[_-][a-zA-Z0-9]+)*$", clean_id):
+        return False
+
     if clean_id.isdigit():
         num_id = int(clean_id)
         canonical_id = f"{num_id:02d}"
@@ -8189,20 +8193,31 @@ def matches_ticket_commit(
         canonical_id = clean_id
         id_pattern = re.escape(canonical_id)
 
+    # PR prefix pattern to reject incidental PR merge identifiers (e.g. 'pull request #4', 'PR (#4)', 'Merge PR: #4')
+    pr_prefix_re = re.compile(r"(?i)\b(?:pull\s*request|pull-request|pr|gh|pull)\s*[:#-]?\s*[\(\[]?\s*$")
+
     # 1. Keyword patterns: ticket #NN, ticket NN, issue #NN, tiket NN, ticket-NN, issue-NN, ticket/NN, Ticket-ID: NN
     kw_pat = rf"(?i)\b(?:ticket(?:-id)?|issue(?:-id)?|tiket)\s*[:#/-]?\s*#?\s*{id_pattern}\b(?![-./]\d)"
     if re.search(kw_pat, commit_text):
         return True
 
-    # 2. Delimited brackets: [NN], [#NN], [ticket NN], [issue NN]
-    bracket_pat = rf"(?i)\[\s*(?:(?:ticket|issue|tiket)\s*[:#/-]?\s*)?#?{id_pattern}\s*\]"
-    if re.search(bracket_pat, commit_text):
-        return True
+    # 2. Delimited brackets: [NN], [#NN], [ticket NN], [issue NN] (excluding PR references: 'pull request [#NN]', 'PR [#NN]')
+    bracket_pat = rf"(?i)\[\s*(?:(?P<kw>ticket(?:-id)?|issue(?:-id)?|tiket)\s*[:#/-]?\s*)?#?{id_pattern}\s*\]"
+    for m in re.finditer(bracket_pat, commit_text):
+        if m.group("kw"):
+            return True
+        pre = commit_text[:m.start()]
+        if not pr_prefix_re.search(pre):
+            return True
 
-    # 3. Delimited parentheses: (NN), (#NN), (ticket NN), (issue NN)
-    paren_pat = rf"(?i)\(\s*(?:(?:ticket|issue|tiket)\s*[:#/-]?\s*)?#?{id_pattern}\s*\)"
-    if re.search(paren_pat, commit_text):
-        return True
+    # 3. Delimited parentheses: (NN), (#NN), (ticket NN), (issue NN) (excluding PR references: 'pull request (#NN)', 'PR (#NN)')
+    paren_pat = rf"(?i)\(\s*(?:(?P<kw>ticket(?:-id)?|issue(?:-id)?|tiket)\s*[:#/-]?\s*)?#?{id_pattern}\s*\)"
+    for m in re.finditer(paren_pat, commit_text):
+        if m.group("kw"):
+            return True
+        pre = commit_text[:m.start()]
+        if not pr_prefix_re.search(pre):
+            return True
 
     # 4. Conventional commit scope: feat(NN):, fix(NN):, feat(ticket-NN):, fix(NN)!:
     conv_pat = rf"(?i)\b[a-zA-Z_-]+\(\s*(?:(?:ticket|issue|tiket)\s*[:#/-]?\s*)?#?{id_pattern}\s*\)\s*!?\s*:"
@@ -8213,7 +8228,7 @@ def matches_ticket_commit(
     hash_pat = rf"(?i)#\s*{id_pattern}\b(?![-./]\d)"
     for m in re.finditer(hash_pat, commit_text):
         pre = commit_text[:m.start()]
-        if not re.search(r"(?i)\b(?:pull\s*request|pull-request|pr)\s*[:#-]?\s*$", pre):
+        if not pr_prefix_re.search(pre):
             return True
 
     return False
@@ -8713,12 +8728,27 @@ def batch_reconcile_tickets(
     seen_ids: set[str] = set()
     issues_dir: Path | None = None
     feature_dir: Path | None = None
+    early_rejection_results: list[ReconciliationResult] = []
 
     for idx, ref in enumerate(raw_refs):
         clean_ref = str(ref).strip()
         try:
             t_path = validator.resolve_ticket_shorthand(search_dir, clean_ref)
         except Exception as exc:
+            # [ERR-RECON-MALFORM-01] Safely reject malformed or truncated ticket tokens
+            # without throwing an uncaught exception, continuing batch reconciliation
+            # across remaining candidate tickets when multiple candidates are provided.
+            if len(raw_refs) > 1:
+                early_rejection_results.append(
+                    ReconciliationResult(
+                        1,
+                        f"⚠️ Rejection Alert: Invalid or malformed ticket shorthand '{clean_ref}': {exc}. "
+                        f"The ticket reference is rejected; status remains unmutated.",
+                        ticket_id=clean_ref,
+                        is_rejected=True,
+                    )
+                )
+                continue
             return BatchReconciliationResult(
                 1,
                 f"Error resolving ticket shorthand '{clean_ref}': {exc}",
@@ -8745,6 +8775,15 @@ def batch_reconcile_tickets(
         if issues_dir is None:
             issues_dir = t_path.parent
             feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
+
+    if not resolved_candidates:
+        err_msgs = [r.message for r in early_rejection_results]
+        return BatchReconciliationResult(
+            1,
+            "Error: No valid ticket references found for batch reconciliation.\n" + "\n".join(err_msgs),
+            is_rejected=True,
+            results=early_rejection_results,
+        )
 
     if not issues_dir or not feature_dir:
         issues_dir = search_dir / "issues" if (search_dir / "issues").is_dir() else search_dir
@@ -8807,11 +8846,11 @@ def batch_reconcile_tickets(
     ordered_declared = [candidate_map[cid] for cid in ordered_declared_ids]
 
     # [EDGE-RECON-01] Iterate through declared tickets in dependency order with pre-bound commit evidence
-    results: list[ReconciliationResult] = []
+    results: list[ReconciliationResult] = list(early_rejection_results)
     reconciled_tickets: list[str] = []
     already_resolved_tickets: list[str] = []
     verified_commits: dict[str, str] = {}
-    has_failure = False
+    has_failure = bool(early_rejection_results)
 
     for cid, ref, t_path, c_sha in ordered_declared:
         res = verify_commit_and_reconcile(
